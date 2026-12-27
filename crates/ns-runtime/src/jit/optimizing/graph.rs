@@ -839,6 +839,32 @@ pub(crate) enum Node {
         value: ValueId,
         input: ValueId,
     },
+    /// The word a register keeps of the `Float64` value `input` where only
+    /// a block naming the register by reference still reads it: `input`'s
+    /// tagged word, found or made as a tagging's (`FloatToTagged`), where the
+    /// frame of one of the scopes `noted` made such a block, which the
+    /// `retains_registers` flag of its header says (`NoteRetained`), and
+    /// `nil`, which nobody reads, where none did. Without such a block the
+    /// collector neither traces nor rewrites the register's frame word while
+    /// the frame stands (`r[vm.machine.standing-frames]`), so the word is no
+    /// shadow then, and the code reads it only past the test
+    /// (`allocate::ForBlocks`). `noted` names a scope at least: where the
+    /// run decides nothing, no such block is ever made, and the register is
+    /// bound to `nil` alone (`represent::BlocksAlone`). Full eden as a
+    /// tagging's.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    FloatForBlocks {
+        program_counter: u32,
+        value: ValueId,
+        input: ValueId,
+        noted: Box<[ScopeId]>,
+    },
     /// The double of the tagged value `input`, on the edge into a loop
     /// whose phi it enters as a `Float64` (`docs/design/execution.md`,
     /// "Numbers", decision 3) -- or into a head whose back edges a fold
@@ -1017,6 +1043,7 @@ impl Node {
             | Node::IndexedLoad { value, .. }
             | Node::IndexedSize { value, .. }
             | Node::FloatToTagged { value, .. }
+            | Node::FloatForBlocks { value, .. }
             | Node::TaggedToFloat { value, .. }
             | Node::FloatConstant { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
@@ -1073,6 +1100,7 @@ impl Node {
             | Node::IndexedStore { .. }
             | Node::TrapIfNil { .. }
             | Node::FloatToTagged { .. }
+            | Node::FloatForBlocks { .. }
             | Node::TaggedToFloat { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => ValueKind::Unknown,
@@ -1084,7 +1112,7 @@ impl Node {
     /// every check of a callee always inlined, each of which runs the send
     /// again, and the checked conversion at a loop's entry. An
     /// allocation's exit for a full eden -- a float operation's box, a new
-    /// Array's, a tagging's (`FloatToTagged`) -- runs its instruction again
+    /// Array's, a tagging's (`FloatToTagged`, `FloatForBlocks`) -- runs its instruction again
     /// from the same interrupt point, described as the trap is, but is no
     /// trap: it counts nothing against the copy (`ExitKind::EdenFull`).
     pub(crate) fn trap(&self) -> Option<u32> {
@@ -1116,6 +1144,9 @@ impl Node {
                 program_counter, ..
             }
             | Node::FloatToTagged {
+                program_counter, ..
+            }
+            | Node::FloatForBlocks {
                 program_counter, ..
             }
             | Node::TaggedToFloat {
@@ -1164,6 +1195,7 @@ impl Node {
             }
             | Node::TrapIfNil { .. }
             | Node::FloatToTagged { .. }
+            | Node::FloatForBlocks { .. }
             | Node::TaggedToFloat { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => false,
@@ -1195,6 +1227,7 @@ impl Node {
             | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. }
             | Node::FloatToTagged { input: source, .. }
+            | Node::FloatForBlocks { input: source, .. }
             | Node::TaggedToFloat { input: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
             Node::IntegerBinary { left, right, .. } => {
@@ -1243,6 +1276,7 @@ impl Node {
             | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. }
             | Node::FloatToTagged { input: source, .. }
+            | Node::FloatForBlocks { input: source, .. }
             | Node::TaggedToFloat { input: source, .. }
             | Node::OwnSlotLoad {
                 receiver: source, ..

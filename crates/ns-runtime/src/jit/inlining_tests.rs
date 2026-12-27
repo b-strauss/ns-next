@@ -315,7 +315,9 @@ pub(crate) fn record_exit(
         return;
     }
     // The whole stack is recorded, those frames too that the exit left
-    // standing in machine code.
+    // standing in machine code: each exit of a recorded run makes every one
+    // of them the interpreter's, so that no recorded run ever returns into a
+    // standing frame, and the tests that record say nothing of such a return.
     crate::jit::held::settle(mutator);
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();

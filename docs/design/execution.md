@@ -16077,7 +16077,9 @@ solves for every node after such a merge (below, and
    register to its frame word or bringing another value, as at a
    loop's exit or the end of a conditional's arm whose other arm sent
    -- a `Node::FloatToTagged` at the end of the way's block, whose
-   tagging the merge's write-back stores. No phi repairs the merge: the
+   tagging the merge's write-back stores. A register only a block naming
+   it by reference still reads there is bound to what such a block needs
+   instead ("A shadow only a block reads"). No phi repairs the merge: the
    builder read the register from its frame word past it because a way
    in brings no binding of it, and a phi would need a value from every
    way; the repair's phis join only the uses of a value kept across a
@@ -16150,7 +16152,9 @@ solves for every node after such a merge (below, and
    the value keeps the shadow -- the code reads a value only through a
    register bound to it, which no pre-pass drops before that read, and takes no
    shadow past a frame node from a register only a block still reads where
-   another holds the value (`liveness::unshadowed_past_frame`) -- as the
+   another holds the value (`liveness::unshadowed_past_frame`), and where
+   none does, only once the frame's note says that it made such a block
+   (`Node::FloatForBlocks`) -- as the
    allocation and its replay assert at every frame node
    (`r[vm.activation.dead-registers-nilled]`). The description names a register
    holding the shadow by its frame word, one holding the shadow or the mark by
@@ -16758,6 +16762,19 @@ block, which only the run decides. So past a frame node the code takes no
 shadow from it where another register the frame needs holds the value
 (`liveness::unshadowed_past_frame`).
 
+Where no other register does, no instruction reads the value any more, and the
+code meets it only where it leaves the register its frame word: before a frame
+node that does not keep the register, a return among them, and on a way into a
+merge, for its write-back or for a tagged phi of the register
+(`represent::BlocksAlone`). Where the frame can have made no such block, the
+register is bound to `nil`: no word is read and no `Float` made. Where the run
+decides it, `Node::FloatForBlocks` tests the flags of each scope that may have
+made one first. If one did, the word is current, and it is the shadow, or a box
+of the value where the register held none, stored into every register bound to
+the value, so that the block and the code see one `Float`; if none did, the
+registers that held nothing take the mark, and the value is `nil`. An exit reads
+such a register under the same note (`description::RetainedRegisters`).
+
 ### Code is left at the return
 
 Built (`jit/leaving.rs`, `standing::leave`; `r[vm.machine.leaving-frames]`). A
@@ -16912,8 +16929,9 @@ since.
 
 **An unlinking asks which bodies the frames stand in**, and a body given up is
 asked about for as long as a frame stands in it. So the answer is kept
-(`held::StoodIn`): each stretch is walked once to learn its bodies and once to
-tell its frames to leave, and never again while it is held
+(`held::StoodIn`): each stretch is walked once to learn its bodies while it is
+held, and once more each time a body some of its frames stand in is given up, to
+tell those to leave; an unlinking that gives up none of its bodies walks nothing
 (`a_held_stretch_is_walked_once_however_often_copies_are_unlinked`). A stretch
 that is returned into runs without a step of the runtime's, so nothing says which
 of its frames are left when an exit next holds them, and the next unlinking walks

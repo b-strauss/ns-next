@@ -1554,3 +1554,132 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// Methods that hold, across a call that has a collection run, a `Float`
+/// they never made an object of, in a variable that by then only a block
+/// naming it by reference reads: one a conditional is handed where its
+/// condition is no Boolean. `returns:` holds it until it returns, and the
+/// methods `joins` writes until their other way has bound the variable to
+/// `nil`. The condition of `boolean:` is a Boolean always, so that its code
+/// makes no such block; that of `odd:` is an `Odd` for the kind 1, whose
+/// blocks the compile eliminates; and that of `keeper:` a `Keeper`, which
+/// keeps the block without running it, so that the frame goes on in its
+/// optimized code, `disturb:` reads the variable through the block under the
+/// call, and the method reads it so again. Each answers 1 where it found
+/// what it held.
+fn for_blocks_alone() -> String {
+    let joins = |name: &str| {
+        indoc! {"
+            NAME: kind = (
+              | f ::= 2.25. |
+              (NAMEs at: kind + 1) ifTrue: [f] ifFalse: [f:: 1.5. f].
+              f:: (kind + 3) asFloat * tiny.
+              kind = 2 ifTrue: [f:: nil] ifFalse: [self disturb: kind].
+              self disturb: kind.
+              kept isNil ifTrue: [^1].
+              ^(kept value == seen and: [seen = (4.0 * tiny)]) ifTrue: [1] ifFalse: [0]
+            )
+
+        "}
+        .replace("NAME", name)
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect::<String>()
+    };
+    indoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            tiny = 1.0e-130.
+            seen ::= nil.
+            kept ::= nil.
+            last ::= nil.
+            booleans = {false. true. false}.
+            odds = {false. Odd new. false}.
+            keepers = {false. Keeper new. false}.
+          |
+        ) (
+          class Odd = Object new () (
+            public ifTrue: first ifFalse: second = (
+              ^first value
+            )
+          )
+
+          class Keeper = Object new () (
+            public ifTrue: first ifFalse: second = (
+              kept:: first.
+              ^1
+            )
+          )
+
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+
+          disturb: value = (
+            | index ::= 0. last |
+            kept isNil ifFalse: [seen:: kept value].
+            last:: (Array new: 400000) size.
+            [index < 20] whileTrue: [
+              last:: {index. index. index. index}.
+              index:: index + 1.
+            ].
+            self weigh: index.
+            self weigh: last size.
+            ^value
+          )
+
+          returns: kind = (
+            | f ::= 2.25. block ::= nil. |
+            block:: [:value | (self disturb: 4) + kind + value].
+            kind = 0
+              ifTrue: [f:: f * tiny. f:: f * 1.0e130]
+              ifFalse: [last:: block].
+            ^(self weigh: (block value: 1)) - kind - 4
+          )
+
+        JOINS  public run: count = (
+            | sum ::= 0. |
+            0 to: 2 do: [:kind |
+              sum:: sum + (self returns: kind).
+              sum:: sum + (self boolean: kind).
+              sum:: sum + (self odd: kind).
+              sum:: sum + (self keeper: kind).
+              kept:: nil.
+            ].
+            ^sum
+          )
+        ) : ()
+    "}
+    .replace("JOINS", &["boolean", "odd", "keeper"].map(joins).concat())
+}
+
+crate::for_each_lowering! {
+    /// A register that only a block naming it by reference may still read
+    /// keeps no `Float` for a frame that made no such block: the collector
+    /// drops its word under the standing frame, and optimized code tests the
+    /// frame's note before it reads the word, at the frame's return and on
+    /// each way into a merge. A frame that made the block keeps there the
+    /// very `Float` the block has read, which the collection moved.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.float-shadow
+    fn a_word_only_a_block_reads_is_read_only_where_one_was_made(lowering) {
+        for moves in [false, true] {
+            let mut subject = Subject::new(&for_blocks_alone(), lowering, true);
+            subject.interpreter.set_stress_moves(moves);
+            subject.warm("run:", 1, 12);
+            let ran = subject.send("run:", 1);
+            assert_eq!(ran.answer, 12, "{moves}");
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert!(ran.after.stands > ran.before.stands, "{:?}", ran.after);
+            for selector in ["returns:", "boolean:", "odd:", "keeper:"] {
+                copy_of(&mut subject, selector);
+            }
+        }
+    }
+}

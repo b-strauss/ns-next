@@ -22,13 +22,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::bytecode::HEADER_REGISTERS;
 use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::Immediate;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, Graph, HeaderBinding, KeptRegisters, Node, Place, Representation,
-    StepStarts, ValueDefinition, ValueId, ValueKind,
+    Block, BlockId, End, Graph, HeaderBinding, KeptRegisters, Node, Place, Representation, ScopeId,
+    Standing, StepStarts, ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
 use super::verify::{SegmentDominators, Stage};
@@ -1805,6 +1806,87 @@ fn takes_tagged_float(graph: &Graph, block_id: BlockId) -> bool {
     })
 }
 
+/// What nobody but a block naming a frame's registers by reference still
+/// reads at a point of a graph: where the code leaves such a register its
+/// frame word there, a `Float64` bound to it is no value the program needs
+/// but where the frame made such a block, which only its run decides
+/// (`Node::FloatForBlocks`).
+struct BlocksAlone {
+    /// The registers that need a value for no other reason
+    /// (`Graph::nilled_at`), dead ones among them.
+    unneeded: SortedRanges,
+    /// The header words of the scopes that stand there, which a template
+    /// and a walk of the stack read without naming them.
+    headers: Vec<Range<u16>>,
+    /// Each scope whose run decides whether it made such a block, with the
+    /// registers unneeded where it alone did.
+    noted: Vec<(ScopeId, SortedRanges)>,
+}
+
+impl BlocksAlone {
+    /// Before the instruction at `program_counter` of `scope`.
+    fn before(graph: &Graph, (scope, program_counter): (ScopeId, u32)) -> BlocksAlone {
+        let mut found = BlocksAlone {
+            unneeded: graph.nilled_at(scope, program_counter, Standing::Before),
+            headers: Vec::new(),
+            noted: Vec::new(),
+        };
+        let mut next = (!graph.scopes.is_empty()).then_some(scope);
+        while let Some(standing) = next {
+            let owner = graph.scope(standing);
+            let header = owner.offset + owner.argument_count;
+            found.headers.push(header..header + HEADER_REGISTERS);
+            if graph.run_decides_retention(standing) {
+                let unneeded =
+                    graph.unneeded_at(scope, program_counter, Standing::Before, Some(standing));
+                found.noted.push((standing, unneeded));
+            }
+            next = owner.parent.map(|(sender, _)| sender);
+        }
+        found
+    }
+
+    /// The scopes a block of which may still read `register`, none where no
+    /// one does; `None` where the frame needs the register itself.
+    fn scopes_reading(&self, register: u16) -> Option<Box<[ScopeId]>> {
+        if !self.unneeded.contains(register)
+            || self.headers.iter().any(|header| header.contains(&register))
+        {
+            return None;
+        }
+        Some(
+            self.noted
+                .iter()
+                .filter(|(_, unneeded)| !unneeded.contains(register))
+                .map(|(scope, _)| *scope)
+                .collect(),
+        )
+    }
+}
+
+/// The node that defines `value` as the word a register keeps of `float`
+/// for the blocks of the scopes `noted` alone (`BlocksAlone::scopes_reading`): `nil`
+/// where there is none.
+fn word_for_blocks(
+    value: ValueId,
+    float: ValueId,
+    noted: Box<[ScopeId]>,
+    program_counter: u32,
+) -> Node {
+    if noted.is_empty() {
+        return Node::Constant {
+            value,
+            word: Immediate::NIL.bits(),
+        };
+    }
+    Node::FloatForBlocks {
+        program_counter,
+        value,
+        input: float,
+        noted,
+    }
+}
+
 /// A conversion one block makes: placed before its old node `before`
 /// (past every node for the block's length), defining `value` of `float`.
 struct Planned {
@@ -1870,7 +1952,9 @@ fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usi
 /// but a float operation, a binding or a conversion; a frame node's read,
 /// its register bound to the tagged value for the write-back before it; an
 /// end's operand, a return's register bound likewise; and an input of a
-/// tagged phi, converted where its way leaves the predecessor. Each
+/// tagged phi, converted where its way leaves the predecessor -- for a
+/// phi of a register only a block still reads at the merge, the word such a
+/// block needs (`BlocksAlone`). Each
 /// conversion is made at the start of its use's step (`step_at`) -- or
 /// past the value's definition, where the step defines it -- whose
 /// instruction its eden-full exit runs again, never one already done; and
@@ -2044,8 +2128,29 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
                 } else {
                     step_at(&block, position)
                 };
+                let alone = (!inputs.is_empty())
+                    .then(|| BlocksAlone::before(graph, graph.block(successor).stands_at));
                 for (phi_index, register, input) in inputs {
-                    let value = tagged(graph, &mut planned, input, position, step);
+                    let for_blocks = alone
+                        .as_ref()
+                        .filter(|_| !conversions.constants.contains_key(&input))
+                        .and_then(|alone| alone.scopes_reading(register));
+                    let value = match for_blocks {
+                        Some(noted) => {
+                            let definition = graph.values[input.index()];
+                            let before = match definition.place {
+                                Place::Node(defined) if definition.block == block_id => {
+                                    step.0.max(defined + 1)
+                                }
+                                Place::Node(_) | Place::Phi(_) => step.0,
+                            };
+                            let value = new_value(graph, Representation::Tagged);
+                            let node = word_for_blocks(value, input, noted, step.1);
+                            planned.push(Planned { before, node });
+                            value
+                        }
+                        None => tagged(graph, &mut planned, input, position, step),
+                    };
                     graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
                     // The register the phi joins goes into the merge bound
                     // to the input the phi takes, as the merge assumes.
@@ -2182,7 +2287,10 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
 /// write-back stores; and one that a way into a merge does not carry on
 /// -- no phi of the merge, nor one binding there, takes it, and the
 /// frame still needs it there -- is bound to the tagging at
-/// the end of the way's block, which the merge's write-back stores. Each
+/// the end of the way's block, which the merge's write-back stores. A
+/// register only a block still reads there is bound to the word such a
+/// block needs instead (`BlocksAlone`): no `Float` is made for it, and none
+/// of its frame word read, but where the frame made one. Each
 /// conversion is placed at the start of the step its exit runs again, or
 /// past the value's definition. Repeated until no binding needs one: a
 /// conversion changes the bindings the merges join.
@@ -2221,7 +2329,8 @@ fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec
                            inserted: &mut Vec<(usize, bool, Node)>,
                            (register, float): (usize, ValueId),
                            (start, program_counter): (usize, u32),
-                           bound_before: usize| {
+                           bound_before: usize,
+                           for_blocks: Option<Box<[ScopeId]>>| {
                 // A tagging of the value made earlier in the block, by
                 // this pass or `tag_float_uses`, dominates the binding:
                 // the binding takes it -- one past the last frame node or
@@ -2271,10 +2380,13 @@ fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec
                             .expect("internal: a Float constant is a SmallFloat64's")
                             .bits(),
                     },
-                    _ => Node::FloatToTagged {
-                        program_counter,
-                        value,
-                        input: float,
+                    _ => match for_blocks {
+                        Some(noted) => word_for_blocks(value, float, noted, program_counter),
+                        None => Node::FloatToTagged {
+                            program_counter,
+                            value,
+                            input: float,
+                        },
                     },
                 };
                 inserted.push((before, false, node));
@@ -2287,8 +2399,8 @@ fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec
                     },
                 ));
             };
-            for (conversion, step, position) in requests {
-                convert(graph, &mut inserted, conversion, step, position);
+            for (conversion, step, position, for_blocks) in requests {
+                convert(graph, &mut inserted, conversion, step, position, for_blocks);
             }
             if inserted.is_empty() {
                 continue;
@@ -2322,9 +2434,15 @@ fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec
 }
 
 /// A conversion `write_back_requests` finds: the register and the
-/// `Float64` bound to it, the step whose exit runs again there, and the
-/// old node the register is bound to the tagging before.
-type WriteBackRequest = ((usize, ValueId), (usize, u32), usize);
+/// `Float64` bound to it, the step whose exit runs again there, the
+/// old node the register is bound to the tagging before, and what
+/// `BlocksAlone::scopes_reading` says of the register where the code leaves it.
+type WriteBackRequest = (
+    (usize, ValueId),
+    (usize, u32),
+    usize,
+    Option<Box<[ScopeId]>>,
+);
 
 /// The conversions `tag_write_backs` makes in the block `block_id`, in
 /// the order it makes them, walking `bindings` from the block's top
@@ -2362,6 +2480,7 @@ fn write_back_requests(
                 continue;
             };
             let phis = &graph.block(successor).phis;
+            let mut alone = None;
             for (register, binding) in bindings.iter().enumerate() {
                 let Some(float) = dirty_float(binding) else {
                     continue;
@@ -2379,13 +2498,25 @@ fn write_back_requests(
                 } else {
                     step_at(block, position)
                 };
-                requests.push(((register, float), step, position));
+                let for_blocks = alone
+                    .get_or_insert_with(|| {
+                        BlocksAlone::before(graph, graph.block(successor).stands_at)
+                    })
+                    .scopes_reading(register_number(register));
+                requests.push(((register, float), step, position, for_blocks));
             }
         }
         let Some(node) = block.nodes.get(position) else {
             break;
         };
-        if let Node::Frame { kept, .. } = node {
+        if let Node::Frame {
+            scope,
+            program_counter,
+            kept,
+            ..
+        } = node
+        {
+            let mut alone = None;
             for (register, binding) in bindings.iter().enumerate() {
                 let Some(float) = dirty_float(binding) else {
                     continue;
@@ -2393,7 +2524,11 @@ fn write_back_requests(
                 if kept.contains(&register_number(register)) {
                     continue;
                 }
-                requests.push(((register, float), step_at(block, position), position));
+                let for_blocks = alone
+                    .get_or_insert_with(|| BlocksAlone::before(graph, (*scope, *program_counter)))
+                    .scopes_reading(register_number(register));
+                let step = step_at(block, position);
+                requests.push(((register, float), step, position, for_blocks));
             }
         }
         super::liveness::bind(graph, bindings, node);
@@ -2996,13 +3131,14 @@ mod tests {
         use std::collections::HashMap;
 
         use super::super::{
-            Conversions, FrameNodes, Held, Planned, Reference, SegmentDominators,
+            BlocksAlone, Conversions, FrameNodes, Held, Planned, Reference, SegmentDominators,
             convert_entries_of, exit_at_end, keeps, new_value, place_block_values, place_values,
             reachable_blocks, register_number, remove_predecessor, remove_replaced_reads, step_at,
+            word_for_blocks,
         };
         use crate::heap::Immediate;
         use crate::jit::optimizing::graph::{
-            BlockId, End, Graph, Node, Place, Representation, ValueId,
+            BlockId, End, Graph, Node, Place, Representation, ScopeId, ValueId,
         };
         use crate::jit::optimizing::liveness::{Binding, block_order};
 
@@ -3688,8 +3824,27 @@ mod tests {
                         } else {
                             step_at(&block, position)
                         };
+                        let alone = BlocksAlone::before(graph, graph.block(successor).stands_at);
                         for (phi_index, register, input) in inputs {
-                            let value = tagged(graph, &mut planned, input, position, step);
+                            let for_blocks = alone
+                                .scopes_reading(register)
+                                .filter(|_| !conversions.constants.contains_key(&input));
+                            let value = match for_blocks {
+                                Some(noted) => {
+                                    let definition = graph.values[input.index()];
+                                    let before = match definition.place {
+                                        Place::Node(defined) if definition.block == block_id => {
+                                            step.0.max(defined + 1)
+                                        }
+                                        Place::Node(_) | Place::Phi(_) => step.0,
+                                    };
+                                    let value = new_value(graph, Representation::Tagged);
+                                    let node = word_for_blocks(value, input, noted, step.1);
+                                    planned.push(Planned { before, node });
+                                    value
+                                }
+                                None => tagged(graph, &mut planned, input, position, step),
+                            };
                             graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
                             // The register the phi joins goes into the merge bound
                             // to the input the phi takes, as the merge assumes.
@@ -3844,40 +3999,80 @@ mod tests {
                     // Each insertion: the old node it goes before, then whether it
                     // is the binding, which goes after the conversions there.
                     let mut inserted: Vec<(usize, bool, Node)> = Vec::new();
-                    let convert = |graph: &mut Graph,
-                                   inserted: &mut Vec<(usize, bool, Node)>,
-                                   (register, float): (usize, ValueId),
-                                   (start, program_counter): (usize, u32),
-                                   bound_before: usize| {
-                        // A tagging of the value made earlier in the block, by
-                        // this pass or `tag_float_uses`, dominates the binding:
-                        // the binding takes it -- one past the last frame node or
-                        // leaf call before it, which the tagging, bound to no
-                        // register until the binding, may not live across
-                        // (`FrameNodes`).
-                        let since = block.nodes[..bound_before]
-                            .iter()
-                            .rposition(|node| {
-                                matches!(node, Node::Frame { .. }) || node.calls_leaf()
-                            })
-                            .map_or(0, |frame| frame + 1);
-                        let earlier = block.nodes[since..bound_before]
-                            .iter()
-                            .chain(
-                                inserted
-                                    .iter()
-                                    .filter(|(before, binding, _)| {
-                                        (since..=bound_before).contains(before) && !binding
-                                    })
-                                    .map(|(_, _, node)| node),
-                            )
-                            .find_map(|node| match node {
-                                Node::FloatToTagged { value, input, .. } if *input == float => {
-                                    Some(*value)
+                    let convert =
+                        |graph: &mut Graph,
+                         inserted: &mut Vec<(usize, bool, Node)>,
+                         (register, float): (usize, ValueId),
+                         (start, program_counter): (usize, u32),
+                         bound_before: usize,
+                         for_blocks: Option<Box<[ScopeId]>>| {
+                            // A tagging of the value made earlier in the block, by
+                            // this pass or `tag_float_uses`, dominates the binding:
+                            // the binding takes it -- one past the last frame node or
+                            // leaf call before it, which the tagging, bound to no
+                            // register until the binding, may not live across
+                            // (`FrameNodes`).
+                            let since = block.nodes[..bound_before]
+                                .iter()
+                                .rposition(|node| {
+                                    matches!(node, Node::Frame { .. }) || node.calls_leaf()
+                                })
+                                .map_or(0, |frame| frame + 1);
+                            let earlier = block.nodes[since..bound_before]
+                                .iter()
+                                .chain(
+                                    inserted
+                                        .iter()
+                                        .filter(|(before, binding, _)| {
+                                            (since..=bound_before).contains(before) && !binding
+                                        })
+                                        .map(|(_, _, node)| node),
+                                )
+                                .find_map(|node| match node {
+                                    Node::FloatToTagged { value, input, .. } if *input == float => {
+                                        Some(*value)
+                                    }
+                                    _ => None,
+                                });
+                            if let Some(value) = earlier {
+                                inserted.push((
+                                    bound_before,
+                                    true,
+                                    Node::Copy {
+                                        destination_register: register_number(register),
+                                        source: value,
+                                    },
+                                ));
+                                return;
+                            }
+                            let definition = graph.values[float.index()];
+                            let before = match definition.place {
+                                Place::Node(defined) if definition.block == *block_id => {
+                                    start.max(defined + 1)
                                 }
-                                _ => None,
-                            });
-                        if let Some(value) = earlier {
+                                Place::Node(_) | Place::Phi(_) => start,
+                            };
+                            let value = new_value(graph, Representation::Tagged);
+                            // A `Float` constant's tagged word is a constant too.
+                            let node = match graph.defining_node(float) {
+                                Some(Node::FloatConstant { bits, .. }) => Node::Constant {
+                                    value,
+                                    word: Immediate::small_float(f64::from_bits(*bits))
+                                        .expect("internal: a Float constant is a SmallFloat64's")
+                                        .bits(),
+                                },
+                                _ => match for_blocks {
+                                    Some(noted) => {
+                                        word_for_blocks(value, float, noted, program_counter)
+                                    }
+                                    None => Node::FloatToTagged {
+                                        program_counter,
+                                        value,
+                                        input: float,
+                                    },
+                                },
+                            };
+                            inserted.push((before, false, node));
                             inserted.push((
                                 bound_before,
                                 true,
@@ -3886,40 +4081,7 @@ mod tests {
                                     source: value,
                                 },
                             ));
-                            return;
-                        }
-                        let definition = graph.values[float.index()];
-                        let before = match definition.place {
-                            Place::Node(defined) if definition.block == *block_id => {
-                                start.max(defined + 1)
-                            }
-                            Place::Node(_) | Place::Phi(_) => start,
                         };
-                        let value = new_value(graph, Representation::Tagged);
-                        // A `Float` constant's tagged word is a constant too.
-                        let node = match graph.defining_node(float) {
-                            Some(Node::FloatConstant { bits, .. }) => Node::Constant {
-                                value,
-                                word: Immediate::small_float(f64::from_bits(*bits))
-                                    .expect("internal: a Float constant is a SmallFloat64's")
-                                    .bits(),
-                            },
-                            _ => Node::FloatToTagged {
-                                program_counter,
-                                value,
-                                input: float,
-                            },
-                        };
-                        inserted.push((before, false, node));
-                        inserted.push((
-                            bound_before,
-                            true,
-                            Node::Copy {
-                                destination_register: register_number(register),
-                                source: value,
-                            },
-                        ));
-                    };
                     let dirty_float = |graph: &Graph, binding: &Binding| match binding {
                         Binding {
                             value: Some(value),
@@ -3963,14 +4125,30 @@ mod tests {
                                 } else {
                                     step_at(&block, position)
                                 };
-                                convert(graph, &mut inserted, (register, float), step, position);
+                                let point = graph.block(successor).stands_at;
+                                let for_blocks = BlocksAlone::before(graph, point)
+                                    .scopes_reading(register_number(register));
+                                convert(
+                                    graph,
+                                    &mut inserted,
+                                    (register, float),
+                                    step,
+                                    position,
+                                    for_blocks,
+                                );
                                 converted = true;
                             }
                         }
                         let Some(node) = block.nodes.get(position) else {
                             break;
                         };
-                        if let Node::Frame { kept, .. } = node {
+                        if let Node::Frame {
+                            scope,
+                            program_counter,
+                            kept,
+                            ..
+                        } = node
+                        {
                             for (register, binding) in bindings.iter().enumerate() {
                                 let Some(float) = dirty_float(graph, binding) else {
                                     continue;
@@ -3979,7 +4157,17 @@ mod tests {
                                     continue;
                                 }
                                 let step = step_at(&block, position);
-                                convert(graph, &mut inserted, (register, float), step, position);
+                                let for_blocks =
+                                    BlocksAlone::before(graph, (*scope, *program_counter))
+                                        .scopes_reading(register_number(register));
+                                convert(
+                                    graph,
+                                    &mut inserted,
+                                    (register, float),
+                                    step,
+                                    position,
+                                    for_blocks,
+                                );
                                 converted = true;
                             }
                         }

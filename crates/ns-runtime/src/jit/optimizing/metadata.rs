@@ -1122,6 +1122,55 @@ fn replay(
                     }
                 }
             }
+            if let Node::FloatForBlocks {
+                program_counter,
+                input,
+                noted: scopes,
+                ..
+            } = node
+            {
+                let Some(for_blocks) = allocation.for_blocks.get(&use_position) else {
+                    return Err(VerifyError::Misplaced {
+                        value: *input,
+                        position: use_position,
+                    });
+                };
+                // The note is tested, so the code wrote it.
+                if scopes.is_empty()
+                    || !scopes
+                        .iter()
+                        .all(|scope| noted.contains(scope) && graph.run_decides_retention(*scope))
+                {
+                    return Err(VerifyError::Misplaced {
+                        value: *input,
+                        position: use_position,
+                    });
+                }
+                let scope = graph.block(*block).scope;
+                for source in &for_blocks.sources {
+                    let register = usize::from(source.register);
+                    let holds = if source.certain {
+                        replay.in_sync(register)
+                    } else {
+                        replay.holds_shadow_or_mark(register)
+                    };
+                    let traced = scopes.iter().all(|noted| {
+                        !graph
+                            .unneeded_at(scope, *program_counter, Standing::Before, Some(*noted))
+                            .contains(source.register)
+                    });
+                    if replay.interpreter[register]
+                        .is_none_or(|held| !replay.same_word(held, *input))
+                        || !holds
+                        || !traced
+                    {
+                        return Err(VerifyError::StaleFrameWord {
+                            register: source.register,
+                            position: use_position,
+                        });
+                    }
+                }
+            }
             if let Node::FrameRead { register, .. } = node
                 && !replay.in_sync(usize::from(*register))
             {
@@ -1245,6 +1294,14 @@ fn replay(
                         .unwrap_or_default()
                     {
                         replay.words[usize::from(*register)] = Word::Value(*value);
+                    }
+                }
+                // The word, or the mark where the frame made no such block:
+                // which, the code past the node does not know.
+                Node::FloatForBlocks { input, .. } => {
+                    let marks = allocation.for_blocks.get(&use_position);
+                    for register in marks.iter().flat_map(|for_blocks| &for_blocks.marks) {
+                        replay.words[usize::from(*register)] = Word::ShadowOrMark(*input);
                     }
                 }
                 Node::Copy {

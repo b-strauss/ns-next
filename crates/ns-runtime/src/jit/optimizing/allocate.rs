@@ -82,12 +82,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ns_assembler::{FloatRegister, Register};
 
-use super::graph::{BlockId, Graph, Node, Representation, ValueId};
+use super::graph::{BlockId, Graph, Node, Representation, ScopeId, Standing, ValueId};
 use super::liveness::{
     Binding, Intervals, Positions, Shadow, bind, brought_shadow, copied_shadow, marked_at_frame,
     poll_target, stored_shadow, word_of,
 };
 use super::plan::EliminatedId;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::jit::macro_assembler::Roles;
 
 /// Where a value is at a position.
@@ -234,6 +235,24 @@ pub(crate) struct TaggingSource {
     pub(crate) certain: bool,
 }
 
+/// What the word of a `Float64` for the blocks alone
+/// (`Node::FloatForBlocks`) is taken from and stored into: where the frame
+/// made such a block, the first of `sources` that holds the shadow, a box
+/// made where none does, and into every register of `stores`, those bound to
+/// the input whose word does not hold the shadow for certain, so that a
+/// later tagging finds the same `Float`; and where the frame made none, the
+/// mark into each of `marks`, those of `stores` that held nothing of the
+/// shadow, so that all hold the shadow or the mark either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ForBlocks {
+    /// Each a register whose frame word the collector keeps current in a
+    /// frame that made the block, whichever of the node's scopes did; one
+    /// alone where it holds the shadow for certain.
+    pub(crate) sources: Vec<TaggingSource>,
+    pub(crate) stores: Vec<u16>,
+    pub(crate) marks: Vec<u16>,
+}
+
 /// The state a block is entered with, which every way into it brings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -341,6 +360,8 @@ pub(crate) struct Allocation {
     pub(crate) poll_values: BTreeMap<u32, Vec<PolledValue>>,
     /// Each tagging's source and stores, by its node's use position.
     pub(crate) taggings: BTreeMap<u32, Tagging>,
+    /// Each `Node::FloatForBlocks`'s registers, by its use position.
+    pub(crate) for_blocks: BTreeMap<u32, ForBlocks>,
     /// What the code past each trap and each poll reads, by its position:
     /// where a frame that stands there keeps it (`StandingValues`).
     pub(crate) standing_at: BTreeMap<u32, StandingValues>,
@@ -684,6 +705,7 @@ fn allocate_with<const FLOATS: bool>(
             raw_slots: 0,
             poll_values: BTreeMap::new(),
             taggings: BTreeMap::new(),
+            for_blocks: BTreeMap::new(),
             standing_at: BTreeMap::new(),
             ranges: intervals.ranges.clone(),
         },
@@ -1755,6 +1777,60 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         tagging
     }
 
+    /// Where a `Node::FloatForBlocks` of `input` for the blocks of the scopes
+    /// `noted`, standing before the instruction at `point`, takes its word
+    /// from and stores it into, under the bindings before it (`ForBlocks`).
+    fn for_blocks(
+        &self,
+        input: ValueId,
+        noted: &[ScopeId],
+        (scope, program_counter): (ScopeId, u32),
+    ) -> ForBlocks {
+        let numbered = |(register, binding): (usize, &Binding)| {
+            (
+                u16::try_from(register).expect("internal: a register number fits a u16"),
+                *binding,
+            )
+        };
+        let bindings = self.state.bindings.iter().enumerate().map(numbered);
+        let word = word_of(self.graph, input);
+        // A register the frame needs only for a block of another scope's
+        // holds nothing the collector kept where that one made none.
+        let unneeded: Vec<SortedRanges> = noted
+            .iter()
+            .map(|noted| {
+                self.graph
+                    .unneeded_at(scope, program_counter, Standing::Before, Some(*noted))
+            })
+            .collect();
+        let mut sources: Vec<TaggingSource> = bindings
+            .clone()
+            .filter(|(register, binding)| {
+                binding.holds_shadow_or_mark()
+                    && binding
+                        .value
+                        .is_some_and(|value| word_of(self.graph, value) == word)
+                    && unneeded.iter().all(|ranges| !ranges.contains(*register))
+            })
+            .map(|(register, binding)| TaggingSource {
+                register,
+                certain: binding.clean,
+            })
+            .collect();
+        if let Some(certain) = sources.iter().copied().find(|source| source.certain) {
+            sources = vec![certain];
+        }
+        let bound = bindings.filter(|(_, binding)| binding.value == Some(input) && !binding.clean);
+        ForBlocks {
+            sources,
+            stores: bound.clone().map(|(register, _)| register).collect(),
+            marks: bound
+                .filter(|(_, binding)| !binding.shadow_or_mark)
+                .map(|(register, _)| register)
+                .collect(),
+        }
+    }
+
     /// A float register for a `Float64` defined at `free_at`: one empty or
     /// whose value is dead there, or else the one whose value is next used
     /// farthest from `position`, that value stored into its raw slot.
@@ -1992,6 +2068,16 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             Node::FloatToTagged { input, .. } => {
                 let tagging = self.tagging(*input);
                 self.allocation.taggings.insert(use_position, tagging);
+            }
+            Node::FloatForBlocks {
+                program_counter,
+                input,
+                noted,
+                ..
+            } => {
+                let point = (graph.block(block).scope, *program_counter);
+                let for_blocks = self.for_blocks(*input, noted, point);
+                self.allocation.for_blocks.insert(use_position, for_blocks);
             }
             Node::Copy {
                 destination_register,

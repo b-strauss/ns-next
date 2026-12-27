@@ -425,8 +425,13 @@ fn lost_at_frame(graph: &Graph, node: &Node) -> SortedRanges {
 /// made no such block, which only the run decides
 /// (`r[vm.machine.standing-frames]`): the code takes the shadow from the
 /// other register, which has it in its own frame word. Where there is none
-/// the code reads the value no more, and what the word holds is for the
-/// frame that made the block, whose word is traced.
+/// no instruction reads the value any more, and the word is read only where
+/// the frame's note says that such a block was made, whose frame is traced
+/// through it: by the code where it leaves the register its word -- before a
+/// frame node that does not keep it and on a way into a merge -- through
+/// `Node::FloatForBlocks`, which tests the note first, and by an exit through
+/// the descriptions, which list it under the same note
+/// (`description::RetainedRegisters`).
 pub(crate) fn unshadowed_past_frame(
     graph: &Graph,
     node: &Node,
@@ -533,6 +538,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
                 | Node::FloatToTagged { .. }
+                | Node::FloatForBlocks { .. }
                 | Node::TaggedToFloat { .. }
                 | Node::FloatConstant { .. }
                 | Node::EliminatedBlock { .. } => {}
@@ -706,6 +712,17 @@ pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
             for binding in bindings.iter_mut() {
                 if binding.value == Some(*input) {
                     *binding = Binding::clean(*input);
+                }
+            }
+        }
+        // Where the frame made a block, the word goes into every register
+        // bound to the input, and where it did not, the mark into each that
+        // held nothing of it (`allocate::ForBlocks`): which, the code past
+        // the node does not know.
+        Node::FloatForBlocks { input, .. } => {
+            for binding in bindings.iter_mut() {
+                if binding.value == Some(*input) && binding.shadow() == Shadow::None {
+                    *binding = binding.with_shadow(Shadow::OrMark);
                 }
             }
         }

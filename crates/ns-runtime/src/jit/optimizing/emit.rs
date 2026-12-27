@@ -487,6 +487,9 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::FloatToTagged {
             program_counter, ..
         }
+        | Node::FloatForBlocks {
+            program_counter, ..
+        }
         | Node::TaggedToFloat {
             program_counter, ..
         } => Some((scope, *program_counter)),
@@ -1543,6 +1546,22 @@ impl Emitter<'_> {
                     macro_assembler.move_register(target, result);
                 }
             }
+            Node::FloatForBlocks {
+                program_counter,
+                value,
+                input,
+                noted,
+            } => {
+                let scope = self.graph.block(block_id).scope;
+                let target = defined_in(*value);
+                self.float_for_blocks(
+                    body,
+                    (scope, *program_counter),
+                    (*input, noted),
+                    target,
+                    use_position,
+                );
+            }
             Node::Frame {
                 scope,
                 program_counter,
@@ -1559,6 +1578,74 @@ impl Emitter<'_> {
                 reads,
                 use_position,
             ),
+        }
+    }
+
+    /// `Node::FloatForBlocks` of `input` for the blocks of the scopes
+    /// `noted`: the flags of each scope's frame tested first, so that no
+    /// frame word is read where the frame made no such block, whose word the
+    /// collector may have left behind (`allocate::ForBlocks`). A full eden
+    /// exits as a tagging's does.
+    fn float_for_blocks(
+        &mut self,
+        body: &mut BodyAssembler,
+        (scope, program_counter): (ScopeId, u32),
+        (input, noted): (ValueId, &[ScopeId]),
+        target: Option<Register>,
+        use_position: u32,
+    ) {
+        let for_blocks = self
+            .allocation
+            .for_blocks
+            .get(&use_position)
+            .expect("internal: every word for a block is allocated its sources and stores");
+        let float = self.float_register_of(input, use_position);
+        let certain = for_blocks.sources.iter().any(|source| source.certain);
+        let eden_full = (!certain)
+            .then(|| self.eden_full_out_of_line(body, use_position, program_counter, scope));
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let (result, scratch) = (
+            macro_assembler.temporary(temporaries.left),
+            macro_assembler.temporary(temporaries.right),
+        );
+        let (made, taken, done) = {
+            let assembler = macro_assembler.assembler();
+            (assembler.label(), assembler.label(), assembler.label())
+        };
+        for scope in noted {
+            let scope = self.scope(*scope);
+            let divorce = Heap::machine_divorce(scope.facts.argument_count);
+            macro_assembler.load_physical_header(result, scope.offset + divorce.flags_register);
+            let assembler = macro_assembler.assembler();
+            assembler.test_immediate(result, divorce.retains_registers_bit);
+            assembler.jump_if(Condition::NotEqual, made);
+        }
+        for register in &for_blocks.marks {
+            macro_assembler.store_physical_immediate(*register, no_shadow_mark());
+        }
+        let assembler = macro_assembler.assembler();
+        assembler.move_immediate(result, crate::heap::Immediate::NIL.bits());
+        assembler.jump(done);
+        assembler.bind(made);
+        for source in &for_blocks.sources {
+            macro_assembler.load_physical_register(result, source.register);
+            if !source.certain {
+                let assembler = macro_assembler.assembler();
+                assembler.compare_immediate(result, no_shadow_mark());
+                assembler.jump_if(Condition::NotEqual, taken);
+            }
+        }
+        if let Some(eden_full) = eden_full {
+            macro_assembler.float_result(float, result, scratch, eden_full);
+        }
+        macro_assembler.assembler().bind(taken);
+        for register in &for_blocks.stores {
+            macro_assembler.store_physical_register(*register, result);
+        }
+        macro_assembler.assembler().bind(done);
+        if let Some(target) = target {
+            macro_assembler.move_register(target, result);
         }
     }
 

@@ -91,8 +91,10 @@ struct BodyFrames {
 /// whoever unlinks another asks about it again: an answer that walked the
 /// frames would cost the program's depth each time.
 ///
-/// A stretch is walked once to learn its bodies and once to tell its frames
-/// to leave, and never again while it is held. Once it is returned into, its
+/// While it is held, a stretch is walked once to learn its bodies, and once
+/// more each time a body some of its frames stand in is given up, to tell
+/// those to leave (`leave`); an unlinking that gives up none of its bodies
+/// walks nothing. Once it is returned into, its
 /// frames run without a step of the runtime's, so that nothing says which of
 /// them stand when an exit makes the next stretch of what is left: it is
 /// walked afresh. An unlinking therefore costs at most two steps for each

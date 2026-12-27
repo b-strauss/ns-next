@@ -7546,9 +7546,11 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// itself when it goes nowhere, and with the frame why the walk stopped
 /// there, which only the trace reads.
 ///
-/// Run by the run loop after the exit a run-out takes, where every frame
-/// the exit left is an activation the interpreter reads, and holding none
-/// of them past it: the request it leads to names a body and a key.
+/// Run by the run loop after the exit a run-out takes. The callers that
+/// exit left standing in baseline code are made the interpreter's first,
+/// down to the first in optimized code, where the walk ends
+/// (`held::make_baseline_callers_readable`), so every frame it reads is an
+/// activation the interpreter reads. It holds none of them past it: the request it leads to names a body and a key.
 #[cfg(ns_jit)]
 pub(crate) fn find_recompilee(
     mutator: &mut Mutator<'_>,
@@ -11901,8 +11903,9 @@ fn carry_armings(armed: Vec<(Rc<CompiledCode>, i64)>, carried: &mut IdentityMap<
 /// install restamped or forwarded every instance; a full collection
 /// drops the rows once it reclaims the ids (`forget_freed_copies`).
 /// Freed at once, with their cells, dispatching rows and machine entry
-/// rows written afresh: an install runs after an exit, where no compiled
-/// frame stands and every frame goes on in its baseline code
+/// rows written afresh: an install runs after an exit and has every frame
+/// that exit left standing made the interpreter's first (`held::settle`),
+/// so that no compiled frame stands and every frame goes on in its baseline code
 /// (`docs/design/execution.md`, "Speculation", "Invalidation"). No
 /// version is raised (`invalidate_copy`).
 #[cfg(ns_jit)]
@@ -12016,7 +12019,8 @@ fn rearm_after_dropped_requests(
 /// free the same, but for the bodies backing off
 /// (`invalidate_optimized_for_stress`). Freed at once, as
 /// `invalidate_applications` frees: the forward is a mirror leaf run
-/// after an exit. A breakpoint frees the same, for `cause`, when it
+/// after an exit, once every frame still standing was made the
+/// interpreter's (`held::settle`). A breakpoint frees the same, for `cause`, when it
 /// switches a method's fast path or patches a lazy slot's getter
 /// (`free_for_patch`).
 /// No version is raised (`invalidate_copy`).

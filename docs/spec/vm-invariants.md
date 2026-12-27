@@ -2841,7 +2841,9 @@ at the entry of the poll a frame left it at, at the entry of the poll
 at a loop's head that a frame switches into at a backward jump
 (`vm.machine.switch-into-optimized-code`), or, by a stretch that stood through a
 collection, with every register as it left them, past the poll, at the
-allocation or at the prologue it stopped at (`vm.machine.standing-frames`); a
+allocation or at the prologue it stopped at, or, where the interpreter ran
+above it, at the address its topmost frame's callee returns to, with that
+callee's answer (`vm.machine.standing-frames`); a
 frame that goes on mid-body anywhere else goes on in its baseline code, which
 has an entry at every instruction, and installing optimized code writes afresh
 every cell that called the baseline code and clears the body's machine entry
@@ -3273,7 +3275,9 @@ divorce's copy. A register the frame needs no more, taken as one that made every
 block its body can make, holds nothing of its value from there on. One only such
 a block may still read keeps its shadow, which the collector's pre-pass drops in
 a frame that made none: there nobody reads it, and a poll's entry restores
-nothing from it that the code reads on. Every other register keeps its shadow:
+nothing from it that the code reads on. Where the code leaves such a register its
+frame word, it answers the shadow, or makes a `Float` of the value, only in a
+frame that made such a block, and leaves the register `nil` in any other. Every other register keeps its shadow:
 since the code reads a value only through a register bound to it, a `Float64`
 live past a frame node whose shadow a frame word held before the node keeps a
 frame word that holds it after. A debug build asserts that in the allocation and
@@ -3546,7 +3550,8 @@ the code has not written the word yet: there a machine register holds the `nil`,
 and the word holds what lay there before, which nothing reads before it is
 written. Code takes no `Float64`'s shadow past a frame node from a register that
 only a block reads by reference where another register the frame needs holds the
-value. Every body a frame stands in, the stopped one and unlinked ones included,
+value, and where none does, it reads that register's word only once the frame's
+flags say that the frame made such a block. Every body a frame stands in, the stopped one and unlinked ones included,
 is kept through the safepoint, and what its frames name by number --
 code ids, bases of feedback, guards and levels -- is not reclaimed. Below the
 stretch's entry frame the trace goes on with the interpreter's frames, and where

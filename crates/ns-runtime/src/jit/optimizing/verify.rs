@@ -545,7 +545,9 @@ fn check_representations(
             ) && !matches!(node, Node::TaggedToFloat { .. });
             let misread = match node {
                 Node::FloatOperation { .. } | Node::Copy { .. } => None,
-                Node::FloatToTagged { input, .. } => (!float(*input)).then_some(*input),
+                Node::FloatToTagged { input, .. } | Node::FloatForBlocks { input, .. } => {
+                    (!float(*input)).then_some(*input)
+                }
                 _ if tagged_later => None,
                 _ => node.uses().into_iter().find(|value| float(*value)),
             };
