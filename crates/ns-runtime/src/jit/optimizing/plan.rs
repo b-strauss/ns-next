@@ -459,8 +459,9 @@ pub(crate) struct InliningPlan {
     /// program counter. A send that never ran has none and is compiled as
     /// without inlining, a guard that traps where the copy speculates; and
     /// neither has one that only ways past a trap of its own body lead to.
-    /// Past an inlined callee that traps on every way a send is planned all
-    /// the same, and the graph never lays its scopes out.
+    /// Past a send whose every way ends in a trap of an inlined callee a
+    /// send is planned all the same, and the graph never lays its scopes
+    /// out.
     pub(crate) sites: HashMap<(ScopeId, u32), SitePlan>,
     /// Every `MakeClosure` of every scope, by its scope and program
     /// counter: eliminated, or created.

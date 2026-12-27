@@ -14854,9 +14854,11 @@ expect being traps. Nor does the plan inline anything at a send that only
 ways past a trap of its own body lead to (`plan::Planner::gather`), though
 that send may have run: one no cache records, a `super` send a slot handler
 answers, reads as never run, and the sends after it as run. The plan does
-not see that an inlined callee traps on every way of its own: past such a
-callee it inlines as elsewhere in the sender, and the graph never lays those
-scopes out. The program sees nothing of it, since the plan and the graph's
+not see that an inlined callee traps on every way of its own: past the send
+it inlines as elsewhere in the sender. Where every way of that send ends in a
+trap of an inlined callee, the graph never lays those scopes out; where
+another way returns, a second arm's or the type-case's fallback send, it
+does. The program sees nothing of it, since the plan and the graph's
 builder read the same ways of the sender, a block's `MakeClosure` among
 them, and the copy's dependencies and metadata name only the scopes laid
 out; the scopes cost the compile the room they are planned in.
