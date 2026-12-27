@@ -68,7 +68,9 @@ impl LeavingFrames<'_> {
         Some((self.zone + u64::from(record.original.0), record.registers))
     }
 
-    /// How many records no walk has met yet.
+    /// How many records no walk has met yet, which only the checks of a debug
+    /// build ask.
+    #[cfg(debug_assertions)]
     pub(super) fn len(&self) -> usize {
         self.left.len()
     }
