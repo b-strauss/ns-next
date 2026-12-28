@@ -23,6 +23,8 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+#[cfg(test)]
+mod benchmark_history;
 mod codegen;
 mod generated_programs;
 mod generated_texts;

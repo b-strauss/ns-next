@@ -132,7 +132,10 @@ Each decided with the user on 2026-11-23.
    opened in a browser, and the workflow `.github/workflows/spec.yml`
    runs it at every push to `master` that can change the book and
    publishes the HTML on GitHub Pages, at
-   <https://b-strauss.github.io/ns-next/>. mdBook is a development tool, installed as
+   <https://b-strauss.github.io/ns-next/>, together with the nightly
+   benchmarks' history under `benchmarks/`, since a deployment replaces the
+   whole website; it runs after a benchmark run too
+   ([execution.md](execution.md), "The history on the website"). mdBook is a development tool, installed as
    `cargo-nextest` is, and reaches no binary. The alternatives weighed
    were Sphinx (WebAssembly, Python, the Ferrocene Language
    Specification), ecmarkup (ECMA-262) and Bikeshed (W3C, WHATWG), and,

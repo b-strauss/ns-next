@@ -1859,12 +1859,85 @@ skill's pins (`-C target-cpu=x86-64-v2 -C llvm-args=-align-all-functions=6`)
 (`.github/scripts/benchmark_summary.py`) says ns-next's runs per second
 over Java's and over CPython's, program by program and as their geometric
 mean, each as how many times faster or slower, a ratio within 10% a draw;
-the scores go into a CSV artifact kept 90 days. A benchmark that fails or
+the scores go into a CSV artifact kept 90 days, beside the history of every
+timed run (below). A benchmark that fails or
 answers no score fails the run; a slower one does not. A shared runner's
 nights differ by ten to twenty percent, so the run shows a large
 regression and the standing against the JVM and CPython on one machine,
 never a small change, which only the skill's measurement on the
 development machine decides.
+
+#### The history on the website
+
+<https://b-strauss.github.io/ns-next/benchmarks/> draws every timed run of
+`master` (asked for by the user on 2026-12-28): the change since the run
+before, then a curve for the geometric mean, for each program and for each
+set of `bench-parse`, a point a run, with its commit, date and value on
+hover and by the arrow keys. A night that timed nothing is no point, and a
+program without a score is a gap, never a zero. The page compares and
+nothing else does: no run turns red for a slower program.
+
+A switch chooses between ns-next against Java from the same run, which the
+page opens with, and ns-next's runs per second. GitHub hands out machines of
+unlike speed: over the eleven runs from 2026-12-01 to 2026-12-23 the
+geometric mean of Java's own scores moved between 0.98 and 1.85 times the
+first run's, so runs per second show the machine as much as ns-next, and the
+ratio takes most of that out. Under runs per second the overall curve is the
+geometric mean of each program's speed over the first run's, since a mean of
+the runs per second themselves says nothing; the front end has no
+counterpart in Java, so its sets show mebibytes per second under both. A
+change beyond 10%, the summary's band for a draw, is marked.
+
+The scores are kept on the website alone, `benchmarks/history.json` beside
+the page (decided with the user 2026-12-28), and
+`.github/scripts/benchmark_history.py` makes the file again at every
+publication, as a union by run and never by appending: the website's file,
+the whole history in the newest artifact that holds one, and the scores in
+every artifact `are-we-fast-yet-<commit>` of a run on `master` that has not
+expired. So the first publication holds every run whose artifact still
+stood, a file GitHub's cache served late is healed, and a lost website is
+made again from the newest artifact, for 90 days after the last timed run.
+The benchmark run gathers the same union into its own artifact; where that
+fails, the step is marked and the scores are uploaded all the same.
+
+A website's file that cannot be read or is malformed stops the publication,
+the book's too, and the website stays as it was. An artifact that cannot be
+read or is malformed is left out with a warning naming it: a run the website
+has stays there through the union. After a 404 the artifacts are the only
+source, so a broken one stops the publication, and so do artifacts that hold
+no run. With no artifact either, the book is published alone, with a
+warning, and the page comes with the next benchmark run.
+
+What stopped is set going by hand: after a 404 by deleting the artifact the
+error names, which loses its run, or, where none holds a run, by starting
+the benchmarks; with a malformed file on the website only by a change of the
+script.
+
+A deployment to GitHub Pages replaces the whole website, so one workflow
+deploys, `.github/workflows/spec.yml`: the book and the history together, at
+a push to `master` that can change either and after every benchmark run on
+`master` that left scores. It reads the history, writes it and deploys in one
+job of one concurrency group, so that two publications cannot lose a run,
+and builds from `master` as it is when its turn comes.
+
+The page is one HTML file, `.github/scripts/benchmark_history.html` with its
+styles and script inline, into which the script puts the history as JSON
+that cannot end its element; the page writes names as text, never as markup.
+The curves are Apache ECharts', imported as an ES module from jsDelivr (the
+user, 2026-12-28): one exact version, held to its SHA-384 by the import
+map's `integrity`, which Chrome and Edge check from 127, Firefox from 138
+and Safari from 18, an older browser loading it unchecked. An update changes
+the version and the hash in that file.
+
+History and page grow linearly with the runs: 13 KB and 36 KB with eleven,
+1.3 MB each with a thousand, 0.3 MB compressed. A publication reads the
+website's file and the artifacts of the last 90 days, each with a whole
+history in it.
+
+The script's tests, `.github/scripts/test_benchmark_history.py`, run in the
+suite through `xtask/src/benchmark_history.rs`. Those of the page's
+arithmetic run its script under Node, and are skipped on a machine without
+one, but never in the CI.
 
 ### What the eight-byte value moved
 
