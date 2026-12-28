@@ -255,7 +255,12 @@ impl Interpreter {
             moves_objects || self.world.collection_requested() || self.world.scavenge_requested();
         let (commands, gives_copies_up) = self.enter(|mutator| {
             let gives_up = (mutator.jit).gives_copies_up_at_this_safepoint(&mutator.stress);
-            (mutator.heap.debugger_bits() != 0, gives_up)
+            // While an expression is evaluated a debugger's requests wait for
+            // the safepoint the frames then take: only that one can abort it,
+            // and one that comes after the frames were found to stand would be
+            // refused here as moot.
+            let commands = mutator.heap.debugger_bits() != 0 && !mutator.breakpoints.evaluating();
+            (commands, gives_up)
         });
         let described = collects
             || reads_the_frames

@@ -3550,6 +3550,8 @@ refused the push or the prologue of the body the run loop called, and where eden
 is empty and still too small. Whether it stands is decided once before anything
 is changed, and asked again before it goes on: a request of the other kind made
 meanwhile, or a stack without room, sends it from where it stands into the exit.
+A debugger's request that comes meanwhile while an expression is evaluated is
+not served under the frames either, but at the safepoint after that exit.
 
 The collection reads and rewrites, of each frame, exactly the words that the
 code at its return address, or at the stop, needs: those the description of

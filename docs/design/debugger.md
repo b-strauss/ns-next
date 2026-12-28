@@ -937,7 +937,9 @@ Compiled frames stand while the commands that stop nothing are served
 (`Interpreter::serve_commands_under_standing_frames`;
 [execution.md](execution.md), "Frames stand through a collection"): a breakpoint
 gives up every copy that holds the body, whose frames then leave it, and the
-other commands change no frame. `disconnect` is no command of the VM's: a
+other commands change no frame. While an expression is evaluated none is served
+under the frames: it waits for the safepoint they then take the exit for, the
+one that can abort the evaluation. `disconnect` is no command of the VM's: a
 connecting agent drops both halves of the remote, which detaches the debugger
 with every breakpoint removed ("Detaching"), and a listening one, which serves
 another client next, sends the configuration commands that remove every

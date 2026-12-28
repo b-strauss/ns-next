@@ -4,9 +4,12 @@
 //! interpreter's.
 
 use std::cell::{Cell, RefCell};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use crate::debugger::{Command, DebugControl, Event, LineBreakpoint, ModuleName, StopReason};
+use crate::debugger::{
+    Command, DebugControl, Evaluation, Event, LineBreakpoint, ModuleName, StopReason,
+};
 use crate::interpreter::Mutator;
 use crate::{JitStatistics, Lowering, Root, StressMode, Symbol};
 use indoc::indoc;
@@ -345,6 +348,154 @@ crate::for_each_lowering! {
             assert_eq!(held("sum"), Some(heard.ended * (heard.ended - 1)));
             assert_eq!(heard.stops.len() as i64, 1 + 600 - heard.ended + 1);
         }
+    }
+}
+
+/// A program whose slot an evaluation at its one stop counts up in.
+const COUNTED_BY_AN_EVALUATION: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | public count ::= 0. |
+    ) (
+      public run: value = (^value + 1)
+    ) : ()
+"};
+
+/// How many turns the evaluation makes that nothing aborts.
+const EVALUATED_TURNS: i64 = 200_000;
+
+thread_local! {
+    /// Has the agent's thread drop both halves of the debugger, and waits
+    /// until it did.
+    static DEPARTURE: RefCell<Option<(Sender<()>, Receiver<()>)>> =
+        const { RefCell::new(None) };
+}
+
+fn abort_the_evaluation(mutator: &mut Mutator<'_>) {
+    assert!(mutator.breakpoints.evaluating(), "the evaluation's frames");
+    CONTROL.with_borrow(|control| {
+        let control = control.as_ref().expect("a debugger is attached");
+        control.send(Command::AbortEvaluation);
+    });
+}
+
+fn have_the_debugger_leave(mutator: &mut Mutator<'_>) {
+    assert!(mutator.breakpoints.evaluating(), "the evaluation's frames");
+    CONTROL.set(None);
+    let (leave, left) = DEPARTURE.take().expect("asked once");
+    leave.send(()).expect("the agent waits");
+    left.recv_timeout(PATIENCE).expect("the agent left");
+}
+
+/// Evaluates a loop at the first statement of a run, `hook` at the first
+/// safepoint compiled frames of the evaluation stand through, and answers what
+/// the debugger heard of it and how many turns the loop made.
+fn evaluated(lowering: Lowering, hook: fn(&mut Mutator<'_>)) -> (Vec<Event>, i64) {
+    let mut subject = Subject::new(COUNTED_BY_AN_EVALUATION, lowering, false);
+    subject.interpreter.set_scavenge_threshold(256 * 1024);
+    let (control, events) = subject.interpreter.attach_debugger().into_parts();
+    control.pause();
+    CONTROL.set(Some(control.clone()));
+    let (leave, asked_to_leave) = channel();
+    let (gone, left) = channel();
+    DEPARTURE.set(Some((leave, left)));
+    subject.interpreter.enter(|mutator| {
+        mutator.jit.at_standing_safepoints = [AtSafepoint::Look(hook)].into_iter().collect();
+    });
+    let agent = std::thread::spawn(move || {
+        let stopped = events.next_event(PATIENCE);
+        assert!(
+            matches!(stopped, Some(Event::Stopped { .. })),
+            "{stopped:?}"
+        );
+        control.send(Command::Evaluate {
+            frame: 0,
+            expression: format!(
+                "[count < {EVALUATED_TURNS}] whileTrue: [count:: count + 1. Array new: 300]"
+            ),
+            checked: false,
+        });
+        let mut heard = Vec::new();
+        loop {
+            // Sent to, or its sender dropped with the run's end.
+            if asked_to_leave.try_recv().is_ok() {
+                drop((control, events));
+                gone.send(()).expect("the hook waits");
+                return heard;
+            }
+            if let Some(event) = events.next_event(Duration::from_millis(1)) {
+                let answered = matches!(event, Event::Evaluated(_));
+                heard.push(event);
+                if answered {
+                    control.send(Command::Continue);
+                    while !matches!(events.next_event(PATIENCE), Some(Event::Continued) | None) {}
+                    return heard;
+                }
+            }
+        }
+    });
+    assert_eq!(subject.send("run:", 1).answer, 2);
+    let heard = agent.join().expect("the agent ends");
+    CONTROL.set(None);
+    DEPARTURE.set(None);
+    let count = expect_ok(
+        (subject.interpreter).send(&subject.instance, Symbol::intern("count"), &[]),
+        "count",
+    );
+    let count = (subject.interpreter).enter(|mutator| mutator.fetch(&count).as_small_integer());
+    (heard, count.expect("a count"))
+}
+
+crate::for_each_lowering! {
+    /// The abort of an evaluation that comes once its compiled frames stand at a
+    /// safepoint another request asked for, before the debugger's requests are
+    /// read there, ends the evaluation: it is left to the safepoint the frames
+    /// then take, which knows of the evaluation, and is not refused as moot.
+    // spec: vm.machine.standing-frames
+    fn an_abort_that_comes_while_the_evaluation_s_frames_stand_ends_it(lowering) {
+        if a_stress_mode_is_on() {
+            return;
+        }
+        let (heard, turns) = evaluated(lowering, abort_the_evaluation);
+        if lowering == Lowering::Reference {
+            return;
+        }
+        assert!(
+            matches!(heard[..], [Event::AbortTaken, Event::Evaluated(Evaluation::Aborted)]),
+            "{heard:?}"
+        );
+        assert!((1..EVALUATED_TURNS).contains(&turns), "{turns}");
+    }
+}
+
+crate::for_each_lowering! {
+    /// An evaluation whose compiled frames stood through a safepoint and then
+    /// return ends at the stop it was asked at: the stop its end asks for is
+    /// made before the stopped frame, which has no poll left, runs on.
+    // spec: vm.machine.switch-is-safepoint
+    fn an_evaluation_whose_frames_stood_answers_at_its_stop(lowering) {
+        let (heard, turns) = evaluated(lowering, |_| {});
+        assert!(
+            matches!(heard[..], [Event::Evaluated(Evaluation::Value(_))]),
+            "{heard:?}"
+        );
+        assert_eq!(turns, EVALUATED_TURNS);
+    }
+}
+
+crate::for_each_lowering! {
+    /// So does the debugger's departure there: the program goes on at once,
+    /// and not after an evaluation nobody hears of.
+    // spec: vm.machine.standing-frames
+    fn a_debugger_that_leaves_while_the_evaluation_s_frames_stand_ends_it(lowering) {
+        if a_stress_mode_is_on() {
+            return;
+        }
+        let (heard, turns) = evaluated(lowering, have_the_debugger_leave);
+        if lowering == Lowering::Reference {
+            return;
+        }
+        assert!(heard.is_empty(), "{heard:?}");
+        assert!((1..EVALUATED_TURNS).contains(&turns), "{turns}");
     }
 }
 

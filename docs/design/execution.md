@@ -16671,7 +16671,12 @@ A command that stops nothing changes what later passes meet, never a frame
 (`Interpreter::serve_commands_under_standing_frames`). A breakpoint gives up
 every copy that holds the body, that of the innermost frame included, so that
 the very next pass stops at the patched statement. A `Terminate` among the
-commands is put back for the safepoint the frames then take the exit for.
+commands is put back for the safepoint the frames then take the exit for. While
+an expression is evaluated no command is served under the frames, one that comes
+once they were found to stand included: it waits for the same exit, since only
+the safepoint after it knows of the evaluation, and an abort served here would
+be refused and lost
+(`an_abort_that_comes_while_the_evaluation_s_frames_stand_ends_it`).
 
 Three more stops take the exit whatever is asked for: a push refused by a stub,
 which has no body to run again, a push refused at the prologue of the very body

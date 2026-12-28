@@ -1658,11 +1658,17 @@ impl Interpreter {
     /// frames leave their code for a method breakpoint, the first that is set,
     /// which follows each frame as it is popped, and for a `Terminate`, whose
     /// unwind starts at the interpreter's topmost: it is put back, first in
-    /// the queue, for the safepoint they then take.
+    /// the queue, for the safepoint they then take. Never while an expression
+    /// is evaluated, whose requests all wait for that safepoint
+    /// (`serve_evaluation`).
     #[cfg(ns_jit)]
     pub(crate) fn serve_commands_under_standing_frames(&mut self) {
         use crate::interpreter::breakpoint;
 
+        debug_assert!(
+            !self.enter(|mutator| mutator.breakpoints.evaluating()),
+            "internal: an evaluation's requests wait for the interpreter's frames"
+        );
         if self.debugger.is_none() {
             // A remote that armed the bit and was dropped meanwhile.
             self.clear_debugger_bits(DEBUGGER_COMMANDS);
