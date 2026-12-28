@@ -8,28 +8,27 @@ piece of work.
 
 ## Next
 
-**Standing optimized frames** (designed and ordered by the user on
-2026-12-22; [execution.md](design/execution.md), "Standing optimized
-frames"; [issue
+**Standing optimized frames** (designed and ordered by the user on 2026-12-22;
+[execution.md](design/execution.md), "Standing optimized frames"; [issue
 444](issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)):
-optimized frames stand while the collector, the unwinder and the
-debugger look at them, hold their values in free slots, and lie with
-every other tier's frames on one stack of ns-next's own. Eight steps,
-each measured before the next. The first two are done:
-the immediate switch back into optimized code after a collection, and
-the trial on Windows, which accepts a stack of our own ("Conditions"
-there). The third to the seventh have one
-[plan](superpowers/plans/2026-12-22-2349-standing-optimized-frames.md),
-whose first two parts are built and measured on the branch
-`feature/standing-frames` ("What is measured, and what is not" there): the
-groundwork -- a variable that keeps its object until its last read, one
-walk over the frames, the descriptions of optimized frames, and templates
-and leaves that take operands -- and the one stack. Of the third part, frames
-survive a collection ("Frames stand through a collection" there). Next are code
-left at the return and moved under standing frames, calls into callees without
-machine code that leave the caller standing, arguments in registers and direct
-calls, and the escaping blocks of inlined methods ("The order of building it"
-there). The eighth waits for its count.
+optimized frames stand while the collector, the unwinder and the debugger look
+at them, hold their values in free slots, and lie with every other tier's frames
+on one stack of ns-next's own. Eight steps, each measured before the next. The
+first two are done: the immediate way back into optimized code after an exit,
+and the trial on Windows, which accepts a stack of our own ("Conditions" there).
+The third to the seventh have one
+[plan](superpowers/plans/2026-12-22-2349-standing-optimized-frames.md), whose
+first two parts are built and measured on the branch `feature/standing-frames`
+("What is measured, and what is not" there): the groundwork -- a variable that
+keeps its object until its last read, one walk over the frames, the descriptions
+of optimized frames, and templates and leaves that take operands -- and the one
+stack. Of the third part, frames stand through a collection, a compile and what
+a debugger asks for that stops nothing ("Frames stand through a collection"
+there), leave their code at the return ("Code is left at the return") and stand
+below the interpreter ("The interpreter runs above standing frames"). Next are
+calls into callees without machine code that leave the caller standing,
+arguments in registers and direct calls, and the escaping blocks of inlined
+methods ("The order of building it" there). The eighth waits for its count.
 
 **A shorter `CLAUDE.md`**, right after that branch (the user, 2026-12-24;
 [issue 451](issues/0451-claude-md-is-too-long-to-be-read-as-rules.md)): the
@@ -196,12 +195,11 @@ four inlined callees in the cache's order; accessors, quick methods, `==`,
 `class`, `SmallInteger` operations and indexed access as nodes; every inlined
 scope at the interpreter's position in the physical frame; blocks compiled with
 their home and eliminated where nothing lets them escape, made by the exit that
-finds them live; the recompilee found by walking up the stack; a frame that left
-at a poll gone back into its optimized code there; and a copy freed when
-anything it inlined changes; measured -34.0% on the geometric mean
-against `master` ("What inlining moved"). Beside it, `Float` in machine code is
-built (2026-11-09; "Floats in machine code"): `Float`'s arithmetic, orderings,
-`=`, `sqrt`, sign, class tests, roundings and `asInteger` and a `SmallInteger`'s
+finds them live; the recompilee found by walking up the stack; and a copy freed
+when anything it inlined changes; measured -34.0% on the geometric mean against
+`master` ("What inlining moved"). Beside it, `Float` in machine code is built
+(2026-11-09; "Floats in machine code"): `Float`'s arithmetic, orderings, `=`,
+`sqrt`, sign, class tests, roundings and `asInteger` and a `SmallInteger`'s
 mixed rows computed bit for bit as their leaves compute them, through row stubs
 in baseline code and as tagged nodes in optimized code, every x86_64 binary
 built for x86-64-v2; measured -10.1% on the geometric mean against `master`,
@@ -211,14 +209,13 @@ turn (2026-12-05 and 2026-12-06; "On-stack replacement into optimized code"): a
 frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
 frame where the copy makes its frame's object ("Optimized code makes its own
-frame's object"). Its
-fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
-float register between interrupt points and in the frame's raw area across them,
-tagged only where a use needs its word, its tagged word kept as its shadow;
-measured -8.82% on the geometric mean against `master`, Mandelbrot 74.6%, NBody
-51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2 to +1.3% by the sitting, its
-compiles 1.0% shorter than `master`'s and its steady state level ("What unboxed
-floats moved").
+frame's object"). Its fifth stage, unboxed floats, is built (2026-12-08;
+"Numbers"): a `Float64` in a float register between interrupt points and in the
+frame's raw area across them, tagged only where a use needs its word, its tagged
+word kept as its shadow; measured -8.82% on the geometric mean against `master`,
+Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2 to +1.3%
+by the sitting, its compiles 1.0% shorter than `master`'s and its steady state
+level ("What unboxed floats moved").
 
 The step of standing optimized frames (above) that lets a block escape
 from an inlined method is road step 9's **fourth stage, inlined

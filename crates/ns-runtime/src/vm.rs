@@ -106,9 +106,6 @@ enum Arrival {
     /// An interpreted backward jump to the frame's program counter, the
     /// loop's head: on-stack replacement (`jit::at_back_edge`).
     BackEdge,
-    /// A frame of optimized code that left it at a poll, going back in
-    /// there once the safepoint is served (`jit::entered_at_poll`).
-    AtPoll,
     /// The frames above this one stood in machine code through a safepoint,
     /// or this one and they, and go on there (`jit::standing::resumed`).
     Standing,
@@ -573,15 +570,11 @@ fn checked_evaluation_runs(interpreter: &mut Interpreter) -> bool {
 /// (`jit::back_edge_ready`, which counts the jump the safepoint skipped).
 /// Without it a loop that allocates would leave its machine code at the
 /// poll of its first scavenge and run interpreted until a later backward
-/// jump switched it back. A frame of optimized code its poll left goes
-/// back into that code at that poll instead, its physical frame the one
-/// the loop goes on with, unless the safepoint made that impossible
-/// (`jit::resumed_at_poll`): only optimized code holds what its inlining
-/// and its eliminated blocks need, and its frame never enters it mid-body
-/// otherwise. Out of line, so that the run loop pays for it only at a
-/// safepoint. A frame the `checked` instantiation goes on with never goes
-/// into machine code: a frame of optimized code its poll left goes on in
-/// baseline code or the interpreter, as after any exit.
+/// jump switched it back. A frame whose copy stands for it at that head, its
+/// callers among those the copy inlined, goes on in the copy
+/// (`jit::at_back_edge`). Out of line, so that the run loop pays for it only
+/// at a safepoint. A frame the `checked` instantiation goes on with never goes
+/// into machine code.
 #[cold]
 #[inline(never)]
 fn after_safepoint(
@@ -590,21 +583,11 @@ fn after_safepoint(
     at_loop_head: bool,
     checked: bool,
 ) -> Option<Arrival> {
-    if checked {
-        crate::jit::deoptimize_stopped_at_poll(mutator);
-        frame.feedback_base = mutator.heap.activation_feedback_base(frame.activation);
-        return None;
-    }
-    if let Some(stopped) = mutator.jit.take_stopped_at_poll() {
-        let physical = stopped.physical();
-        if crate::jit::resumed_at_poll(mutator, stopped).is_some() {
-            let program_counter = mutator.heap.activation_program_counter(physical);
-            *frame = FrameRegisters::of_activation(mutator, physical, program_counter);
-            return Some(Arrival::AtPoll);
-        }
-    }
+    #[cfg(all(test, ns_jit))]
+    crate::jit::inlining_tests::look_at_the_poll_s_frame(mutator);
     frame.feedback_base = mutator.heap.activation_feedback_base(frame.activation);
-    let switches = at_loop_head
+    let switches = !checked
+        && at_loop_head
         && frame.code.jit.back_edge_is_armed()
         && crate::jit::back_edge_ready(
             mutator,
@@ -3499,7 +3482,6 @@ fn machine_code_switch<'gc>(
                     },
                 }
             }
-            Arrival::AtPoll => crate::jit::entered_at_poll(mutator, activation, register_base),
             Arrival::Standing => crate::jit::frames_go_on(mutator),
         };
         let transfer = match resumption {
@@ -3528,16 +3510,12 @@ fn machine_code_switch<'gc>(
                     Arrival::Pushed => &mut counts.at_a_push,
                     Arrival::ReturnedTo => &mut counts.after_a_send,
                     Arrival::BackEdge => &mut counts.at_a_loop_head,
-                    Arrival::AtPoll => &mut counts.at_a_poll,
                     Arrival::Standing => &mut counts.after_standing,
                 });
                 // Only an entry past the code's first instruction, or frames
                 // that went on from one, may have run a reified frame in code
                 // that ends no object.
-                if matches!(
-                    arrives,
-                    Arrival::BackEdge | Arrival::AtPoll | Arrival::Standing
-                ) {
+                if matches!(arrives, Arrival::BackEdge | Arrival::Standing) {
                     mutator.heap.end_entered_object();
                 }
                 let value = mutator.heap.machine_value(value);

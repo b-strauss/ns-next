@@ -27,6 +27,7 @@
 //! `heap/world.rs`; a collection's is `World::collect`, in the same file.
 
 use super::Interpreter;
+use crate::heap::DEBUGGER_COMMANDS;
 use crate::heap::walk::StackPosition;
 #[cfg(debug_assertions)]
 use crate::stress::schedule::{HeapAction, PAUSE_STACK_WEIGHT, code_zone_size, size_with_stack};
@@ -173,16 +174,16 @@ impl Interpreter {
         // which it finds in the interpreter's layout, and has the frames go on
         // interpreted; the stress modes' stops and patches too. It is made
         // once however many commands it serves, and a frame is rebuilt at most
-        // once each time it was compiled code's. A collection and a compaction
-        // of the code zone find the compiled frames below standing, with a
-        // debugger attached too.
+        // once each time it was compiled code's. A collection, a compile, a
+        // compaction of the code zone and a command that stops nothing find
+        // the compiled frames below standing.
         #[cfg(debug_assertions)]
         let stops_for_stress = self.world.stress().stop_or_patch();
         #[cfg(not(debug_assertions))]
         let stops_for_stress = false;
         self.enter(|mutator| {
             let heap = &mutator.heap;
-            if stops_for_stress || heap.debugger_bits() != 0 {
+            if stops_for_stress || heap.debugger_bits() & !DEBUGGER_COMMANDS != 0 {
                 crate::jit::held::settle(mutator);
             }
         });
@@ -214,12 +215,14 @@ impl Interpreter {
 
     /// Serves the safepoint compiled frames stand through
     /// (`jit::standing::stands`), if some do, and answers whether they do:
-    /// what is asked for of it is a scavenge, a full collection or a
-    /// compaction of the code zone, or in a debug build that the stress modes
-    /// that make one of those, move every object or free optimized copies
-    /// have their turn, in the order `serve_safepoint` gives them. The frames
-    /// are read once, before any of it, and not where nothing is asked for and
-    /// no stress mode has its turn. Last, those whose copy was given up are
+    /// what is asked for of it are a debugger's commands that stop nothing, an
+    /// optimizing compile, a compaction of the code zone, a scavenge or a full
+    /// collection, or in a debug build that the stress modes that make one of
+    /// those, move every object or free optimized copies have their turn, in
+    /// the order `serve_safepoint` gives them. The frames are read once, before
+    /// the first of it that reads them, moves what they name or gives code up:
+    /// a compile alone does none of it, unless it finds the code zone full or a
+    /// table past its limit. Last, those whose copy was given up are
     /// set to leave it once their callees return (`jit::standing::leave`),
     /// under the stress mode `LEAVE_CALLERS` every one of optimized code. What
     /// is asked for meanwhile stays asked for, as at any safepoint: the frames'
@@ -249,24 +252,38 @@ impl Interpreter {
         // would be at every push.
         let collects =
             moves_objects || self.world.collection_requested() || self.world.scavenge_requested();
-        if collects
+        let (commands, gives_copies_up) = self.enter(|mutator| {
+            let gives_up = (mutator.jit).gives_copies_up_at_this_safepoint(&mutator.stress);
+            (mutator.heap.debugger_bits() != 0, gives_up)
+        });
+        let described = collects
             || reads_the_frames
-            || self.world.code_zone_compaction_requested()
-            || self.enter(|mutator| {
-                mutator
-                    .jit
-                    .gives_copies_up_at_this_safepoint(&mutator.stress)
-            })
-        {
+            || commands
+            || gives_copies_up
+            || self.world.code_zone_compaction_requested();
+        if described {
             let start = std::time::Instant::now();
             self.enter(crate::jit::standing::describe);
             if collects {
                 self.world.note_description(start.elapsed());
             }
         }
+        if commands {
+            self.serve_commands_under_standing_frames();
+        }
         #[cfg(all(test, debug_assertions))]
         self.enter(crate::jit::leaving::act_for_a_test);
         self.world.invalidate_optimized_for_stress();
+        if self.world.optimization_requested() {
+            self.enter(crate::jit::optimize_requested);
+            // It found the zone full, or a table past its limit.
+            let asks_for_more = self.world.code_zone_compaction_requested()
+                || self.world.collection_requested()
+                || self.world.scavenge_requested();
+            if asks_for_more && !described {
+                self.enter(crate::jit::standing::describe);
+            }
+        }
         self.world.rotate_deoptimization_countdown();
         #[cfg(debug_assertions)]
         {
@@ -299,7 +316,8 @@ impl Interpreter {
         });
         let more = self.world.collection_requested()
             || self.world.scavenge_requested()
-            || self.world.code_zone_compaction_requested();
+            || self.world.code_zone_compaction_requested()
+            || self.world.optimization_requested();
         if !more {
             self.world.clear_safepoint_request();
             #[cfg(debug_assertions)]
@@ -539,10 +557,6 @@ impl Interpreter {
             if let Some(stress) = &mut self.world.stress_mut().suspend_frames
                 && stress.due(traced_size)
             {
-                // A frame a poll's light exit left goes on in
-                // baseline code, its blocks made while every frame is
-                // where the exit left it: no frame is after this.
-                self.enter(crate::jit::deoptimize_stopped_at_poll);
                 // A suspension copies every register of every frame into its
                 // object, from which a frame is resumed as the interpreter's.
                 self.enter(crate::jit::held::settle);

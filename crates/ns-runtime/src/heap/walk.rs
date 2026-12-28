@@ -18,10 +18,9 @@
 //!   (`ActivationStack::slide_feedback_bases`);
 //! - a frame's push and pop, suspension, resumption, reification and
 //!   divorce, in `heap.rs`;
-//! - an inlined scope's activation a poll's exit wrote and its frame takes
-//!   back (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`), and
-//!   the view of the frame machine code's divorce pops
-//!   (`Heap::view_machine_frame`);
+//! - the activations a frame that enters optimized code takes in
+//!   (`Heap::fold_inlined_scopes`), and the view of the frame machine code's
+//!   divorce pops (`Heap::view_machine_frame`);
 //! - an outer local's access, which goes to the captured frame and walks
 //!   nothing (`interpreter/locals.rs`);
 //! - the running activation, which the run loop holds
@@ -577,7 +576,7 @@ impl<'gc> ScopeCursor<'gc> {
             Scope::Suspended(frame) => heap.suspended_retains_registers(frame),
         };
         let asked = heap.stack.asks(retaining, self.callee_delivers);
-        if self.is_dead(heap, register, asked) && !self.is_kept_for_a_block(heap, register) {
+        if self.is_dead(heap, register, asked) {
             return Place::Dead;
         }
         match self.scope {
@@ -600,21 +599,6 @@ impl<'gc> ScopeCursor<'gc> {
         heap.registers_needed_no_more(&self.code(heap), self.program_counter(heap), asked)
             .iter()
             .any(|range| range.contains(&register))
-    }
-
-    /// Whether a block that is no object yet was handed `register`, which
-    /// is kept for it whatever the scope's body says
-    /// (`Heap::keep_for_blocks`).
-    fn is_kept_for_a_block(self, heap: &Heap<'gc>, register: u16) -> bool {
-        #[cfg(ns_jit)]
-        if let Scope::Standing(activation) = self.scope {
-            return heap.stack.kept_for_blocks.iter().any(|kept| {
-                kept.home == PhysicalFrame::of_header(activation.offset)
-                    && kept.registers.contains(&register)
-            });
-        }
-        let _ = (heap, register);
-        false
     }
 
     /// Register `register` of the scope, which the caller knows to hold a

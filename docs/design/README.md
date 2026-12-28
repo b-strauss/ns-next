@@ -328,24 +328,22 @@ runs the full-size benchmarks too, so it has a nextest profile of its own,
 `hints`, which the default profile leaves out; its runs of the benchmarks
 are in the profile `benchmarks-verify`.
 
-Every golden under `goldens/runtime/optimizer/` is a program whose hot body
-the optimizing compiler compiles in a plain run (a loop of tens of
-thousands of turns, a method called thousands of times), covering what a
-value in an optimized frame must survive: sends, closures, a non-local
-return, an overflow into `LargeInteger`, scavenges, an exception through
-the frame, the depth limit and one mixin applied twice -- and, for the
-speculation, a speculation that fails after warm-up: types changing in
-a loop, an overflow, a non-Boolean, a branch never run taken late, a
-customized copy per level, per receiver and behind a `super` send, and
-an edit while an optimized frame is below -- and, for inlining, callees
-always inlined, a type-case that widens, inlined recursion that
-overflows, an exit inside an inlined callee, an edit below an inlined
-frame, eliminated blocks seen after an exit and made on a way not run,
-blocks writing their home's locals and returning from it, and a loop
-that goes back into its optimized code at its polls. Its outcome is
-recorded from the interpreter like any other. Each names the stress mode
-`OPTIMIZE_EARLY`, which requests every body for optimization at its first
-spend, in its `stress_modes` (below);
+Every golden under `goldens/runtime/optimizer/` is a program whose hot body the
+optimizing compiler compiles in a plain run (a loop of tens of thousands of
+turns, a method called thousands of times), covering what a value in an
+optimized frame must survive: sends, closures, a non-local return, an overflow
+into `LargeInteger`, scavenges, an exception through the frame, the depth limit
+and one mixin applied twice -- and, for the speculation, a speculation that
+fails after warm-up: types changing in a loop, an overflow, a non-Boolean, a
+branch never run taken late, a customized copy per level, per receiver and
+behind a `super` send, and an edit while an optimized frame is below -- and, for
+inlining, callees always inlined, a type-case that widens, inlined recursion
+that overflows, an exit inside an inlined callee, an edit below an inlined
+frame, eliminated blocks seen after an exit and made on a way not run, blocks
+writing their home's locals and returning from it, and a loop that stands in its
+optimized code at its polls. Its outcome is recorded from the interpreter like
+any other. Each names the stress mode `OPTIMIZE_EARLY`, which requests every
+body for optimization at its first spend, in its `stress_modes` (below);
 `every_golden_of_the_optimizer_names_optimize_early` holds a new one to it.
 
 A golden's root class is instantiated with `new`, and a project golden's

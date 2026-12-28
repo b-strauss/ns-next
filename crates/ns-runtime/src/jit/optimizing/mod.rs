@@ -453,7 +453,6 @@ fn compile_planned(
         .map(|poll| emit::PollEntry {
             exit: bound(poll.exit),
             entry: bound(poll.entry),
-            point: poll.point,
             facts: std::rc::Rc::clone(facts_of.entry(poll.head).or_insert_with(|| {
                 let described = &metadata.points[poll.point as usize];
                 metadata::entry_facts(&graph, &allocation, described, poll.head, &known).into()

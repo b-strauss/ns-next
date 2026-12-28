@@ -1,8 +1,10 @@
 //! The compiled frames that stand through a safepoint
 //! (`docs/design/execution.md`, "Standing optimized frames"): where a poll,
 //! an allocation or a push finds that the run loop's safepoint is asked for,
-//! and all it will do is collect or move objects, move code or give code up,
-//! every frame of the stretch stays as machine code left it. The collector
+//! and nothing it will do reads or changes a frame as the interpreter's -- it
+//! collects or moves objects, compiles, moves or gives up code, or serves what
+//! a debugger asked for that stops nothing --, every frame of the stretch stays
+//! as machine code left it. The collector
 //! finds their tagged words by their return addresses and maps (`describe`),
 //! the registers in the entry block, where the exit stub saved them, and the
 //! frames go on in the same code (`resumed`), wherever a compaction put it
@@ -28,7 +30,7 @@ use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{FrameAbove, StandingEntry, StandingFrames};
 use crate::heap::walk::StackPosition;
-use crate::heap::{ActivationReference, CodeId, Heap, Word};
+use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap, Word};
 use crate::interpreter::Mutator;
 
 use super::leaving::{LeavingFrame, LeavingRecords};
@@ -81,6 +83,9 @@ pub(crate) struct Standing {
     resume: u32,
     /// Set once the entry it left is back in Rust; none before.
     entered: Option<EnteredBy>,
+    /// Whether what the safepoint served has the frames leave their code
+    /// before they go on (`have_them_leave`).
+    leaves: bool,
     /// What the frames name by number, which a full collection keeps:
     /// gathered with their words (`describe`).
     names: NamedByFrames,
@@ -100,27 +105,37 @@ pub(crate) struct NamedByFrames {
 /// Whether what is asked of the safepoint, or a mode the run is in, needs
 /// every frame to be the interpreter's. These do:
 ///
-/// - an optimizing compile, and one that waits for the frame it was asked in:
-///   it is planned from where that frame stands, which the run loop then has
-///   go on in the copy at a loop's head, as only a frame of the interpreter's
-///   does;
-/// - every request of a debugger, whose stop reads and writes the variables of
-///   every frame, runs evaluations above them and restarts them;
+/// - a debugger's stop, which reads and writes the variables of every frame,
+///   runs evaluations above them and restarts them -- a pause, a step's held
+///   request, an exception's stop --, and whatever it asks for while an
+///   expression is evaluated, which that may abort;
 /// - a stress mode that suspends, which takes every frame apart into its
 ///   object, or patches there, and the stress mode `FORCE_DEOPTS` where it
 ///   forced this exit, whose purpose that is.
 ///
-/// A scavenge and a full collection, with the slide of the feedback sites, a
-/// compaction of the code zone, the freeing of copies, and the stress modes that
-/// make them or move every object, do not, whether a debugger is attached or
-/// not.
+/// These do not, whether a debugger is attached or not: a scavenge and a full
+/// collection, with the slide of the feedback sites; an optimizing compile,
+/// which reads the bodies, their caches and their feedback and adds code; a
+/// compaction of the code zone; the freeing of copies; the stress modes that
+/// make one of those or move every object; and a debugger's commands that stop
+/// nothing, breakpoints and step filters among them, which change what later
+/// passes meet.
 fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
     let jit = &mutator.jit;
+    let debugger = mutator.heap.debugger_bits();
     jit.every_safepoint_exits
-        || !jit.optimization_requests.is_empty()
-        || !jit.parked_for_recompilees.is_empty()
-        || mutator.heap.debugger_bits() != 0
+        || debugger & !DEBUGGER_COMMANDS != 0
+        || debugger != 0 && mutator.breakpoints.evaluating()
         || mutator.stress.force_deopts.is_on() && countdown_is_spent(jit)
+}
+
+/// Has the frames that stand leave their code before they go on, as what the
+/// safepoint served asks: a method breakpoint, which from now on follows each
+/// frame as it is popped, or a run that ends.
+pub(crate) fn have_them_leave(mutator: &mut Mutator<'_>) {
+    if let Some(standing) = &mut mutator.jit.standing {
+        standing.leaves = true;
+    }
 }
 
 /// Whether the point just left brought the countdown of the stress mode
@@ -152,19 +167,20 @@ pub(crate) fn stands(
         AskedBy::Push
     };
     let collects = mutator.heap.collection_requested() || mutator.heap.scavenge_requested();
-    let served = collects || mutator.jit.compaction_requested();
-    let real = mutator.heap.real_safepoint_requested();
     let asks = match asked_by {
         // `DISCARD_OPTIMIZED`'s own exit asks for its round.
         AskedBy::Poll => {
-            served
-                || (mutator.heap.safepoint_requested() && !real)
+            mutator.heap.safepoint_requested()
                 || (mutator.stress.discard_optimized.is_on() && countdown_is_spent(&mutator.jit))
         }
         // An empty eden that is full holds nothing of this size, and would
         // be asked for again without end.
-        AskedBy::FullEden => mutator.heap.eden_holds_objects() && (served || !real),
-        AskedBy::Push => served,
+        AskedBy::FullEden => mutator.heap.eden_holds_objects(),
+        // Another is refused for the depth limit or the stack's end, which no
+        // safepoint raises.
+        AskedBy::Push => {
+            mutator.heap.real_safepoint_requested() || mutator.heap.debugger_bits() != 0
+        }
     };
     if !asks || needs_the_interpreters_frames(mutator) {
         return false;
@@ -185,6 +201,7 @@ pub(crate) fn stands(
         body,
         resume,
         entered: None,
+        leaves: false,
         names: NamedByFrames::default(),
     });
     // The register the exit handed its address in, which the code going on
@@ -1619,7 +1636,8 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     let abi = Abi::host();
     // No frame goes on in code that was given up; those further down wait
     // for their callees (`leave`).
-    let leaves = needs_the_interpreters_frames(mutator)
+    let leaves = standing.leaves
+        || needs_the_interpreters_frames(mutator)
         || mutator.jit.bodies[standing.body as usize].given_up
         || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing);
     if !leaves && standing.asked_by == AskedBy::Push && abi.calls_push() {
@@ -1654,7 +1672,12 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     );
     super::forget_last_exit(mutator);
     let kind = super::enter_block(mutator, &code, resume_stub, &block);
-    left_again(mutator, entered, &block, kind)
+    let resumption = left_again(mutator, entered, &block, kind);
+    if standing.leaves {
+        // Those that stood below the interpreter's before as well.
+        super::held::settle(mutator);
+    }
+    resumption
 }
 
 /// What the run loop goes on with once a stretch it came back into, first

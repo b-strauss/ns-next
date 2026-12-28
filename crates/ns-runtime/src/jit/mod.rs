@@ -104,6 +104,8 @@ pub(crate) mod materialize;
 #[cfg(all(test, ns_jit))]
 mod operand_tests;
 pub(crate) mod optimizing;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod request_tests;
 #[cfg(ns_jit)]
 pub(crate) mod sends;
 #[cfg(ns_jit)]
@@ -206,11 +208,6 @@ pub(crate) const BUDGET_AFTER_CACHE_CHANGE: i64 = OPTIMIZATION_BUDGET / 6;
 /// activation stack (`docs/design/execution.md`, "The return addresses lie
 /// in the frames"). A thread with less runs interpreted.
 pub(crate) const NATIVE_STACK_NEED: usize = ENTRY_STUB_BYTES + 64 * 1024;
-
-/// What a test runs before a frame goes back in at a poll
-/// (`JitState::before_poll_reentry`).
-#[cfg(all(test, ns_jit))]
-pub(crate) type BeforePollReentry = fn(&mut Mutator<'_>, &StoppedAtPoll);
 
 #[cfg(test)]
 thread_local! {
@@ -618,24 +615,6 @@ pub struct JitStatistics {
     /// (`stubs::ExitKind::LeftAtReturn`): of `exits`, counted against no exit
     /// budget.
     pub exits_at_a_return: u64,
-    /// Frames of optimized code that left it at a poll and went back into
-    /// that same code at that poll once the safepoint was served
-    /// (`resumed_at_poll`): of `safepoint_exits`.
-    pub poll_reentries: u64,
-    /// Frames of optimized code that left it at a poll and could not go
-    /// back in -- the copy freed or another installed in its place, a frame
-    /// among its scopes reified, the stack rebuilt, the room gone that an
-    /// entry needs of either stack or its scopes need within the depth limit
-    /// and the stack's end, or the exit forced by a stress mode -- so that
-    /// the blocks its code eliminated were made and every scope went on in
-    /// baseline code (`resumed_at_poll`): of `safepoint_exits`.
-    pub poll_deoptimizations: u64,
-    /// Exits of optimized code at a poll whose loop's head has no entry --
-    /// one from which on it reads a value no word of the frame gives
-    /// (`optimizing::metadata`'s `head_restores`) -- so that the frame goes
-    /// on in baseline code as after any exit. With `poll_reentries` and
-    /// `poll_deoptimizations`, every exit of optimized code at a poll.
-    pub polls_without_an_entry: u64,
     /// Frames at a backward jump -- interpreted, their body's baseline
     /// code having left them at its loop's head -- that entered an
     /// optimized copy at that head, their frames checked against its
@@ -651,14 +630,13 @@ pub struct JitStatistics {
     pub optimized_switches_reified: u64,
     /// Frames at a backward jump that did not enter an optimized copy
     /// they had, for a fact the frames did not hold: each goes on in
-    /// baseline code, and tries again once its body's budget has run out
-    /// or a collection's exit has armed it (`arm_for_switch_back`).
+    /// baseline code, and tries again once its body's budget has run out.
     pub optimized_switch_refusals: u64,
-    /// Bodies whose budget a collection's exit armed to run out at once,
-    /// the wait it replaced kept, so that a frame the exit threw out of
-    /// optimized code goes back in at its next backward jump
-    /// (`arm_for_switch_back`).
-    pub switch_back_armings: u64,
+    /// Scopes of frames of optimized code that left it for no fault of their
+    /// copy and went on interpreted, since the copy holds a loop of theirs, at
+    /// whose next backward jump each tries the switch back
+    /// (`materialize::go_on_interpreted_where_the_copy_loops`).
+    pub scopes_left_interpreted: u64,
     /// Frames of optimized code with a raw area an exit materialized as the
     /// maker of a call (`r[vm.machine.raw-area]`), its doubles read from
     /// there, and of those the ones whose call was refused.
@@ -685,8 +663,6 @@ pub struct EntryCounts {
     pub after_a_send: u64,
     /// At a loop's head, from an interpreted backward jump.
     pub at_a_loop_head: u64,
-    /// At the poll a frame of optimized code left it at.
-    pub at_a_poll: u64,
     /// Through the resume stub, of frames that stood through a safepoint
     /// (`standing`): no entry of its own, but where its stretch returned.
     pub after_standing: u64,
@@ -1941,7 +1917,7 @@ struct InstalledBody {
     /// What optimized code relied on beyond its own body and its key,
     /// whose change frees it at once; nothing for baseline code.
     dependencies: CopyDependencies,
-    /// Optimized code's polls a frame goes back into it at, by offsets
+    /// Optimized code's polls whose loop's head a frame may enter, by offsets
     /// from the body's start, which a compaction keeps; none for baseline
     /// code.
     #[cfg(ns_jit)]
@@ -1952,9 +1928,8 @@ struct InstalledBody {
     #[cfg(ns_jit)]
     stands: Vec<optimizing::emit::StandingExit>,
     /// Which of its state's installs this was, counted from the first:
-    /// what tells a copy a frame left at a poll from one installed for the
-    /// same body and key since that one was freed (`StoppedAtPoll`), whose
-    /// polls are another compile's.
+    /// what tells a copy a trap threw a frame out of from one installed for
+    /// the same body and key since (`held_out_of`).
     #[cfg(ns_jit)]
     installation: u64,
 }
@@ -2226,14 +2201,11 @@ pub(crate) struct JitState {
     /// after another.
     #[cfg(all(test, ns_jit, debug_assertions))]
     pub(crate) at_standing_safepoints: std::collections::VecDeque<leaving::AtSafepoint>,
-    /// What the exit that ends the stretch of machine code has left to do
-    /// (`settle_after_exit`): the arming its entry frame withheld, noted by
-    /// the budget leaf, and the frames of optimized code a collection's
-    /// exit left, noted by its walk and read once it is known whether the
-    /// innermost goes back in at its poll (`arm_for_switch_back`). Empty
-    /// between two stretches.
+    /// The stretch's entry frame, where it withheld an arming until the
+    /// stretch ends (`budget_spent`), which the exit that ends it makes again
+    /// (`settle_after_exit`). `None` between two stretches.
     #[cfg(ns_jit)]
-    pub(crate) owed_after_exit: Vec<materialize::OwedAfterExit>,
+    pub(crate) withheld_by: Option<crate::heap::walk::PhysicalFrame>,
     /// The frames of optimized code a trap's exit left, outermost first,
     /// while the exit is taken: noted by its walk (`mark_trapped_frames`).
     #[cfg(ns_jit)]
@@ -2255,31 +2227,20 @@ pub(crate) struct JitState {
     /// innermost frame above it: the frame whose copy the exit counts
     /// against (`resumption_after_exit`). Cleared with `walked`.
     pub(crate) exited_physical: Option<ActivationReference>,
-    /// The frame of optimized code the last poll's light exit left, for
-    /// the run loop's safepoint, which sends it back into its code there
-    /// unless the safepoint made that impossible (`resumed_at_poll`).
-    stopped_at_poll: Option<StoppedAtPoll>,
-    /// The blocks the light exit of the poll the walk is leaving defers:
-    /// those of the frame that left, which the frame makes only if it
-    /// cannot go back in (`materialize::defer_blocks`).
-    #[cfg(ns_jit)]
-    pub(crate) deferred_blocks: Vec<materialize::UnmadeBlock>,
-    /// Where the next stretch enters the frame `resumed_at_poll` sent back
-    /// into its optimized code (`entered_at_poll`).
-    #[cfg(ns_jit)]
-    poll_entry: Option<(EntryAndEnd, bool)>,
     /// How many bodies this state installed (`InstalledBody::installation`).
     #[cfg(ns_jit)]
     installations: u64,
-    /// What a test runs wherever a frame that left its optimized code at a
-    /// poll is about to go back in, before anything is decided
-    /// (`inlining_tests`).
-    #[cfg(all(test, ns_jit))]
-    pub(crate) before_poll_reentry: Option<BeforePollReentry>,
     /// What a test runs wherever a frame returned to is about to go back into
     /// its machine code, before its room is asked for (`resumed`).
     #[cfg(all(test, ns_jit))]
     before_resumption: Option<fn(&mut Mutator<'_>)>,
+    /// What a test runs on a frame an exit at a poll made the interpreter's,
+    /// once the safepoint is served and before the frame may switch
+    /// (`vm::after_safepoint`), and that frame until then.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) after_poll_exit: Option<inlining_tests::PollHook>,
+    #[cfg(all(test, ns_jit))]
+    pub(crate) left_at_poll: Option<inlining_tests::LeftAtPoll>,
     /// What a test runs before a search for a handler
     /// (`builtins::activation`).
     #[cfg(all(test, ns_jit))]
@@ -2433,8 +2394,8 @@ pub(crate) struct JitState {
     /// optimized copy (`budget_spent`): read and cleared by the exit it
     /// takes (`resumption_after_exit`).
     switch_exit: bool,
-    /// What the budget leaf's last run-out left of the wait a collection's
-    /// arming had replaced (`SwitchArming::Collection`), below zero where
+    /// What the budget leaf's last run-out left of the wait an arming made
+    /// again had replaced (`SwitchArming::MadeAgain`), below zero where
     /// it ran out too: read and cleared as `switch_exit` is.
     replaced_wait: Option<i64>,
     /// Whether a frame may switch into an optimized copy at a loop's head
@@ -2572,7 +2533,7 @@ impl JitState {
             #[cfg(all(test, ns_jit, debug_assertions))]
             at_standing_safepoints: std::collections::VecDeque::new(),
             #[cfg(ns_jit)]
-            owed_after_exit: Vec::new(),
+            withheld_by: None,
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
             #[cfg(ns_jit)]
@@ -2580,17 +2541,14 @@ impl JitState {
             walked: None,
             walked_in: None,
             exited_physical: None,
-            stopped_at_poll: None,
-            #[cfg(ns_jit)]
-            deferred_blocks: Vec::new(),
-            #[cfg(ns_jit)]
-            poll_entry: None,
             #[cfg(ns_jit)]
             installations: 0,
             #[cfg(all(test, ns_jit))]
-            before_poll_reentry: None,
-            #[cfg(all(test, ns_jit))]
             before_resumption: None,
+            #[cfg(all(test, ns_jit))]
+            after_poll_exit: None,
+            #[cfg(all(test, ns_jit))]
+            left_at_poll: None,
             #[cfg(all(test, ns_jit))]
             before_search: None,
             #[cfg(all(test, ns_jit))]
@@ -3774,7 +3732,7 @@ impl JitState {
             #[cfg(all(test, ns_jit, debug_assertions))]
             at_standing_safepoints: std::collections::VecDeque::new(),
             #[cfg(ns_jit)]
-            owed_after_exit: Vec::new(),
+            withheld_by: None,
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
             #[cfg(ns_jit)]
@@ -3782,17 +3740,14 @@ impl JitState {
             walked: None,
             walked_in: None,
             exited_physical: None,
-            stopped_at_poll: None,
-            #[cfg(ns_jit)]
-            deferred_blocks: Vec::new(),
-            #[cfg(ns_jit)]
-            poll_entry: None,
             #[cfg(ns_jit)]
             installations: 0,
             #[cfg(all(test, ns_jit))]
-            before_poll_reentry: None,
-            #[cfg(all(test, ns_jit))]
             before_resumption: None,
+            #[cfg(all(test, ns_jit))]
+            after_poll_exit: None,
+            #[cfg(all(test, ns_jit))]
+            left_at_poll: None,
             #[cfg(all(test, ns_jit))]
             before_search: None,
             #[cfg(all(test, ns_jit))]
@@ -6479,7 +6434,7 @@ fn point_budget_word(
             .and_then(|carried| carried.get(&(Rc::as_ptr(&code) as usize)))
             .copied();
         // What a collection carries is what was left of the arming the
-        // body keeps, a pending switch back with it.
+        // body keeps, a pending arming for a switch with it.
         match carried {
             Some(held) => budgets::carry_over(mutator, &code, held),
             None => budgets::start_afresh(mutator, &code),
@@ -6516,7 +6471,8 @@ fn point_budget_word(
 /// switch off -- asks for nothing, its budget armed at the plain wait, as
 /// before a copy could be switched into.
 ///
-/// The run-out of a row a collection's exit armed (`arm_for_switch_back`)
+/// The run-out of a row whose arming a frame withheld and that was made
+/// again (`budgets::end_withholding`)
 /// says nothing of how often the body ran. At a backward jump it leaves
 /// for the exit, which switches the frame where a copy takes it -- also a
 /// frame whose pair has no copy, since a caller's may hold its loop --
@@ -6524,9 +6480,8 @@ fn point_budget_word(
 /// wait the arming replaced back, less what was spent. Only where that
 /// wait ran out as well is it the run-out it would have been without the
 /// arming. A frame a trap threw out of its copy (`held_out_of`), which may
-/// not switch, takes no arming at a backward jump, a collection's or an
-/// install's: the wait goes on, and the arming is made again for the
-/// activation it was meant for.
+/// not switch, takes no arming at a backward jump: the wait goes on, and the
+/// arming is made again for the activation it was meant for.
 ///
 /// Under the stress mode `OPTIMIZE_EARLY`, whose budgets are armed at 0 so that
 /// each body's first spend requests that body's optimization
@@ -6579,7 +6534,7 @@ pub(crate) fn budget_spent(
     // stands for the plain one.
     let (kept_wait, kept_arming) = match armed_for {
         SwitchArming::None => (None, recorded),
-        SwitchArming::Collection { wait } => (Some(wait_after(wait, left)), recorded),
+        SwitchArming::MadeAgain { wait } => (Some(wait_after(wait, left)), recorded),
         SwitchArming::Install => {
             let plain = mutator.jit.optimization_budget;
             let arming = budgets::BudgetArming {
@@ -6617,7 +6572,7 @@ pub(crate) fn budget_spent(
         None
     };
     let due = optimization_due(mutator, &code, frame);
-    if let (SwitchArming::Collection { .. }, Some(carried)) = (armed_for, kept_wait) {
+    if let (SwitchArming::MadeAgain { .. }, Some(carried)) = (armed_for, kept_wait) {
         let may_switch = match due {
             Due::Not => false,
             Due::Optimize => true,
@@ -6684,7 +6639,7 @@ pub(crate) fn budget_spent(
     }
 }
 
-/// What is left of `wait`, which a collection's arming replaced, once the
+/// What is left of `wait`, which an arming made again replaced, once the
 /// run-out of that arming left `left` in the row, below zero. A parked
 /// wait stays parked, whatever is spent.
 #[cfg(ns_jit)]
@@ -6806,19 +6761,15 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
 #[cold]
 fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCode) {
     code.jit.budget.withhold();
-    // Nothing else is noted before an exit: this stretch withheld one
-    // before.
-    if !mutator.jit.owed_after_exit.is_empty() {
+    // This stretch withheld one before.
+    if mutator.jit.withheld_by.is_some() {
         return;
     }
     let Some(entry) = mutator.heap.top_activation() else {
         unreachable!("internal: machine code runs above an activation");
     };
     mutator.heap.withhold_arming_until_return(entry);
-    let owed = materialize::OwedAfterExit::Arming {
-        frame: Heap::physical_frame_of(entry),
-    };
-    mutator.jit.owed_after_exit.push(owed);
+    mutator.jit.withheld_by = Some(Heap::physical_frame_of(entry));
 }
 
 /// Makes the arming of `code`'s budget again that a frame withheld which
@@ -6827,13 +6778,10 @@ fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCod
 #[cfg(ns_jit)]
 pub(crate) fn returned_withholding(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     debug_assert!(
-        matches!(
-            mutator.jit.owed_after_exit.as_slice(),
-            [materialize::OwedAfterExit::Arming { .. }]
-        ),
-        "internal: a stretch without an exit owes the arming it withheld alone"
+        mutator.jit.withheld_by.is_some(),
+        "internal: the stretch withheld the arming"
     );
-    mutator.jit.owed_after_exit.clear();
+    mutator.jit.withheld_by = None;
     budgets::end_withholding(mutator, code);
 }
 
@@ -6935,8 +6883,7 @@ fn reified_beyond_its_copy<'gc>(
 
 /// Arms `code`'s budget for the next try of a frame of it to switch into
 /// a copy (`switch_into_optimized`): the plain wait, never a stress mode's
-/// 0, so that a frame a copy's facts refuse tries again a budget later, or
-/// sooner where a collection's exit arms it (`arm_for_switch_back`) -- but
+/// 0, so that a frame a copy's facts refuse tries again a budget later -- but
 /// 0 under the stress mode `REENTER_LOOPS`, so that every backward jump of its
 /// baseline code tries.
 #[cfg(ns_jit)]
@@ -6958,73 +6905,6 @@ fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 #[cfg(ns_jit)]
 fn rearm_without_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     rearm_optimization_budget(mutator, code, 0);
-}
-
-/// Arms, for the frame `physical` that a collection's exit threw out of
-/// optimized code, the budget of each of its `scopes`' bodies, outermost
-/// first, that the frame's copy has a loop's poll for: a poll that takes
-/// frames, standing in that very scope. The frame goes on in baseline
-/// code, whose next backward jump then leaves for the switch back into
-/// the copy, where the body's own wait would keep it out for a whole
-/// budget -- though nothing the copy speculated on failed. A body without
-/// such a poll is left alone, as is every body of a reified frame the copy
-/// cannot take: no switch could answer its run-out.
-#[cfg(ns_jit)]
-fn arm_for_switch_back(
-    mutator: &mut Mutator<'_>,
-    physical: ActivationReference,
-    scopes: &[Rc<CompiledCode>],
-) {
-    if !mutator.jit.switch_enabled {
-        return;
-    }
-    let heap = &mutator.heap;
-    let Some((_, copy)) = copy_of_activation(&mutator.jit, heap, physical) else {
-        return;
-    };
-    if heap.activation_reified(physical).is_some()
-        && !copy.takes_reified(heap.retains_registers(physical))
-    {
-        return;
-    }
-    let looping: Vec<&Rc<CompiledCode>> = scopes
-        .iter()
-        .enumerate()
-        .filter(|(inlined, code)| {
-            heap.minted_code_id(code)
-                .is_some_and(|code_id| standing_polls(copy, code_id, inlined + 1).next().is_some())
-        })
-        .map(|(_, code)| code)
-        .collect();
-    for code in looping {
-        if budgets::arm_switch_back(mutator, code) {
-            mutator.jit.statistics.switch_back_armings += 1;
-        }
-    }
-}
-
-/// `arm_for_switch_back` for the frame a poll's light exit left that did
-/// not go back in at the poll after all: `physical`, with the `inlined`
-/// scopes above it, the innermost on top of the stack.
-#[cfg(ns_jit)]
-fn arm_the_stopped_frame(mutator: &mut Mutator<'_>, physical: ActivationReference, inlined: u16) {
-    let heap = &mutator.heap;
-    let mut scopes = Vec::new();
-    let mut stands = false;
-    let Some(innermost) = heap.top_activation() else {
-        return;
-    };
-    for scope in held::scopes_until_held(mutator, innermost).take(usize::from(inlined) + 1) {
-        scopes.push(scope.code(heap));
-        if scope.is_at(ScopeCursor::standing(physical)) {
-            stands = true;
-            break;
-        }
-    }
-    if stands {
-        scopes.reverse();
-        arm_for_switch_back(mutator, physical, &scopes);
-    }
 }
 
 /// Whether a frame of `innermost`'s, or a caller's within
@@ -7774,7 +7654,7 @@ fn levels_to<'gc>(
 /// (`budgets::raise_running`) -- and hold back the next
 /// key's first copy behind it.
 ///
-/// A switch back pending for the body stays (`budgets::arm_wait`): the
+/// An arming made again for the body stays (`budgets::arm_wait`): the
 /// wait is what its run-out puts back. Answers what the row holds.
 #[cfg(ns_jit)]
 fn rearm_optimization_budget(
@@ -7788,8 +7668,8 @@ fn rearm_optimization_budget(
 }
 
 /// `rearm_optimization_budget` for a body a copy of which was just freed,
-/// retired or invalidated, at the wait of `version`. A pending switch back
-/// ends where no copy is left that a frame of the body could go back into,
+/// retired or invalidated, at the wait of `version`. A pending arming for a
+/// switch ends where no copy is left that a frame of the body could go back into,
 /// its own for any key or one that inlined it; it stays for a frame of
 /// another copy's.
 #[cfg(ns_jit)]
@@ -7803,7 +7683,7 @@ fn rearm_after_a_free(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, versio
 /// Whether an installed copy of optimized code runs `code`: its own, for
 /// any key, or one of another body that inlined it
 /// (`CopyDependencies::code_ids`). A scan of every body, asked only where
-/// a copy was freed with a switch back pending.
+/// a copy was freed with an arming made again pending.
 #[cfg(ns_jit)]
 fn stands_in_a_copy(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
     let code_id = mutator.heap.minted_code_id(code);
@@ -8633,94 +8513,6 @@ pub(crate) fn frames_go_on(_mutator: &mut Mutator<'_>) -> Resumption {
     unreachable!("internal: no frame stands without a JIT")
 }
 
-/// A frame of optimized code that its poll's light exit left at a
-/// safepoint, which goes back into the code there once the safepoint is
-/// served unless the safepoint made that impossible
-/// (`docs/design/execution.md`, "Between the tiers"; `resumed_at_poll`).
-/// The exit wrote the header of every scope the poll stops in, as every
-/// exit does, but made none of the blocks the copy eliminated that are
-/// live in the frame, whose registers hold `nil` for them meanwhile.
-/// Nothing reads those words before the frame goes back in or makes the
-/// blocks: the safepoint runs no Newspeak code -- no mirror reads a frame
-/// there, and no leaf reifies one -- the collector's pre-pass and trace
-/// read a `nil` as any other word, and what at a safepoint reads the
-/// stack or rebuilds it -- a debugger's stop, its termination, the
-/// stress mode `SUSPEND_FRAMES` -- makes the blocks first, the frame going on
-/// in baseline code (`deoptimize_stopped_at_poll`). The copy is named by its
-/// body and key and by its installation, never by an address, so that a
-/// compaction that moved it, or a freeing that took it, meanwhile is found.
-#[cfg_attr(
-    not(ns_jit),
-    expect(dead_code, reason = "no frame stops in optimized code without a JIT")
-)]
-pub(crate) struct StoppedAtPoll {
-    /// The copy's physical frame.
-    physical: ActivationReference,
-    /// The physical frame's body.
-    code_id: CodeId,
-    /// The key the copy was compiled for; `None` for a body's one
-    /// uncustomized copy.
-    key: Option<CustomizationKey>,
-    /// The poll's interrupt point, by its index among the copy's.
-    point: usize,
-    /// How many scopes the poll stops in, the physical frame's own among
-    /// them: the inlined ones are activations of the stack's until the
-    /// frame goes back in.
-    scopes: u16,
-    /// The copy's install (`InstalledBody::installation`), which a copy
-    /// installed for the same body and key since this one was freed is
-    /// not.
-    installation: u64,
-    /// The blocks the light exit left unmade, which the frame makes when
-    /// it does not go back in.
-    #[cfg(ns_jit)]
-    blocks: Vec<materialize::UnmadeBlock>,
-    /// Where the copy started in the zone when the frame left it, which
-    /// a test compares with where it is entered again.
-    #[cfg(all(test, ns_jit))]
-    exit_start: u32,
-    /// The objects the frame words the head's entry loads machine
-    /// registers from named when the frame left, by their offsets, which
-    /// a test compares with what they name when it goes back in.
-    #[cfg(all(test, ns_jit))]
-    exit_objects: Vec<Option<u64>>,
-}
-
-impl StoppedAtPoll {
-    /// The copy's physical frame: the frame the run loop enters again.
-    pub(crate) fn physical(&self) -> ActivationReference {
-        self.physical
-    }
-}
-
-impl JitState {
-    /// The frame the last poll's light exit left, taken
-    /// (`resumed_at_poll`).
-    pub(crate) fn take_stopped_at_poll(&mut self) -> Option<StoppedAtPoll> {
-        self.stopped_at_poll.take()
-    }
-
-    /// The copy of optimized code the exit that hands over `address`
-    /// leaves, and its poll, when it is a poll a frame goes back in at.
-    #[cfg(ns_jit)]
-    fn poll_at(&self, address: usize) -> Option<(&InstalledBody, optimizing::emit::PollEntry)> {
-        let body = self.installed_body_at(address)?;
-        if body.tier != Tier::Optimized {
-            return None;
-        }
-        let offset = self.offset_in(body, address)?;
-        let poll = body.polls.iter().find(|poll| poll.exit == offset)?;
-        Some((body, poll.clone()))
-    }
-
-    /// Whether the exit that hands over `address` is a poll of optimized
-    /// code a frame goes back in at, whose exit is light.
-    #[cfg(ns_jit)]
-    pub(crate) fn poll_goes_back_in(&self, address: usize) -> bool {
-        self.poll_at(address).is_some()
-    }
-}
-
 /// A push of `activation`, whose body `code` has an armed slot, at
 /// program counter 0: counts the entry, unless the body is compiled into
 /// this zone already, and runs the body's machine code when it has some
@@ -9249,7 +9041,7 @@ fn standing_polls(
 /// `target`, into optimized code (`docs/design/execution.md`, "On-stack
 /// replacement into optimized code"), made when `switch_into_optimized`
 /// finds one: the activations the copy inlined taken out of the stack's
-/// bookkeeping as a poll's re-entry takes them (`Heap::fold_inlined_scopes`),
+/// bookkeeping (`Heap::fold_inlined_scopes`),
 /// and the copy's frame run from the head's entry. A refusal is traced
 /// and counted in the profile, and the frame goes on as it would have,
 /// into baseline code. Not a trap: nothing of the copy changes, and the
@@ -9325,6 +9117,14 @@ fn switched_into_optimized(
     }
     #[cfg(test)]
     inlining_tests::record_optimized_switch(mutator, innermost, physical, inlined);
+    // The frame runs its body's baseline code no longer, so that the wait its
+    // run-out was given (`rearm_for_switch`) is no retry's: the next run-out is
+    // another frame's, perhaps of a key that has its own copy to ask for, which
+    // the stress mode asks for at once.
+    if mutator.stress.optimize_early.is_on() {
+        let code = mutator.heap.activation_code(innermost);
+        rearm_without_switch(mutator, &code);
+    }
     // A caller that stopped at its send in baseline code is the copy's
     // frame now: no return goes back to it.
     if mutator.heap.activation_is_compiled(physical) {
@@ -9647,264 +9447,6 @@ fn recipe_class<'gc>(
         class = mutator.heap.class_superclass(class)?;
     }
     Some(class)
-}
-
-/// Records the frame of optimized code the poll's exit `block` describes
-/// left, `physical` the copy's frame, for the run loop's safepoint to send
-/// back into the code there (`resumed_at_poll`), with the blocks its light
-/// exit left unmade (`materialize::defer_blocks`); a stress
-/// mode's forced exit there makes them at once and goes on in baseline
-/// code, as that mode's exits everywhere else do, so that its runs keep
-/// covering the polls' materialization. Nothing for a poll no frame goes
-/// back in at, whose exit made its blocks.
-#[cfg(ns_jit)]
-fn stop_at_poll(
-    mutator: &mut Mutator<'_>,
-    block: &EntryBlock,
-    physical: ActivationReference,
-    forced: bool,
-) {
-    let blocks = std::mem::take(&mut mutator.jit.deferred_blocks);
-    let Ok(address) = usize::try_from(block.get(stubs::BlockWord::ExitCodeAddress.index())) else {
-        unreachable!("internal: machine code's addresses fit the pointer width");
-    };
-    let Some((key, installation, point, start, poll)) = mutator
-        .jit
-        .poll_at(address)
-        .map(|(body, poll)| (body.key, body.installation, poll.point, body.start, poll))
-    else {
-        debug_assert!(
-            blocks.is_empty(),
-            "internal: only a poll a frame goes back in at defers its blocks"
-        );
-        mutator.jit.statistics.polls_without_an_entry += 1;
-        return;
-    };
-    let scopes = poll.facts.scopes.len();
-    let stopped = StoppedAtPoll {
-        physical,
-        code_id: mutator.heap.activation_code_id(physical),
-        key,
-        point: point as usize,
-        scopes: u16::try_from(scopes).expect("internal: a chain is bounded by the plan's limits"),
-        installation,
-        blocks,
-        #[cfg(test)]
-        exit_start: start,
-        #[cfg(test)]
-        exit_objects: frame_objects(&mutator.heap, physical, &poll.machine_sources),
-    };
-    #[cfg(not(test))]
-    let _ = (start, poll);
-    if forced {
-        deoptimize_at_poll(mutator, stopped);
-        return;
-    }
-    if !stopped.blocks.is_empty() {
-        let kept = materialize::captured_of_the_homes(&stopped.blocks);
-        mutator.heap.keep_for_blocks(kept);
-    }
-    mutator.jit.stopped_at_poll = Some(stopped);
-}
-
-/// The objects `registers` of `physical`'s frame name, by their offsets:
-/// what a test compares across a safepoint.
-#[cfg(all(test, ns_jit))]
-fn frame_objects(
-    heap: &Heap<'_>,
-    physical: ActivationReference,
-    registers: &[u16],
-) -> Vec<Option<u64>> {
-    let base = heap.activation_register_base(physical);
-    registers
-        .iter()
-        .map(|register| heap.frame_word_object_offset(base, *register))
-        .collect()
-}
-
-/// The frame `stopped` names, which left its optimized code at a poll,
-/// once the safepoint its exit stopped at is served: sent back into that
-/// code at that poll unless the safepoint made that impossible -- the
-/// copy freed or replaced, a frame among its inlined scopes reified, or
-/// the copy's own frame where it keeps its registers for a block and the
-/// code does not test for that, the stack rebuilt, the room the copy's
-/// scopes need gone (`poll_reentry`) -- with the inlined scopes above the physical frame taken out of the stack's
-/// bookkeeping exactly as their pushes would never have counted them
-/// (`Heap::fold_inlined_scopes`), so that the frame stands as it stood at
-/// the poll; answers where the next stretch enters it
-/// (`entered_at_poll`). `None` once the blocks the copy eliminated are
-/// made, every scope going on in baseline code or the interpreter as
-/// after any exit. Out of line, as `after_safepoint`, its one caller, is.
-#[cfg(ns_jit)]
-#[cold]
-#[inline(never)]
-pub(crate) fn resumed_at_poll(
-    mutator: &mut Mutator<'_>,
-    stopped: StoppedAtPoll,
-) -> Option<CodeOffset> {
-    #[cfg(test)]
-    if let Some(hook) = mutator.jit.before_poll_reentry {
-        hook(mutator, &stopped);
-    }
-    let Some((entry, notes_object, poll, start)) = poll_reentry(mutator, &stopped) else {
-        // Counted here, since the decision only reads.
-        has_room_to_enter(mutator, |counts| &mut counts.at_a_poll);
-        let (physical, inlined) = (stopped.physical, stopped.scopes - 1);
-        deoptimize_at_poll(mutator, stopped);
-        arm_the_stopped_frame(mutator, physical, inlined);
-        return None;
-    };
-    mutator
-        .heap
-        .fold_inlined_scopes(stopped.physical, stopped.scopes - 1);
-    mutator.heap.forget_kept_for_blocks();
-    mutator.jit.statistics.poll_reentries += 1;
-    #[cfg(test)]
-    {
-        let objects = frame_objects(&mutator.heap, stopped.physical, &poll.machine_sources);
-        let moved = stopped.exit_objects.iter().copied().zip(objects).collect();
-        inlining_tests::record_poll_reentry(
-            mutator,
-            (stopped.exit_start, start),
-            (poll.rewrites_lost_words, moved),
-        );
-    }
-    #[cfg(not(test))]
-    let _ = (poll, start);
-    mutator.jit.poll_entry = Some((entry, notes_object));
-    Some(entry.0)
-}
-
-#[cfg(not(ns_jit))]
-pub(crate) fn resumed_at_poll(
-    _mutator: &mut Mutator<'_>,
-    _stopped: StoppedAtPoll,
-) -> Option<CodeOffset> {
-    unreachable!("internal: no frame stops in optimized code without a JIT")
-}
-
-/// Where the frame `stopped` names goes back into its copy's code: the poll's
-/// entry in the copy as it lies now, a compaction having moved it or not;
-/// `None` when the frame cannot -- the stack no longer the one the exit left, a
-/// frame among its inlined scopes reified, which optimized code keeps no
-/// reified word for, or the copy's own frame where it keeps its registers for a
-/// block and the copy's code divorces nothing, the copy freed or another
-/// installed in its place, or the room gone that the copy's scopes need within
-/// the depth limit and the stack's end, or that an entry needs of either stack.
-#[cfg(ns_jit)]
-fn poll_reentry(
-    mutator: &Mutator<'_>,
-    stopped: &StoppedAtPoll,
-) -> Option<(EntryAndEnd, bool, optimizing::emit::PollEntry, u32)> {
-    let heap = &mutator.heap;
-    let inlined = stopped.scopes.checked_sub(1)?;
-    // Whatever the copy lets its own frame be; asked again below.
-    if !heap.inlined_scopes_stand(stopped.physical, inlined, true)
-        || heap.activation_code_id(stopped.physical) != stopped.code_id
-    {
-        return None;
-    }
-    let code = heap.activation_code(stopped.physical);
-    let body = match stopped.key {
-        Some(key) => mutator.jit.copy_of(&code, key),
-        None => mutator.jit.optimized(&code),
-    }?;
-    // Only whether the code can end the object of a frame that keeps its
-    // registers is asked again, not `takes_kept_blocks` as at a loop's head
-    // (`switch_refusal`). A block that names the frame's registers was made by this copy, whose plan keeps the blocks it
-    // eliminated out of them, or came in at a loop's head, where that was
-    // asked; and the frame runs nothing while it is stopped.
-    let notes_object = !body.reifies && heap.activation_reified(stopped.physical).is_some();
-    if notes_object && heap.retains_registers(stopped.physical) {
-        return None;
-    }
-    let poll = body
-        .polls
-        .iter()
-        .find(|poll| poll.point as usize == stopped.point)?;
-    let register_base =
-        Heap::register_base_position(heap.activation_register_base(stopped.physical));
-    let same_copy = body.installation == stopped.installation;
-    debug_assert!(
-        !same_copy || body.feedback_base == heap.activation_feedback_base(stopped.physical),
-        "internal: a slide moves a copy's feedback base with its frames'"
-    );
-    let enters = same_copy
-        && stacks_have_room(heap)
-        && heap.machine_frame_fits_without(
-            register_base,
-            (body.deepest_chain, body.layout.extent),
-            inlined,
-        );
-    enters.then_some((
-        (
-            CodeOffset(body.start + poll.entry),
-            register_base.register(body.layout.extent),
-        ),
-        notes_object,
-        poll.clone(),
-        body.start,
-    ))
-}
-
-/// The frame `stopped` names goes on in baseline code or the interpreter,
-/// as after any exit: the blocks its copy eliminated made, the stack as
-/// the exit left it.
-#[cfg(ns_jit)]
-fn deoptimize_at_poll(mutator: &mut Mutator<'_>, stopped: StoppedAtPoll) {
-    materialize::make_blocks(mutator, &stopped.blocks, false);
-    mutator.heap.forget_kept_for_blocks();
-    mutator.jit.statistics.poll_deoptimizations += 1;
-}
-
-/// Makes the frame the last poll's light exit left go on in baseline code
-/// or the interpreter, if there is one: the safepoint is about to rebuild
-/// the stack (`Interpreter::safepoint`'s suspension), after which no frame
-/// is where the exit left it, or a debugger is about to read it or end
-/// the run (`Interpreter::serve_debugger`), and the blocks the copy
-/// eliminated are made while every frame is where the exit left it.
-#[cfg(ns_jit)]
-pub(crate) fn deoptimize_stopped_at_poll(mutator: &mut Mutator<'_>) {
-    if let Some(stopped) = mutator.jit.take_stopped_at_poll() {
-        let (physical, inlined) = (stopped.physical, stopped.scopes - 1);
-        deoptimize_at_poll(mutator, stopped);
-        arm_the_stopped_frame(mutator, physical, inlined);
-    }
-}
-
-#[cfg(not(ns_jit))]
-pub(crate) fn deoptimize_stopped_at_poll(_mutator: &mut Mutator<'_>) {}
-
-/// The entry `resumed_at_poll` answered for `activation`, the physical
-/// frame, whose registers start at `register_base`: its optimized code
-/// run from the poll it left.
-#[cfg(ns_jit)]
-#[cold]
-#[inline(never)]
-pub(crate) fn entered_at_poll(
-    mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    register_base: RegisterBase,
-) -> Resumption {
-    let Some((entry, notes_object)) = mutator.jit.poll_entry.take() else {
-        unreachable!("internal: a frame is entered at a poll that `resumed_at_poll` answered");
-    };
-    if notes_object {
-        mutator.heap.note_entered_object(activation);
-    }
-    // `resumed_at_poll` found both stacks' room before it took the scopes
-    // off the stack, and the frame cannot start over at its first
-    // instruction, as `run_machine_code` starts one without room.
-    enter_machine_code(mutator, activation, register_base, entry)
-}
-
-#[cfg(not(ns_jit))]
-pub(crate) fn entered_at_poll(
-    _mutator: &mut Mutator<'_>,
-    _activation: ActivationReference,
-    _register_base: RegisterBase,
-) -> Resumption {
-    unreachable!("internal: no frame stops in optimized code without a JIT")
 }
 
 /// Runs the machine code at `entry` on `activation`'s frame, whose
@@ -10808,9 +10350,6 @@ fn resumption_after_exit(
             if !forced && !mutator.heap.safepoint_requested() {
                 mutator.stress.exit_loops.act();
             }
-            if optimized {
-                stop_at_poll(mutator, block, physical.unwrap_or(innermost), forced);
-            }
             Resumption::Safepoint {
                 activation: innermost,
                 program_counter,
@@ -10860,7 +10399,7 @@ fn resumption_after_exit(
             let replaced = mutator.jit.replaced_wait.take();
             let code = mutator.heap.activation_code(innermost);
             held::make_baseline_callers_readable(mutator, innermost, SWITCH_SEARCH_LENGTH);
-            // Where a collection armed the row, the run-out says nothing
+            // Where a withheld arming was made again, the run-out says nothing
             // of how often the body ran: the wait goes on where it stood,
             // the frame switched or not.
             if let Some(wait) = replaced.filter(|wait| *wait >= 0) {
@@ -10884,47 +10423,26 @@ fn resumption_after_exit(
             }
         }
     };
-    // After the exit's own work, which says whether the innermost frame
-    // waits to go back in at its poll, and may have armed or parked a
-    // row whose wait an arming here has to keep.
-    if !mutator.jit.owed_after_exit.is_empty() {
+    // After the exit's own work, which may have armed or parked a row whose
+    // wait an arming here has to keep.
+    if mutator.jit.withheld_by.is_some() {
         settle_after_exit(mutator);
     }
     resumption
 }
 
-/// Does what the exit just taken owes. Arms, for each frame of optimized
-/// code a collection's exit threw out, the switch back into its copy
-/// (`arm_for_switch_back`), but for one that waits to go back in at its
-/// poll. Then makes the arming the stretch's entry frame withheld again,
-/// unless one made or ended meanwhile stands for it. Apart from the exit,
-/// since most owe nothing.
+/// Makes the arming the stretch's entry frame withheld again, unless one made
+/// or ended meanwhile stands for it. Apart from the exit, since most stretches
+/// withheld none.
 #[cfg(ns_jit)]
 #[cold]
 fn settle_after_exit(mutator: &mut Mutator<'_>) {
-    let mut withheld_by = None;
-    for owed in std::mem::take(&mut mutator.jit.owed_after_exit) {
-        let thrown_out = match owed {
-            materialize::OwedAfterExit::SwitchBack(thrown_out) => thrown_out,
-            materialize::OwedAfterExit::Arming { frame } => {
-                withheld_by = Some(frame);
-                continue;
-            }
-        };
-        let physical = mutator.heap.machine_activation_at(thrown_out.frame);
-        let goes_back_in =
-            mutator.jit.stopped_at_poll.as_ref().is_some_and(|stopped| {
-                Heap::physical_frame_of(stopped.physical) == thrown_out.frame
-            });
-        if !goes_back_in {
-            arm_for_switch_back(mutator, physical, &thrown_out.scopes);
-        }
-    }
-    if let Some(frame) = withheld_by {
-        let entry = mutator.heap.machine_activation_at(frame);
-        let code = mutator.heap.end_withholding_continuation(entry);
-        budgets::end_withholding(mutator, &code);
-    }
+    let Some(frame) = mutator.jit.withheld_by.take() else {
+        unreachable!("internal: asked by the caller");
+    };
+    let entry = mutator.heap.machine_activation_at(frame);
+    let code = mutator.heap.end_withholding_continuation(entry);
+    budgets::end_withholding(mutator, &code);
 }
 
 /// Counts `exit` in the profile (`trace_events::profile`), at the site of
@@ -13473,7 +12991,7 @@ mod tests {
             });
         }
 
-        /// A row a collection armed keeps the wait it replaced: a second
+        /// An arming made again keeps the wait it replaced: a second
         /// arming keeps the first's, a cache fill raises the wait and not
         /// the row, and the run-out puts the wait back less what was
         /// spent, asking for nothing at the body's entry and for the
@@ -13482,7 +13000,7 @@ mod tests {
         /// a parked one stays parked.
         // spec: vm.machine.switch-into-optimized-code
         #[test]
-        fn a_collection_s_arming_puts_the_wait_it_replaced_back() {
+        fn an_arming_made_again_puts_the_wait_it_replaced_back() {
             use crate::jit::budgets;
             use crate::jit::macro_assembler::Spend;
 
@@ -13504,8 +13022,8 @@ mod tests {
                     |mutator: &mut crate::interpreter::Mutator<'_>, wait: i64, spend: Spend| {
                         let budget = mutator.heap.optimization_budget_of(&code);
                         budgets::arm_wait(mutator, &code, wait, wait);
-                        assert!(budgets::arm_switch_back(mutator, &code));
-                        assert!(!budgets::arm_switch_back(mutator, &code));
+                        assert!(budgets::arm_again(mutator, &code));
+                        assert!(!budgets::arm_again(mutator, &code));
                         assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
                         assert_eq!(crate::jit::budget_left(&mutator.heap, &code), Some(wait));
                         budgets::spend_down_to(mutator, &code, -7);
@@ -13527,7 +13045,7 @@ mod tests {
                 assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(parked));
 
                 budgets::arm_wait(mutator, &code, 1_000, 1_000);
-                assert!(budgets::arm_switch_back(mutator, &code));
+                assert!(budgets::arm_again(mutator, &code));
                 assert!(code.jit.budget.raise_replaced_wait(3_000));
                 assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
                 assert_eq!(crate::jit::budget_left(&mutator.heap, &code), Some(3_000));
@@ -13578,7 +13096,7 @@ mod tests {
                 budgets::raise_running(&mut mutator.heap, 2_000);
                 stands(mutator, 3_000, None, 3_000);
 
-                assert!(budgets::arm_switch_back(mutator, &code));
+                assert!(budgets::arm_again(mutator, &code));
                 budgets::raise_running(&mut mutator.heap, 5_000);
                 stands(mutator, 0, Some(5_000), 5_000);
                 budgets::raise_running(&mut mutator.heap, 4_000);
@@ -13589,14 +13107,14 @@ mod tests {
 
         /// Every arming that ends a parked budget -- after the compile of
         /// another frame's body, for an optimization put off, for a
-        /// request dropped -- keeps the switch back a collection's exit
-        /// armed since the row was parked: the row stays at 0, and the
-        /// wait is what its run-out puts back. A row nothing armed for a
+        /// request dropped -- keeps an arming made again since the row was
+        /// parked: the row stays at 0, and the wait is what its run-out puts
+        /// back. A row nothing armed for a
         /// switch takes the wait itself. In a full collection, what is
         /// carried to the body's new id is what the row holds.
         // spec: vm.machine.switch-into-optimized-code
         #[test]
-        fn arming_a_parked_budget_keeps_the_switch_back() {
+        fn arming_a_parked_budget_keeps_an_arming_made_again() {
             use crate::jit::budgets;
 
             let mut interpreter = pinning_the_budget();
@@ -13629,7 +13147,7 @@ mod tests {
                     budgets::end_switch_arming(mutator, &code);
                     budgets::arm_wait(mutator, &code, 1_000, 1_000);
                     budgets::park(mutator, &code);
-                    assert!(!for_switch || budgets::arm_switch_back(mutator, &code));
+                    assert!(!for_switch || budgets::arm_again(mutator, &code));
                 };
                 for (name, arming) in armings {
                     for for_switch in [true, false] {
@@ -13666,14 +13184,14 @@ mod tests {
         }
 
         /// Whoever writes a budget row for something else leaves a pending
-        /// switch back armed: a compile parked for, another key's copy
+        /// arming in place: a compile parked for, another key's copy
         /// installed, a copy freed while another is left. It ends where
-        /// nothing is left to go back to: the last copy freed, or the
+        /// nothing is left to switch into: the last copy freed, or the
         /// row cleared with the body's machine code. The row holds the
         /// body's wait then.
         // spec: vm.machine.switch-into-optimized-code
         #[test]
-        fn a_pending_switch_back_ends_only_where_it_is_said_to() {
+        fn a_pending_arming_ends_only_where_it_is_said_to() {
             use crate::jit::budgets;
 
             let mut interpreter = pinning_the_budget();
@@ -13687,7 +13205,7 @@ mod tests {
                     assert_eq!(code.jit.budget.replaced_wait(), wait);
                 };
                 budgets::arm_wait(mutator, &code, 1_000, 1_000);
-                assert!(budgets::arm_switch_back(mutator, &code));
+                assert!(budgets::arm_again(mutator, &code));
                 stands(mutator, Some(0), Some(1_000));
                 budgets::park(mutator, &code);
                 stands(
@@ -13713,7 +13231,7 @@ mod tests {
                 ));
                 stands(mutator, Some(plain * 4), None);
 
-                assert!(budgets::arm_switch_back(mutator, &code));
+                assert!(budgets::arm_again(mutator, &code));
                 mutator.heap.forget_optimization_budget(&code);
                 stands(mutator, None, None);
             });
@@ -13730,8 +13248,8 @@ mod tests {
 
             type Arming = fn(&mut crate::interpreter::Mutator<'_>, &Rc<CompiledCode>);
             let armings: [(&str, Arming); 2] = [
-                ("a collection's", |mutator, code| {
-                    assert!(budgets::arm_switch_back(mutator, code));
+                ("one made again", |mutator, code| {
+                    assert!(budgets::arm_again(mutator, code));
                 }),
                 ("an install's", budgets::arm_for_install),
             ];
@@ -15925,18 +15443,22 @@ mod tests {
         }
 
         /// A frame that left machine code goes back in -- after the send it
-        /// left at, or in its optimized code at the poll it left at -- only
-        /// where both stacks still have their room, and otherwise goes on in
-        /// the interpreter, to the same answer: the room is withheld between
-        /// the exit and the entry.
+        /// left at, or in optimized code at the head of the loop whose poll it
+        /// left at -- only where both stacks still have their room, and
+        /// otherwise goes on in the interpreter, to the same answer: the room
+        /// is withheld between the exit and the entry.
         #[cfg(debug_assertions)]
         // spec: vm.machine.native-stack-room
-        // spec: vm.machine.back-into-optimized-code
+        // spec: vm.machine.switch-into-optimized-code
         #[test]
         fn a_return_into_machine_code_is_refused_where_either_stack_lacks_room() {
             type Withhold = fn(&mut crate::interpreter::Mutator<'_>, bool);
             type BeforeResumption = fn(&mut crate::interpreter::Mutator<'_>);
-            let ways: [(Withhold, crate::jit::BeforePollReentry, BeforeResumption); 2] = [
+            let ways: [(
+                Withhold,
+                crate::jit::inlining_tests::PollHook,
+                BeforeResumption,
+            ); 2] = [
                 (
                     |_, withheld| super::super::NATIVE_STACK_WITHHELD.set(withheld),
                     |_, _| super::super::NATIVE_STACK_WITHHELD.set(true),
@@ -15948,7 +15470,7 @@ mod tests {
                     |mutator| mutator.heap.withhold_fault_room(true),
                 ),
             ];
-            for (withhold, before_poll_reentry, before_resumption) in ways {
+            for (withhold, after_poll_exit, before_resumption) in ways {
                 let (mut interpreter, subject) = loaded(EVERY_WAY_IN);
                 unstressed(&mut interpreter);
                 interpreter.set_every_safepoint_exits(true);
@@ -15959,27 +15481,29 @@ mod tests {
                     over_a_run(&mut interpreter, &subject);
                 }
                 let (before, after) = over_a_run(&mut interpreter, &subject);
-                assert!(after.poll_reentries > before.poll_reentries, "{after:?}");
+                assert!(
+                    after.optimized_switches > before.optimized_switches,
+                    "{after:?}"
+                );
                 interpreter.enter(|mutator| {
-                    mutator.jit.before_poll_reentry = Some(before_poll_reentry);
+                    mutator.jit.after_poll_exit = Some(after_poll_exit);
                 });
                 // Not every run scavenges in optimized code.
                 let before = interpreter.jit_statistics();
                 let after = (0..20)
                     .map(|_| over_a_run(&mut interpreter, &subject).1)
                     .find(|after| {
-                        after.entries_without_room.at_a_poll > before.entries_without_room.at_a_poll
+                        after.entries_without_room.at_a_loop_head
+                            > before.entries_without_room.at_a_loop_head
                     })
                     .expect("a frame leaves its optimized code at a poll");
                 interpreter.enter(|mutator| {
-                    mutator.jit.before_poll_reentry = None;
+                    mutator.jit.after_poll_exit = None;
                     withhold(mutator, false);
                 });
-                assert_eq!(after.poll_reentries, before.poll_reentries, "{after:?}");
                 assert_eq!(
-                    after.entries_without_room.at_a_poll,
-                    before.entries_without_room.at_a_poll + 1,
-                    "the first poll's, after which no frame enters optimized code: {after:?}"
+                    after.optimized_switches, before.optimized_switches,
+                    "no frame enters optimized code after the first poll's: {after:?}"
                 );
 
                 // Baseline code, whose `run` calls `leaving:` rather than

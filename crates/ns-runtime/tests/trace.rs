@@ -260,13 +260,15 @@ fn about<'events>(events: &'events [TraceEvent], body: &str) -> Vec<&'events Tra
 
 /// A body is compiled at its second entry, an interpreted push: the event
 /// names it as the debugger names its frame, says what triggered the
-/// compile and how many bytes it took.
+/// compile and how many bytes it took. A compile the boot asked for under a
+/// stress mode that optimizes early is served at the run's first push, which
+/// counts no entry then, hence a third send.
 #[test]
 fn a_body_is_traced_compiled_at_its_second_entry() {
     let source = indoc! {"
         class Test = Object new () (
           public run = (
-            ^self twice + self twice.
+            ^self twice + self twice + self twice.
           )
 
           twice = (
@@ -1159,9 +1161,15 @@ fn the_stress_mode_optimize_early_s_requests_are_traced_not_walked() {
         hot_loop_stress_off(interpreter);
         interpreter.set_stress(StressMode::OptimizeEarly, true);
     });
+    // Of the program's own bodies: one the boot asked for is compiled in this
+    // run too, its request untraced.
     let optimized: Vec<&TraceEvent> = events
         .iter()
         .filter(|event| matches!(event.kind, TraceEventKind::Optimized { .. }))
+        .filter(|event| {
+            let body = event.body.as_ref();
+            body.is_some_and(|body| body.name.starts_with("Test>>"))
+        })
         .collect();
     assert!(!optimized.is_empty(), "{events:?}");
     for event in optimized {

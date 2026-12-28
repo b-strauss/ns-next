@@ -16,9 +16,83 @@ use crate::interpreter::inline_cache::MethodSide;
 use crate::jit::RunningCode;
 use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
-/// The object a frame word named when the frame left its optimized code
-/// at a poll and when it went back in, by their offsets.
-pub(crate) type ObjectsAcross = (Option<u64>, Option<u64>);
+/// A frame of optimized code an exit at a poll made the interpreter's, its
+/// scopes' activations on the stack, which goes on at its loop's head
+/// (`JitState::left_at_poll`).
+#[cfg_attr(
+    not(debug_assertions),
+    expect(dead_code, reason = "the tests of `polls`, a debug build's, read them")
+)]
+pub(crate) struct LeftAtPoll {
+    /// The copy's physical frame.
+    physical: ActivationReference,
+    /// How many scopes the poll stops in, the physical frame's among them.
+    scopes: u16,
+    /// The copy as it was installed when the frame left, its install, the
+    /// offset the exit handed over and where the copy started.
+    installed: crate::jit::Installed,
+    copy: std::rc::Rc<crate::jit::OptimizedMetadata>,
+    installation: u64,
+    offset: u32,
+    start: u32,
+    /// The words of the physical frame's registers once it was rebuilt.
+    words: Vec<u64>,
+}
+
+/// What a test runs on such a frame before it may switch
+/// (`JitState::after_poll_exit`).
+pub(crate) type PollHook = fn(&mut Mutator<'_>, &LeftAtPoll);
+
+/// Notes the frame at `physical`, which left `installed` at `address`, where
+/// its exit was a poll's.
+pub(crate) fn note_left_at_poll(
+    mutator: &mut Mutator<'_>,
+    (installed, address): (&crate::jit::Installed, usize),
+    copy: &std::rc::Rc<crate::jit::OptimizedMetadata>,
+    physical: crate::heap::walk::PhysicalFrame,
+) {
+    use crate::jit::stubs::{BlockWord, ExitKind};
+
+    mutator.jit.left_at_poll = None;
+    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    if kind != ExitKind::Safepoint as u64 || mutator.jit.after_poll_exit.is_none() {
+        return;
+    }
+    let Some((_, offset)) = mutator.jit.copy_and_offset(installed.index, address) else {
+        return;
+    };
+    let point = copy
+        .descriptions
+        .point(offset)
+        .expect("a poll is described");
+    let physical = mutator.heap.machine_activation_at(physical);
+    let base = Heap::register_base_position(mutator.heap.activation_register_base(physical));
+    let words = (0..)
+        .map(|register| base.register(register))
+        .take_while(|slot| mutator.heap.activation_stack_top().is_above(*slot))
+        .map(|slot| mutator.heap.walked_word(slot))
+        .collect();
+    let body = &mutator.jit.bodies[installed.index as usize];
+    let (installation, start) = (body.installation, body.start);
+    mutator.jit.left_at_poll = Some(LeftAtPoll {
+        physical,
+        scopes: u16::try_from(point.scopes.len()).expect("a few scopes"),
+        installed: installed.clone(),
+        copy: std::rc::Rc::clone(copy),
+        installation,
+        offset,
+        start,
+        words,
+    });
+}
+
+/// Runs `JitState::after_poll_exit` on the frame the last exit noted.
+pub(crate) fn look_at_the_poll_s_frame(mutator: &mut Mutator<'_>) {
+    let left = mutator.jit.left_at_poll.take();
+    if let (Some(left), Some(hook)) = (left, mutator.jit.after_poll_exit) {
+        hook(mutator, &left);
+    }
+}
 
 /// What a test records of every exit's stack and every send a leaf decides
 /// (`JitState::recorder`).
@@ -44,16 +118,6 @@ pub(crate) struct Recorder {
     /// Each block an exit made (`materialize::make_blocks`), with
     /// how many resumptions were recorded before it.
     blocks: Vec<(usize, RecordedBlock)>,
-    /// Each frame that went back into its optimized code at the poll it
-    /// left (`jit::resumed_at_poll`): where the copy started when the frame
-    /// left it and where it started when the frame went back in, and
-    /// whether the poll's entry wrote a value back into a frame word the
-    /// collector's pre-pass may have dropped.
-    poll_reentries: Vec<(u32, u32, bool)>,
-    /// For each of those re-entries, each object a frame word the entry
-    /// loads a machine register from named when the frame left, and when
-    /// it went back in, by their offsets.
-    reentered_objects: Vec<Vec<ObjectsAcross>>,
     /// Each frame that switched into optimized code at a backward jump
     /// (`jit::switch_into_optimized`): the body of the frame at the jump,
     /// the body of the copy's frame, how many activations between them
@@ -75,6 +139,9 @@ pub(crate) struct Recorder {
 struct RecordedWalk {
     registers: Vec<StackPosition>,
     refused: bool,
+    /// Whether the first is that of a callee that had returned into the return
+    /// stub.
+    returned: bool,
     /// Whether an interpreter's send called the frame the stretch began at.
     entered_by_call: bool,
     /// How often the return addresses' table was asked by the walk and by the
@@ -117,6 +184,7 @@ pub(crate) fn record_walk(
         recorder.walks.push(RecordedWalk {
             registers,
             refused: kind == ExitKind::PushRefused as u64,
+            returned: kind == ExitKind::LeftAtReturn as u64,
             entered_by_call,
             lookups,
             lookups_before,
@@ -442,23 +510,6 @@ pub(crate) fn record_left_interpreted(
         recorder
             .left_interpreted
             .push((before.0, before.1, code, program_counter));
-    }
-}
-
-/// Records a frame going back into its optimized code at the poll it
-/// left, the copy having started at `exit_start` then and at
-/// `entry_start` now, its entry rewriting a lost word or not, and the
-/// objects its entry's machine registers are loaded from then and now.
-pub(crate) fn record_poll_reentry(
-    mutator: &mut Mutator<'_>,
-    (exit_start, entry_start): (u32, u32),
-    (rewrites_lost_words, objects): (bool, Vec<ObjectsAcross>),
-) {
-    if let Some(recorder) = mutator.jit.recorder.as_mut() {
-        recorder
-            .poll_reentries
-            .push((exit_start, entry_start, rewrites_lost_words));
-        recorder.reentered_objects.push(objects);
     }
 }
 
@@ -3532,7 +3583,9 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
         sends,
         ..
     } = run_recording_configured(
-        A_BLOCK_IN_TWO_SCOPES,
+        // The first frame's return finds the compile `Other`'s `probe:` asked
+        // for, and goes on interpreted; the next find none.
+        &A_BLOCK_IN_TWO_SCOPES.replace("index = 2999", "index >= 2997"),
         (true, false),
         &[("step:with:", "check:at:with:")],
         never_suspended,
@@ -4014,7 +4067,7 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
-fn record_the_mark(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+fn record_the_mark(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
     let innermost = mutator.heap.top_activation().expect("the frame stands");
     let code = mutator.heap.activation_code(innermost);
     let makes_one = code.instructions().iter().any(|instruction| {
@@ -4029,7 +4082,7 @@ fn record_the_mark(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPol
         panic!("`bound` is a small integer");
     };
     let mark = mutator.heap.retains_registers(innermost);
-    let inlined = !stopped.physical().same(innermost);
+    let inlined = !stopped.physical.same(innermost);
     MARKS.with_borrow_mut(|marks| marks.insert((inlined, bound == 100_000, mark)));
 }
 
@@ -4061,9 +4114,9 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
 
 /// Runs `A_BLOCK_MADE_OR_NOT`'s methods, with and without the block, until
 /// their copies stand -- `heavily:until:`'s its own, `lightly:until:`'s
-/// inlined -- and then twice more with `hook` at every poll a frame left
-/// its copy at.
-fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPoll)) {
+/// inlined -- and then twice more with `hook` on the frame every exit at a
+/// poll made the interpreter's.
+fn run_making_a_block_or_not(hook: PollHook) {
     let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
     interpreter.set_every_safepoint_exits(true);
     interpreter.set_stress(StressMode::ReenterLoops, true);
@@ -4101,15 +4154,16 @@ fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPo
     // From here on every frame enters its copy at the entry, and none at the
     // head of a loop, past it.
     interpreter.set_stress(StressMode::ReenterLoops, false);
-    interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(hook));
+    interpreter.enter(|mutator| mutator.jit.after_poll_exit = Some(hook));
     for _ in 0..2 {
         run(&mut interpreter);
     }
 }
 
-/// A poll's light exit and the frame going back into its optimized code
-/// there, or not, once the safepoint is served. Debug builds only, where
-/// a test sets the scavenge threshold.
+/// An exit at a poll, which only a stress mode and a stop make, and the
+/// frame's switch back into optimized code at the loop's head, or not, once
+/// the safepoint is served. Debug builds only, where a test sets the scavenge
+/// threshold.
 #[cfg(debug_assertions)]
 mod polls {
     use super::*;
@@ -4141,6 +4195,38 @@ mod polls {
         )
     "};
 
+    /// `of: box upTo: count`, which `run: count` inlines, reads `box` before
+    /// its loop alone: `run:`'s copy leaves the argument's word unwritten.
+    const AN_ARGUMENT_DEAD_IN_A_LOOP: &str = indoc! {"
+        class Subject = Object new () (
+          public of: box upTo: limit = (
+            |
+              index ::= box size.
+              last
+            |
+            [index < limit] whileTrue: [
+              last:: {index. index. index. index. index. index. index. index}.
+              index:: index + 1.
+            ].
+            ^index
+          )
+
+          public run: count = (
+            |
+              sum ::= 0.
+              round ::= 0.
+              box
+            |
+            [round < 2] whileTrue: [
+              box:: Array new: 3.
+              sum:: sum + (self of: box upTo: count).
+              round:: round + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+
     /// What `run_polling` answers: the run's answer, what was recorded, what
     /// the JIT counted while it ran, `run:`'s code id, the activations the
     /// depth limit counted before the run and after it, and the scavenges
@@ -4159,9 +4245,9 @@ mod polls {
     /// optimized at its first spend, run six times for 100 first, so that
     /// `run:`'s copy inlines `to:do:` and its block, then once for `count`
     /// with a scavenge asked for at every 64 KiB eden takes, the recorder
-    /// on, and `hook` run wherever a frame that left its optimized code at a
-    /// poll is about to go back in (`JitState::before_poll_reentry`).
-    fn run_polling(count: i64, hook: Option<Hook>) -> Polled {
+    /// on, and `hook` run on each frame an exit at a poll made the
+    /// interpreter's, before it may switch (`JitState::after_poll_exit`).
+    fn run_polling(count: i64, hook: Option<PollHook>) -> Polled {
         run_polling_with(
             (AN_ALLOCATING_INLINED_LOOP, 10100),
             count,
@@ -4170,12 +4256,17 @@ mod polls {
         )
     }
 
-    /// What a test runs wherever a frame that left its optimized code at a
-    /// poll is about to go back in.
-    type Hook = fn(&mut Mutator<'_>, &crate::jit::StoppedAtPoll);
-
     /// What a test sets the interpreter up with before a run.
     type SetUp = fn(&mut Interpreter);
+
+    /// `run_polling` for `AN_ARGUMENT_DEAD_IN_A_LOOP`, whose inlined loop holds
+    /// no block, so that a frame that left `run:`'s copy there goes back into
+    /// it: a poll of `AN_ALLOCATING_INLINED_LOOP`'s inner loop, across which the
+    /// copy keeps a block unmade, takes no frame in.
+    fn run_polling_without_a_block(count: i64, hook: Option<PollHook>) -> Polled {
+        let source = (AN_ARGUMENT_DEAD_IN_A_LOOP, 200);
+        run_polling_with(source, count, hook, (|_| {}, |_| {}))
+    }
 
     /// `run_polling` for `source`, whose `run: 100` answers `warmed`, the
     /// interpreter set up by `before_warming` once the module is loaded
@@ -4183,7 +4274,7 @@ mod polls {
     fn run_polling_with(
         (source, warmed): (&str, i64),
         count: i64,
-        hook: Option<Hook>,
+        hook: Option<PollHook>,
         (before_warming, before_measuring): (SetUp, SetUp),
     ) -> Polled {
         let module = ns_syntax::parse(source).expect("parse");
@@ -4226,7 +4317,7 @@ mod polls {
         before_measuring(&mut interpreter);
         let counted_before = interpreter.enter(|mutator| {
             mutator.jit.recorder = Some(Recorder::default());
-            mutator.jit.before_poll_reentry = hook;
+            mutator.jit.after_poll_exit = hook;
             mutator.heap.counted_depth()
         });
         let scavenges = interpreter.collector_statistics().scavenges;
@@ -4235,7 +4326,7 @@ mod polls {
         let after = interpreter.jit_statistics();
         let scavenges = interpreter.collector_statistics().scavenges - scavenges;
         let (recorder, run, counted_after) = interpreter.enter(|mutator| {
-            mutator.jit.before_poll_reentry = None;
+            mutator.jit.after_poll_exit = None;
             let recorder = mutator.jit.recorder.take().expect("recording");
             let code = crate::interpreter::method_code(
                 mutator,
@@ -4254,13 +4345,21 @@ mod polls {
             answer,
             recorder,
             statistics: crate::jit::JitStatistics {
-                poll_reentries: after.poll_reentries - before.poll_reentries,
-                poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
-                switch_back_armings: after.switch_back_armings - before.switch_back_armings,
+                optimized_switches: after.optimized_switches - before.optimized_switches,
+                optimized_switches_folding: after.optimized_switches_folding
+                    - before.optimized_switches_folding,
+                optimized_switches_reified: after.optimized_switches_reified
+                    - before.optimized_switches_reified,
+                optimized_switch_refusals: after.optimized_switch_refusals
+                    - before.optimized_switch_refusals,
+                optimized_bodies: after.optimized_bodies - before.optimized_bodies,
+                scopes_left_interpreted: after.scopes_left_interpreted
+                    - before.scopes_left_interpreted,
+                budget_exits: after.budget_exits - before.budget_exits,
                 safepoint_exits: after.safepoint_exits - before.safepoint_exits,
+                eden_full_exits: after.eden_full_exits - before.eden_full_exits,
+                back_edge_switches: after.back_edge_switches - before.back_edge_switches,
                 materialized_blocks: after.materialized_blocks - before.materialized_blocks,
-                polls_without_an_entry: after.polls_without_an_entry
-                    - before.polls_without_an_entry,
                 ..after
             },
             run,
@@ -4269,34 +4368,34 @@ mod polls {
         }
     }
 
-    /// The exits recorded inside `to:do:`'s scope inlined into `run:`: those
-    /// whose innermost frame is `to:do:`'s and whose next is `run:`'s.
-    fn exits_inside_to_do(recorder: &Recorder, run: CodeId) -> Vec<&RecordedExit> {
+    /// The exits recorded inside `of:upTo:`'s scope inlined into `run:`: those
+    /// whose innermost frame is `of:upTo:`'s and whose next is `run:`'s.
+    fn exits_inside_the_scope(recorder: &Recorder, run: CodeId) -> Vec<&RecordedExit> {
         recorder
             .exits
             .iter()
             .filter(|exit| {
                 exit.inlined
                     && exit.frames.len() >= 2
-                    && exit.frames[0].selector == Some(Symbol::intern("to:do:"))
+                    && exit.frames[0].selector == Some(Symbol::intern("of:upTo:"))
                     && exit.frames[1].code == run
             })
             .collect()
     }
 
-    /// A frame that goes back into its optimized code at the poll it left
-    /// gives back what the exit counted of its inlined scopes, exactly as
-    /// their pushes would have counted them: at every exit inside `to:do:`'s
-    /// scope -- the first, and every one after a frame went back in -- the
-    /// stack holds `run:` and `to:do:` live, the depth limit counts the two
-    /// above what it counted before the run, as the interpreter counts
-    /// there, and once the run is done it counts what it did before. With no
-    /// stress mode the frame goes back in at every poll, so that a re-entry
-    /// precedes every exit but the first; the block the copy eliminated is
-    /// never made, and `run:` never goes on in its baseline code.
+    /// A frame that switches back into its copy at the poll it left gives
+    /// back what the exit counted of its inlined scopes, exactly as their
+    /// pushes would have counted them: at every exit inside `of:upTo:`'s scope
+    /// -- the first, and every one after a frame went back in -- the stack
+    /// holds `run:` and `of:upTo:` live, the depth limit counts the two above
+    /// what it counted before the run, as the interpreter counts there, and
+    /// once the run is done it counts what it did before. With no stress mode
+    /// the frame goes back in at every poll, so that a switch precedes every
+    /// exit but the first, and neither goes on in its baseline code.
     // spec: vm.machine.depth-count-agrees
+    // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_poll_re_entry_counts_the_depth_the_interpreter_counts() {
+    fn a_switch_back_at_a_poll_counts_the_depth_the_interpreter_counts() {
         let Polled {
             answer,
             recorder,
@@ -4304,109 +4403,95 @@ mod polls {
             run,
             counted: (counted_before, counted_after),
             ..
-        } = run_polling(20_000, None);
-        assert_eq!(answer, 20_000 * 20_001);
+        } = run_polling_without_a_block(20_000, None);
+        assert_eq!(answer, 40_000);
         assert_eq!(counted_after, counted_before);
-        let inside = exits_inside_to_do(&recorder, run);
+        let inside = exits_inside_the_scope(&recorder, run);
         for exit in &inside {
             assert_eq!(exit.depth, exit.frames.len(), "every activation is live");
             assert_eq!(
                 exit.counted,
                 counted_before + 2,
-                "the depth limit counts `run:` and the scope `to:do:`"
+                "the depth limit counts `run:` and the scope `of:upTo:`"
             );
         }
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(inside.len() >= 2, "{} exits inside `to:do:`", inside.len());
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
-        assert_eq!(statistics.materialized_blocks, 0, "{statistics:?}");
         assert!(
-            recorder
-                .resumptions
-                .iter()
-                .all(|(_, code, _, _)| *code != run),
-            "`run:` never goes on in its baseline code: {:?}",
+            inside.len() >= 2,
+            "{} exits inside `of:upTo:`",
+            inside.len()
+        );
+        assert!(statistics.optimized_switches_folding >= 1, "{statistics:?}");
+        assert_eq!(
+            statistics.optimized_switches,
+            statistics.safepoint_exits + statistics.eden_full_exits,
+            "{statistics:?}"
+        );
+        assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        assert!(
+            recorder.resumptions.is_empty(),
+            "no frame goes on in its baseline code: {:?}",
             recorder.resumptions
         );
     }
 
     /// Reifies the innermost activation: a frame among the scopes of the
-    /// frame about to go back into its optimized code.
-    fn reify_the_innermost(mutator: &mut Mutator<'_>, _stopped: &crate::jit::StoppedAtPoll) {
+    /// frame that left.
+    fn reify_the_innermost(mutator: &mut Mutator<'_>, _stopped: &LeftAtPoll) {
         if let Some(innermost) = mutator.heap.top_activation() {
             let _ = mutator.heap.reify(innermost);
         }
     }
 
-    /// A frame that left its optimized code at a poll does not go back in
-    /// once a frame among its scopes is reified, since optimized code keeps
-    /// no reified word: the block the copy eliminated is made, in the frame
-    /// that left, and every scope goes on in its baseline code, answering
-    /// the interpreter's sum.
-    // spec: vm.machine.back-into-optimized-code
+    /// A frame does not switch back into its copy once a frame among its
+    /// scopes is reified, since optimized code keeps no reified word for an
+    /// inlined one: the scope goes on without its caller, in a copy of its own
+    /// body, which takes it reified as it is, answering the interpreter's sum.
+    // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_reified_scope_s_poll_deoptimizes() {
+    fn a_reified_scope_is_folded_into_no_copy() {
         let Polled {
-            answer,
-            recorder,
-            statistics,
-            run,
-            ..
-        } = run_polling_with(
-            (AN_ALLOCATING_INLINED_LOOP, 10100),
-            2_000,
-            Some(reify_the_innermost),
-            (|_| {}, |_| {}),
-        );
-        assert_eq!(answer, 2_000 * 2_001);
+            answer, statistics, ..
+        } = run_polling_without_a_block(2_000, Some(reify_the_innermost));
+        assert_eq!(answer, 4_000);
         if a_stress_mode_is_on() {
             return;
         }
-        // `to:do:`'s frame, on its own from then on, may run in a copy of its
-        // own body, which takes it back at its polls, reified as it is.
-        assert_eq!(statistics.poll_deoptimizations, 1, "{statistics:?}");
-        assert!(
-            recorder
-                .resumptions
-                .iter()
-                .any(|(_, code, _, _)| *code == run),
-            "`run:` goes on in its baseline code: {:?}",
-            recorder.resumptions
+        assert!(statistics.safepoint_exits >= 1, "{statistics:?}");
+        assert_eq!(
+            statistics.optimized_switches_reified, statistics.safepoint_exits,
+            "{statistics:?}"
         );
-        assert!(
-            recorder
-                .blocks
-                .iter()
-                .any(|(_, block)| !block.below && block.one_object && block.home_married),
-            "the poll's frame made its block: {:?}",
-            recorder.blocks
+        // Full eden stops the loop without the hook.
+        assert_eq!(
+            statistics.optimized_switches_folding, statistics.eden_full_exits,
+            "{statistics:?}"
         );
     }
 
-    /// Reifies the frame about to go back into its optimized code.
-    fn reify_the_physical(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        let _ = mutator.heap.reify(stopped.physical());
+    /// Reifies the copy's own frame that left.
+    fn reify_the_physical(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
+        let _ = mutator.heap.reify(stopped.physical);
     }
 
     /// A frame reified at the safepoint of a poll goes back into its copy
     /// there, though the copy makes no block and its code ends no frame's
     /// object, answering the interpreter's sum.
-    // spec: vm.machine.back-into-optimized-code
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_frame_reified_at_a_poll_goes_back_into_a_copy_without_a_block() {
         let Polled {
             answer, statistics, ..
-        } = run_polling(2_000, Some(reify_the_physical));
-        assert_eq!(answer, 2_000 * 2_001);
+        } = run_polling_without_a_block(2_000, Some(reify_the_physical));
+        assert_eq!(answer, 4_000);
         if a_stress_mode_is_on() {
             return;
         }
-        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+        assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+        assert!(statistics.optimized_switches_folding >= 1, "{statistics:?}");
     }
 
     /// `run:` keeps a block it makes before a loop that allocates, so that
@@ -4432,9 +4517,9 @@ mod polls {
         )
     "};
 
-    /// A reified frame goes back into its copy at the poll it left it at,
-    /// where the copy's code tests for its object.
-    // spec: vm.machine.back-into-optimized-code
+    /// A reified frame goes back into its copy at the head of the loop it left
+    /// it in, where the copy's code tests for its object.
+    // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.reify-only-in-twin
     #[test]
     fn a_poll_takes_its_reified_frame_back() {
@@ -4454,25 +4539,25 @@ mod polls {
             return;
         }
         assert!(scavenges >= 2, "{scavenges} scavenges");
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
+        assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+        assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
     }
 
     /// Frees every optimized copy there is.
-    fn free_every_copy(mutator: &mut Mutator<'_>, _stopped: &crate::jit::StoppedAtPoll) {
+    fn free_every_copy(mutator: &mut Mutator<'_>, _stopped: &LeftAtPoll) {
         crate::jit::invalidate_all_optimized(
             mutator,
             crate::trace_events::InvalidationCause::BulkForward,
         );
     }
 
-    /// A frame that left its optimized code at a poll does not go back in
-    /// once the copy is freed -- found by its body and key, never by an
-    /// address -- and goes on in baseline code with the block the copy
-    /// eliminated made, answering the interpreter's sum.
-    // spec: vm.machine.back-into-optimized-code
+    /// A frame that left its copy does not go back in once the copy is freed
+    /// -- found by its body and key, never by an address -- and goes on in
+    /// baseline code with the block the copy eliminated made, answering the
+    /// interpreter's sum.
+    // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_freed_copy_s_poll_deoptimizes() {
+    fn a_freed_copy_takes_no_frame() {
         let Polled {
             answer,
             recorder,
@@ -4483,8 +4568,13 @@ mod polls {
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
+        // Each switch is into a copy compiled since, once baseline code ran
+        // the loop on.
+        assert!(statistics.back_edge_switches >= 1, "{statistics:?}");
+        assert!(
+            statistics.optimized_switches <= statistics.optimized_bodies,
+            "{statistics:?}"
+        );
         assert!(
             recorder
                 .blocks
@@ -4527,6 +4617,52 @@ mod polls {
         )
     "};
 
+    /// What the entry of the head a frame left before finds once the
+    /// safepoint is served.
+    #[derive(Clone, Copy, Debug)]
+    struct AtTheHead {
+        /// Whether an object a word the entry loads a machine register from
+        /// named when the frame left lies elsewhere.
+        moved_object: bool,
+        /// Whether the entry writes a value into a frame word the collector's
+        /// pre-pass may have dropped.
+        rewrites_lost_words: bool,
+        /// Whether the copy starts elsewhere.
+        moved_copy: bool,
+    }
+
+    thread_local! {
+        /// One for each frame that left its copy at a poll and whose copy
+        /// stands.
+        static HEADS: std::cell::RefCell<Vec<AtTheHead>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn note_the_head(mutator: &mut Mutator<'_>, left: &LeftAtPoll) {
+        // By its install, since a compaction numbers the bodies anew.
+        let stands = |body: &&crate::jit::InstalledBody| {
+            body.is_entrant() && body.installation == left.installation
+        };
+        let Some(body) = mutator.jit.bodies.iter().find(stands) else {
+            return;
+        };
+        let poll = body.polls.iter().find(|poll| poll.exit == left.offset);
+        let poll = poll.expect("the poll has an entry");
+        let base = mutator.heap.activation_register_base(left.physical);
+        let moved_object = poll.machine_sources.iter().any(|register| {
+            let now = mutator.heap.frame_word_bits(base, *register);
+            let object = mutator.heap.machine_value(now).as_object();
+            let before = left.words.get(usize::from(*register));
+            before.is_some_and(|before| now != *before) && object.is_some()
+        });
+        let head = AtTheHead {
+            moved_object,
+            rewrites_lost_words: poll.rewrites_lost_words,
+            moved_copy: body.start != left.start,
+        };
+        HEADS.with_borrow_mut(|heads| heads.push(head));
+    }
+
     /// A frame going back into its optimized code at a poll finds the heap
     /// objects it holds in machine registers across the poll where the
     /// scavenge moved them: under the stress mode `COLLECT_NURSERY`, which
@@ -4537,17 +4673,17 @@ mod polls {
     /// and fail -- and the sum is the interpreter's.
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
-    fn a_moved_object_held_across_a_poll_is_the_same_after_re_entry() {
+    fn a_moved_object_held_across_a_poll_is_the_same_after_the_switch_back() {
+        HEADS.take();
         let Polled {
             answer,
-            recorder,
             statistics,
             scavenges,
             ..
         } = run_polling_with(
             (A_MOVED_OBJECT_ACROSS_A_POLL, 300),
             200,
-            None,
+            Some(note_the_head),
             (
                 |_| {},
                 |interpreter| interpreter.set_stress(StressMode::CollectNursery, true),
@@ -4558,13 +4694,15 @@ mod polls {
             return;
         }
         assert!(scavenges >= 2, "{scavenges} scavenges");
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+        let heads = HEADS.take();
+        assert_eq!(
+            statistics.optimized_switches,
+            heads.len() as u64,
+            "every frame goes back in: {statistics:?}"
+        );
         assert!(
-            recorder.reentered_objects.iter().flatten().any(
-                |(left, entered)| matches!((left, entered), (Some(before), Some(after)) if before != after)
-            ),
-            "an object a machine register is restored with moved during the safepoint: {:?}",
-            recorder.reentered_objects
+            heads.iter().any(|head| head.moved_object),
+            "an object a machine register is restored with moved during the safepoint: {heads:?}"
         );
     }
 
@@ -4610,15 +4748,13 @@ mod polls {
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_loop_head_s_entry_writes_what_the_collector_nilled() {
+        HEADS.take();
         let Polled {
-            answer,
-            recorder,
-            statistics,
-            ..
+            answer, statistics, ..
         } = run_polling_with(
             (A_STEP_TWO_VARIABLES_HOLD, 199),
             2_000,
-            None,
+            Some(note_the_head),
             (
                 |_| {},
                 |interpreter| interpreter.set_stress(StressMode::CollectNursery, true),
@@ -4628,14 +4764,15 @@ mod polls {
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+        let heads = HEADS.take();
+        assert_eq!(
+            statistics.optimized_switches,
+            heads.len() as u64,
+            "every frame goes back in: {statistics:?}"
+        );
         assert!(
-            recorder
-                .poll_reentries
-                .iter()
-                .any(|(_, _, rewrote)| *rewrote),
-            "an entry rewrote a lost word: {:?}",
-            recorder.poll_reentries
+            heads.iter().any(|head| head.rewrites_lost_words),
+            "an entry rewrote a lost word: {heads:?}"
         );
     }
 
@@ -4658,8 +4795,8 @@ mod polls {
     #[test]
     fn the_word_a_loop_head_s_entry_wrote_is_in_the_frame() {
         KEPT_WORDS.take();
-        let entering: Hook = |mutator, stopped| {
-            let base = mutator.heap.activation_register_base(stopped.physical());
+        let entering: PollHook = |mutator, stopped| {
+            let base = mutator.heap.activation_register_base(stopped.physical);
             let word = mutator.heap.frame_word_bits(base, KEPT);
             KEPT_WORDS.with_borrow_mut(|words| words.push(word));
             // From here on the frame stands, and the next safepoint finds its
@@ -4728,7 +4865,7 @@ mod polls {
         /// Runs `AN_ALLOCATING_INLINED_LOOP` with `hook` at its polls, and
         /// holds the run to its answer and `hook` to having rebuilt a
         /// frame.
-        fn rebuilding_at_polls(hook: Hook) {
+        fn rebuilding_at_polls(hook: PollHook) {
             REBUILT.set(0);
             let Polled { answer, .. } = run_polling(2_000, Some(hook));
             assert_eq!(answer, 2_000 * 2_001);
@@ -4742,10 +4879,7 @@ mod polls {
         /// unless it stopped in `to:do:`'s scope inlined into `run:`: the
         /// scope of `to:do:` first, whose parameter holds a block of
         /// `run:`'s that no one has made.
-        fn point_inside_to_do(
-            mutator: &Mutator<'_>,
-            stopped: &crate::jit::StoppedAtPoll,
-        ) -> Option<Point> {
+        fn point_inside_to_do(mutator: &Mutator<'_>, stopped: &LeftAtPoll) -> Option<Point> {
             let innermost = mutator.heap.top_activation()?;
             let base = mutator.heap.activation_register_base(innermost);
             let to_do = mutator.heap.activation_code(innermost);
@@ -4755,27 +4889,8 @@ mod polls {
             {
                 return None;
             }
-            let (copy, offset, _) = left_at(mutator, stopped)?;
-            let point = copy.descriptions.point(offset)?;
+            let point = stopped.copy.descriptions.point(stopped.offset)?;
             (point.objects.len() == 1).then_some(point)
-        }
-
-        /// The copy the frame `stopped` names left, the offset of the poll
-        /// in it and what is installed there.
-        fn left_at(
-            mutator: &Mutator<'_>,
-            stopped: &crate::jit::StoppedAtPoll,
-        ) -> Option<(
-            std::rc::Rc<crate::jit::OptimizedMetadata>,
-            u32,
-            crate::jit::Installed,
-        )> {
-            let (_, _, poll, start) = crate::jit::poll_reentry(mutator, stopped)?;
-            let zone = mutator.jit.zone.as_ref()?.writer.zone();
-            let address = zone.executable_address(ns_memory::CodeOffset(start + poll.exit));
-            let installed = mutator.jit.body_of(address)?;
-            let (copy, offset) = mutator.jit.copy_and_offset(installed.index, address)?;
-            Some((copy, offset, installed))
         }
 
         /// The frame `stopped` names, whose scopes stand on the stack,
@@ -4784,12 +4899,12 @@ mod polls {
         /// the frame put back.
         fn rebuilt<'gc>(
             mutator: &mut Mutator<'gc>,
-            stopped: &crate::jit::StoppedAtPoll,
+            stopped: &LeftAtPoll,
             (point, raw_area): (&Point, &[u64]),
             result: Option<Value<'gc>>,
             check: impl FnOnce(&mut Mutator<'gc>, StackPosition, Resumption),
         ) {
-            let (copy, _, mut installed) = left_at(mutator, stopped).expect("the copy stands");
+            let mut installed = stopped.installed.clone();
             let base = Heap::register_base_position(
                 mutator.heap.activation_register_base(stopped.physical),
             );
@@ -4809,9 +4924,8 @@ mod polls {
             let left = LeftFrame {
                 frame: Heap::physical_frame_of(stopped.physical),
                 installed: &installed,
-                copy: &copy,
+                copy: &stopped.copy,
                 header: FrameHeader::Waiting,
-                defers_blocks: false,
             };
             let resumption = rebuild(mutator, &left, point, result);
             mutator.heap.adjust_counted_depth(i64::from(inlined));
@@ -4830,12 +4944,8 @@ mod polls {
 
         /// The number in the physical frame of register 0 of `point`'s
         /// innermost scope.
-        fn innermost_offset(
-            mutator: &Mutator<'_>,
-            stopped: &crate::jit::StoppedAtPoll,
-            point: &Point,
-        ) -> u16 {
-            let (copy, _, _) = left_at(mutator, stopped).expect("the copy stands");
+        fn innermost_offset(stopped: &LeftAtPoll, point: &Point) -> u16 {
+            let copy = &stopped.copy;
             copy.inlined_scope(point.scopes[0].scope)
                 .expect("an inlined scope")
                 .offset
@@ -4849,14 +4959,11 @@ mod polls {
             registers.sort_unstable_by_key(|(each, _)| *each);
         }
 
-        fn two_registers_of_one_float(
-            mutator: &mut Mutator<'_>,
-            stopped: &crate::jit::StoppedAtPoll,
-        ) {
+        fn two_registers_of_one_float(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(right) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &right);
+            let offset = innermost_offset(stopped, &right);
             let [first, second] = TEMPORARIES;
             let float_register = 5;
             mutator.jit.block.set(
@@ -4902,14 +5009,11 @@ mod polls {
             rebuilding_at_polls(two_registers_of_one_float);
         }
 
-        fn a_shadow_beside_a_dropped_word(
-            mutator: &mut Mutator<'_>,
-            stopped: &crate::jit::StoppedAtPoll,
-        ) {
+        fn a_shadow_beside_a_dropped_word(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(right) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &right);
+            let offset = innermost_offset(stopped, &right);
             let base = Heap::register_base_position(
                 mutator.heap.activation_register_base(stopped.physical),
             );
@@ -4961,11 +5065,11 @@ mod polls {
             rebuilding_at_polls(a_shadow_beside_a_dropped_word);
         }
 
-        fn a_block_over_its_home(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn a_block_over_its_home(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(point) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &point);
+            let offset = innermost_offset(stopped, &point);
             let (register, _) = *point.scopes[0]
                 .registers
                 .iter()
@@ -5029,7 +5133,7 @@ mod polls {
             rebuilding_at_polls(a_block_over_its_home);
         }
 
-        fn with_eden_full(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn with_eden_full(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             // Once a run: filling eden takes a while.
             if REBUILT.get() > 0 {
                 return;
@@ -5037,7 +5141,7 @@ mod polls {
             let Some(mut point) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &point);
+            let offset = innermost_offset(stopped, &point);
             let [first, _] = TEMPORARIES;
             placed(&mut point, first, DescribedPlace::Raw(RawSlot(0)));
             let (block, _) = *point.scopes[0]
@@ -5080,11 +5184,11 @@ mod polls {
             rebuilding_at_polls(with_eden_full);
         }
 
-        fn two_words_swapped(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn two_words_swapped(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(mut point) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &point);
+            let offset = innermost_offset(stopped, &point);
             let base = Heap::register_base_position(
                 mutator.heap.activation_register_base(stopped.physical),
             );
@@ -5130,11 +5234,11 @@ mod polls {
             rebuilding_at_polls(two_words_swapped);
         }
 
-        fn a_noted_block(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn a_noted_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(right) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &right);
+            let offset = innermost_offset(stopped, &right);
             let base = Heap::register_base_position(
                 mutator.heap.activation_register_base(stopped.physical),
             );
@@ -5200,12 +5304,15 @@ mod polls {
                 const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
         }
 
-        fn the_root_s_noted_block(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn the_root_s_noted_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             if stopped.scopes != 1 {
                 return;
             }
-            let (copy, offset, installed) = left_at(mutator, stopped).expect("the copy stands");
-            let point = copy.descriptions.point(offset).expect("described");
+            // The caller's frame, which stands in its code, is read below.
+            crate::jit::held::settle(mutator);
+            let (copy, installed) = (&stopped.copy, &stopped.installed);
+            let point = copy.descriptions.point(stopped.offset);
+            let point = point.expect("described");
             let Some(retained) = &point.scopes[0].retained else {
                 return;
             };
@@ -5235,12 +5342,11 @@ mod polls {
             mutator.heap.fold_inlined_scopes(caller, 1);
             let left = LeftFrame {
                 frame,
-                installed: &installed,
-                copy: &copy,
+                installed,
+                copy,
                 header: FrameHeader::Unwritten {
                     caller: Heap::physical_frame_of(caller),
                 },
-                defers_blocks: false,
             };
             let Resumption::Interpreted { activation, .. } = rebuild(mutator, &left, &point, None)
             else {
@@ -5286,11 +5392,11 @@ mod polls {
             assert_eq!(roots, [false, true]);
         }
 
-        fn a_delivered_result(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        fn a_delivered_result(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(mut point) = point_inside_to_do(mutator, stopped) else {
                 return;
             };
-            let offset = innermost_offset(mutator, stopped, &point);
+            let offset = innermost_offset(stopped, &point);
             let [first, _] = TEMPORARIES;
             point.result = ResultKind::Tagged(first);
             point.scopes[0].registers.retain(|(each, _)| *each != first);
@@ -5328,38 +5434,6 @@ mod polls {
             rebuilding_at_polls(a_delivered_result);
         }
     }
-
-    /// `of: box upTo: count`, which `run: count` inlines, reads `box` before
-    /// its loop alone: `run:`'s copy leaves the argument's word unwritten.
-    const AN_ARGUMENT_DEAD_IN_A_LOOP: &str = indoc! {"
-        class Subject = Object new () (
-          public of: box upTo: limit = (
-            |
-              index ::= box size.
-              last
-            |
-            [index < limit] whileTrue: [
-              last:: {index. index. index. index. index. index. index. index}.
-              index:: index + 1.
-            ].
-            ^index
-          )
-
-          public run: count = (
-            |
-              sum ::= 0.
-              round ::= 0.
-              box
-            |
-            [round < 2] whileTrue: [
-              box:: Array new: 3.
-              sum:: sum + (self of: box upTo: count).
-              round:: round + 1.
-            ].
-            ^sum
-          )
-        )
-    "};
 
     /// An exit drops the register of an inlined scope that nothing needs
     /// any more, where optimized code stored nothing: what lay in the word
@@ -5447,14 +5521,40 @@ mod polls {
         )
     "};
 
+    thread_local! {
+        /// The first argument of `of:upTo:`'s scope, made the interpreter's
+        /// while `heavy:`, which it called, had left its code.
+        static ARGUMENTS_BELOW: std::cell::RefCell<Vec<u64>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn note_the_argument_below_heavy(mutator: &mut Mutator<'_>, _left: &LeftAtPoll) {
+        crate::jit::held::settle(mutator);
+        let heap = &mutator.heap;
+        let named = |activation, selector| {
+            matches!(heap.activation_kind(activation),
+                crate::types::ActivationKind::Method(name) if name == Symbol::intern(selector))
+        };
+        let innermost = heap.top_activation().expect("the frame stands");
+        let caller = ScopeCursor::standing(innermost)
+            .below(heap)
+            .expect("a method sent it")
+            .standing_activation();
+        if named(innermost, "heavy:") && named(caller, "of:upTo:") {
+            let word = heap.frame_word_bits(heap.activation_register_base(caller), 0);
+            ARGUMENTS_BELOW.with_borrow_mut(|words| words.push(word));
+        }
+    }
+
     /// So does an exit inside a copy machine code called, for the frame it
-    /// left, and an exit of a callee such a copy called, for the frame that
-    /// waits for it: each at the inlined scope `of:upTo:`, whose first
-    /// argument nothing reads on.
+    /// left, and whatever makes the frame that waits for a callee the
+    /// interpreter's, which stands in its copy until then: each at the
+    /// inlined scope `of:upTo:`, whose first argument nothing reads on.
     // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
     fn an_exit_of_a_called_copy_or_of_its_callee_drops_the_argument_too() {
         for calling in [false, true] {
+            ARGUMENTS_BELOW.take();
             let source = AN_ARGUMENT_DEAD_BESIDE_CALLS.replace(
                 "CALL",
                 if calling {
@@ -5463,36 +5563,30 @@ mod polls {
                     ""
                 },
             );
+            let hook = calling.then_some(note_the_argument_below_heavy as PollHook);
             let Polled {
                 answer, recorder, ..
-            } = run_polling_with((&source, 200), 2_000, None, (|_| {}, |_| {}));
+            } = run_polling_with((&source, 200), 2_000, hook, (|_| {}, |_| {}));
             assert_eq!(answer, 4_000);
             if a_stress_mode_is_on() {
                 return;
             }
-            let named = |selector| Some(Symbol::intern(selector));
-            // Where `of:upTo:` stands in the stack each exit left, the frames
-            // above and below it named.
-            let place = usize::from(calling);
-            let words: Vec<Option<u64>> = recorder
+            let inlined = Some(Symbol::intern("of:upTo:"));
+            let left_itself = recorder
                 .exits
                 .iter()
-                .filter(|exit| {
-                    let selectors: Vec<_> =
-                        exit.frames.iter().map(|frame| frame.selector).collect();
-                    selectors[place..].starts_with(&[
-                        named("of:upTo:"),
-                        named("inner:"),
-                        named("run:"),
-                    ]) && (!calling || selectors[0] == named("heavy:"))
-                })
-                .map(|exit| exit.first_arguments[place])
-                .collect();
+                .filter(|exit| exit.inlined && exit.frames[0].selector == inlined)
+                .map(|exit| exit.first_arguments[0].expect("it takes one"));
+            let words: Vec<u64> = if calling {
+                ARGUMENTS_BELOW.take()
+            } else {
+                left_itself.collect()
+            };
             assert!(!words.is_empty(), "calling: {calling}, no such exit");
             assert!(
                 words
                     .iter()
-                    .all(|word| *word == Some(crate::heap::Word::DEAD_REGISTER_BITS)),
+                    .all(|word| *word == crate::heap::Word::DEAD_REGISTER_BITS),
                 "calling: {calling}, {words:x?}"
             );
         }
@@ -5532,14 +5626,11 @@ mod polls {
     /// the header.
     const OBJECT: u16 = 1 + crate::bytecode::HEADER_REGISTERS;
 
-    /// At the first poll, gives the innermost frame, `held:`'s, an array in
-    /// `object` that otherwise only the `WeakArray` holds, and has the
-    /// frame go on outside `run`'s copy, a copy like it installed for the
-    /// next backward jump to switch into.
-    fn hold_an_array(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        if mutator.jit.statistics.poll_deoptimizations > 0 {
-            return;
-        }
+    /// At the first poll alone, gives the innermost frame, `held:`'s, an
+    /// array in `object` that otherwise only the `WeakArray` holds, and
+    /// installs a copy like `run`'s again for the frame to switch into.
+    fn hold_an_array(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
+        mutator.jit.after_poll_exit = None;
         let innermost = mutator.heap.top_activation().expect("the frame stands");
         let base = mutator.heap.activation_register_base(innermost);
         let array = mutator.new_array(vec![crate::Value::nil()]);
@@ -5559,11 +5650,9 @@ mod polls {
 
     /// `hold_an_array` for a frame that made a block reading its registers
     /// by reference, as its own copy's code would have noted it.
-    fn hold_an_array_for_a_block(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        if mutator.jit.statistics.poll_deoptimizations == 0 {
-            let innermost = mutator.heap.top_activation().expect("the frame stands");
-            mutator.heap.retain_registers(innermost);
-        }
+    fn hold_an_array_for_a_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
+        let innermost = mutator.heap.top_activation().expect("the frame stands");
+        mutator.heap.retain_registers(innermost);
         hold_an_array(mutator, stopped);
     }
 
@@ -5577,7 +5666,7 @@ mod polls {
     #[test]
     fn a_frame_that_retains_its_registers_is_folded_into_no_scope_that_notes_none() {
         for (hook, retained) in [
-            (hold_an_array as Hook, false),
+            (hold_an_array as PollHook, false),
             (hold_an_array_for_a_block, true),
         ] {
             let (mut interpreter, _, instance) = subject_of(A_VARIABLE_NOTHING_READS_ON, true);
@@ -5587,18 +5676,15 @@ mod polls {
                 assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
             }
             interpreter.set_scavenge_threshold(16 * 1024);
-            interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(hook));
+            interpreter.enter(|mutator| mutator.jit.after_poll_exit = Some(hook));
             let before = interpreter.jit_statistics();
             let answer = send_for_integer(&mut interpreter, &instance, "run");
             let after = interpreter.jit_statistics();
             if a_stress_mode_is_on() {
                 continue;
             }
-            assert_eq!(
-                after.poll_deoptimizations - before.poll_deoptimizations,
-                1,
-                "retained: {retained}"
-            );
+            let held = interpreter.enter(|mutator| mutator.jit.after_poll_exit.is_none());
+            assert!(held, "a poll's exit came");
             let folded = after.optimized_switches_folding - before.optimized_switches_folding;
             assert_eq!(answer, i64::from(!retained), "{folded} folded");
             assert_eq!(folded > 0, !retained, "{folded} folded");
@@ -5715,8 +5801,7 @@ mod polls {
             assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 6);
         }
         interpreter.set_scavenge_threshold(16 * 1024);
-        interpreter
-            .enter(|mutator| mutator.jit.before_poll_reentry = Some(install_the_copy_once_more));
+        interpreter.enter(|mutator| mutator.jit.after_poll_exit = Some(install_the_copy_once_more));
         let before = interpreter.jit_statistics();
         assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 6);
         let after = interpreter.jit_statistics();
@@ -5730,11 +5815,23 @@ mod polls {
     }
 
     /// `install_the_copy_again` at the first poll alone, so that the frame
-    /// goes on interpreted and switches into the copy at its next backward
-    /// jump.
-    fn install_the_copy_once_more(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        if mutator.jit.statistics.poll_deoptimizations == 0 {
-            install_the_copy_again(mutator, stopped);
+    /// switches into another install's copy than it left.
+    fn install_the_copy_once_more(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
+        mutator.jit.after_poll_exit = None;
+        install_the_copy_again(mutator, stopped);
+    }
+
+    /// `note_the_head`, and at the first poll has the machine code of `spare`,
+    /// compiled before `run:`'s copy, freed, so that the next compaction has
+    /// the copy to slide.
+    fn note_the_head_and_free_the_spare_body(mutator: &mut Mutator<'_>, left: &LeftAtPoll) {
+        note_the_head(mutator, left);
+        let spare = mutator.jit.bodies.iter().find_map(|body| {
+            let code = body.code.upgrade()?;
+            (body.is_entrant() && code.argument_count == 0).then_some(code)
+        });
+        if let Some(spare) = spare {
+            crate::jit::abandon(mutator, &spare);
         }
     }
 
@@ -5743,43 +5840,55 @@ mod polls {
     /// `COMPACT_CODE`, which compacts the zone at every safepoint and every
     /// other time spares the bodies with optimized code, sliding them, a frame
     /// went back in at a copy that starts elsewhere than where it left it,
-    /// the poll's entry looked up afresh, and the sum is the interpreter's.
+    /// the head's entry looked up afresh, and the sum is the interpreter's.
+    // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_poll_re_enters_the_copy_a_compaction_moved() {
+    fn a_frame_switches_back_into_the_copy_a_compaction_moved() {
+        HEADS.take();
+        let source = AN_ARGUMENT_DEAD_IN_A_LOOP
+            .replace(
+                "  public run: count = (",
+                "  spare = (\n    | index ::= 0. |\n    [index < 3] whileTrue: [index:: index + 1].\n  )\n\
+                 \x20 public run: count = (",
+            )
+            .replace(
+                "[round < 2] whileTrue: [",
+                "count = 100 ifTrue: [self spare].\n[round < 2] whileTrue: [",
+            );
         let Polled {
-            answer,
-            recorder,
-            statistics,
-            ..
+            answer, statistics, ..
         } = run_polling_with(
-            (AN_ALLOCATING_INLINED_LOOP, 10100),
-            100,
-            None,
+            (&source, 200),
+            300,
+            Some(note_the_head_and_free_the_spare_body),
             (
                 |_| {},
                 |interpreter| interpreter.set_stress(StressMode::CompactCode, true),
             ),
         );
-        assert_eq!(answer, 100 * 101);
+        assert_eq!(answer, 600);
         if a_stress_mode_is_on() {
             return;
         }
+        let heads = HEADS.take();
         assert!(
-            recorder
-                .poll_reentries
-                .iter()
-                .any(|(exit_start, entry_start, _)| exit_start != entry_start),
-            "a frame went back in at a moved copy: {:?} {statistics:?}",
-            recorder.poll_reentries
+            heads.iter().any(|head| head.moved_copy),
+            "a compaction moved a copy a frame had left: {heads:?}"
+        );
+        // Every one whose copy stands goes back in; where the compaction
+        // spared none, the frame waits for the next copy.
+        assert!(
+            statistics.optimized_switches >= heads.len() as u64,
+            "{heads:?} {statistics:?}"
         );
     }
 
-    /// Frees every optimized copy and compiles the one the frame about to
-    /// go back in ran afresh, for the same body and key: what a safepoint
+    /// Frees every optimized copy and compiles the one the frame that left
+    /// ran afresh, for the same body and key: what a safepoint
     /// that frees a copy and then installs what was requested since can
     /// do. Under no stress mode the copy is installed again.
-    fn install_the_copy_again(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        let physical = stopped.physical();
+    fn install_the_copy_again(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
+        let physical = stopped.physical;
         let code = mutator.heap.activation_code(physical);
         let frame = mutator.heap.activation_receiver_and_current_class(physical);
         crate::jit::invalidate_all_optimized(
@@ -5803,70 +5912,28 @@ mod polls {
         );
     }
 
-    /// A frame that left its optimized code at a poll does not go back in
-    /// at a copy installed for the same body and key since its own was
-    /// freed, whose poll of the same index is another compile's: the copy
-    /// is found by its install, and the frame goes on in baseline code
-    /// with the block its copy eliminated made, answering the
-    /// interpreter's sum.
+    /// A frame that left its optimized code at a poll goes into a copy
+    /// installed for the same body and key since its own was freed by that
+    /// copy's own facts, which name the loop's head and never the poll the
+    /// frame left at, answering the interpreter's sum.
     // spec: vm.machine.entered-only-at-entries
-    #[test]
-    fn a_copy_installed_again_in_its_place_is_not_entered() {
-        let Polled {
-            answer,
-            recorder,
-            statistics,
-            ..
-        } = run_polling(2_000, Some(install_the_copy_again));
-        assert_eq!(answer, 2_000 * 2_001);
-        if a_stress_mode_is_on() {
-            return;
-        }
-        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
-        assert!(
-            recorder.blocks.iter().any(|(_, block)| !block.below),
-            "the poll's frame made its block: {:?}",
-            recorder.blocks
-        );
-    }
-
-    /// `install_the_copy_again` at the first poll alone.
-    fn install_the_copy_again_once(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        if mutator.jit.statistics.poll_deoptimizations == 0 {
-            install_the_copy_again(mutator, stopped);
-        }
-    }
-
-    /// Ends the stress mode `OPTIMIZE_EARLY`, whose rows run out at once
-    /// anyway, for the JIT's own budget, which no loop of the measured run
-    /// spends.
-    fn spend_a_plain_budget(interpreter: &mut Interpreter) {
-        interpreter.set_stress(StressMode::OptimizeEarly, false);
-        interpreter.set_optimization_budget(240_000);
-    }
-
-    /// The one frame a collection's exit does not arm for, since it waits
-    /// at its poll, is armed for once it cannot go back in there, which is
-    /// the run's one arming. Its copy makes a block over it, so that the exit
-    /// leaves it as the copy takes it.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_frame_its_poll_does_not_take_back_is_armed_for() {
+    fn a_copy_installed_again_in_its_place_takes_the_frame_by_its_own_facts() {
         let Polled {
             answer, statistics, ..
-        } = run_polling_with(
-            (AN_ALLOCATING_LOOP_PAST_A_BLOCK, 5050),
-            2_000,
-            Some(install_the_copy_again_once),
-            (|_| {}, spend_a_plain_budget),
-        );
-        assert_eq!(answer, 1_000 * 2_001);
+        } = run_polling_without_a_block(2_000, Some(install_the_copy_again));
+        assert_eq!(answer, 4_000);
         if a_stress_mode_is_on() {
             return;
         }
-        assert_eq!(statistics.poll_deoptimizations, 1, "{statistics:?}");
-        assert_eq!(statistics.switch_back_armings, 1, "{statistics:?}");
+        assert!(statistics.optimized_switches_folding >= 1, "{statistics:?}");
+        assert_eq!(
+            statistics.optimized_switches,
+            statistics.safepoint_exits + statistics.eden_full_exits,
+            "{statistics:?}"
+        );
+        assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
     }
 
     /// Makes the optimized code compiled from now on give no poll an entry.
@@ -5874,16 +5941,17 @@ mod polls {
         interpreter.enter(|mutator| mutator.jit.refuse_poll_entries = true);
     }
 
-    /// A poll the compile gave no entry keeps the exit any interrupt point
-    /// takes: the exit makes the block the copy eliminated, the frame goes
-    /// on in baseline code, the exit is counted as one at a poll without
-    /// an entry -- neither a re-entry nor a deoptimization of one -- and
-    /// the sum is the interpreter's.
+    /// A frame that leaves a copy whose polls have no entry has none to go
+    /// back to: its loop goes on in baseline code, the exit counts no scope
+    /// left interpreted for a switch, and the sum is the interpreter's.
     // spec: vm.machine.back-into-optimized-code
     #[test]
-    fn a_poll_without_an_entry_keeps_the_full_exit() {
+    fn a_frame_of_a_copy_without_entries_goes_on_in_baseline_code() {
         let Polled {
-            answer, statistics, ..
+            answer,
+            recorder,
+            statistics,
+            ..
         } = run_polling_with(
             (AN_ALLOCATING_INLINED_LOOP, 10100),
             2_000,
@@ -5894,10 +5962,49 @@ mod polls {
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.polls_without_an_entry >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
-        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
+        assert!(statistics.safepoint_exits >= 1, "{statistics:?}");
+        assert_eq!(statistics.scopes_left_interpreted, 0, "{statistics:?}");
+        assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
         assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
+        assert!(!recorder.resumptions.is_empty(), "baseline code goes on");
+    }
+
+    /// Such a loop leaves its baseline code no more often than its body's
+    /// budget runs out, however many turns are left.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_loop_without_an_entry_tries_the_copy_once_a_budget() {
+        const BUDGET: i64 = 20_000;
+        for count in [2_000, 8_000] {
+            let Polled {
+                answer, statistics, ..
+            } = run_polling_with(
+                (AN_ALLOCATING_INLINED_LOOP, 10100),
+                count,
+                None,
+                (refuse_poll_entries, |interpreter| {
+                    interpreter.set_stress(StressMode::OptimizeEarly, false);
+                    interpreter.set_optimization_budget(BUDGET);
+                }),
+            );
+            assert_eq!(answer, count * (count + 1));
+            if a_stress_mode_is_on() {
+                return;
+            }
+            assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
+            // A turn spends less than forty of the budget's instructions.
+            let budgets = count * 40 / BUDGET + 1;
+            assert!(
+                statistics.budget_exits <= budgets.unsigned_abs(),
+                "{statistics:?}"
+            );
+            assert_eq!(
+                statistics.optimized_switch_refusals,
+                statistics.budget_exits + statistics.safepoint_exits,
+                "{statistics:?}"
+            );
+        }
     }
 }
 
@@ -5962,15 +6069,15 @@ const A_BODY_BELOW_ITSELF: &str = indoc! {"
     ) : ()
 "};
 
-/// A frame a collection's exit threw out of its copy goes back in at its
-/// next backward jumps though its body's row was parked meanwhile for the
-/// copy of another key, whose compile is then put off: `work:with:` of a
-/// `Second`, sent by the frame of a `First`, is the recompilee of
-/// `burn:`'s run-out, which comes after the collection.
+/// A frame stands in its copy through a collection a callee asks for, and
+/// goes on there though its body's row is parked meanwhile for the copy of
+/// another key, whose compile is then put off: `work:with:` of a `Second`, sent
+/// by the frame of a `First`, is the recompilee of `burn:`'s run-out, which
+/// comes after the collection.
 #[cfg(debug_assertions)]
-// spec: vm.machine.switch-into-optimized-code
+// spec: vm.machine.standing-frames
 #[test]
-fn a_recompile_put_off_keeps_the_switch_back() {
+fn a_recompile_put_off_leaves_the_caller_in_its_copy() {
     let module = ns_syntax::parse(A_BODY_BELOW_ITSELF).expect("parse");
     let resolved = crate::resolve(
         module,
@@ -5984,7 +6091,7 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     interpreter.set_stress(StressMode::StepDebugger, false);
     interpreter.set_jit_enabled(true);
     interpreter.set_stress(StressMode::CompileEarly, true);
-    // A scavenge's exit is one of those that arm.
+    // The frame that asks for the scavenge leaves for it, its callers do not.
     interpreter.set_every_safepoint_exits(true);
     interpreter.set_optimization_budget(5_000);
     let class = interpreter.load_module(&resolved);
@@ -6032,15 +6139,20 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     if a_stress_mode_is_on() {
         return;
     }
-    // The collection's exit armed the row, `burn:`'s run-out had the walk
-    // ask for the copy for `Second`, and that compile was put off.
-    assert_eq!(after.switch_back_armings - before.switch_back_armings, 1);
+    // `burn:`'s run-out had the walk ask for the copy for `Second`, and that
+    // compile was put off.
+    assert!(after.safepoint_exits > before.safepoint_exits);
     assert_eq!(after.recompilees_above - before.recompilees_above, 1);
     assert_eq!(held_after, held + 1, "put off");
     let installed = |copy: &&crate::jit::CustomizedCopy| copy.body != crate::jit::NO_BODY;
     assert_eq!(code.jit.copies.borrow().iter().filter(installed).count(), 1);
-    // All the same the frame of `First` is back in its copy.
-    assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+    // The frame of `First` never left its copy.
+    assert_eq!(after.optimized_switches, before.optimized_switches);
+    assert_eq!(
+        after.scopes_left_interpreted,
+        before.scopes_left_interpreted
+    );
+    assert!(after.returns_into_standing > before.returns_into_standing);
 }
 
 /// `looping`, `keeping`, which makes a block every turn, and `calling`, whose
@@ -6443,7 +6555,7 @@ mod leftover_armings {
             interpreter.set_stress(StressMode::StepDebugger, false);
             interpreter.set_jit_enabled(true);
             interpreter.set_stress(StressMode::CompileEarly, true);
-            // A scavenge's exit is one of those that arm.
+            // The frame a scavenge stops leaves its code for it.
             interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(budget);
             let class = interpreter.load_module(&resolved);
@@ -6530,13 +6642,13 @@ mod leftover_armings {
         }
     }
 
-    /// A collection's exit arms both loops of `run:`'s copy, and the inner
-    /// one's run-out switches the frame back: a trap then leaves the frame
-    /// waiting its budget in baseline code, rather than have what is left
-    /// of the arming send it straight back to the site it trapped at.
+    /// A collection below the inner loop leaves `run:`'s frame in its copy,
+    /// while the frame that asked for it leaves its own and switches back each
+    /// time: a trap then leaves `run:`'s frame waiting its budget in baseline
+    /// code, and nothing sends it straight back to the site it trapped at.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_trap_after_the_inner_loop_s_switch_back_leaves_the_copy() {
+    fn a_trap_after_a_collection_leaves_the_copy() {
         let mut subject = Subject::warmed();
         subject.set("collectingWithin");
         subject.set("changing");
@@ -6545,40 +6657,40 @@ mod leftover_armings {
             return;
         }
         assert!(scavenges >= 1, "{scavenges} scavenges");
-        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
-        let switches = after.optimized_switches - before.optimized_switches;
-        let folding = after.optimized_switches_folding - before.optimized_switches_folding;
-        assert!(folding >= 1, "the inner loop switched back");
-        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
-        assert_eq!(switches, folding, "the outer loop did not");
         assert_eq!(after.traps - before.traps, 1);
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(
+            after.optimized_switches - before.optimized_switches,
+            after.safepoint_exits - before.safepoint_exits,
+            "each a frame of `allocate:`"
+        );
+        assert_eq!(
+            after.optimized_switches_folding, before.optimized_switches_folding,
+            "neither loop of the copy switched back"
+        );
         assert!(subject.waits("run:"));
     }
 
-    /// What is left is here the arming of a body the copy inlined that no
-    /// frame the trap threw out runs: the collection's exit came past
-    /// `inner:then:`'s loop, so that `run:`'s run-out switched the frame
-    /// back, and `ask:` trapped. The arming stands, and a later activation
-    /// of `inner:then:` takes it once without its held caller going back.
+    /// The arming of a body the copy inlined that no frame the trap threw out
+    /// runs stands past the trap of `ask:`, and a later activation of
+    /// `inner:then:` takes it once without its held caller going back.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn an_inlined_body_s_arming_takes_no_trapped_caller_back() {
         let mut subject = Subject::warmed();
-        subject.set("collectingAfter");
+        let inner = subject.code("inner:then:");
+        subject
+            .interpreter
+            .enter(|mutator| assert!(budgets::arm_again(mutator, &inner)));
         // Up to the turn before the trap's: the arming is left over.
         let (before, after, _) = subject.run(30);
         let left_over = !subject.waits("inner:then:");
-        subject.set("none");
         subject.set("changing");
         let (_, trapped, _) = subject.run(60);
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
-        assert_eq!(
-            after.optimized_switches_folding, before.optimized_switches_folding,
-            "the inner loop did not switch back"
-        );
+        assert_eq!(after.optimized_switches, before.optimized_switches);
         assert!(left_over, "the inner loop's body is armed still");
         assert_eq!(trapped.traps - after.traps, 1);
         assert_eq!(trapped.made_not_entrant, before.made_not_entrant);
@@ -6588,9 +6700,8 @@ mod leftover_armings {
         assert!(subject.waits("run:"));
     }
 
-    /// An install's arming is left over as a collection's is where the
-    /// frame enters the copy by the interpreter's own backward jump, and
-    /// ends at the trap as well.
+    /// An install's arming is left over where the frame enters the copy by
+    /// the interpreter's own backward jump, and ends at the trap.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_trap_ends_what_is_left_of_an_install_s_arming() {
@@ -6605,7 +6716,6 @@ mod leftover_armings {
             return;
         }
         assert!(after.optimized_bodies > before.optimized_bodies);
-        assert_eq!(after.switch_back_armings, before.switch_back_armings);
         assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
         assert_eq!(after.optimized_switches - before.optimized_switches, 1);
         assert_eq!(after.traps - before.traps, 1);
@@ -6715,26 +6825,29 @@ mod leftover_armings {
         let run = subject.code("run:");
         subject
             .interpreter
-            .enter(|mutator| assert!(budgets::arm_switch_back(mutator, &run)));
+            .enter(|mutator| assert!(budgets::arm_again(mutator, &run)));
         let (before, after, _) = subject.run(60);
         if a_stress_mode_is_on() {
             return;
         }
         assert!(after.traps > before.traps);
-        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert_eq!(
+            after.scopes_left_interpreted,
+            before.scopes_left_interpreted
+        );
         assert_eq!(after.budget_exits, before.budget_exits);
         assert_eq!(after.optimized_switches, before.optimized_switches);
         assert!(after.returns_into_standing > before.returns_into_standing);
     }
 
-    /// A trap is no collection's exit though a collection is due: the tuple
+    /// A trap counts against the copy though a collection is due: the tuple
     /// `making:` makes requests a scavenge, without an exit, and the trap
     /// follows in the same turn, before any poll. The loop of `Other`'s
     /// `weight` then takes the safepoint, so that `making:`'s frame, which
     /// would leave for it at its own poll, goes on in baseline code.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_trap_with_a_safepoint_requested_arms_nothing() {
+    fn a_trap_with_a_safepoint_requested_leaves_no_scope_for_a_switch() {
         let mut subject = Subject::new(5_000);
         for _ in 0..10 {
             subject.answered("making:", 2_000);
@@ -6749,29 +6862,11 @@ mod leftover_armings {
         assert_eq!(scavenges, 1);
         assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
         assert_eq!(after.traps - before.traps, 1);
-        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert_eq!(
+            after.scopes_left_interpreted,
+            before.scopes_left_interpreted
+        );
         assert!(subject.waits("making:"));
-    }
-
-    /// An arming a trap ended is made again by the next collection's exit,
-    /// which sends its frame back at its next backward jump.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn a_collection_s_exit_after_a_trap_arms_again() {
-        let mut subject = Subject::warmed();
-        subject.set("collectingWithin");
-        subject.set("changing");
-        subject.run(60);
-        subject.set("restoring");
-        let (before, after, scavenges) = subject.run(60);
-        if a_stress_mode_is_on() {
-            return;
-        }
-        assert!(scavenges >= 1, "{scavenges} scavenges");
-        assert_eq!(after.traps, before.traps);
-        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
-        assert!(after.optimized_switches > before.optimized_switches);
-        assert_eq!(after.made_not_entrant, 0);
     }
 
     /// A full collection carries a pending switch back to the row of the
@@ -6785,7 +6880,7 @@ mod leftover_armings {
         let code = subject.code("run:");
         subject.interpreter.enter(|mutator| {
             budgets::arm_wait(mutator, &code, 7_000, PLAIN_BUDGET);
-            assert!(budgets::arm_switch_back(mutator, &code));
+            assert!(budgets::arm_again(mutator, &code));
         });
         subject.interpreter.collect_now();
         subject.interpreter.enter(|mutator| {
@@ -6839,7 +6934,7 @@ mod leftover_armings {
             };
             for code in [&inner, &run] {
                 budgets::arm_wait(mutator, code, 7_000, PLAIN_BUDGET);
-                assert!(budgets::arm_switch_back(mutator, code));
+                assert!(budgets::arm_again(mutator, code));
             }
             retire(mutator, &inner);
             assert_eq!(mutator.heap.armed_optimization_budget(&inner), Some(0));
@@ -7611,7 +7706,7 @@ mod trapped_frames {
             interpreter.set_stress(StressMode::StepDebugger, false);
             interpreter.set_jit_enabled(true);
             interpreter.set_stress(StressMode::CompileEarly, true);
-            // A scavenge's exit is one of those that arm.
+            // The frame a scavenge stops leaves its code for it.
             interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(5_000);
             let class = interpreter.load_module(&resolved);
@@ -7654,6 +7749,20 @@ mod trapped_frames {
                 after: self.interpreter.jit_statistics(),
                 scavenges: self.interpreter.collector_statistics().scavenges - scavenges,
             }
+        }
+
+        /// Has the next frame that goes on past its callee's return arm its
+        /// body's row (`arm_the_body_returned_to`).
+        fn arm_at_the_next_return(&mut self) {
+            self.interpreter.enter(|mutator| {
+                mutator.jit.before_resumption = Some(arm_the_body_returned_to);
+            });
+        }
+
+        /// Whether one has.
+        fn armed(&mut self) -> bool {
+            self.interpreter
+                .enter(|mutator| mutator.jit.before_resumption.is_none())
         }
 
         /// The wait kept beside the arming the row of `loop:with:odd:then:`
@@ -7724,24 +7833,42 @@ mod trapped_frames {
         assert_eq!(done.counts()[..2], [1, 0]);
     }
 
-    /// An arming a collection's exit made for another activation of the
-    /// body, which returned without taking it, sends no trapped frame back.
+    /// Arms the row of the body of the frame about to go on past its callee's
+    /// return, as another frame of that body held out of its copy leaves it
+    /// once that frame is gone (`budgets::end_withholding`), and does it once.
+    fn arm_the_body_returned_to(mutator: &mut Mutator<'_>) {
+        mutator.jit.before_resumption = None;
+        let innermost = mutator.heap.top_activation().expect("a frame goes on");
+        let code = mutator.heap.activation_code(innermost);
+        assert!(crate::jit::budgets::arm_again(mutator, &code));
+    }
+
+    /// An arming made for another activation of the body, which takes it at no
+    /// jump of its own, sends no trapped frame back.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn another_activation_s_arming_keeps_a_trapped_frame_out() {
         let runs = [60, 100].map(|turns| {
             let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            subject.arm_at_the_next_return();
             let done = subject.run("loopOdd:", turns);
-            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
             let budget_exits = done.after.budget_exits - done.before.budget_exits;
-            let counts = (done.counts(), armings, budget_exits);
-            (counts, subject.wait_beside_the_first_s_arming())
+            let counts = (done.counts(), budget_exits);
+            (
+                counts,
+                subject.armed(),
+                subject.wait_beside_the_first_s_arming(),
+            )
         });
         if a_stress_mode_is_on() {
             return;
         }
-        let [(short, short_wait), (long, long_wait)] = runs;
-        assert_eq!([short, long], [([1, 0, 0], 1, 0); 2]);
+        let [
+            (short, short_armed, short_wait),
+            (long, long_armed, long_wait),
+        ] = runs;
+        assert!(short_armed && long_armed);
+        assert_eq!([short, long], [([1, 0, 0], 0); 2]);
         // The arming stands behind the frame, which took it: its turns are
         // spent from the wait beside it.
         assert!(
@@ -7846,14 +7973,13 @@ mod trapped_frames {
         let runs = ["nestedSame:", "nestedOther:"].map(|selector| {
             let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
             let done = subject.run(selector, 60);
-            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
             let budget_exits = done.after.budget_exits - done.before.budget_exits;
-            (done.counts(), armings, budget_exits)
+            (done.counts(), budget_exits)
         });
         if a_stress_mode_is_on() {
             return;
         }
-        assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 0], 1, 0)]);
+        assert_eq!(runs, [([1, 0, 0], 0); 2]);
     }
 
     /// A held frame's withheld arming hides from no one that it delivers to
@@ -7864,20 +7990,23 @@ mod trapped_frames {
     #[test]
     fn a_loop_below_a_withheld_arming_takes_its_caller_s_caller_s_copy() {
         let mut subject = Subject::warmed("driving:", PLAIN_BUDGET);
+        subject.arm_at_the_next_return();
         let done = subject.run("drivingHeld:", 21);
+        let armed = subject.armed();
         if a_stress_mode_is_on() {
             return;
         }
-        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+        assert!(armed);
+        let left = done.after.safepoint_exits - done.before.safepoint_exits;
         let bodies = done.after.optimized_bodies - done.before.optimized_bodies;
         let exits = done.after.budget_exits - done.before.budget_exits;
         let folding =
             done.after.optimized_switches_folding - done.before.optimized_switches_folding;
-        // The second trap is the copy's, which expects other steps at
+        // A frame each scavenge stopped went back into its copy. The second trap is the copy's, which expects other steps at
         // `held:with:`'s end.
         assert_eq!(
-            (done.counts(), armings, exits, folding, bodies),
-            ([2, 0, 1], 2, 1, 1, 0)
+            (done.counts(), exits, folding, bodies),
+            ([2, 0, 1 + left], 1, 1, 0)
         );
     }
 
@@ -7887,14 +8016,13 @@ mod trapped_frames {
     #[test]
     fn an_unwind_past_a_held_frame_leaves_its_caller_in_its_copy() {
         let mut subject = Subject::warmed("loopsLeaving:", PLAIN_BUDGET);
-        // Leaves at its 51st turn, past the 41st, where the arming is made.
+        // Leaves at its 51st turn.
         let done = subject.run("nestedLeaving:", 1_000);
         if a_stress_mode_is_on() {
             return;
         }
-        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
         let budget_exits = done.after.budget_exits - done.before.budget_exits;
-        assert_eq!((done.counts(), armings, budget_exits), ([1, 0, 0], 1, 0));
+        assert_eq!((done.counts(), budget_exits), ([1, 0, 0], 0));
     }
 
     /// A held frame whose callee exits at every turn is entered at a return
@@ -7906,19 +8034,19 @@ mod trapped_frames {
     fn another_s_arming_costs_a_held_frame_no_exit_at_any_turn() {
         let runs = [60, 1_000].map(|turns| {
             let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            subject.arm_at_the_next_return();
             let done = subject.run("nestedExiting:", turns);
-            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
             let budget_exits = done.after.budget_exits - done.before.budget_exits;
             let exits = done.after.exits - done.before.exits;
-            (turns, done.counts(), armings, budget_exits, exits)
+            (turns, done.counts(), subject.armed(), budget_exits, exits)
         });
         if a_stress_mode_is_on() {
             return;
         }
-        for (turns, counts, armings, budget_exits, exits) in runs {
+        for (turns, counts, armed, budget_exits, exits) in runs {
             assert!(exits >= turns.unsigned_abs() - 31, "{exits} exits");
             assert_eq!(counts, [1, 0, 0], "{turns} turns");
-            assert_eq!(armings, 1, "{turns} turns");
+            assert!(armed, "{turns} turns");
             assert_eq!(budget_exits, 0, "{turns} turns");
         }
     }
@@ -7934,10 +8062,6 @@ mod trapped_frames {
         if a_stress_mode_is_on() {
             return;
         }
-        assert_eq!(
-            done.after.switch_back_armings, done.before.switch_back_armings,
-            "no collection's exit armed the row"
-        );
         assert_eq!(
             done.after.optimized_bodies,
             done.before.optimized_bodies + 1,
@@ -8665,7 +8789,10 @@ fn check_walks(recorder: &Recorder) -> Met {
         let stack = &recorder.exits[walk.exits].placements;
         let mut here = (0, 0, 0);
         let mut position = 0;
-        for (step, callee) in walk.registers.iter().enumerate() {
+        // A callee that has returned into the return stub is no frame of the
+        // stack the exit left.
+        let steps = walk.registers.iter().enumerate();
+        for (step, callee) in steps.skip(usize::from(walk.returned)) {
             let caller = if step == 0 && walk.refused {
                 let caller = stack[0];
                 let (first, count) = caller.call.expect("a refused call's sender stands at it");

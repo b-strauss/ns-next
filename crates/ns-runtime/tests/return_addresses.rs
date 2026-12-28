@@ -255,9 +255,9 @@ fn counts_are_the_program_s(lowering: Lowering) -> bool {
     lowering == Lowering::Optimized && !stressed
 }
 
-/// `run` loops: entered at a push, switched into at a loop's head, gone
-/// back into at a poll after a scavenge, and after a send whose callee left
-/// machine code -- `leaving:` sends a message nothing understands.
+/// `run` loops: entered at a push, switched into at a loop's head, gone back
+/// into there after a scavenge, and after a send whose callee left machine
+/// code -- `leaving:` sends a message nothing understands.
 const ENTERED_IN_ITS_MIDDLE: &str = indoc! {"
     class Subject = Object new () (
       leaving: value = (
@@ -292,8 +292,8 @@ const ENTERED_IN_ITS_MIDDLE: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Code entered in its middle -- at a push, at a loop's head, at a
-    /// poll, after a send -- has its stack pointer at its frame's extent
+    /// Code entered in its middle -- at a push, at a loop's head, after a
+    /// send -- has its stack pointer at its frame's extent
     /// from its first instruction, as code its prologue began has: the
     /// exits that follow each entry check where it stood.
     // spec: vm.machine.return-address-slot
@@ -301,8 +301,12 @@ ns_runtime::for_each_lowering! {
         answers_as_the_interpreter(ENTERED_IN_ITS_MIDDLE, lowering, |setting, statistics| {
             assert!(statistics.machine_entries > 0, "{setting:?}: {statistics:?}");
             match setting {
-                Setting::Baseline | Setting::Optimized => {
+                Setting::Baseline => {
                     assert!(statistics.returns_into_standing > 0, "{setting:?}: {statistics:?}");
+                }
+                Setting::Optimized => {
+                    assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
+                    assert!(statistics.stands > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
                 Setting::BaselineScavenging | Setting::OptimizedScavenging => {
@@ -315,7 +319,6 @@ ns_runtime::for_each_lowering! {
                 }
                 #[cfg(debug_assertions)]
                 Setting::OptimizedExiting => {
-                    assert!(statistics.poll_reentries > 0, "{setting:?}: {statistics:?}");
                     assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
                 }
                 _ => {}
@@ -326,8 +329,8 @@ ns_runtime::for_each_lowering! {
 
 /// A frame machine code was entered at, by each way in, returns from
 /// machine code: pushed (`quiet:`), returned to after its callee left
-/// machine code (`leaving:`), at a loop's head and at a poll of a loop that
-/// allocates (`allocating:`), at a loop's head in the copy of the loop's
+/// machine code (`leaving:`), at the head of a loop that allocates
+/// (`allocating:`), at a loop's head in the copy of the loop's
 /// sender (`folding:`, whose copy inlines `count:`), and called by an
 /// interpreted send, of a method and of a block (`called:`, whose body
 /// machine code leaves at `missing` before it sends them).
@@ -429,7 +432,7 @@ ns_runtime::for_each_lowering! {
                 }
                 #[cfg(debug_assertions)]
                 Setting::OptimizedExiting => {
-                    assert!(returned.at_a_poll > 0, "{setting:?}: {statistics:?}");
+                    assert!(returned.at_a_loop_head > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
                 _ => {}

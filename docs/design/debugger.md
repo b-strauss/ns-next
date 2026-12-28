@@ -150,7 +150,7 @@
 > `interpreter/safepoint.rs` (`Interpreter::safepoint`, which serves the
 > debugger first, `SafepointOutcome`, `PAUSE_DEBUGGER`'s schedule), `vm.rs`
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
-> (`deoptimize_stopped_at_poll`, in every JIT build); the patchable slots and
+> (`held::settle`, in every JIT build); the patchable slots and
 > their originals (`bytecode/compact.rs`, `EncodedBody::patch_all`,
 > `restore_all`, `original`; `CompiledCode::patch_all`, `is_patched` in
 > `bytecode.rs`), the run loop's `Breakpoint` arm and its decision (`vm.rs`;
@@ -302,27 +302,20 @@ debugging API at the safepoint". What it and the later stages build on:
   what a frame's return does besides delivering its value.
 - **The JIT** materializes every compiled frame of its stretch into the
   interpreter's frames at an exit (`r[vm.machine.observers-after-exit]`;
-  `jit/materialize.rs`); a frame running
-  machine code reads as the interpreter's word for word once an exit has
-  written it, with one exception: a poll's exit in optimized code is
-  light. It
-  writes the inlined scopes' headers but defers making the blocks the copy
-  eliminated (`materialize::defer_blocks`), and once the
-  safepoint is served the frame goes back into its optimized code at the
-  poll (`vm::after_safepoint`, `jit::resumed_at_poll`), restoring what the
-  code past the poll reads from frame words or from the code's constants
-  (`metadata::head_restores`) and never looking at the frame's compiled
-  mark; `jit::deoptimize_stopped_at_poll`, in every JIT build, makes the
-  deferred blocks and sends the frame on in baseline code instead, which
-  the debugger's stop and termination and the stress mode `SUSPEND_FRAMES` call
-  during the safepoint ([execution.md](execution.md), "Back into optimized
-  code at a poll"; "The stop" below).
-  Freeing a body's machine code is safe for frames stopped in it,
-  which go on interpreted (`jit/mod.rs`, `abandon`). An install frees
-  every optimized copy that relied on an application it rebuilds
-  (`invalidate_applications`, keyed by dispatch id); each copy records the
-  code ids it inlined (`CopyDependencies::code_ids`), today so that a full
-  collection keeps those ids alive.
+  `jit/materialize.rs`); a frame running machine code reads as the interpreter's
+  word for word once an exit has written it, the blocks its copy eliminated
+  made. An exit writes the topmost physical frame alone; those that called it
+  stand in machine code until `held::settle` writes them, which the debugger's
+  stop and termination and the stress mode `SUSPEND_FRAMES` ask for before
+  anything reads the stack ([execution.md](execution.md), "The interpreter runs
+  above standing frames"; "The stop" below). A frame that stopped at a poll goes
+  back into its copy at its loop's next backward jump (there, "Back into
+  optimized code after an exit"). Freeing a body's machine code is safe for
+  frames stopped in it, which go on interpreted (`jit/mod.rs`, `abandon`). An
+  install frees every optimized copy that relied on an application it rebuilds
+  (`invalidate_applications`, keyed by dispatch id); each copy records the code
+  ids it inlined (`CopyDependencies::code_ids`), today so that a full collection
+  keeps those ids alive.
 - **The safepoint poll**: the interpreter polls at every push, every
   caller resumed and every backward jump, one compare of the whole request
   word with zero; machine code polls at each loop's head the same way, and
@@ -937,16 +930,19 @@ provides ("Launching, the start and the end"): `terminate` stays
 orderly, and `disconnect` with `terminateDebuggee` ends the process at
 once.
 
-The DAP request `setBreakpoints` arrives while the program runs, as
-`pause` and `terminate` do, and becomes `SetBreakpoints`, which the next
-safepoint serves from the queue without stopping
-(`a_breakpoint_set_while_running_takes_effect`). `disconnect` is no
-command of the VM's: a connecting agent drops both halves of the remote,
-which detaches the debugger with every breakpoint removed ("Detaching"),
-and a listening one, which serves another client next, sends the
-configuration commands that remove every breakpoint and continues a
-stopped program; either way the program runs on ("Launching, the start
-and the end").
+The DAP request `setBreakpoints` arrives while the program runs, as `pause` and
+`terminate` do, and becomes `SetBreakpoints`, which the next safepoint serves
+from the queue without stopping (`a_breakpoint_set_while_running_takes_effect`).
+Compiled frames stand while the commands that stop nothing are served
+(`Interpreter::serve_commands_under_standing_frames`;
+[execution.md](execution.md), "Frames stand through a collection"): a breakpoint
+gives up every copy that holds the body, whose frames then leave it, and the
+other commands change no frame. `disconnect` is no command of the VM's: a
+connecting agent drops both halves of the remote, which detaches the debugger
+with every breakpoint removed ("Detaching"), and a listening one, which serves
+another client next, sends the configuration commands that remove every
+breakpoint and continues a stopped program; either way the program runs on
+("Launching, the start and the end").
 
 Open: [issue 155](../issues/0155-stage-1-of-debugger-leaves-three-cases-untested.md),
 stage 1 of the debugger leaves three cases untested and two orders held
@@ -954,19 +950,14 @@ by review only.
 
 ### The stop
 
-A stop (`Interpreter::stop`, `debugger/mod.rs`) first makes the frame its
-optimized code's poll left go on in baseline code
-(`jit::deoptimize_stopped_at_poll`, in every JIT build, counted in
-`JitStatistics::poll_deoptimizations`): the light exit of a poll in
-optimized code wrote the inlined scopes' headers but deferred the blocks
-the copy eliminated, and would go back into the optimized code at the
-poll, restoring values from the code's constants rather than the frame
-("What exists"). Made now, the deferred blocks exist and every frame of
-the stack is the interpreter's word for word before the agent reads it
+A stop (`Interpreter::stop`, `debugger/mod.rs`) finds every frame of the
+stack the interpreter's word for word before the agent reads it
 (`r[vm.machine.observers-after-exit]`;
-`a_stop_at_an_optimized_poll_is_deoptimized`). Every other compiled frame
-of the stretch was materialized by the exit that left it for the
-safepoint, and frames of earlier stretches by the exits that left them.
+`a_stop_at_an_optimized_poll_finds_the_interpreter_s_frame`). The frame the
+machine code stopped in left it by an exit, which made the blocks its copy had
+eliminated, and those that stood below it are written once, before the
+safepoint serves anything (`held::settle`), or as the stop begins where the
+pause it is for came later.
 
 The stop then sends `Stopped { reason, returned, elsewhere }` -- a pause's, a
 breakpoint's with the ids standing at its slot, an exception

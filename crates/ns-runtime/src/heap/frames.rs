@@ -1195,6 +1195,10 @@ impl FrameStack {
         let ordinary_end = decision.band_end.map_or(committed_end, |end| {
             Self::position_below(end).min(committed_end)
         });
+        // Frames of machine code may stand through the collection, whose pushes
+        // are held to the end set here from now on, no more to a test's seat.
+        #[cfg(test)]
+        self.check_seat_sentinel();
         self.set_ordinary_end(ordinary_end);
         let Some(end) = decision.kept_end else {
             return 0;

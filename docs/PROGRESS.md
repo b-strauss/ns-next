@@ -7137,44 +7137,36 @@ third stage, inlining, is next.
 
 ## Inlining, road step 9's third stage (2026-11-09)
 
-Optimized code that inlines ([execution.md](design/execution.md),
-"Inlining"). Before a copy's graph is built, a tree of snapshots of the
-body and its callees is taken, each callee's receiver read through a
-new table from dispatch id back to application, and a plan made over
-it: candidates by estimated frequency -- loop depth times the callee's
-spent budget share -- under Strongtalk's cost model and limits, the
-block limit raised to 140 by measurement. A cached send is a type-case
-of up to four inlined callees in the cache's order, each customized to
-its receiver's application, whose fall-through traps where the site
-never trapped and every cached type has an arm and sends otherwise;
-accessors, quick methods, a lazy getter, `==`, `class`, the
-`SmallInteger` operations and an `Array`'s or a `ByteArray`'s indexed
-access are nodes. Every inlined scope lies in the physical frame where
-the interpreter would push its activation, its receiver and current
-class header bindings written back like registers, so that at every
-interrupt point every scope's words are the interpreter's and the exit
-writes each scope's header in place (decided with the user on
-2026-11-07). A block is compiled with its home, and eliminated where
-nothing lets it escape -- the ways the feedback says never ran being
-traps -- and an exit that finds it live makes one closure, its home
-married in place (decided with the user on 2026-11-07); a callee whose
-scope would create a block that escapes is sent until stage 4. The
-budget's run-out exits, and the run loop walks up the stack for the
-recompilee, Strongtalk's `findTopInlinableFrame`, from a block up to
-its home only where the home is called often. A frame that left its
-optimized code at a poll goes back into it there after the safepoint,
-unless the safepoint freed or reinstalled its copy, reified a scope or
-rebuilt the stack (decided with the user on 2026-11-07). A copy records
-the applications, code ids and feedback bases it relied on, and an
-install, a reclaim or a slide that changes one frees it at once.
-Fifteen goldens under `goldens/runtime/optimizer/` pin the stage's
-paths. Measured against `master`, three pinned builds a side, every
-process held to the performance cores: -34.0% on the geometric mean of
-the twenty-seven sources, `bench_send` and `bench_loop` 84% faster,
-Queens 76%, List 69%, Richards 31%, DeltaBlue 20%; and the elimination
-of the `do:` blocks with the walk's rule for homes -6.1% and -6.3% more
-in two sittings, Permute 70% and Storage 20% faster ("What inlining
-moved").
+Optimized code that inlines ([execution.md](design/execution.md), "Inlining").
+Before a copy's graph is built, a tree of snapshots of the body and its callees
+is taken, each callee's receiver read through a new table from dispatch id back
+to application, and a plan made over it: candidates by estimated frequency --
+loop depth times the callee's spent budget share -- under Strongtalk's cost
+model and limits, the block limit raised to 140 by measurement. A cached send is
+a type-case of up to four inlined callees in the cache's order, each customized
+to its receiver's application, whose fall-through traps where the site never
+trapped and every cached type has an arm and sends otherwise; accessors, quick
+methods, a lazy getter, `==`, `class`, the `SmallInteger` operations and an
+`Array`'s or a `ByteArray`'s indexed access are nodes. Every inlined scope lies
+in the physical frame where the interpreter would push its activation, its
+receiver and current class header bindings written back like registers, so that
+at every interrupt point every scope's words are the interpreter's and the exit
+writes each scope's header in place (decided with the user on 2026-11-07). A
+block is compiled with its home, and eliminated where nothing lets it escape --
+the ways the feedback says never ran being traps -- and an exit that finds it
+live makes one closure, its home married in place (decided with the user on
+2026-11-07); a callee whose scope would create a block that escapes is sent
+until stage 4. The budget's run-out exits, and the run loop walks up the stack
+for the recompilee, Strongtalk's `findTopInlinableFrame`, from a block up to its
+home only where the home is called often. A copy records the applications, code
+ids and feedback bases it relied on, and an install, a reclaim or a slide that
+changes one frees it at once. Fifteen goldens under `goldens/runtime/optimizer/`
+pin the stage's paths. Measured against `master`, three pinned builds a side,
+every process held to the performance cores: -34.0% on the geometric mean of the
+twenty-seven sources, `bench_send` and `bench_loop` 84% faster, Queens 76%, List
+69%, Richards 31%, DeltaBlue 20%; and the elimination of the `do:` blocks with
+the walk's rule for homes -6.1% and -6.3% more in two sittings, Permute 70% and
+Storage 20% faster ("What inlining moved").
 
 Every end-of-batch group passed without a code change -- the first
 `linux` run found Docker Desktop stopped, and passed once it was
@@ -7391,28 +7383,24 @@ hands out, keeps the VM's clearing of a debugger bit from falling
 between the agent's two writes, and says which attachment is current,
 so that a detached or replaced remote arms nothing.
 
-The safepoint serves the debugger first: the commands queued while the
-program runs, the bit cleared before the queue is drained, and then a
-pause, whose stop makes a frame its optimized code's poll left go on in
-baseline code (`jit::deoptimize_stopped_at_poll`, now in every JIT
-build), sends `Stopped` and blocks on the command channel. A stop
-answers the run's frames, innermost first, each with its kind, its
-program counter, its body's span and its receiver; a frame's receiver,
-arguments and the registers below its first scratch register that the
-leftover analysis does not find tainted; and an instance's fields and
-an `Array`'s elements, paged, every value held as a `Root` for the stop
-and named by an id no later stop reuses. `Continue` goes on;
-`Terminate`, at a stop or while running, ends the run through the one
-unwinder, its `ensure:` blocks run, the host's send answering "the
-debugger terminated the program"; a dropped remote detaches the
+The safepoint serves the debugger first: the commands queued while the program
+runs, the bit cleared before the queue is drained, and then a pause, whose stop
+finds every frame the interpreter's, sends `Stopped` and blocks on the command
+channel. A stop answers the run's frames, innermost first, each with its kind,
+its program counter, its body's span and its receiver; a frame's receiver,
+arguments and the registers below its first scratch register that the leftover
+analysis does not find tainted; and an instance's fields and an `Array`'s
+elements, paged, every value held as a `Root` for the stop and named by an id no
+later stop reuses. `Continue` goes on; `Terminate`, at a stop or while running,
+ends the run through the one unwinder, its `ensure:` blocks run, the host's send
+answering "the debugger terminated the program"; a dropped remote detaches the
 debugger and lets the program finish. The stress mode `PAUSE_DEBUGGER`
 (`NS_NEXT_STRESS_PAUSE_DEBUGGER`) stops every program at the safepoints its
-schedule picks and reads its whole stack, every frame's variables and
-every value one level deep, so that the stress gate shows reading a
-stopped stack never changes an outcome nor reads a dead register.
-`crates/ns-runtime/tests/debugger.rs` holds the API to its
-behaviour, the machine-code pauses to the machine code they name. No
-golden's outcome changed.
+schedule picks and reads its whole stack, every frame's variables and every
+value one level deep, so that the stress gate shows reading a stopped stack
+never changes an outcome nor reads a dead register.
+`crates/ns-runtime/tests/debugger.rs` holds the API to its behaviour, the
+machine-code pauses to the machine code they name. No golden's outcome changed.
 
 Measured against `master`, three pinned builds a side, every process
 held to the performance cores: -0.61% on the geometric mean of the
@@ -9625,7 +9613,7 @@ design sections named.
   (`bytecode.register.inlined-lifetimes`); outside them they are dead as
   a callee's leftovers are -- the collector's pre-pass drops them, a
   suspension and the debugger take nothing from them, a returned frame
-  keeps none in its frame object and a poll's entry reads none back --
+  keeps none in its frame object and a loop head's entry reads none back --
   and the leftover analysis refuses a body that reads one where it may
   have been dropped, a debug build's every compiled body and the
   decoder's every image body (`bytecode.verify.inlined-lifetimes`). A
@@ -9824,8 +9812,8 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   live across an interrupt point kept in its frame's raw area on the native
   stack below its return address (`vm.machine.raw-area`), the graph repaired
   where it lives across a frame node; the exit's walk copies each area and
-  boxes its values into the frame words; a poll's entry and the switch at a
-  loop's head decode them again.
+  boxes its values into the frame words; the switch at a loop's head decodes
+  them again.
 - **The shadow** (decision 8): a `Float64` keeps its tagged word in its
   frame words, so that no tagging and no exit boxes a `Float` the program
   has seen twice -- found through a `Float` a `WeakArray` held
@@ -10152,23 +10140,21 @@ which stays open.
   debugger look at them, hold their values in free slots a description
   at each call names, and lie with every other tier's frames on one
   stack of ns-next's own; eight steps, each measured before the next.
-- **The switch back after a collection** (execution.md, "On-stack
-  replacement into optimized code"; `jit::arm_for_switch_back`): an
-  optimized frame a collection's exit throws out goes back into its copy
-  at its next backward jump but one, where it waited a whole budget
-  before. The exit arms the body's budget to run out at once and keeps
-  the wait it replaced; every other exit arms nothing. `jit/budgets.rs`
-  is the one writer of the budgets but for the heap's clears, which tell
-  the slot, all but the clear of a code id a full collection reclaims.
-  How often the switch is taken, before and now, is counted in issue 444;
-  the rule is `r[vm.machine.switch-into-optimized-code]`.
+- **The way back after an exit** (execution.md, "Back into optimized code after
+  an exit"): an optimized frame that leaves its code for no fault of its copy
+  goes on interpreted where the copy has its loop, and is back at its next
+  backward jump, where it waited a whole budget before. `jit/budgets.rs` is the
+  one writer of the budgets but for the heap's clears, which tell the slot, all
+  but the clear of a code id a full collection reclaims. The first form of it,
+  which armed the budget, is counted in issue 444; the rule is
+  `r[vm.machine.back-into-optimized-code]`.
 - **A frame a trap threw out stays out of the copy that trapped**
   (`jit::held_out_of`) until its body's budget has run out of its own
   wait, where it went straight back, trapped again and had a good copy
   retired.
-- **Measured** against the tree before it (execution.md, "What the switch
-  back moved"): loops that allocate up to 1.8% faster, a loop that trapped
-  59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
+- **Measured** against the tree before it (execution.md, "On-stack replacement
+  into optimized code"): loops that allocate up to 1.8% faster, a loop that
+  trapped 59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
   and 0.8% slower once warm, every other benchmark program level.
 - **The trial on Windows** (execution.md, "Conditions";
   `crates/ns-memory/tests/own_stack.rs`): Windows runs machine code on a

@@ -255,6 +255,9 @@ pub(crate) enum AtSafepoint {
     /// A look at the frames as they stopped, before they are read, which drops
     /// the words they have no use for (`look_for_a_test`).
     Look(fn(&mut Mutator<'_>)),
+    /// What the safepoint does once the debugger's commands are served, so
+    /// that one it sends waits for the next.
+    Ask(fn(&mut Mutator<'_>)),
     /// Each of these, in their order, at the one safepoint.
     All(Vec<AtSafepoint>),
 }
@@ -311,6 +314,7 @@ pub(super) fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
             }
         }
         AtSafepoint::Look(_) => {}
+        AtSafepoint::Ask(ask) => ask(mutator),
         AtSafepoint::LeaveHeld => super::held::leave_all(mutator),
         AtSafepoint::Invalidate(codes) => {
             let mut entries = Vec::new();

@@ -1545,9 +1545,12 @@ fn verify_known(mutator: &Mutator<'_>) {
 /// The rebuilt frame above the innermost held stretch returned `value`'s word
 /// and was popped: enters the frame that called it again, in the code its call
 /// returns to -- in the return stub where it is to leave that code --, as the
-/// callee's own return would have. Where the run loop is to take a safepoint
-/// before anything runs on, or a stack has no room for the entry, the frame is
-/// made the interpreter's instead, whose send takes the value.
+/// callee's own return would have. Where a collection waits for the run loop's
+/// safepoint -- one the frame asked for, whose memory may be needed before the
+/// stretch polls again -- or a stack has no room for the entry, the frame is
+/// made the interpreter's instead, whose send takes the value. Anything else
+/// asked for meanwhile, a compile above all, is served at the stretch's next
+/// poll or push, as where machine code returned.
 #[cold]
 #[inline(never)]
 pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption {
@@ -1562,9 +1565,10 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     if let Some(hook) = mutator.jit.before_resumption {
         hook(mutator);
     }
-    if mutator.heap.real_safepoint_requested()
-        || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing)
-    {
+    let collects = mutator.heap.collection_requested()
+        || mutator.heap.scavenge_requested()
+        || mutator.jit.compaction_requested();
+    if collects || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing) {
         peel(mutator, index, true);
         let Some(sender) = mutator.heap.top_activation() else {
             unreachable!("internal: the frame just written is the stack's");

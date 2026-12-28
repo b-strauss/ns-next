@@ -2789,9 +2789,7 @@ impl MacroAssembler {
     }
 
     /// `exit`, answering a label bound at the address it hands over: what
-    /// names a poll's exit in optimized code, so that the run loop finds
-    /// the entry of its loop's head, where the frame goes back in once the
-    /// safepoint is served
+    /// names a poll's exit in optimized code, by which the poll is found
     /// (`optimizing::emit::PollEntry`).
     pub(crate) fn exit_naming_its_address(
         &mut self,

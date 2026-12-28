@@ -481,11 +481,9 @@ fn jit_statistics_print_one_line_to_stderr() {
          # type-case arms, \
          # blocks eliminated, # blocks materialized, \
          # inlined frames materialized, # budget exits \
-         (# recompilees above), # poll re-entries, \
-         # poll deoptimizations, # polls without an entry, \
-         # stretches left standing, \
+         (# recompilees above), # stretches left standing, \
          # optimized switches (# of reified frames, # folding scopes, # refused), \
-         # switch-back armings"
+         # scopes left interpreted"
     );
 }
 
@@ -658,7 +656,7 @@ fn jit_statistics_count_what_inlining_did() {
 40
 8200040
 ",
-        &["stretches left standing", "poll re-entries"],
+        &["stretches left standing", "scopes left interpreted"],
     )
     .expect("a target with a JIT");
     assert!(stands[0] > 0, "{stands:?}");

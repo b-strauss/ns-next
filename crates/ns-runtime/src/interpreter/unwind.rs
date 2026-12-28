@@ -1074,6 +1074,9 @@ mod tests {
     fn a_later_signal_at_the_same_index_does_not_inherit_the_reserve() {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
+            // A compile the boot asked for, under a stress mode that optimizes
+            // early, holds the limit word at 0 until a safepoint serves it.
+            mutator.heap.clear_safepoint_request();
             let class = mutator.builtin_class(BuiltinClass::Object);
             let signalling = |class| ActivationHeader {
                 then: Continuation::VmErrorSignalled(Box::new(NewspeakError::error(
@@ -1146,6 +1149,9 @@ mod tests {
         };
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
+            // A compile the boot asked for, under a stress mode that optimizes
+            // early, holds the limit word at 0 until a safepoint serves it.
+            mutator.heap.clear_safepoint_request();
             let class = mutator.builtin_class(BuiltinClass::Object);
             let error = NewspeakError::error(crate::Symbol::SIGNAL, Value::nil(), "boom");
             let raised = mutator

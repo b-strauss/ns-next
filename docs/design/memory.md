@@ -916,10 +916,7 @@ check").
   such a word only where both sets hold it. A frame whose callee lies on
   its slots loses as well every register from the callee's header to its
   own window's end. A word inside the window of a frame above is left to
-  that frame, and a frame's header is never written. The registers an
-  eliminated block copied are kept beside the sets while its frame waits at
-  a poll to go back into its code, since only they hold the block's values
-  (`Heap::keep_for_blocks`; [execution.md](execution.md), "Inlining").
+  that frame, and a frame's header is never written.
 
   Each body keeps the answers the pre-pass asked of it, by program counter
   and question (`leftovers::RegisterSets`), so a frame costs a lookup and

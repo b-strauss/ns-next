@@ -178,9 +178,6 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
         budget_exits: after.budget_exits - before.budget_exits,
         recompilees_above: after.recompilees_above - before.recompilees_above,
-        poll_reentries: after.poll_reentries - before.poll_reentries,
-        poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
-        polls_without_an_entry: after.polls_without_an_entry - before.polls_without_an_entry,
         optimized_switches: after.optimized_switches - before.optimized_switches,
         optimized_switches_folding: after.optimized_switches_folding
             - before.optimized_switches_folding,
@@ -188,7 +185,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
             - before.optimized_switches_reified,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
-        switch_back_armings: after.switch_back_armings - before.switch_back_armings,
+        scopes_left_interpreted: after.scopes_left_interpreted - before.scopes_left_interpreted,
         raw_area_frames_materialized: after.raw_area_frames_materialized
             - before.raw_area_frames_materialized,
         raw_area_frames_refused: after.raw_area_frames_refused - before.raw_area_frames_refused,
@@ -218,7 +215,6 @@ fn entries_since(after: EntryCounts, before: EntryCounts) -> EntryCounts {
         at_a_push: after.at_a_push - before.at_a_push,
         after_a_send: after.after_a_send - before.after_a_send,
         at_a_loop_head: after.at_a_loop_head - before.at_a_loop_head,
-        at_a_poll: after.at_a_poll - before.at_a_poll,
         by_a_call: after.by_a_call - before.by_a_call,
         by_a_closure_call: after.by_a_closure_call - before.by_a_closure_call,
         after_standing: after.after_standing - before.after_standing,
@@ -1209,7 +1205,12 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answers, vec![expected_sum_of_squares()]);
         if pins_the_tiers(lowering) {
             assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
-            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            // One exit in all: the run-out that asks for the compile, after
+            // which the frame's next backward jump is the switch.
+            assert_eq!(statistics.optimization_requests, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches, 1, "{statistics:?}");
+            assert_eq!(statistics.budget_exits, 1, "{statistics:?}");
+            assert_eq!(statistics.exits, 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
         }
     }
@@ -1356,12 +1357,13 @@ fn run_over_collections(
 const PLAIN_BUDGET: i64 = 240_000;
 
 ns_runtime::for_each_lowering! {
-    /// A frame whose callee met a scavenge at its own poll is thrown out
-    /// of its copy with it, and switches back at its next backward jump,
-    /// at every scavenge, rather than once its budget has run out.
+    /// A frame whose callee takes the exit for a scavenge at its own poll
+    /// stands in its copy, while the callee's loop goes back into its own at
+    /// its next backward jump, at every scavenge.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_caller_s_loop_goes_back_after_its_callee_s_collection(lowering) {
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.back-into-optimized-code
+    fn a_caller_s_loop_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "run:", (2_000, 500), PLAIN_BUDGET);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
@@ -1369,40 +1371,42 @@ ns_runtime::for_each_lowering! {
                 statistics.optimized_switches >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert!(statistics.returns_into_standing >= scavenges - 2, "{statistics:?}");
+            assert_eq!(statistics.budget_exits, 0, "{statistics:?}");
         }
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same for a loop its caller's copy inlined: its frame, which has
-    /// no copy of its own to ask for, switches back into the caller's.
+    /// The same for a loop its caller's copy inlined.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn an_inlined_loop_goes_back_after_its_callee_s_collection(lowering) {
+    // spec: vm.machine.standing-frames
+    fn an_inlined_loop_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "through:", (5, 250), PLAIN_BUDGET);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
             assert!(
-                statistics.optimized_switches_folding >= scavenges - 2,
+                statistics.returns_into_standing >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert_eq!(statistics.inlined_frames_materialized, 0, "{statistics:?}");
         }
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same for a reified frame, which switches back into its copy,
-    /// whose code makes a block over it.
+    /// The same for a reified frame, whose copy makes a block over it.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_reified_caller_goes_back_into_its_copy(lowering) {
+    // spec: vm.machine.standing-frames
+    fn a_reified_caller_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "keeping:", (2_000, 500), 20_000);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
             assert!(
-                statistics.optimized_switches_reified >= scavenges - 2,
+                statistics.returns_into_standing >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert!(statistics.optimized_switches_reified <= 1, "{statistics:?}");
         }
     }
 }
@@ -1455,8 +1459,8 @@ const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
 /// How many turns -- `work:` sent to a `First`, making `count` arrays a
 /// turn of its loop, then to a `Second`, making none -- it takes until
 /// `work:`'s copy for `Second` is installed, the one for `First` there
-/// from the start, `None` past 1,000 turns, and how many bodies a
-/// collection's exit, which every safepoint takes, armed meanwhile.
+/// from the start, `None` past 1,000 turns, and how many scavenges ran
+/// meanwhile.
 #[cfg(debug_assertions)]
 fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
     let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
@@ -1474,6 +1478,7 @@ fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64
     }
     interpreter.set_optimization_budget(20_000);
     interpreter.set_scavenge_threshold(64 * 1024);
+    let scavenges = interpreter.collector_statistics().scavenges;
     let before = interpreter.jit_statistics();
     let turns = (1..=1_000).find(|_| {
         assert_eq!(
@@ -1483,28 +1488,25 @@ fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64
         assert_eq!(send_integer(&mut interpreter, &second, "work:", 0), 0);
         since(interpreter.jit_statistics(), before).optimized_bodies > 0
     });
-    (
-        turns,
-        since(interpreter.jit_statistics(), before).switch_back_armings,
-    )
+    let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+    (turns, u64::try_from(scavenges).expect("a count"))
 }
 
 ns_runtime::for_each_lowering! {
-    /// The budget is one per body, and a collection that arms it for a
-    /// frame of `First` keeps what frames of `Second` had spent of it:
-    /// `Second`'s copy comes as soon as it would without a scavenge,
-    /// though one arms the budget between any two of its frames, none of
-    /// which spends the whole of it.
+    /// The budget is one per body, and a collection below a frame of `First`
+    /// keeps what frames of `Second` had spent of it: `Second`'s copy comes
+    /// as soon as it would without a scavenge, though one runs between any two
+    /// of its frames, none of which spends the whole of the budget.
     #[cfg(debug_assertions)]
     // spec: vm.machine.switch-into-optimized-code
-    fn a_collection_s_arming_keeps_another_class_s_wait(lowering) {
+    fn a_collection_below_a_loop_keeps_another_class_s_wait(lowering) {
         let (undisturbed, _) = turns_to_the_second_copy(lowering, 0);
-        let (turns, armings) = turns_to_the_second_copy(lowering, 50);
+        let (turns, scavenges) = turns_to_the_second_copy(lowering, 50);
         if pins_the_tiers(lowering) {
             let undisturbed = undisturbed.expect("a copy without a scavenge");
             let turns = turns.expect("a copy across scavenges");
             assert!(undisturbed >= 5, "{undisturbed} turns");
-            assert!(armings >= turns - 1, "{armings} armings in {turns} turns");
+            assert!(scavenges >= turns - 1, "{scavenges} scavenges in {turns} turns");
             assert!(turns <= 2 * undisturbed, "{turns} turns, {undisturbed} undisturbed");
         }
     }
@@ -1555,12 +1557,12 @@ const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An exit with no safepoint requested arms nothing: it throws the
-    /// caller out of its copy as a collection's does, but at every call,
-    /// where going back at once would only be thrown out again.
+    /// An exit at a send throws its frame out of its copy at every call, where
+    /// going back at the loop's head at once would only be thrown out again:
+    /// no scope is left interpreted for that.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn an_exit_that_is_no_collection_s_arms_nothing(lowering) {
+    // spec: vm.machine.back-into-optimized-code
+    fn an_exit_at_a_send_leaves_no_scope_for_a_switch(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_EXITING_CALLEE, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
         interpreter.set_stress(StressMode::CompileEarly, true);
@@ -1584,7 +1586,7 @@ ns_runtime::for_each_lowering! {
         if pins_the_tiers(lowering) {
             assert_eq!(interpreter.collector_statistics().scavenges, scavenges);
             assert!(done.optimized_frames_materialized > 0, "{done:?}");
-            assert_eq!(done.switch_back_armings, 0, "{done:?}");
+            assert_eq!(done.scopes_left_interpreted, 0, "{done:?}");
         }
     }
 }
@@ -1694,23 +1696,23 @@ fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Each exit decides for itself whether it is a collection's: a trap
-    /// in a frame that begins its stretch, which nothing walks, arms
-    /// nothing though the last exit before it was a collection's, so that
-    /// the frame does not go straight back to the site it trapped at and
-    /// have its copy retired for it.
+    /// Each exit decides for itself whether it says something against the
+    /// copy: a trap in a frame that begins its stretch, which nothing walks,
+    /// leaves no scope for a switch though the last exit before it was a
+    /// collection's, so that the frame does not go straight back to the site
+    /// it trapped at and have its copy retired for it.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_trap_after_a_collection_s_exit_arms_nothing(lowering) {
+    // spec: vm.machine.back-into-optimized-code
+    fn a_trap_after_a_collection_s_exit_leaves_no_scope_for_a_switch(lowering) {
         let (collected, scavenges) = run_after(lowering, &["collecting"]);
         let (trapped, _) = run_after(lowering, &["collecting", "changing"]);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 1, "{scavenges} scavenges");
-            assert!(collected.switch_back_armings >= 1, "{collected:?}");
+            assert!(collected.scopes_left_interpreted >= 1, "{collected:?}");
             assert_eq!(collected.traps, 0, "{collected:?}");
             assert_eq!(trapped.traps, 1, "{trapped:?}");
             assert_eq!(
-                trapped.switch_back_armings, collected.switch_back_armings,
+                trapped.scopes_left_interpreted, collected.scopes_left_interpreted,
                 "{trapped:?}"
             );
             assert_eq!(trapped.made_not_entrant, 0, "{trapped:?}");
@@ -1741,10 +1743,13 @@ ns_runtime::for_each_lowering! {
     /// Where every safepoint takes the exit, an allocation that finds eden
     /// full leaves for a collection, though
     /// no safepoint is requested yet, also where the frame begins its
-    /// stretch and nothing walks it: each such exit arms its loop's body.
+    /// stretch and nothing walks it: after each such exit the loop goes on
+    /// interpreted and back into the copy at its next backward jump, no
+    /// budget spent in between.
     #[cfg(debug_assertions)]
+    // spec: vm.machine.back-into-optimized-code
     // spec: vm.machine.switch-into-optimized-code
-    fn an_allocation_that_finds_eden_full_arms_its_loop(lowering) {
+    fn a_loop_whose_allocation_finds_eden_full_goes_back_at_its_next_turn(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
         interpreter.set_stress(StressMode::CompileEarly, true);
@@ -1760,7 +1765,9 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         if pins_the_tiers(lowering) {
             assert!(done.eden_full_exits >= 10, "{done:?}");
-            assert!(done.switch_back_armings >= 1, "{done:?}");
+            assert_eq!(done.scopes_left_interpreted, done.eden_full_exits, "{done:?}");
+            assert_eq!(done.optimized_switches, done.eden_full_exits, "{done:?}");
+            assert_eq!(done.budget_exits, 0, "{done:?}");
         }
     }
 }
@@ -1872,7 +1879,7 @@ const A_SUM_OF_EITHER_KIND: &str = indoc! {"
 ns_runtime::for_each_lowering! {
     /// A frame whose word holds a `SmallInteger` where the copy keeps a
     /// `Float64` is refused the switch at the loop's head, as a value of
-    /// another kind -- the poll's entry decodes the word unchecked -- and
+    /// another kind -- the head's entry decodes the word unchecked -- and
     /// goes on in baseline code, answering the interpreter's sum.
     // spec: vm.machine.switch-into-optimized-code
     fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
@@ -1984,9 +1991,8 @@ const INNER_LOOP_SENT_FROM_A_LOOP: &str = indoc! {"
 ns_runtime::for_each_lowering! {
     /// A frame of `count:` at its loop's backward jump switches, with
     /// `run`'s frame below it, into `run`'s copy, which inlined `count:`:
-    /// at the poll of the inlined loop's head, `count:`'s activation
-    /// folded into the copy's frame as the poll's own re-entry folds the
-    /// scopes its exit wrote, and the answer is the interpreter's.
+    /// at the inlined loop's head, `count:`'s activation folded into the
+    /// copy's frame, and the answer is the interpreter's.
     // spec: vm.machine.switch-into-optimized-code
     fn an_inlined_loop_s_frame_switches_into_its_caller_s_copy(lowering) {
         let (answers, statistics, _) = run_optimizing(INNER_LOOP_SENT_FROM_A_LOOP, lowering, 1);
@@ -3180,14 +3186,14 @@ const A_SPLIT_LOOP_BODY: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A frame interpreted at the loop's backward jump switches into the
-    /// optimized copy at the poll of its head after a collection there,
-    /// which dropped the words of the inlined blocks' temporaries: the
-    /// poll's entry reads none of them back, and the sum is the
+    /// optimized copy at its head after a collection there, which dropped
+    /// the words of the inlined blocks' temporaries: the head's entry reads
+    /// none of them back, and the sum is the
     /// interpreter's.
     #[cfg(debug_assertions)]
     // spec: vm.compiler.inlined-temporaries-fresh
     // spec: vm.machine.switch-into-optimized-code
-    fn a_poll_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
+    fn a_loop_head_s_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
         let (mut interpreter, class) = load_with(A_SPLIT_LOOP_BODY, lowering);
         interpreter.set_stress(StressMode::OptimizeEarly, true);
         interpreter.set_stress(StressMode::CollectHeap, true);
@@ -4056,21 +4062,19 @@ const AN_ELIMINATED_BLOCK_S_VALUE: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A value a block captured is kept while the block lives, though
-    /// optimized code made no closure that would hold it: a scavenge at a poll
-    /// that takes the exit, after which the frame goes back into the code with
-    /// the block still unmade, finds it in its home's register. Pinned only
-    /// under no stress mode. Debug builds only, where a test sets the scavenge
-    /// threshold.
+    /// optimized code made no closure that would hold it: a scavenge at a
+    /// poll the frame stands at, the block still unmade, finds it in its home's
+    /// register. Pinned only under no stress mode. Debug builds only, where a
+    /// test sets the scavenge threshold.
     #[cfg(debug_assertions)]
     // spec: runtime.memory.variable-lifetime
-    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.standing-frames
     fn a_scavenge_at_a_poll_keeps_what_an_eliminated_block_captured(lowering) {
         let (mut interpreter, class) = load_customizing(AN_ELIMINATED_BLOCK_S_VALUE, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let pinned =
             run_until_inlining(&mut interpreter, &class, &subject, lowering, ("run:", 100), 2);
         interpreter.set_scavenge_threshold(64 * 1024);
-        interpreter.set_every_safepoint_exits(true);
         let scavenges = interpreter.collector_statistics().scavenges;
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 20_000);
@@ -4080,8 +4084,9 @@ ns_runtime::for_each_lowering! {
             return;
         }
         assert!(scavenges >= 2, "{scavenges} scavenges");
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
+        assert!(done.stands >= 2, "{done:?}");
+        assert_eq!(done.exits, 0, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
     }
 }
 
@@ -7907,7 +7912,9 @@ fn assert_eden_full_traps_nothing(source: &str) -> i64 {
         }
         let (_, roomy, _) = run_optimized_early(source, Lowering::Optimized, true, 6);
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
-        assert_eq!((roomy.eden_full_exits, roomy.stands), (0, 0), "{roomy:?}");
+        assert_eq!(roomy.eden_full_exits, 0, "{roomy:?}");
+        // A compile is asked for at a poll, whose frame stands meanwhile.
+        assert!(roomy.stands <= roomy.optimization_requests, "{roomy:?}");
         assert_eq!(
             (statistics.traps, statistics.made_not_entrant),
             (roomy.traps, roomy.made_not_entrant),
@@ -7948,11 +7955,11 @@ fn an_optimized_array_new_with_eden_full_takes_no_trap() {
 
 /// `array` is dead at the loop's head and named by the fallback closure of
 /// the conditional, which never runs: at the head's poll only a frame that
-/// made such a block keeps it, so a frame goes back into its copy there
+/// made such a block keeps it, so a frame switches back into its copy there
 /// with the word a scavenge dropped, which no code reads, where the
 /// safepoint takes the exit.
 #[cfg(debug_assertions)]
-// spec: vm.machine.back-into-optimized-code
+// spec: vm.machine.switch-into-optimized-code
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
@@ -7964,7 +7971,7 @@ fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
         run_optimized_early_configured(ARRAYS_ALLOCATED, Lowering::Optimized, true, 3, scavenging);
     assert_eq!(compiled, vec![1999 * 2000 / 2 + 3 * 2000; 3]);
     if !a_stress_mode_is_on() {
-        assert!(statistics.poll_reentries > 0, "{statistics:?}");
+        assert!(statistics.optimized_switches > 0, "{statistics:?}");
     }
 }
 
@@ -8399,6 +8406,14 @@ const OUT_OF_RANGE: &str = indoc! {"
         ].
         ^0
       )
+      public storeInArrayAt: index = (
+        store: elements at: index.
+        ^0
+      )
+      public storeInBytesAt: index = (
+        store: bytes at: index.
+        ^0
+      )
       public storePastArray = (
         store: elements at: 11.
       )
@@ -8441,20 +8456,25 @@ fn at_put_out_of_range_fails_as_the_interpreter_does() {
     }
 }
 
-/// The message of the error `selector` raises, sent to a `Subject` of
-/// `OUT_OF_RANGE` once `run` has optimized `store:at:`, whose copy inlines
-/// both receivers' `at:put:` -- with the JIT on or off -- and how many
-/// traps the send took.
-fn inlined_out_of_range_message(selector: &str, jit: bool) -> (String, u64) {
+/// The message of the error `selector` raises, sent `past` to a `Subject` of
+/// `OUT_OF_RANGE` once it has a copy of its own, which inlines `store:at:` and
+/// its receiver's `at:put:` -- with the JIT on or off -- and how many traps the
+/// send took.
+fn inlined_out_of_range_message((selector, past): (&str, i64), jit: bool) -> (String, u64) {
     let (mut interpreter, class) = load_customizing(OUT_OF_RANGE, Lowering::Optimized);
     interpreter.set_jit_enabled(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    expect_ok(
-        interpreter.send(&instance, Symbol::intern("run"), &[]),
-        "run",
-    );
+    for index in 1..=10 {
+        for _ in 0..10 {
+            assert_eq!(
+                send_integer(&mut interpreter, &instance, selector, index),
+                0
+            );
+        }
+    }
     let before = interpreter.jit_statistics().traps;
-    let message = match interpreter.send(&instance, Symbol::intern(selector), &[]) {
+    let past = interpreter.stash(ns_runtime::Value::small_integer(past));
+    let message = match interpreter.send(&instance, Symbol::intern(selector), &[past]) {
         Err(HostSignal::Error(error)) => error.message,
         Err(HostSignal::Return) => panic!("{selector}: a non-local return escaped"),
         Ok(_) => panic!("{selector}: the store past the end succeeded"),
@@ -8468,13 +8488,13 @@ fn inlined_out_of_range_message(selector: &str, jit: bool) -> (String, u64) {
 /// holds no error text.
 #[test]
 fn an_array_at_put_out_of_bounds_traps_and_raises_the_interpreter_s_error() {
-    for selector in ["storePastArray", "storePastBytes"] {
-        let (compiled, traps) = inlined_out_of_range_message(selector, true);
-        let (interpreted, _) = inlined_out_of_range_message(selector, false);
+    for store in [("storeInArrayAt:", 11), ("storeInBytesAt:", 0)] {
+        let (compiled, traps) = inlined_out_of_range_message(store, true);
+        let (interpreted, _) = inlined_out_of_range_message(store, false);
         assert_eq!(compiled, interpreted);
-        assert!(compiled.contains("out of range"), "{selector}: {compiled}");
+        assert!(compiled.contains("out of range"), "{store:?}: {compiled}");
         if a_copy_runs_to_its_trap() {
-            assert_eq!(traps, 1, "{selector}: the inlined bounds check traps");
+            assert_eq!(traps, 1, "{store:?}: the inlined bounds check traps");
         }
     }
 }
@@ -15543,11 +15563,12 @@ const A_CALLEE_SENT_FROM_AN_INLINED_SCOPE: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A callee that is not inlined, sent from inside an inlined scope
-    /// that holds an eliminated block, runs its budget out: the exit
-    /// writes the optimized frame's scopes and makes the block, the walk
-    /// stops at the scope's frame, which runs no copy of its own, and
-    /// every run answers what the interpreter does. Pinned as
+    /// that holds an eliminated block, runs its budget out: the optimized
+    /// frame stands, its block unmade, while the walk stops at the scope,
+    /// which runs no copy of its own, and every run answers what the
+    /// interpreter does. Pinned as
     /// `a_small_hot_callee_requests_its_caller_s_optimization` is.
+    // spec: vm.machine.standing-frames
     fn a_callee_sent_from_an_inlined_scope_runs_its_budget_out(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_CALLEE_SENT_FROM_AN_INLINED_SCOPE, lowering);
@@ -15564,8 +15585,9 @@ ns_runtime::for_each_lowering! {
         assert_eq!(copies_of(&mut interpreter, &class, "apply:to:"), 0);
         let base = class_answered(&mut interpreter, &subject, "baseClass");
         assert!(copies_of(&mut interpreter, &base, "weigh:") >= 1, "{done:?}");
-        assert!(done.materialized_blocks >= 1, "{done:?}");
-        assert!(done.inlined_frames_materialized >= 1, "{done:?}");
+        assert!(done.stretches_held >= 1, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
+        assert_eq!(done.inlined_frames_materialized, 0, "{done:?}");
     }
 }
 
@@ -16059,21 +16081,18 @@ fn twice_the_sum_to(count: i64) -> i64 {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A poll of optimized code that takes the exit for a scavenge inside an
-    /// inlined scope leaves lightly, and once the safepoint is served the
-    /// frame goes back into that same optimized code at that poll: every
-    /// poll exit of `run:`'s loop goes back in, none goes on in baseline
-    /// code -- no frame switches into it at its loop's head after a
-    /// safepoint -- and the answer is the interpreter's, whether the run
+    /// A frame stands at a poll inside an inlined scope through every
+    /// scavenge, the block its code keeps unmade across the poll not made:
+    /// no exit, no entry, and the answer is the interpreter's, whether the run
     /// loop entered `run:` at its push or a compiled sender called it.
     /// Pinned only under no stress mode: each changes which code runs, or
     /// leaves it at every poll. Debug builds only, where a test sets the
     /// scavenge threshold.
     #[cfg(debug_assertions)]
-    fn a_scavenge_in_an_inlined_loop_goes_back_into_its_optimized_code(lowering) {
+    // spec: vm.machine.standing-frames
+    fn a_scavenge_in_an_inlined_loop_leaves_the_frame_in_its_copy(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_scavenge_threshold(64 * 1024);
-        interpreter.set_every_safepoint_exits(true);
         let scavenges = interpreter.collector_statistics().scavenges;
         let before = interpreter.jit_statistics();
         assert_eq!(
@@ -16092,13 +16111,13 @@ ns_runtime::for_each_lowering! {
             return;
         }
         assert!(scavenges >= 2, "{scavenges} scavenges");
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
-        assert_eq!(done.safepoint_resumptions, 0, "{done:?}");
+        assert!(done.stands >= 2, "{done:?}");
+        assert_eq!(done.exits, 0, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
         assert_eq!(done.back_edge_switches, 0, "{done:?}");
-        assert!(rounds.poll_reentries >= 1, "{rounds:?}");
-        assert_eq!(rounds.poll_deoptimizations, 0, "{rounds:?}");
+        assert!(rounds.stands >= 1, "{rounds:?}");
+        assert_eq!(rounds.safepoint_exits, 0, "{rounds:?}");
+        assert_eq!(rounds.materialized_blocks, 0, "{rounds:?}");
     }
 }
 
@@ -16128,12 +16147,12 @@ ns_runtime::for_each_lowering! {
     /// A poll of optimized code that takes the exit for a scavenge while the
     /// loop holds its `Float` accumulator unboxed leaves, the exit boxing
     /// the accumulator into its frame word, and once the safepoint is
-    /// served the frame goes back in at that poll, the accumulator decoded
-    /// again: every poll exit goes back in, every poll has an entry, and
-    /// the answer is the interpreter's. Pinned only under no stress mode.
-    /// Debug builds only, where a test sets the scavenge threshold.
+    /// served the frame switches back in at the loop's head, the accumulator
+    /// decoded again: every exit goes back in, none is refused, and the
+    /// answer is the interpreter's. Pinned only under no stress mode. Debug
+    /// builds only, where a test sets the scavenge threshold.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
     fn a_scavenge_in_a_float_loop_goes_back_into_its_optimized_code(lowering) {
         let (mut interpreter, class) = load_customizing(A_FLOAT_LOOP_THAT_ALLOCATES, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -16151,10 +16170,9 @@ ns_runtime::for_each_lowering! {
         if lowering != Lowering::Optimized || a_stress_mode_is_on() {
             return;
         }
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
-        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
+        assert_eq!(done.optimized_switches, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
     }
 }
 
@@ -16164,12 +16182,12 @@ ns_runtime::for_each_lowering! {
     /// mode `COMPACT_CODE`, which compacts the zone at its safepoints and every
     /// other time spares the bodies that have optimized code, sliding them,
     /// every poll of `run:`'s loop is made to leave -- the mode holds the
-    /// safepoint request -- and the frame goes back in at the poll's entry
+    /// safepoint request -- and the frame goes back in at the head's entry
     /// looked up afresh in the moved copy, answering the interpreter's sum.
     /// Debug builds only, where the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.back-into-optimized-code
-    fn a_poll_re_enters_moved_code(lowering) {
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_switches_back_into_moved_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_every_safepoint_exits(true);
         interpreter.set_stress(StressMode::CompactCode, true);
@@ -16185,22 +16203,22 @@ ns_runtime::for_each_lowering! {
         }
         assert!(compactions >= 2, "{compactions} compactions");
         assert!(done.moved_bytes > 0, "{done:?}");
-        assert!(done.poll_reentries >= 1, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
     }
 }
 
 ns_runtime::for_each_lowering! {
     /// Under the stress mode `SUSPEND_FRAMES`, which suspends every activation
-    /// of the run into its frame at its safepoints, a frame that left its
-    /// optimized code at a poll cannot go back in, its stack rebuilt: before
-    /// the suspension the block the copy eliminated is made in the frame it is
-    /// live in, and every scope goes on from its frame in baseline code or the
-    /// interpreter, reading the block -- `nil` otherwise, which `value:` would
-    /// not understand -- and answering the interpreter's sum. Debug builds
-    /// only, where the stress mode `SUSPEND_FRAMES` exists.
+    /// of the run into its frame at its safepoints, a frame leaves its
+    /// optimized code at a poll: before the suspension the block the copy
+    /// eliminated is made in the frame it is live in, and every scope goes on
+    /// from its frame in baseline code or the interpreter, reading the block
+    /// -- `nil` otherwise, which `value:` would not understand -- and
+    /// answering the interpreter's sum. Debug builds only, where the stress
+    /// mode `SUSPEND_FRAMES` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.observers-after-exit
-    fn the_stress_mode_suspend_frames_deoptimizes_at_a_poll(lowering) {
+    fn the_stress_mode_suspend_frames_finds_the_interpreter_s_frames(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_stress(StressMode::SuspendFrames, true);
         let before = interpreter.jit_statistics();
@@ -16212,11 +16230,8 @@ ns_runtime::for_each_lowering! {
             return;
         }
         assert!(suspensions >= 1, "{suspensions} suspensions");
-        assert!(done.poll_deoptimizations >= 1, "{done:?}");
+        assert!(done.optimized_exits >= 1, "{done:?}");
         assert!(done.materialized_blocks >= 1, "{done:?}");
-        // The frame's exit armed nothing while it waited at its poll: it is
-        // armed for once it cannot go back in there.
-        assert!(done.switch_back_armings >= 1, "{done:?}");
     }
 }
 
@@ -16256,7 +16271,7 @@ ns_runtime::for_each_lowering! {
     /// A poll whose loop's head begins an inlined scope stops the frame,
     /// where the safepoint takes the exit, at
     /// the send that scope is inlined at, which runs again there: with no
-    /// stress mode the frame goes back in at every poll -- the load of the
+    /// stress mode the frame switches back in at every poll -- the load of the
     /// slot `index` the loop stores, which crosses the back edge bound to
     /// a scratch register alone, whose frame word the collector's pre-pass
     /// drops, is read past the head by no code but its own stores, so that no
@@ -16295,9 +16310,9 @@ ns_runtime::for_each_lowering! {
         if lowering != Lowering::Optimized || !copied || a_stress_mode_is_on() {
             return;
         }
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
+        assert_eq!(done.optimized_switches, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
     }
 }
 

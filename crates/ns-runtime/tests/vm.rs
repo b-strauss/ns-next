@@ -1390,13 +1390,21 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
     // do `PAUSE_DEBUGGER`'s evaluations, their push and their end.
     interpreter.set_stress(StressMode::StepDebugger, false);
     interpreter.set_stress(StressMode::PauseDebugger, false);
-    // The stress mode `REENTER_LOOPS` leaves the loop's baseline code at a
-    // budget's run-out, whose exit goes on interpreted at the loop's head past
-    // the poll of the jump it stood at: the safepoint comes a turn later.
-    interpreter.set_stress(StressMode::ReenterLoops, false);
-    // The stress mode `DISCARD_OPTIMIZED` gives the loop's copy up while its
-    // frame stands through the safepoint, whose exit then asks for another.
-    interpreter.set_stress(StressMode::DiscardOptimized, false);
+    // Once the loop's copy is installed, the loop leaves its baseline code at
+    // its budget's run-out, whose exit goes on interpreted at the loop's head
+    // past the poll of the jump it stood at: the safepoint comes a turn later.
+    // So the stress modes that optimize early are off, and a loop of 1000 turns
+    // is not optimized. `DISCARD_OPTIMIZED` would also give the copy up while
+    // its frame stands through the safepoint, whose exit then asks for another.
+    for mode in [
+        StressMode::OptimizeEarly,
+        StressMode::ReenterLoops,
+        StressMode::ForceDeopts,
+        StressMode::DiscardOptimized,
+        StressMode::LeaveCallers,
+    ] {
+        interpreter.set_stress(mode, false);
+    }
     interpreter.set_stress(StressMode::MoveObjects, true);
     let answer = expect_ok(send(&mut interpreter, &probe, "count", &[]), "count");
     let safepoints = interpreter.stress_safepoints();

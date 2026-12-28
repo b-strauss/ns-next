@@ -1651,12 +1651,13 @@ const OPTIMIZED: &str = indoc! {"
     ) : ()
 "};
 
-/// A stop at a poll of optimized code is deoptimized before the stack is
-/// read, and the program, continued, goes on and stops again.
+/// A frame a stop finds at a poll of its optimized code leaves the code
+/// before the stack is read, and the program, continued, goes on and stops
+/// again.
 // spec: vm.machine.observers-after-exit
 // spec: vm.machine.written-frame-goes-on-interpreted
 #[test]
-fn a_stop_at_an_optimized_poll_is_deoptimized() {
+fn a_stop_at_an_optimized_poll_finds_the_interpreter_s_frame() {
     let (mut interpreter, instance) = instance_of(OPTIMIZED, Lowering::Optimized);
     interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_stress(StressMode::OptimizeEarly, true);
@@ -1671,9 +1672,9 @@ fn a_stop_at_an_optimized_poll_is_deoptimized() {
         &instance,
         Duration::from_millis(100),
         // Past its push, at the poll of its loop. No frame says at a stop
-        // that it left optimized code, which the stop deoptimized: that the
-        // polls are optimized code's is the counter's alone to say, below,
-        // over every stop of the run, those passed over included.
+        // that it left optimized code: that the polls are optimized code's is
+        // the counter's alone to say, below, over every stop of the run, those
+        // passed over included.
         |_, frames| frames[0].kind == method("spin:") && frames[0].program_counter > 0,
         |remote| {
             let frames = stack_trace(remote);
@@ -1690,8 +1691,8 @@ fn a_stop_at_an_optimized_poll_is_deoptimized() {
     );
     if counters_are_exact() {
         assert!(
-            after.poll_deoptimizations > before.poll_deoptimizations,
-            "no stop was deoptimized: {before:?} {after:?}"
+            after.optimized_exits > before.optimized_exits,
+            "no stop had a frame leave optimized code: {before:?} {after:?}"
         );
     }
 }

@@ -80,8 +80,8 @@ impl StressBackOff {
 /// (`MachineWord::DeoptCountdown`), the Fibonacci numbers up to 987:
 /// small ones, so that the exit falls on every point of a short stretch
 /// of optimized code, and large ones, so that it falls deep in a long
-/// one too. A forced exit leaves its activation's optimized code for
-/// good, since a frame goes back into it only at a push, and holds the
+/// one too. A forced exit has its activation leave the optimized code, which
+/// goes back into it at a loop's head at the earliest, and holds the
 /// safepoint that sets the next countdown, so that an activation's n-th
 /// point is forced only by a countdown of at least n: a rotation that
 /// stopped at 13 would never force an exit past a loop's first few turns,

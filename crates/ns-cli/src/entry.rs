@@ -95,11 +95,9 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} type-case arms, \
          {} blocks eliminated, {} blocks materialized, \
          {} inlined frames materialized, {} budget exits \
-         ({} recompilees above), {} poll re-entries, \
-         {} poll deoptimizations, {} polls without an entry, \
-         {} stretches left standing, \
+         ({} recompilees above), {} stretches left standing, \
          {} optimized switches ({} of reified frames, {} folding scopes, {} refused), \
-         {} switch-back armings",
+         {} scopes left interpreted",
         statistics.compiled_bodies,
         statistics.compiled_twins,
         statistics.compile_nanoseconds as f64 / 1_000_000.0,
@@ -128,15 +126,12 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.inlined_frames_materialized,
         statistics.budget_exits,
         statistics.recompilees_above,
-        statistics.poll_reentries,
-        statistics.poll_deoptimizations,
-        statistics.polls_without_an_entry,
         statistics.stands,
         statistics.optimized_switches,
         statistics.optimized_switches_reified,
         statistics.optimized_switches_folding,
         statistics.optimized_switch_refusals,
-        statistics.switch_back_armings,
+        statistics.scopes_left_interpreted,
     );
 }
 

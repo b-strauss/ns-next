@@ -777,7 +777,7 @@ pub(crate) fn join(
 ) -> Vec<Binding> {
     let block = graph.block(successor);
     // A loop's head has an entry besides, of a frame switching in from the
-    // interpreter or going back in after a poll's exit, whose frame words
+    // interpreter, whose frame words
     // hold what the interpreter's frame holds: the shadow of every `Float64`
     // the entry reads from them, a way in that holds it
     // (`r[vm.machine.float-shadow]`).
@@ -1785,7 +1785,7 @@ pub(crate) mod tests {
         ) -> Vec<Binding> {
             let block = graph.block(successor);
             // A loop's head has an entry besides, of a frame switching in from
-            // the interpreter or going back in after a poll's exit, whose frame
+            // the interpreter, whose frame
             // words hold what the interpreter's frame holds: the shadow of every
             // `Float64` the entry reads from them, a way in that holds it
             // (`r[vm.machine.float-shadow]`).

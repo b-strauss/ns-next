@@ -868,11 +868,6 @@ struct ActivationStack {
     /// reference, which no body's analysis knows, so every variable is kept
     /// meanwhile (`Heap::set_evaluation_runs`).
     evaluation_runs: bool,
-    /// The registers of the activations on top that blocks optimized code
-    /// eliminated captured, while their frame waits to go back into that
-    /// code (`Heap::keep_for_blocks`).
-    #[cfg(ns_jit)]
-    kept_for_blocks: Vec<KeptForBlock>,
     /// What the pop of the frame the run loop entered machine code at works
     /// from, while that code runs (`Heap::note_entered_frame`).
     #[cfg(ns_jit)]
@@ -948,16 +943,6 @@ struct EnteredObject {
 pub(crate) struct StackExtent {
     top: usize,
     innermost: u32,
-}
-
-/// What a block that exists in no object captured of its home's activation
-/// (`Heap::keep_for_blocks`).
-#[cfg(ns_jit)]
-pub(crate) struct KeptForBlock {
-    /// The frame of the home's activation.
-    pub(crate) home: PhysicalFrame,
-    /// The registers whose values the block was handed.
-    pub(crate) registers: Box<[u16]>,
 }
 
 /// The optimized copy a trap threw a frame out of, and when: what decides
@@ -2202,33 +2187,6 @@ impl ActivationStack {
         )
     }
 
-    /// `dead`, the registers the body of the frame at `offset` says it needs
-    /// no more, without those a block that is no object yet was handed
-    /// (`Heap::keep_for_blocks`); `None` where it was handed none.
-    #[cfg(ns_jit)]
-    #[inline(always)]
-    fn dead_but_kept_for_blocks(
-        &self,
-        offset: u32,
-        dead: &[Range<u16>],
-    ) -> Option<Vec<Range<u16>>> {
-        if self.kept_for_blocks.is_empty() {
-            return None;
-        }
-        let home = PhysicalFrame::of_header(offset);
-        let mut kept: Vec<u16> = self
-            .kept_for_blocks
-            .iter()
-            .filter(|kept| kept.home == home)
-            .flat_map(|kept| kept.registers.iter().copied())
-            .collect();
-        if kept.is_empty() {
-            return None;
-        }
-        kept.sort_unstable();
-        Some(crate::bytecode::leftovers::ranges_without(dead, &kept))
-    }
-
     /// What is asked of the registers of a frame at the program counter it
     /// stands at (`leftovers::Asked`), `retaining` saying whether it keeps
     /// them past its return.
@@ -2263,8 +2221,6 @@ impl ActivationStack {
             trapped: TrappedFrames::default(),
             keeps_every_variable: false,
             evaluation_runs: false,
-            #[cfg(ns_jit)]
-            kept_for_blocks: Vec::new(),
             #[cfg(ns_jit)]
             entered: None,
             #[cfg(ns_jit)]
@@ -10687,27 +10643,6 @@ impl<'gc> Heap<'gc> {
             .registers_at(code, program_counter, asked)
     }
 
-    /// Keeps, until `forget_kept_for_blocks`, the registers `kept` names
-    /// whatever their frames' bodies say: a block optimized code eliminated
-    /// was handed their values, which only its home's registers hold, and
-    /// is made of them if its frame does not go back into that code
-    /// (`jit::StoppedAtPoll`).
-    #[cfg(ns_jit)]
-    pub(crate) fn keep_for_blocks(&mut self, kept: Vec<KeptForBlock>) {
-        debug_assert!(
-            self.stack.kept_for_blocks.is_empty(),
-            "internal: one frame at a time waits at a poll"
-        );
-        self.stack.kept_for_blocks = kept;
-    }
-
-    /// Ends `keep_for_blocks`: the blocks were made, or their frame is back
-    /// in its code.
-    #[cfg(ns_jit)]
-    pub(crate) fn forget_kept_for_blocks(&mut self) {
-        self.stack.kept_for_blocks.clear();
-    }
-
     /// Marks `activation` as one whose registers must survive its return: it
     /// created a closure that reads its registers by reference
     /// (`CompiledCode::retains_for`).
@@ -11786,21 +11721,6 @@ impl<'gc> Heap<'gc> {
         )
     }
 
-    /// Where the object physical register `index` of the frame whose
-    /// registers start at `base` names lies, if it names one, read past
-    /// the frame's window too: what a test compares before and after a
-    /// safepoint, a word of an inlined scope's registers among them.
-    #[cfg(all(test, ns_jit))]
-    pub(crate) fn frame_word_object_offset(&self, base: RegisterBase, index: u16) -> Option<u64> {
-        Word::from_bits(
-            self.stack
-                .frames
-                .committed_word(base.position() as usize + index as usize),
-        )
-        .object_offset()
-        .map(std::num::NonZeroU64::get)
-    }
-
     /// The bits of physical register `index` of the frame whose registers
     /// start at `base`, read past the frame's window too: what a frame
     /// switching into optimized code at a loop's head is checked against,
@@ -12796,6 +12716,15 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn request_debugger_stop(&mut self) {
         self.machine_words
             .fetch_or(MachineWord::SafepointRequested, DEBUGGER_STOP);
+        self.synchronize_depth_limit();
+    }
+
+    /// Has the next poll serve the debugger's commands again
+    /// (`DEBUGGER_COMMANDS`): one the safepoint took it had to put back.
+    #[cfg(ns_jit)]
+    pub(crate) fn request_debugger_commands(&mut self) {
+        self.machine_words
+            .fetch_or(MachineWord::SafepointRequested, DEBUGGER_COMMANDS);
         self.synchronize_depth_limit();
     }
 
@@ -13922,20 +13851,12 @@ impl<'gc> Heap<'gc> {
         self.stack.live += added;
     }
 
-    /// Whether the stack still holds what a light exit of optimized code at
-    /// a poll left (`jit::StoppedAtPoll`): `inlined` activations above
-    /// `physical`, the innermost first, each the callee of the next, the
-    /// last `physical`'s, and none of them reified, since optimized code
-    /// keeps no reified word for an inlined scope -- nor `physical`, but
-    /// where `physical_reified` says it may be. Reads offsets only, so that a
-    /// rebuilt stack answers `false` rather than a stale handle's check.
+    /// Whether the innermost `inlined` activations stand above `physical`, each
+    /// the callee of the next, the last `physical`'s, and none of them
+    /// reified, since optimized code keeps no reified word for an inlined
+    /// scope.
     #[cfg(ns_jit)]
-    pub(crate) fn inlined_scopes_stand(
-        &self,
-        physical: ActivationReference,
-        inlined: u16,
-        physical_reified: bool,
-    ) -> bool {
+    fn inlined_scopes_stand(&self, physical: ActivationReference, inlined: u16) -> bool {
         let reified = |offset: u32| {
             self.stack
                 .header_word(offset, frame_header::REIFIED)
@@ -13952,14 +13873,12 @@ impl<'gc> Heap<'gc> {
                 None => return false,
             }
         }
-        offset == physical.offset && (physical_reified || !reified(offset))
+        offset == physical.offset
     }
 
-    /// Takes the `inlined` activations above `physical` -- the inlined
-    /// scopes a light exit of its optimized code at a poll wrote, which
-    /// `inlined_scopes_stand` found standing -- out of the stack's
-    /// bookkeeping, as a frame that goes back into the code there stands
-    /// for them: `physical` the innermost again, the top what it was when
+    /// Takes the `inlined` activations above `physical`, whose scopes the
+    /// optimized code `physical` enters inlined, out of the stack's
+    /// bookkeeping, as the frame of that code stands for them: `physical` the innermost again, the top what it was when
     /// the outermost was laid, and the live count and the depth count as
     /// many lower, as their pushes, which never happened, would have
     /// counted them. Their words stay, the copy's registers among them,
@@ -13968,8 +13887,8 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn fold_inlined_scopes(&mut self, physical: ActivationReference, inlined: u16) {
         debug_assert!(
-            self.inlined_scopes_stand(physical, inlined, true),
-            "internal: the scopes a poll's exit wrote stand above its frame"
+            self.inlined_scopes_stand(physical, inlined),
+            "internal: the scopes the copy inlined stand above its frame"
         );
         let mut offset = self.stack.innermost;
         let mut top = self.stack.frames.top();
@@ -13989,12 +13908,12 @@ impl<'gc> Heap<'gc> {
         self.adjust_counted_depth(-counted);
     }
 
-    /// `machine_frame_fits` for a frame that goes back into its optimized
-    /// code mid-body, `inlined` of its scopes standing above it on the
+    /// `machine_frame_fits` for a frame that enters optimized code
+    /// mid-body, `inlined` of its scopes standing above it on the
     /// stack until it does: the depth they count is taken off, and the
     /// depth limit read without a safepoint request's lowering of its
-    /// word, since the frame entered the code at its push already and the
-    /// code's polls take a request that stands.
+    /// word, since the frame is the stack's already and the code's polls take
+    /// a request that stands.
     #[cfg(ns_jit)]
     pub(crate) fn machine_frame_fits_without(
         &self,
@@ -14699,15 +14618,6 @@ impl<'gc> Heap<'gc> {
             if let Some(raw_area) = raw_area.take() {
                 claim(&mut claimed, raw_area);
             }
-            #[cfg(ns_jit)]
-            let kept = stack.dead_but_kept_for_blocks(offset, &set.dead);
-            #[cfg(ns_jit)]
-            let (dead, first_dead) = match &kept {
-                // Registers of the header among them are none it writes.
-                Some(dead) => (dead.as_slice(), Some(0)),
-                None => (&*set.dead, set.first_dead),
-            };
-            #[cfg(not(ns_jit))]
             let (dead, first_dead) = (&*set.dead, set.first_dead);
             let mut words = stack.frames.words_mut();
             if !window.untouched(&claimed, first_dead) {

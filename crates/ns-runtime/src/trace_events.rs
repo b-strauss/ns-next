@@ -266,7 +266,7 @@ pub enum TraceEventKind {
     OsrRefused { loop_head: u32, reason: OsrRefusal },
     /// A frame at the backward jump to `loop_head` -- interpreted, its
     /// own body's or that of a body a caller's copy inlined -- entered the
-    /// optimized copy at the poll of that head, the copy's facts checked
+    /// optimized copy at that head, the copy's facts checked
     /// against the frames, `folded` the activations between it and the
     /// copy's frame, which the copy's frame took in
     /// (`osr-optimized-entered`, its values `at=` and `folded=`): on-stack
@@ -275,8 +275,8 @@ pub enum TraceEventKind {
     /// A frame at the backward jump to `loop_head`, whose body or a
     /// caller's has an optimized copy, did not enter it for `reason`
     /// (`osr-optimized-refused`, its value `at=`): it goes on in baseline
-    /// code, and tries again once its body's budget has run out or a
-    /// collection's exit has armed it. Not a trap: the copy stays.
+    /// code, and tries again once its body's budget has run out. Not a
+    /// trap: the copy stays.
     OsrOptimizedRefused {
         loop_head: u32,
         reason: OptimizedSwitchRefusal,
@@ -637,8 +637,8 @@ pub enum OsrRefusal {
 }
 
 /// Why a frame at a backward jump did not enter the optimized copy of its
-/// body, or of a caller's that inlined it, at the poll of that loop's head
-/// (`jit::switch_into_optimized`): the first fact of the poll's
+/// body, or of a caller's that inlined it, at that loop's head
+/// (`jit::switch_into_optimized`): the first fact of the head's
 /// (`metadata::EntryFacts`) the frames did not hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptimizedSwitchRefusal {

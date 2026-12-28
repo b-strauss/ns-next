@@ -476,18 +476,18 @@ const AN_UNMADE_BLOCK: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// The blocks a frame leaves unmade at a poll are of the bodies they
-    /// were, though the safepoint frees the copy that named those by their
-    /// ids and then reclaims what nothing names: a block made afterwards by
-    /// its id was of whatever body had been given the id, or of none.
+    /// The blocks unmade in a frame that stands at a poll are of the bodies
+    /// they were, though the safepoint frees the copy that names those by
+    /// their ids and then reclaims what nothing names: the exit that makes
+    /// them afterwards would else make one of whatever body had been given
+    /// the id, or of none.
     // spec: vm.machine.code-ids-kept-with-code
-    // spec: vm.machine.back-into-optimized-code
-    fn a_block_left_unmade_at_a_poll_keeps_its_body(lowering) {
+    // spec: vm.machine.leaving-frames
+    fn a_block_unmade_in_a_standing_frame_keeps_its_body(lowering) {
         let mut subject = Subject::new(AN_UNMADE_BLOCK, lowering, true);
         // Of a size the leaf makes, as the run's is: optimized code makes a
         // smaller one itself, and traps where it is larger.
         subject.warm("run:", 300, 60);
-        subject.interpreter.set_every_safepoint_exits(true);
         subject.interpreter.enter(|mutator| mutator.jit.copies_freed_at_safepoints = true);
         let ran = subject.send("run:", 400_000);
         assert_eq!(ran.answer, 60);

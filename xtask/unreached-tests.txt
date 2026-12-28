@@ -4645,7 +4645,6 @@ ns-runtime jit::tests::machine::a_body_that_runs_to_a_return_is_compiled
 ns-runtime jit::tests::machine::a_body_with_its_one_copy_installed_asks_for_the_switch
 ns-runtime jit::tests::machine::a_budget_that_runs_out_asks_for_its_body_s_optimization
 ns-runtime jit::tests::machine::a_cache_fill_raises_the_running_body_s_wait
-ns-runtime jit::tests::machine::a_collection_s_arming_puts_the_wait_it_replaced_back
 ns-runtime jit::tests::machine::a_deferred_optimization_keeps_its_back_off
 ns-runtime jit::tests::machine::a_disabled_jit_refuses_a_body_at_its_first_entry
 ns-runtime jit::tests::machine::a_disabled_jit_refuses_an_abandoned_body_for_good
@@ -4654,7 +4653,7 @@ ns-runtime jit::tests::machine::a_full_zone_at_the_optimizing_install_compacts_a
 ns-runtime jit::tests::machine::a_leaf_can_install_while_machine_code_runs
 ns-runtime jit::tests::machine::a_listing_survives_a_compaction_before_its_flush
 ns-runtime jit::tests::machine::a_lookup_by_a_code_address_searches_once_and_never_answers_a_freed_body
-ns-runtime jit::tests::machine::a_pending_switch_back_ends_only_where_it_is_said_to
+ns-runtime jit::tests::machine::a_pending_arming_ends_only_where_it_is_said_to
 ns-runtime jit::tests::machine::a_reclaim_that_drops_a_pending_request_rearms_the_budget
 ns-runtime jit::tests::machine::a_replaced_zone_refuses_an_abandoned_body_only_when_the_jit_is_left_off
 ns-runtime jit::tests::machine::a_run_out_at_the_entry_asks_for_no_switch
@@ -4662,12 +4661,13 @@ ns-runtime jit::tests::machine::a_twin_too_large_for_the_zone_is_never_assembled
 ns-runtime jit::tests::machine::a_zone_laid_out_with_paddings_starts_its_stubs_and_bodies_there
 ns-runtime jit::tests::machine::a_zone_without_room_for_a_body_s_sites_refuses_it
 ns-runtime jit::tests::machine::an_abandoned_baseline_body_frees_its_optimized_code_too
+ns-runtime jit::tests::machine::an_arming_made_again_puts_the_wait_it_replaced_back
 ns-runtime jit::tests::machine::an_exhausted_zone_asks_again_after_its_held_compiles
 ns-runtime jit::tests::machine::an_exhausted_zone_compiles_a_body_that_fits
 ns-runtime jit::tests::machine::an_exhausted_zone_holds_an_optimization_known_not_to_fit
 ns-runtime jit::tests::machine::an_install_that_drops_a_pending_request_rearms_the_budget
 ns-runtime jit::tests::machine::an_optimization_refused_for_good_is_never_requested_again
-ns-runtime jit::tests::machine::arming_a_parked_budget_keeps_the_switch_back
+ns-runtime jit::tests::machine::arming_a_parked_budget_keeps_an_arming_made_again
 ns-runtime jit::tests::machine::clearing_every_row_ends_every_pending_switch
 ns-runtime jit::tests::machine::data_words_live_with_their_body
 ns-runtime jit::tests::machine::every_return_address_into_an_installed_body_names_it

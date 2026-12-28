@@ -332,12 +332,16 @@ crate::for_each_lowering! {
         for (source, count, expected, selectors, asked_by) in [
             (&*polls, 1_000, 7, &["run:"][..], AskedBy::Poll),
             (&fills_eden, 5_000, 7, &["run:"], AskedBy::FullEden),
-            (A_CALLER, 1, 93, &["caller:", "disturb:", "weigh:"], AskedBy::Push),
+            (A_CALLER, 0, 93, &["caller:", "disturb:", "weigh:"], AskedBy::Push),
         ] {
             let source = with_idle_methods(source, 6);
             let mut subject = Subject::new(&source, lowering, true);
             let compacting = compactions(&mut subject, 6);
             subject.warm("run:", 100, expected);
+            // With the count of the run too, which else traps, and no compile
+            // asked for from then on, which frames stand through as well.
+            subject.warm("run:", count, expected);
+            subject.interpreter.set_stress(StressMode::OptimizeEarly, false);
             subject.interpreter.set_scavenge_threshold(2 * 1024);
             let codes: Vec<_> = selectors
                 .iter()
@@ -356,7 +360,8 @@ crate::for_each_lowering! {
                 continue;
             }
             let (before, after) = (ran.before, ran.after);
-            assert_eq!(ran.stood[0][0].asked_by, asked_by);
+            let first = &ran.stood[0][0];
+            assert_eq!((first.asked_by, first.tier), (asked_by, Tier::Optimized));
             assert!(after.copies_freed_under_frames > before.copies_freed_under_frames);
             assert!(after.compactions_under_frames > before.compactions_under_frames);
             assert!(after.exits > before.exits, "{asked_by:?}: {after:?}");
@@ -817,8 +822,8 @@ crate::for_each_lowering! {
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
                     continue;
                 }
-                // Its first caller where the change had a safepoint asked
-                // for; the others leave at their callee's return.
+                // Its first caller where the change asked for a collection;
+                // the others leave at their callee's return.
                 let (before, after) = (ran.before, ran.after);
                 let peeled = after.frames_peeled - before.frames_peeled;
                 let left = after.exits_at_a_return - before.exits_at_a_return;
@@ -995,7 +1000,7 @@ crate::for_each_lowering! {
             // `inner:on:` returns to its caller in the same frame, those of
             // `down:` to theirs; all but the one on top are entered again.
             assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
-            // One where the change had a safepoint asked for, which the next
+            // One where the change asked for a collection, which the next
             // return serves with every frame the interpreter's on top.
             let peeled = after.frames_peeled - before.frames_peeled;
             assert!(peeled <= 1, "{how}: {after:?}");

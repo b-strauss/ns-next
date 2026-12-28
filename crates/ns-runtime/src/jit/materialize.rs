@@ -41,8 +41,8 @@ use crate::Value;
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::heap::{
-    ActivationReference, ClassReference, CodeId, Heap, Immediate, KeptForBlock, MachineFrame,
-    MachineKind, NewClosure, Word,
+    ActivationReference, ClassReference, CodeId, Heap, Immediate, MachineFrame, MachineKind,
+    NewClosure, Word,
 };
 use crate::interpreter::Mutator;
 use crate::mixin::MixinMethod;
@@ -113,26 +113,6 @@ pub(crate) fn return_address_place(registers: StackPosition, arguments: u16) -> 
     registers.register(u32::from(arguments))
 }
 
-/// A frame of optimized code a collection's exit left: the frame, and the
-/// body of each scope it stood for, its own first
-/// (`jit::arm_for_switch_back`).
-pub(crate) struct ThrownOut {
-    pub(crate) frame: PhysicalFrame,
-    pub(crate) scopes: Vec<Rc<CompiledCode>>,
-}
-
-/// What an exit has to do once its own work is done, noted while machine
-/// code runs and while the exit walks its frames
-/// (`jit::settle_after_exit`): one list, so that an exit asks once whether
-/// there is anything.
-pub(crate) enum OwedAfterExit {
-    /// A frame a collection's exit threw out is to go back into its copy.
-    SwitchBack(ThrownOut),
-    /// This frame, the stretch's entry, withheld an arming until the
-    /// stretch ends (`jit::budget_spent`).
-    Arming { frame: PhysicalFrame },
-}
-
 /// A frame of optimized code a trap's exit left: the frame, and
 /// the installation of the copy it ran (`jit::mark_trapped_frames`).
 pub(crate) struct TrappedOut {
@@ -140,71 +120,87 @@ pub(crate) struct TrappedOut {
     pub(crate) installation: u64,
 }
 
-/// Notes that the exit threw `frame`, which ran `installed`, a copy of
-/// optimized code, at `point`, out of its optimized code, where the exit is a
-/// trap or a collection's: made with a safepoint requested, or by an
-/// allocation that found eden full, which requests one as it runs again, or
-/// at the return into a frame whose code a safepoint before gave up
-/// (`jit::leaving`), and never a trap, which failed whether a collection is
-/// due or not. A collection's says nothing against the code, so that the frame
-/// is sent back at once. Any other sends it nowhere. After a trap, going straight
-/// back in would only meet the trap again, so that its marking also ends
-/// what is left of an arming of the marked frame's body
-/// (`jit::mark_trapped_frames`); after an exit that says nothing against
-/// the code either, a callee's budget exit for one, an arming made before
-/// it stands: it is spent by a single run-out, so that what is left of it
-/// sends a frame back once at most. Asked of what holds at this very exit
-/// -- the kind the stub wrote into the block before anything else, and the
-/// request -- since no other step runs at every exit: a frame that exits
-/// with nothing above it is walked by none (`walk_exit`).
-#[inline]
-fn note_thrown_out(
-    mutator: &mut Mutator<'_>,
-    (installed, copy): (&Installed, &OptimizedMetadata),
-    point: &Point,
-    frame: PhysicalFrame,
-) {
-    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
-    if kind == ExitKind::Trap as u64 {
-        note_trapped_out(mutator, installed, frame);
-    } else if kind == ExitKind::EdenFull as u64
-        || kind == ExitKind::LeftAtReturn as u64
-        || mutator.heap.safepoint_requested()
-    {
-        note_out_for_a_collection(mutator, (installed, copy), point, frame);
+/// Whether the exit is a trap, noting for it `frame`, which it threw out of
+/// `installed`, a copy of optimized code: going straight back in would only
+/// meet the trap again, so that its marking also ends what is left of an
+/// arming of the marked frame's body (`jit::mark_trapped_frames`).
+fn note_trap(mutator: &mut Mutator<'_>, installed: &Installed, frame: PhysicalFrame) -> bool {
+    if mutator.jit.block.get(BlockWord::ExitKind.index()) != ExitKind::Trap as u64 {
+        return false;
     }
-}
-
-/// `note_thrown_out` for a trap.
-#[cold]
-fn note_trapped_out(mutator: &mut Mutator<'_>, installed: &Installed, frame: PhysicalFrame) {
     let installation = mutator.jit.bodies[installed.index as usize].installation;
     mutator.jit.trapped_out.push(TrappedOut {
         frame,
         installation,
     });
+    true
 }
 
-/// `note_thrown_out` for a collection's exit.
-#[cold]
-fn note_out_for_a_collection(
+/// Whether the exit says nothing against the optimized code it leaves: made
+/// at a poll or with a safepoint requested, by an allocation that found eden
+/// full, or at the return into a frame whose code a safepoint before gave up
+/// (`jit::leaving`) -- and never a trap, which failed whatever is requested. A
+/// send the code left to the interpreter, or a callee's budget, says nothing
+/// against it either, but the frame would meet the same send again at once.
+/// Asked of what holds at this very exit, the kind the stub wrote into the
+/// block before anything else among it.
+fn says_nothing_against_the_copy(mutator: &Mutator<'_>) -> bool {
+    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    kind != ExitKind::Trap as u64
+        && (kind == ExitKind::Safepoint as u64
+            || kind == ExitKind::EdenFull as u64
+            || kind == ExitKind::LeftAtReturn as u64
+            || mutator.heap.safepoint_requested())
+}
+
+/// Has each scope the frame `physical` stood for at `point`, rebuilt for no
+/// fault of its copy, go on interpreted that the copy it has now holds a loop
+/// of (`JitState`'s `standing_polls`): its next backward jump tries the switch
+/// back into the copy (`jit::at_back_edge`), as no jump of its baseline code
+/// does before the body's budget has run out. Any other goes on in baseline
+/// code, where it is compiled: no backward jump of it could enter the copy, for
+/// want of a loop there or of a loop's head without a block the compile
+/// eliminated, and so does every scope of a reified frame the copy cannot take
+/// (`JitState::takes_reified_frames`). Asks each scope once, over the polls of
+/// one copy.
+fn go_on_interpreted_where_the_copy_loops(
     mutator: &mut Mutator<'_>,
     (installed, copy): (&Installed, &OptimizedMetadata),
     point: &Point,
-    frame: PhysicalFrame,
+    physical: PhysicalFrame,
 ) {
-    let scopes = point
-        .scopes
-        .iter()
-        .rev()
-        .map(|scope| match copy.inlined_scope(scope.scope) {
-            Some(inlined) => Rc::clone(&inlined.code),
-            None => Rc::clone(&installed.code),
-        })
-        .collect();
-    let thrown_out = ThrownOut { frame, scopes };
-    let owed = OwedAfterExit::SwitchBack(thrown_out);
-    mutator.jit.owed_after_exit.push(owed);
+    if !mutator.jit.switch_enabled {
+        return;
+    }
+    let base = physical.register_base(installed.code.argument_count);
+    let interpreted: Vec<PhysicalFrame> = {
+        let heap = &mutator.heap;
+        let frame = heap.machine_activation_at(physical);
+        let Some((_, body)) = super::copy_of_activation(&mutator.jit, heap, frame) else {
+            return;
+        };
+        if heap.activation_reified(frame).is_some()
+            && !body.takes_reified(heap.retains_registers(frame))
+        {
+            return;
+        }
+        (point.scopes.iter().rev().zip(1..))
+            .filter_map(|(scope, length)| {
+                let inlined = copy.inlined_scope(scope.scope);
+                let code = inlined.map_or(&installed.code, |inlined| &inlined.code);
+                let code_id = heap.minted_code_id(code)?;
+                super::standing_polls(body, code_id, length).next()?;
+                let offset = inlined.map_or(0, |inlined| inlined.offset);
+                let registers = base.register(u32::from(offset));
+                Some(registers.header(code.argument_count))
+            })
+            .collect()
+    };
+    for scope in interpreted {
+        let activation = mutator.heap.machine_activation_at(scope);
+        mutator.heap.clear_compiled(activation);
+        mutator.jit.statistics.scopes_left_interpreted += 1;
+    }
 }
 
 /// `Leaf::WalkExit`: the walk of an exit that left with the frame register
@@ -246,15 +242,14 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
 /// interpreter, the frames that called it standing (`jit::held`): the frame
 /// the exit left, or, where its callee's push was refused or its callee has
 /// returned, the one that waits for it, one step down. Answers whether it is
-/// one. A poll's safepoint is for every frame, and what an exit refuses for a
-/// dead register ends the run; and where the topmost frame is the stretch's
-/// outermost, none stands.
+/// one. What an exit refuses for a dead register ends the run; and where the
+/// topmost frame is the stretch's outermost, none stands.
 fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawWalk) -> bool {
     // The last exit's is done with.
     mutator.jit.left_record = None;
     let block = &mutator.jit.block;
     let kind = block.get(BlockWord::ExitKind.index());
-    if kind == ExitKind::Safepoint as u64 || kind == ExitKind::DeadRegister as u64 {
+    if kind == ExitKind::DeadRegister as u64 {
         return false;
     }
     let entry = entry_registers(mutator);
@@ -481,9 +476,6 @@ pub(crate) struct LeftFrame<'left> {
     pub(crate) installed: &'left Installed,
     pub(crate) copy: &'left OptimizedMetadata,
     pub(crate) header: FrameHeader,
-    /// Whether the blocks its code did not make stay unmade, because the
-    /// frame may go back into the code (`JitState::deferred_blocks`).
-    pub(crate) defers_blocks: bool,
 }
 
 /// A value of a frame of optimized code as its place holds it.
@@ -565,8 +557,9 @@ impl Places {
                 (float_register(register), Some(word(tagged)))
             }
         };
-        // A word the pre-pass dropped before the frame went back into its
-        // code is no shadow either: another register's may be the `Float`.
+        // A word the pre-pass dropped before the frame entered the code at a
+        // loop's head is no shadow either: another register's may be the
+        // `Float`.
         let shadow = shadow
             .filter(|bits| *bits != Word::NO_SHADOW_BITS && *bits != Word::DEAD_REGISTER_BITS);
         Held::Double(self.doubles.number_of(double, shadow))
@@ -686,14 +679,14 @@ pub(crate) fn rebuild<'gc>(
             }
         })
         .collect();
-    let copied: Vec<Vec<(u16, Held)>> = point
+    let copied: Vec<Vec<Held>> = point
         .objects
         .iter()
         .map(|object| {
             let VirtualObject::Block { copied, .. } = object;
             copied
                 .iter()
-                .map(|(register, place)| (*register, places.read(mutator, *place)))
+                .map(|(_, place)| places.read(mutator, *place))
                 .collect()
         })
         .collect();
@@ -764,20 +757,11 @@ pub(crate) fn rebuild<'gc>(
         &mutator.heap,
         &copied
             .iter()
-            .map(|copied| {
-                copied
-                    .iter()
-                    .map(|(register, held)| (*register, found(*held)))
-                    .collect()
-            })
+            .map(|copied| copied.iter().map(|held| found(*held)).collect())
             .collect::<Vec<_>>(),
         home_frame,
     );
-    if left.defers_blocks {
-        defer_blocks(mutator, blocks);
-    } else {
-        make_blocks(mutator, &blocks, waits);
-    }
+    make_blocks(mutator, &blocks, waits);
     let mut program_counter = innermost_scope.program_counter;
     if let (Some(result), ResultKind::Tagged(register)) = (result, point.result) {
         let slot = register_base.register(u32::from(innermost_scope.offset + register));
@@ -1298,16 +1282,12 @@ fn drop_unwritten_registers(
 
 /// A block optimized code eliminated that an exit found live, with
 /// everything it is made from (`make_blocks`).
-pub(crate) struct UnmadeBlock {
-    /// Its body, held and not named by its id: the safepoint a frame left
-    /// at a poll waits for with its blocks unmade may free the copy that
-    /// keeps the id, and then collect and mint it for another body.
+struct UnmadeBlock {
     code: Rc<CompiledCode>,
     /// The frame of its home's activation.
     home: PhysicalFrame,
-    /// Each value it is handed, with the register of its home it is copied
-    /// from.
-    copied: Vec<(u16, Copied)>,
+    /// Each value it is handed.
+    copied: Vec<Copied>,
     /// The words that hold it, which are `nil` until it is made.
     holders: Vec<StackPosition>,
     /// The frames whose activations run it.
@@ -1317,11 +1297,8 @@ pub(crate) struct UnmadeBlock {
 /// A value an `UnmadeBlock` is handed.
 #[derive(Clone, Copy)]
 enum Copied {
-    /// This word: of a block made before anything can collect.
+    /// This word: nothing collects before the block is made.
     Word(u64),
-    /// What the register of its home holds, which is kept for it
-    /// (`Heap::keep_for_blocks`).
-    Register,
     /// The block of this number in the same list.
     Block(usize),
 }
@@ -1373,7 +1350,7 @@ impl Unmade {
     fn needed(
         self,
         heap: &Heap<'_>,
-        copied: &[Vec<(u16, Found)>],
+        copied: &[Vec<Found>],
         home_frame: impl Fn(u16) -> PhysicalFrame,
     ) -> Vec<UnmadeBlock> {
         let mut needed: Vec<usize> = (0..self.blocks.len())
@@ -1385,7 +1362,7 @@ impl Unmade {
         let mut next = 0;
         while let Some(number) = needed.get(next).copied() {
             next += 1;
-            for (_, value) in &copied[number] {
+            for value in &copied[number] {
                 if let Found::Block(other) = value
                     && !needed.contains(&usize::from(*other))
                 {
@@ -1409,12 +1386,9 @@ impl Unmade {
                     home: home_frame(block.home),
                     copied: copied[*number]
                         .iter()
-                        .map(|(register, value)| {
-                            let value = match value {
-                                Found::Word(bits) => Copied::Word(*bits),
-                                Found::Block(other) => Copied::Block(index_of(*other)),
-                            };
-                            (*register, value)
+                        .map(|value| match value {
+                            Found::Word(bits) => Copied::Word(*bits),
+                            Found::Block(other) => Copied::Block(index_of(*other)),
                         })
                         .collect(),
                     holders: block.holders.clone(),
@@ -1423,34 +1397,6 @@ impl Unmade {
             })
             .collect()
     }
-}
-
-/// Leaves `blocks` unmade for the run loop, which makes them only if the
-/// frame that left at a poll does not go back into its code
-/// (`jit::resumed_at_poll`): what each is handed is written into its home's
-/// registers, which the collector keeps for it meanwhile
-/// (`Heap::keep_for_blocks`), since a word held anywhere else would name
-/// an object a collection moved.
-fn defer_blocks(mutator: &mut Mutator<'_>, mut blocks: Vec<UnmadeBlock>) {
-    debug_assert!(
-        mutator.jit.deferred_blocks.is_empty(),
-        "internal: the last exit's deferred blocks were taken"
-    );
-    for block in &mut blocks {
-        let code = mutator
-            .heap
-            .activation_code(mutator.heap.machine_activation_at(block.home));
-        let base = block.home.register_base(code.argument_count);
-        for (register, value) in &mut block.copied {
-            if let Copied::Word(bits) = *value {
-                mutator
-                    .heap
-                    .set_walked_word(base.register(u32::from(*register)), bits);
-                *value = Copied::Register;
-            }
-        }
-    }
-    mutator.jit.deferred_blocks = blocks;
 }
 
 /// Makes `blocks` (`docs/design/execution.md`, "Closures, frames and
@@ -1465,7 +1411,7 @@ fn defer_blocks(mutator: &mut Mutator<'_>, mut blocks: Vec<UnmadeBlock>) {
 /// that activation's frame names, and any it is handed. Allocates, as
 /// `MakeClosure` does, and runs no Newspeak code. `below` says whether
 /// their frame waits for a callee, which only a test asks.
-pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], below: bool) {
+fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], below: bool) {
     let mut made: Vec<Option<crate::heap::ObjectReference<'_>>> = vec![None; blocks.len()];
     for _ in blocks {
         let next = (0..blocks.len()).find(|index| {
@@ -1475,7 +1421,7 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
             let value_waits = blocks[*index]
                 .copied
                 .iter()
-                .any(|(_, value)| matches!(value, Copied::Block(other) if made[*other].is_none()));
+                .any(|value| matches!(value, Copied::Block(other) if made[*other].is_none()));
             made[*index].is_none() && !home_waits && !value_waits
         });
         let Some(index) = next else {
@@ -1483,18 +1429,11 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
         };
         let block = &blocks[index];
         let home = mutator.heap.machine_activation_at(block.home);
-        let base = block
-            .home
-            .register_base(mutator.heap.activation_code(home).argument_count);
         let copied = block
             .copied
             .iter()
-            .map(|(register, value)| match value {
+            .map(|value| match value {
                 Copied::Word(bits) => mutator.heap.machine_value(*bits),
-                Copied::Register => {
-                    let slot = base.register(u32::from(*register));
-                    mutator.heap.machine_value(mutator.heap.walked_word(slot))
-                }
                 Copied::Block(other) => {
                     Value::object(made[*other].expect("internal: found made above"))
                 }
@@ -1536,18 +1475,6 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
     }
     #[cfg(not(test))]
     let _ = below;
-}
-
-/// The registers `blocks` are handed the values of, of each home's
-/// activation, while none of them is made (`Heap::keep_for_blocks`).
-pub(crate) fn captured_of_the_homes(blocks: &[UnmadeBlock]) -> Vec<KeptForBlock> {
-    blocks
-        .iter()
-        .map(|block| KeptForBlock {
-            home: block.home,
-            registers: block.copied.iter().map(|(register, _)| *register).collect(),
-        })
-        .collect()
 }
 
 impl Walk {
@@ -1899,7 +1826,6 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
             callee,
             WalkedFor {
                 refused,
-                defers_blocks: false,
                 exits: true,
             },
         );
@@ -1945,7 +1871,6 @@ pub(super) fn rebuild_standing(
             callee,
             WalkedFor {
                 refused: false,
-                defers_blocks: false,
                 exits: false,
             },
         );
@@ -2056,10 +1981,8 @@ fn go_on_interpreted_if_given_up(mutator: &mut Mutator<'_>, installed: &Installe
 struct WalkedFor {
     /// Whether it runs a send again whose push was refused.
     refused: bool,
-    /// Whether the blocks it holds stay unmade.
-    defers_blocks: bool,
-    /// Whether by the exit that ends its stretch, whose kind may send it back
-    /// into its code or keep it out (`note_thrown_out`).
+    /// Whether by an exit, whose kind may say that the copy failed it, rather
+    /// than for what the interpreter does with it above.
     exits: bool,
 }
 
@@ -2072,11 +1995,7 @@ fn rebuild_walked(
     mutator: &mut Mutator<'_>,
     (installed, address): (&Installed, usize),
     callee: Option<Callee>,
-    WalkedFor {
-        refused,
-        defers_blocks,
-        exits,
-    }: WalkedFor,
+    WalkedFor { refused, exits }: WalkedFor,
 ) -> i64 {
     mutator.jit.statistics.optimized_frames_materialized += 1;
     let (copy, point) = description_at(mutator, installed, address, refused);
@@ -2094,18 +2013,22 @@ fn rebuild_walked(
             },
         ),
     };
-    if exits {
-        note_thrown_out(mutator, (installed, &copy), &point, frame);
-    }
+    let trapped = exits && note_trap(mutator, installed, frame);
     let left = LeftFrame {
         frame,
         installed,
         copy: &copy,
         header,
-        defers_blocks,
     };
     let _ = rebuild(mutator, &left, &point, None);
+    if !trapped && (!exits || says_nothing_against_the_copy(mutator)) {
+        go_on_interpreted_where_the_copy_loops(mutator, (installed, &copy), &point, frame);
+    }
     let inlined = inlined_depth(&point);
+    #[cfg(test)]
+    if exits {
+        super::inlining_tests::note_left_at_poll(mutator, (installed, address), &copy, frame);
+    }
     // A refused push counts against the copy, as any exit inside one of its
     // scopes does.
     let innermost = refused || point.result == ResultKind::None;
@@ -2144,14 +2067,12 @@ pub(crate) fn materialize_innermost(
         };
         mutator.jit.walked_in = Some(installed.index);
         if installed.optimized {
-            let defers_blocks = defers_the_poll_s_blocks(mutator, kind, address);
             let inlined = rebuild_walked(
                 mutator,
                 (&installed, address),
                 Some(callee),
                 WalkedFor {
                     refused: false,
-                    defers_blocks,
                     exits: true,
                 },
             );
@@ -2191,7 +2112,7 @@ pub(crate) fn materialize_at_entry(
     }
     let (copy, point) = description_at(mutator, &installed, address, false);
     let frame = Heap::physical_frame_of(entry);
-    note_thrown_out(mutator, (&installed, &copy), &point, frame);
+    let trapped = note_trap(mutator, &installed, frame);
     let inlined = inlined_depth(&point);
     let left = LeftFrame {
         frame,
@@ -2202,9 +2123,13 @@ pub(crate) fn materialize_at_entry(
         } else {
             FrameHeader::Written
         },
-        defers_blocks: defers_the_poll_s_blocks(mutator, kind, address),
     };
     let _ = rebuild(mutator, &left, &point, None);
+    if !trapped && says_nothing_against_the_copy(mutator) {
+        go_on_interpreted_where_the_copy_loops(mutator, (&installed, &copy), &point, frame);
+    }
+    #[cfg(test)]
+    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, frame);
     if inlined == 0 {
         return None;
     }
@@ -2212,17 +2137,6 @@ pub(crate) fn materialize_at_entry(
     mutator.jit.statistics.optimized_frames_materialized += 1;
     mutator.jit.exited_physical = Some(entry);
     mutator.heap.top_activation()
-}
-
-/// Whether the exit `kind` at `address` is the light exit of a poll a
-/// frame of optimized code may go back in at (`jit::StoppedAtPoll`): the
-/// blocks its code eliminated that are live in the frame that left stay
-/// unmade for the run loop, which makes them only if the frame does not go
-/// back in (`jit::resumed_at_poll`). Every frame below it goes on in its
-/// baseline code whatever the safepoint does, so that its blocks are made
-/// at once.
-fn defers_the_poll_s_blocks(mutator: &Mutator<'_>, kind: u64, address: usize) -> bool {
-    kind == ExitKind::Safepoint as u64 && mutator.jit.poll_goes_back_in(address)
 }
 
 /// A word machine code handed over as an address.

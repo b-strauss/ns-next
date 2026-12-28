@@ -253,7 +253,7 @@ copy.
 | [70](0070-a-lazy-slots-getter-and-with-a-future.md) | A lazy slot's getter and `==` with a future trap again at every such instance | performance | jit | P3 |
 | [71](0071-the-barrier-of-an-inlined-setter-or-atput.md) | The barrier of an inlined setter or `at:put:` calls its leaf out of line and spills every live value | performance | jit, memory | P3 |
 | [72](0072-an-optimized-caller-is-never-recompiled-to-inline.md) | An optimized caller is never recompiled to inline a callee that became hot later | performance | jit | P3 |
-| [73](0073-a-poll-whose-entry-cannot-restore-a-value.md) | A poll whose entry cannot restore a value keeps the full exit | performance | jit | P3 |
+| [73](0073-a-poll-whose-entry-cannot-restore-a-value.md) | A loop's head whose entry cannot restore a value takes no frame in | performance | jit | P3 |
 | [74](0074-a-sites-trapped-bit-conflates-a-never-run.md) | A site's trapped bit conflates a never-run site's trap with a failed check | performance | jit | P3 |
 | [75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md) | An `IntegerBinary` with a mixed operation answers no known kind | performance | jit | P3 |
 | [76](0076-whether-pointer-compression-pays-is-unmeasured.md) | Whether pointer compression pays is unmeasured | research | memory, jit | P3 |

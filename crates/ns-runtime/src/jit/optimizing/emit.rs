@@ -154,20 +154,17 @@ pub(crate) struct OptimizedBody {
 /// (`docs/design/execution.md`, "On-stack replacement into optimized code"):
 /// the offsets in the code of the address the poll's exit hands over, which
 /// names the poll, and of the head's entry, which every poll of the head
-/// names, and the index of its interrupt point. The entry is taken with the
-/// frame register at the physical frame's register 0, brings every value the
-/// code goes on with from the head from the frame's words
-/// (`metadata::head_restores`), and jumps to the head: past it the frame is one
-/// the back edge brought there. A frame at the backward jump to the head
-/// enters once it holds `facts`, unless they refuse every one
-/// (`jit::switch_into_optimized`, `metadata::entry_facts`), and one that left
-/// the code at the poll once the safepoint is served
-/// (`jit::resumed_at_poll`).
+/// names. The entry is taken with the frame register at the physical frame's
+/// register 0, brings every value the code goes on with from the head from the
+/// frame's words (`metadata::head_restores`), and jumps to the head: past it
+/// the frame is one the back edge brought there. A frame at the backward jump
+/// to the head enters once it holds `facts`, unless they refuse every one
+/// (`jit::switch_into_optimized`, `metadata::entry_facts`), one that left the
+/// code at the poll among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
-    pub(crate) point: u32,
     pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
     /// Whether the entry writes a value into a frame word the collector's
     /// pre-pass may have dropped, which the tests read.

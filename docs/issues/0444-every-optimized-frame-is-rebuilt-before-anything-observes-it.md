@@ -26,11 +26,11 @@ went back into its optimized code 54 times where the loop's body holds
 nothing else, 116 times with 5 turns of an inner loop and 126 times with
 50.
 
-The switch back (`jit::arm_for_switch_back`) has such a loop go back in
-at its next backward jump but one. Counted on 2026-12-22 with another
-program of that shape, the warm-up and one run of `ns-next bench
---iterations 1 --jit-statistics`, commit `6019d03b` before the switch
-back and `269ec0ce` with it:
+A first step had such a loop go back in at its next backward jump but one, by
+arming its body's budget at each collection's exit. Counted on 2026-12-22 with
+another program of that shape, the warm-up and one run of `ns-next bench
+--iterations 1 --jit-statistics`, commit `6019d03b` before the switch back and
+`269ec0ce` with it:
 
 | The caller's loop | Scavenges | Switches before | Switches now | Armings |
 |---|---|---|---|---|
@@ -51,13 +51,13 @@ faster in its first runs and 0.8% slower once warm
 optimized code").
 
 Frames now stand through a collection ([execution.md](../design/execution.md),
-"Frames stand through a collection"): none is written out, and the switch back
-serves the other safepoints. What remains is the exit of those: each optimized
-frame of the stretch is written out as the interpreter's and leaves its code, a
-loop runs one turn interpreted before it is back, and a frame that stands in no
-loop finishes in baseline code. The full exit at a call into a callee without
-machine code and the values bound to interpreter registers across a send are as
-above.
+"Frames stand through a collection"), through an optimizing compile and through
+a debugger's request that stops nothing: none is written out. What remains is a
+debugger's stop: each optimized frame is written out as the interpreter's and
+leaves its code, a loop is back at its next backward jump, and a frame that
+stands in no loop finishes in baseline code. The full exit at a call into a
+callee without machine code and the values bound to interpreter registers across
+a send are as above.
 
 ### Proposal
 

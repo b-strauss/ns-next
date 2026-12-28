@@ -147,6 +147,32 @@ pub(crate) struct Debugger {
     /// The unwind a stop started to restart a frame or force it to return,
     /// held until the run loop raises it (`Served::Unwind`).
     started: Option<unwinding::StartedUnwind>,
+    /// A command taken off the queue that the safepoint could not serve, the
+    /// first the next one takes (`serve_commands_under_standing_frames`).
+    put_back: Option<Command>,
+}
+
+impl Debugger {
+    /// The next command queued, without waiting for one.
+    fn next_command(&mut self) -> Result<Command, TryRecvError> {
+        match self.put_back.take() {
+            Some(command) => Ok(command),
+            None => self.commands.try_recv(),
+        }
+    }
+}
+
+/// What serves the commands queued while the program runs
+/// (`Interpreter::serve_queued_commands`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServedAt {
+    /// The run loop's safepoint, at which every frame may be made the
+    /// interpreter's.
+    Safepoint,
+    /// That safepoint while an expression the debugger evaluates runs.
+    Evaluation,
+    /// The safepoint compiled frames stand through.
+    StandingFrames,
 }
 
 /// A stop, as the commands it serves read it: what `stop_standing` decided
@@ -794,6 +820,7 @@ impl Interpreter {
             stop: None,
             deciding: None,
             started: None,
+            put_back: None,
         });
         DebugRemote::new(
             command_sender,
@@ -807,15 +834,13 @@ impl Interpreter {
     /// Keeps every variable to its method's end from here on, or each to its
     /// last read again. The optimized code there is follows the other rule
     /// -- what it calls dead it may have written back nowhere, and what it
-    /// needs a collection may drop -- so that it goes first, with the frame
-    /// that waits at a poll to go back into it; and so do the sets every
-    /// body kept.
+    /// needs a collection may drop -- so that it goes first, and so do the
+    /// sets every body kept.
     fn keep_every_variable(&mut self, keeps: bool) {
         self.enter(|mutator| {
             if mutator.heap.keeps_every_variable() == keeps {
                 return;
             }
-            crate::jit::deoptimize_stopped_at_poll(mutator);
             crate::jit::invalidate_all_optimized(
                 mutator,
                 crate::trace_events::InvalidationCause::Debugger,
@@ -883,9 +908,15 @@ impl Interpreter {
             }
         }
         if bits & DEBUGGER_COMMANDS != 0 {
-            if self.serve_queued_commands(false) == Served::Terminate {
+            if self.serve_queued_commands(ServedAt::Safepoint) == Served::Terminate {
                 return self.terminate();
             }
+            // A method breakpoint set now follows each frame as it is popped.
+            self.enter(|mutator| {
+                if crate::interpreter::breakpoint::follows_unwinds(mutator) {
+                    crate::jit::held::settle(mutator);
+                }
+            });
             // A `SetBreakpoints` just served may have removed a breakpoint
             // the arm's stop is for, whose id the client no longer knows.
             breakpoint = breakpoint.and_then(|stop| {
@@ -1075,7 +1106,7 @@ impl Interpreter {
         if !self.enter(|mutator| evaluation::has_ended(mutator)) {
             let bits = self.enter(|mutator| mutator.heap.debugger_bits());
             let served = if bits & DEBUGGER_COMMANDS != 0 {
-                self.serve_queued_commands(true)
+                self.serve_queued_commands(ServedAt::Evaluation)
             } else {
                 Served::GoOn
             };
@@ -1208,13 +1239,12 @@ impl Interpreter {
     /// Goes on deciding the conditions of a breakpoint's slot
     /// (`conditions::Deciding`): the next condition or log expression's
     /// evaluation begun, the decision kept for the safepoint its end asks
-    /// for (`Served::Evaluate`) -- a frame of optimized code its poll left
-    /// going on in baseline code first, as before a stop -- or, all of
-    /// them decided, the stop made or the slot gone past
-    /// (`decided`).
+    /// for (`Served::Evaluate`) -- every frame the interpreter's first, as
+    /// before a stop -- or, all of them decided, the stop made or the slot
+    /// gone past (`decided`).
     fn decide(&mut self, mut deciding: conditions::Deciding) -> Served {
         let begun = self.enter(|mutator| {
-            crate::jit::deoptimize_stopped_at_poll(mutator);
+            crate::jit::held::settle(mutator);
             deciding.advance(mutator)
         });
         if begun {
@@ -1351,14 +1381,9 @@ impl Interpreter {
     }
 
     /// Aborts the running evaluation (`evaluation::abort`): the run loop
-    /// unwinds with the termination's signal from the top activation, a
-    /// frame of optimized code its poll left going on in baseline code
-    /// first, as for a termination (`terminate`).
+    /// unwinds with the termination's signal from the top activation.
     fn abort_evaluation(&mut self) -> Served {
-        self.enter(|mutator| {
-            evaluation::abort(mutator);
-            crate::jit::deoptimize_stopped_at_poll(mutator);
-        });
+        self.enter(evaluation::abort);
         Served::Abort
     }
 
@@ -1437,7 +1462,7 @@ impl Interpreter {
         if !self.enter(|mutator| evaluation::has_ended(mutator)) {
             let bits = self.enter(|mutator| mutator.heap.debugger_bits());
             if bits & DEBUGGER_COMMANDS != 0
-                && self.serve_queued_commands(false) == Served::Terminate
+                && self.serve_queued_commands(ServedAt::Safepoint) == Served::Terminate
             {
                 return self.terminate();
             }
@@ -1556,17 +1581,18 @@ impl Interpreter {
     /// `Terminate` ends the run, and the commands queued after it go with
     /// the run (`serve_between_runs`), never to the next; a configuration
     /// command among them is served all the same. An `AbortEvaluation`
-    /// is taken where `evaluating` says the debugger's evaluation runs,
+    /// is taken where `served_at` says the debugger's evaluation runs,
     /// which the answer then says (`Served::Abort`) once the rest of the
-    /// queue is drained, and is moot otherwise.
-    fn serve_queued_commands(&mut self, evaluating: bool) -> Served {
+    /// queue is drained, and is moot otherwise. Under standing frames a
+    /// `Terminate` is put back, with whatever was queued after it.
+    fn serve_queued_commands(&mut self, served_at: ServedAt) -> Served {
         self.clear_debugger_bits(DEBUGGER_COMMANDS);
         let mut served = Served::GoOn;
         loop {
-            let Some(debugger) = &self.debugger else {
+            let Some(debugger) = &mut self.debugger else {
                 return served;
             };
-            let command = match debugger.commands.try_recv() {
+            let command = match debugger.next_command() {
                 Ok(command) => command,
                 Err(TryRecvError::Empty) => return served,
                 Err(TryRecvError::Disconnected) => {
@@ -1575,11 +1601,17 @@ impl Interpreter {
                 }
             };
             match command {
+                Command::Terminate if served_at == ServedAt::StandingFrames => {
+                    debugger.put_back = Some(command);
+                    return Served::Terminate;
+                }
                 Command::Terminate => {
                     self.serve_between_runs();
                     return Served::Terminate;
                 }
-                Command::AbortEvaluation if evaluating && served != Served::Abort => {
+                Command::AbortEvaluation
+                    if served_at == ServedAt::Evaluation && served != Served::Abort =>
+                {
                     served = Served::Abort;
                     self.answer(&mut CommandSource::Remote, Event::AbortTaken);
                 }
@@ -1617,6 +1649,35 @@ impl Interpreter {
                 }
             }
         }
+    }
+
+    /// Serves the commands queued while compiled frames run, at the safepoint
+    /// they stand through: one that stops nothing changes what they or later
+    /// frames meet, never a frame, and what it gives up a frame leaves as any
+    /// code given up (`breakpoints::settle`, `jit::standing::leave`). The
+    /// frames leave their code for a method breakpoint, the first that is set,
+    /// which follows each frame as it is popped, and for a `Terminate`, whose
+    /// unwind starts at the interpreter's topmost: it is put back, first in
+    /// the queue, for the safepoint they then take.
+    #[cfg(ns_jit)]
+    pub(crate) fn serve_commands_under_standing_frames(&mut self) {
+        use crate::interpreter::breakpoint;
+
+        if self.debugger.is_none() {
+            // A remote that armed the bit and was dropped meanwhile.
+            self.clear_debugger_bits(DEBUGGER_COMMANDS);
+            return;
+        }
+        let followed = self.enter(|mutator| breakpoint::follows_unwinds(mutator));
+        let ends = self.serve_queued_commands(ServedAt::StandingFrames) == Served::Terminate;
+        self.enter(|mutator| {
+            if ends {
+                mutator.heap.request_debugger_commands();
+            }
+            if ends || !followed && breakpoint::follows_unwinds(mutator) {
+                crate::jit::standing::have_them_leave(mutator);
+            }
+        });
     }
 
     /// Serves a configuration command, which changes what stops the
@@ -1776,7 +1837,9 @@ impl Interpreter {
         } else {
             reason
         };
-        self.enter(crate::jit::deoptimize_stopped_at_poll);
+        // The pause this stop is for may have come once the safepoint had
+        // begun.
+        self.enter(crate::jit::held::settle);
         let first_value_id = self
             .debugger
             .as_ref()
@@ -1849,11 +1912,15 @@ impl Interpreter {
             self.check_stress_identity(&mut stop);
             let command = match &mut stop.source {
                 CommandSource::Remote => {
-                    let Some(debugger) = &self.debugger else {
+                    let Some(debugger) = &mut self.debugger else {
                         // The remote is gone: as a `Continue`.
                         break Served::GoOn;
                     };
-                    let Ok(command) = debugger.commands.recv() else {
+                    let command = match debugger.put_back.take() {
+                        Some(command) => Ok(command),
+                        None => debugger.commands.recv(),
+                    };
+                    let Ok(command) = command else {
                         self.detach_debugger();
                         break Served::GoOn;
                     };
@@ -2260,9 +2327,7 @@ impl Interpreter {
             .expect("internal: a stop that started an unwind holds it")
     }
 
-    /// The run ends: a pause still pending is moot, so its bit goes, and
-    /// a frame of optimized code its poll left goes on in baseline code,
-    /// its eliminated blocks made, before the unwind pops it.
+    /// The run ends: a pause still pending is moot, so its bit goes.
     fn terminate(&mut self) -> Served {
         // So is an exception's stop not served yet, whose frame the
         // termination pops.
@@ -2296,7 +2361,6 @@ impl Interpreter {
         {
             debugger.next_value_id = stop.values.next_first();
         }
-        self.enter(crate::jit::deoptimize_stopped_at_poll);
         Served::Terminate
     }
 
@@ -2422,10 +2486,10 @@ impl Interpreter {
         }
         self.clear_debugger_bits(DEBUGGER_COMMANDS);
         loop {
-            let Some(debugger) = &self.debugger else {
+            let Some(debugger) = &mut self.debugger else {
                 return;
             };
-            match debugger.commands.try_recv() {
+            match debugger.next_command() {
                 Ok(
                     command @ (Command::SetBreakpoints { .. }
                     | Command::SetMethodBreakpoints(_)
