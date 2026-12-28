@@ -714,27 +714,25 @@ fn run_stretch<'gc, Mode: RunMode>(
             way,
         );
         let running = match switched {
-            // Taken before the frame returned to runs its next instruction, as
-            // the loop below takes it at its own switches. An evaluation's
-            // return above all asks for the stop it was made at, which the
-            // stopped frame would run away from.
-            Switched::SafepointAtSwitch(running) => {
-                mutator
-                    .heap
-                    .activation_set_program_counter(running.activation, running.program_counter);
-                *frame = running;
-                return Leave::Safepoint;
-            }
             Switched::Run(running) => running,
             // The machine code left at a poll that found a safepoint
-            // requested: it is taken before the first instruction runs, as
-            // a stretch leaves for one.
-            Switched::Safepoint(running) => {
+            // requested, or returned to a frame while one is: it is taken
+            // before the first instruction runs, as a stretch leaves for
+            // one. An evaluation's return above all asks for the stop it was
+            // made at, which the stopped frame would run away from.
+            Switched::Safepoint {
+                running,
+                at_loop_head,
+            } => {
                 mutator
                     .heap
                     .activation_set_program_counter(running.activation, running.program_counter);
                 *frame = running;
-                return Leave::SafepointAtLoopHead;
+                return if at_loop_head {
+                    Leave::SafepointAtLoopHead
+                } else {
+                    Leave::Safepoint
+                };
             }
             Switched::Exited => {
                 return Leave::Exit(
@@ -1945,11 +1943,12 @@ fn run_stretch<'gc, Mode: RunMode>(
                             },
                         );
                         let (running, safepoint) = match switched {
-                            // Whose safepoint is taken just below.
-                            Switched::Run(running) | Switched::SafepointAtSwitch(running) => {
-                                (running, false)
-                            }
-                            Switched::Safepoint(running) => (running, true),
+                            Switched::Run(running) => (running, false),
+                            // One at no loop's head is taken just below.
+                            Switched::Safepoint {
+                                running,
+                                at_loop_head,
+                            } => (running, at_loop_head),
                             Switched::Exited => {
                                 return Leave::Exit(
                                     handoff
@@ -3442,10 +3441,13 @@ fn resume_caller<'gc>(
 /// run being over.
 enum Switched {
     Run(FrameRegisters),
-    /// `Run`, a frame returned to while a safepoint is requested, which is
-    /// taken before the frame runs on: a switch is a safepoint.
-    SafepointAtSwitch(FrameRegisters),
-    Safepoint(FrameRegisters),
+    /// At a loop's head where machine code's poll left, and otherwise at a
+    /// frame returned to while a safepoint is requested, which is taken
+    /// before the frame runs on: a switch is a safepoint.
+    Safepoint {
+        running: FrameRegisters,
+        at_loop_head: bool,
+    },
     Exited,
 }
 
@@ -3516,11 +3518,14 @@ fn machine_code_switch<'gc>(
                 activation,
                 program_counter,
             } => {
-                return Switched::Safepoint(FrameRegisters::of_activation(
-                    mutator,
-                    activation,
-                    program_counter as usize,
-                ));
+                return Switched::Safepoint {
+                    running: FrameRegisters::of_activation(
+                        mutator,
+                        activation,
+                        program_counter as usize,
+                    ),
+                    at_loop_head: true,
+                };
             }
             Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
@@ -3586,7 +3591,10 @@ fn machine_code_switch<'gc>(
                         register_base: mutator.heap.activation_register_base(activation),
                     };
                     return if mutator.heap.real_safepoint_requested() {
-                        Switched::SafepointAtSwitch(running)
+                        Switched::Safepoint {
+                            running,
+                            at_loop_head: false,
+                        }
                     } else {
                         Switched::Run(running)
                     };
@@ -3603,7 +3611,10 @@ fn machine_code_switch<'gc>(
                 );
                 handoff.code = None;
                 return match transfer {
-                    Transfer::StoppedAtSafepoint => Switched::Safepoint(frame),
+                    Transfer::StoppedAtSafepoint => Switched::Safepoint {
+                        running: frame,
+                        at_loop_head: true,
+                    },
                     _ => Switched::Run(frame),
                 };
             }
