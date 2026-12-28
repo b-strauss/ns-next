@@ -567,6 +567,8 @@ impl Interpreter {
                     crate::debugger::stepping::suspending(mutator, floor);
                     match mutator.heap.suspend_activations(floor) {
                         Some(top) => {
+                            #[cfg(all(test, ns_jit))]
+                            crate::jit::inlining_tests::forget_the_poll_s_frame(mutator);
                             mutator.resume_frame(top);
                             // A breakpoint's token, and a reach whose
                             // stop was not made, follow the frame they

@@ -86,6 +86,13 @@ pub(crate) fn note_left_at_poll(
     });
 }
 
+/// Forgets the frame the last exit noted: a suspension of the whole stack has
+/// popped it, and what goes on in its place is a frame made from its object.
+#[cfg(debug_assertions)]
+pub(crate) fn forget_the_poll_s_frame(mutator: &mut Mutator<'_>) {
+    mutator.jit.left_at_poll = None;
+}
+
 /// Runs `JitState::after_poll_exit` on the frame the last exit noted.
 pub(crate) fn look_at_the_poll_s_frame(mutator: &mut Mutator<'_>) {
     let left = mutator.jit.left_at_poll.take();
@@ -805,6 +812,18 @@ fn run_recording_configured(
     sends: &[(&str, &str)],
     configure: impl FnOnce(&mut Interpreter),
 ) -> Recording {
+    run_recording_prepared(source, (warmed, deopt), sends, configure, |_| {})
+}
+
+/// `run_recording_configured`, `prepare` given the interpreter right before the
+/// recorded run, once the stress modes that run has on are set.
+fn run_recording_prepared(
+    source: &str,
+    (warmed, deopt): (bool, bool),
+    sends: &[(&str, &str)],
+    configure: impl FnOnce(&mut Interpreter),
+    prepare: impl FnOnce(&mut Interpreter),
+) -> Recording {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
@@ -849,6 +868,7 @@ fn run_recording_configured(
     } else {
         interpreter.set_stress(StressMode::OptimizeEarly, true);
     }
+    prepare(&mut interpreter);
     let counted_before = interpreter.enter(|mutator| {
         mutator.jit.recorder = Some(Recorder::default());
         mutator.heap.counted_depth()
@@ -3582,13 +3602,17 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
         recorder,
         sends,
         ..
-    } = run_recording_configured(
-        // The first frame's return finds the compile `Other`'s `probe:` asked
-        // for, and goes on interpreted; the next find none.
+    } = run_recording_prepared(
+        // Three times, since a frame's return may find a collection asked for,
+        // and then goes on interpreted.
         &A_BLOCK_IN_TWO_SCOPES.replace("index = 2999", "index >= 2997"),
         (true, false),
         &[("step:with:", "check:at:with:")],
         never_suspended,
+        // The first run has optimized the loop. The compile that the first trap's
+        // `probe:` asks for early would meet that frame's return, and a copy of
+        // `step:with:` compiled then knows `Other`, so that none traps again.
+        |interpreter| interpreter.set_stress(StressMode::OptimizeEarly, false),
     );
     assert_eq!(answer, sum_of_indices(0) * 3);
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
