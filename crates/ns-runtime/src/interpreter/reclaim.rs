@@ -238,6 +238,8 @@ impl Mutator<'_> {
         let mut live_bases = gathered.feedback_bases;
         live_bases.extend(stack.feedback_bases.iter().map(|base| base.raw()));
         let freed_ranges = self.caches.forget_families(&live_bases);
+        #[cfg(all(ns_jit, debug_assertions))]
+        crate::jit::standing::verify_named_ids(self, &freed_ranges);
         // Empty between collections: no id of this one outlives it.
         live.clear();
         work.clear();

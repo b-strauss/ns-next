@@ -1040,6 +1040,30 @@ impl JitState {
         }
     }
 
+    /// A debug build's check, once the pass after a full collection pointed
+    /// every body's words, that a word names each block that holds rows: a
+    /// body whose code id the collection freed left its old one vacant
+    /// (`vacate_released_dispatching_blocks`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn verify_no_block_is_left_with_rows(&self) {
+        let Some(table) = self.optimized_copies.as_ref() else {
+            return;
+        };
+        let named: std::collections::HashSet<u64> = self
+            .bodies
+            .iter()
+            .filter(|body| body.is_entrant())
+            .filter_map(|body| body.dispatching.map(|dispatching| dispatching.rows))
+            .collect();
+        assert!(
+            table
+                .blocks_with_rows()
+                .iter()
+                .all(|block| named.contains(block)),
+            "internal: a block of dispatching rows no word names holds rows"
+        );
+    }
+
     /// The data words of the machine code `code`'s slot names -- its
     /// closure sites among them -- as the zone holds them. For tests.
     pub(crate) fn body_words(&self, code: &CompiledCode) -> Option<Vec<u64>> {

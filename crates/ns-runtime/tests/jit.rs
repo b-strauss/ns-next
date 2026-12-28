@@ -262,9 +262,13 @@ ns_runtime::for_each_lowering! {
     /// cached lexical send, which `run`'s machine code makes itself; the
     /// reference lowering leaves every send uncached, so that `run` leaves
     /// its machine code at its first send and the interpreter's sends call
-    /// `answer`'s (`jit::called`).
+    /// `answer`'s (`jit::called`). `OPTIMIZE_EARLY` is off: the run-out of
+    /// `answer`'s budget would leave `run`'s machine code, whose next send
+    /// the interpreter makes, and pushes where a compaction freed
+    /// `answer`'s code meanwhile.
     fn the_stress_setting_enters_machine_code_on_every_push(lowering) {
         let (mut interpreter, class) = load_with(THREE_ANSWERS, lowering);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();

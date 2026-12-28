@@ -13081,28 +13081,30 @@ const STORING: &str = indoc! {"
     ) : ()
 "};
 
-ns_runtime::for_each_lowering! {
-    /// A stop decided at a slot whose breakpoints a `SetBreakpoints`
-    /// served at the same safepoint removed is not made, and the frame
-    /// fetches the slot again: the method breakpoint's exit standing there
-    /// too, counted at the reach and not holding, is not counted again by
-    /// that fetch. Its `Equal(4)` stops at the second call's exit, not at
-    /// its entry, as a hit counted twice would. The `SetBreakpoints` is
-    /// sent right after the `Continue` of the first statement's stop, long
-    /// before the run reaches the return, and served at the safepoint the
-    /// return's stop leaves for, as in
-    /// `a_breakpoint_removed_before_its_stop_is_served_is_not_reported`;
-    /// should it arrive later, the return's stop is made and reported, and
-    /// is left out of what the test compares. Only the optimized lowering
-    /// makes `^value` one `Return`, a statement start that is the exit;
-    /// the reference lowering moves the value first, so there the exit
-    /// stands at a slot of its own and the outcome is the same.
-    fn a_stop_not_made_counts_no_hit_twice(lowering) {
-        let first = line_start(STORING, "last:: value.");
-        let returned = line_start(STORING, "^value");
-        let (events, result) = debugged(
-            STORING,
-            lowering,
+/// How many walks of the heap are queued ahead of a `Continue` whose
+/// following command must be there when the run goes on.
+const HEAP_WALKS_AHEAD: usize = 20;
+
+/// Runs `STORING` in `interpreter` with a line breakpoint on each
+/// statement of `store:` and a method breakpoint on it whose hit condition
+/// is `Equal(4)`, removes the return's breakpoint at the first statement's
+/// stop, so that the return's stop, decided by then, is not made, and
+/// asserts that the reach counted the method's exit once: the method
+/// breakpoint stops at the second call's exit, not at its entry.
+///
+/// The `SetBreakpoints` must be there when the run goes on, and served at
+/// the safepoint the return's stop leaves for: requests that walk the heap
+/// are queued ahead of the `Continue`, so that it is queued long before the
+/// VM reads the `Continue`. A run that made the return's stop all the same
+/// says nothing, and the next is made.
+fn assert_a_stop_not_made_counts_once(interpreter: &mut Interpreter, instance: &Root) {
+    let first = line_start(STORING, "last:: value.");
+    let returned = line_start(STORING, "^value");
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let ((removed, method, events), result) = debugged_in(
+            interpreter,
+            instance,
             move |remote| {
                 set_breakpoints(remote, "Storing", vec![first, returned]);
                 let mut breakpoint = method_breakpoint("Storing", &[], false, "store:");
@@ -13112,15 +13114,16 @@ ns_runtime::for_each_lowering! {
             move |remote| {
                 let lines = expect_breakpoints(remote, "Storing");
                 let method = only_method_breakpoint(&expect_method_breakpoints(remote), true);
-                let reason = expect_stop(remote);
+                assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+                for _ in 0..HEAP_WALKS_AHEAD {
+                    remote.send(Command::InstanceCounts);
+                }
                 remote.send(Command::Continue);
                 set_breakpoints(remote, "Storing", vec![first]);
-                (lines, method, reason, events_until_the_end(remote))
+                (lines[1].id, method, events_until_the_end(remote))
             },
         );
         expect_ok(result, "run");
-        let (lines, method, reason, events) = events;
-        assert_eq!(reason, StopReason::Breakpoint { ids: vec![lines[0].id] });
         let again = events
             .iter()
             .find_map(|event| match event {
@@ -13134,8 +13137,14 @@ ns_runtime::for_each_lowering! {
                 Event::Stopped { reason, .. } => Some(reason),
                 _ => None,
             })
-            .filter(|reason| *reason != StopReason::Breakpoint { ids: vec![lines[1].id] })
             .collect();
+        if reasons.contains(&StopReason::Breakpoint { ids: vec![removed] }) {
+            assert!(
+                Instant::now() < deadline,
+                "no run served the command before it made the return's stop"
+            );
+            continue;
+        }
         assert_eq!(
             reasons,
             [
@@ -13146,6 +13155,42 @@ ns_runtime::for_each_lowering! {
                 },
                 StopReason::Breakpoint { ids: vec![again] },
             ]
+        );
+        return;
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A stop decided at a slot whose breakpoints a `SetBreakpoints`
+    /// served at the same safepoint removed is not made, and the frame
+    /// fetches the slot again: the method breakpoint's exit standing there
+    /// too, counted at the reach and not holding, is not counted again by
+    /// that fetch. Only the optimized lowering makes `^value` one `Return`,
+    /// a statement start that is the exit; the reference lowering moves the
+    /// value first, so there the exit stands at a slot of its own and the
+    /// outcome is the same.
+    fn a_stop_not_made_counts_no_hit_twice(lowering) {
+        let (mut interpreter, class) = interpreted(STORING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_a_stop_not_made_counts_once(&mut interpreter, &instance);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach whose stop was not made follows its frame, which the
+    /// stress mode `SUSPEND_FRAMES` suspends at that same safepoint and
+    /// resumes as another activation: the fetch of the slot again still
+    /// finds the reach. Only the optimized lowering fetches a patched slot
+    /// again there, as above.
+    #[cfg(debug_assertions)]
+    fn a_stop_not_made_follows_its_frame_through_a_suspension(lowering) {
+        let (mut interpreter, class) = interpreted(STORING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        interpreter.set_stress(StressMode::SuspendFrames, true);
+        assert_a_stop_not_made_counts_once(&mut interpreter, &instance);
+        assert!(
+            interpreter.stress_count(StressMode::SuspendFrames) > 0,
+            "the run's frames were suspended"
         );
     }
 }

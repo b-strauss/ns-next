@@ -6325,6 +6325,8 @@ pub(crate) fn point_budget_words_after_collection(
             mutator.jit.point_dispatching_rows(index, None);
         }
     }
+    #[cfg(debug_assertions)]
+    mutator.jit.verify_no_block_is_left_with_rows();
 }
 
 /// Writes vacant, at the start of the pass after a full collection
@@ -11944,7 +11946,9 @@ pub(crate) fn inlined_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
 /// (`Mutator::reclaim_ids`): a frame may stand in the code, whose
 /// descriptions name the frame's body by its id, however little else
 /// still names the body. Its code and its method the body holds itself
-/// (`InstalledBody::kept`).
+/// (`InstalledBody::kept`). The frames a collection finds standing name
+/// their bodies too (`standing::roots_into`); this holds the id for as long
+/// as the code is kept, without asking who stands in it.
 #[cfg(ns_jit)]
 pub(crate) fn unlinked_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
     mutator

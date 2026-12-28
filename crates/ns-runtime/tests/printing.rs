@@ -531,9 +531,13 @@ mod code {
         );
     }
 
+    /// `OPTIMIZE_EARLY` is off: `runTotal`'s copy would inline `total:`, whose
+    /// block is then made by the copy's exit or by the interpreter, and the
+    /// twin compiled only where `total:`'s own code makes it.
     #[test]
     fn a_twin_prints_as_a_twin() {
         let (mut interpreter, instance, listings) = hot("Demo>>total:");
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         enter(&mut interpreter, &instance, "runTotal", 3);
         let listings = listings.borrow();
         let tier_at = |tier: CodeTier| {

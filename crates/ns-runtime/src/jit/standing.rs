@@ -1268,6 +1268,14 @@ pub(crate) fn words(mutator: &Mutator<'_>) -> usize {
 /// bases, those of the bodies and of the scopes they inlined, are read off
 /// the bodies at each collection, since one that slides the ranges rewrites
 /// them there, and a debug build may make another at the same safepoint.
+///
+/// An exit asks a body's code id afresh (`materialize::code_id`), so that a
+/// frame would go on under an id minted anew. The codes are named all the
+/// same: which bodies run is asked by these ids (`Heap::running_bodies`), and
+/// a body whose id goes loses its rows -- its machine entry, its budget, its
+/// copies' -- though a frame runs it. The bases, the guards and the levels
+/// the frame's code goes on with as they are: a range another family took, or
+/// an application minted again, it would take for its own.
 pub(crate) fn roots_into(mutator: &Mutator<'_>, roots: &mut StackRoots) {
     if let Some(standing) = &mutator.jit.standing {
         names_into(mutator, &standing.names, roots);
@@ -1289,6 +1297,50 @@ fn names_into(mutator: &Mutator<'_>, names: &NamedByFrames, roots: &mut StackRoo
     }
     roots.recorded_guards.extend_from_slice(&names.guards);
     roots.entered_levels.extend_from_slice(&names.levels);
+}
+
+/// A debug build's check, after a full collection freed the ids nothing
+/// named, that every number the frames that stand name still names what it
+/// did when they were described (`roots_into`): each body's code its id, the
+/// feedback bases of the body and of the scopes it inlined none of
+/// `freed_ranges`, each guard and each level an application.
+#[cfg(debug_assertions)]
+pub(crate) fn verify_named_ids(
+    mutator: &Mutator<'_>,
+    freed_ranges: &[crate::interpreter::FeedbackBase],
+) {
+    let standing = mutator.jit.standing.as_ref();
+    let names = standing.map(|standing| &standing.names);
+    for names in names.into_iter().chain([&mutator.jit.held_names]) {
+        for (index, code_id) in names.bodies.iter().zip(&names.codes) {
+            let body = &mutator.jit.bodies[*index as usize];
+            assert!(
+                body.code
+                    .upgrade()
+                    .is_some_and(|code| mutator.heap.minted_code_id(&code) == Some(*code_id)),
+                "internal: the code id of a standing frame's body was reclaimed"
+            );
+        }
+        let mut roots = StackRoots::default();
+        names_into(mutator, names, &mut roots);
+        assert!(
+            roots
+                .feedback_bases
+                .iter()
+                .all(|base| !freed_ranges.contains(base)),
+            "internal: a feedback base a standing frame names was reclaimed"
+        );
+        assert!(
+            roots.recorded_guards.iter().all(|guard| {
+                *guard == crate::mixin::DispatchId::NONE
+                    || mutator.heap.application_of_dispatch_id(*guard).is_some()
+            }) && roots.entered_levels.iter().all(|level| {
+                *level == crate::heap::ApplicationIndex::UNREGISTERED
+                    || mutator.heap.application_ref(*level).is_some()
+            }),
+            "internal: an application a standing frame names was reclaimed"
+        );
+    }
 }
 
 /// The bodies the frames that stand stand in, ascending; none where none
