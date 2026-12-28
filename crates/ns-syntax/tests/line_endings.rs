@@ -1,7 +1,9 @@
 //! A source written with carriage returns and line feeds, as a checkout on
-//! Windows may have it, reads as the same source written with line feeds:
-//! what the tests over the repository's sources find of one holds of the
-//! other, so that they need not run over both.
+//! Windows may have it, reads as the same source written with line feeds: it
+//! has the same tokens and comments, the same refusals at the same places, and
+//! the formatter prints it alike up to the line ends. The syntax tree itself,
+//! its spans, the values of its literals and the editor's recovery are not
+//! compared.
 
 mod common;
 
@@ -83,16 +85,25 @@ fn difference(line_feeds: &str) -> Option<String> {
     if expected != refused {
         return Some(format!("the lexer: {expected:?} and {refused:?}"));
     }
-    let expected = ns_syntax::parse(line_feeds)
-        .err()
-        .map(|diagnostics| refusals(&diagnostics, &[]));
-    let parsed = ns_syntax::parse(&both)
-        .err()
-        .map(|diagnostics| refusals(&diagnostics, &carriage_returns));
-    if expected != parsed {
-        return Some(format!("`parse`: {expected:?} and {parsed:?}"));
+    // What `format` answers: the refusals of `parse`, or the module printed.
+    let expected = ns_syntax::format(line_feeds).map_err(|diagnostics| refusals(&diagnostics, &[]));
+    let printed = ns_syntax::format(&both)
+        .map(|printed| printed.replace("\r\n", "\n"))
+        .map_err(|diagnostics| refusals(&diagnostics, &carriage_returns));
+    match (expected, printed) {
+        (Ok(expected), Ok(printed)) => expected
+            .lines()
+            .zip(printed.lines())
+            .find(|(one, other)| one != other)
+            .map(|(one, other)| format!("the formatter: {one:?} and {other:?}"))
+            .or_else(|| (expected != printed).then(|| "the formatter: a text's end".to_string())),
+        (expected, printed) if expected == printed => None,
+        (expected, printed) => Some(format!(
+            "`parse`: {:?} and {:?}",
+            expected.err(),
+            printed.err()
+        )),
     }
-    None
 }
 
 /// The repository's sources, each once with line feeds and once with

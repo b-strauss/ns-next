@@ -1940,7 +1940,6 @@ mod tests {
         }
     }
 
-    /// The summary's command fills in the form as the job's steps ran.
     /// Whether the test's source has `tests`: a listed test answers to it, or,
     /// for one that runs a program and stands in no list, its file and its name.
     fn exists(tests: Tests, listed: &unreached::Reaches) -> bool {
@@ -2015,6 +2014,7 @@ mod tests {
         ));
     }
 
+    /// The summary's command fills in the form as the job's steps ran.
     #[test]
     fn a_summary_line_repeats_its_job() {
         let runner = |system: &str, architecture: &str, branch: &str| Runner {

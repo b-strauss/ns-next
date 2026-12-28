@@ -89,8 +89,7 @@ const READS_EITHER_LINE_END: &str = "ns-syntax::line_endings";
 
 /// Whether the platforms beside Linux on x64 leave the listed test `test` out,
 /// which reaches `reaches`: one of `ns-syntax`, or of `ns-analyzer`'s
-/// integration tests, that reaches neither the runtime nor code marked as a
-/// platform's. By package, not by the list alone: the record sees only marked
+/// integration tests, that reaches nothing the record knows. By package, not by the list alone: the record sees only marked
 /// code, and these two choose nothing by platform, which
 /// `the_packages_left_out_choose_nothing_by_platform` holds. They are nearly all
 /// of what the listed tests cost.
@@ -103,8 +102,7 @@ fn is_left_out_beside_linux(test: &TestId, reaches: &BTreeSet<Reach>) -> bool {
             .is_some_and(|rest| !rest.starts_with("bin/"));
     is_of_the_packages
         && test.binary != READS_EITHER_LINE_END
-        && !reaches.contains(&Reach::Runtime)
-        && !reaches.contains(&Reach::Platform)
+        && reaches.is_empty()
         && !is_built_on_windows_alone(test)
 }
 
@@ -833,8 +831,7 @@ mod tests {
     }
 
     /// Another platform leaves out tests of the two packages alone, those that
-    /// reach neither the runtime nor marked code, and each name of the rule
-    /// answers to some.
+    /// reach nothing, and each name of the rule answers to some.
     #[test]
     fn a_platform_leaves_out_the_front_ends_tests_alone() {
         let listed = the_list();
@@ -875,7 +872,7 @@ mod tests {
                 "{binary}"
             );
         }
-        for reach in [Reach::Runtime, Reach::Platform] {
+        for reach in [Reach::Runtime, Reach::Compiler, Reach::Platform] {
             assert!(!is_left_out_beside_linux(
                 &TestId::new("ns-syntax", "a_test"),
                 &BTreeSet::from([reach])
@@ -888,8 +885,9 @@ mod tests {
     /// the platform; anywhere, the standard library's constants of it and its
     /// modules by system and architecture. A line that is a comment whole says
     /// nothing. Other text that has the words, a string's, is taken for a choice:
-    /// a wrong alarm is seen, a missed choice is not.
-    fn platform_choices(text: &str) -> BTreeSet<String> {
+    /// a wrong alarm is seen, a missed choice is not. Each is answered as often
+    /// as it stands there, so that a file's choices can be counted.
+    fn platform_choices(text: &str) -> Vec<String> {
         let code: String = text
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -905,7 +903,7 @@ mod tests {
                 words.push((start, index));
             }
         }
-        let mut choices = BTreeSet::new();
+        let mut choices = Vec::new();
         // Where the outermost `cfg` being read ends.
         let mut configured = 0;
         for (start, end) in words {
@@ -930,7 +928,7 @@ mod tests {
                 }
             };
             if is_a_choice {
-                choices.insert(word.to_string());
+                choices.push(word.to_string());
             }
         }
         choices
@@ -986,7 +984,7 @@ mod tests {
             "#[cfg(feature = \"test-support\")] fn a_unix_path() {}",
             "let target_directory = 1;",
         ] {
-            assert_eq!(platform_choices(none), BTreeSet::new(), "{none}");
+            assert_eq!(platform_choices(none), Vec::<String>::new(), "{none}");
         }
     }
 
@@ -1032,8 +1030,10 @@ mod tests {
 
     /// Where the runtime and the crates below it choose by platform, by path or
     /// its beginning: an interpreter's code, its heap and its machine code, which
-    /// a process reaches only once it has recorded `runtime`, or `platform` at
-    /// the memory layer. What a front-end test runs of the runtime -- the
+    /// a process reaches only once it has recorded `runtime`, `compiler` for the
+    /// analysis of a compiled body, or `platform` at the memory layer, and a test
+    /// that recorded any of them is left out nowhere. So their choices are not
+    /// read at all. What a front-end test runs of the runtime -- the
     /// resolver, the names, the literals -- is elsewhere, and chooses nothing.
     const REACHED_WITH_THE_RUNTIME: [&str; 14] = [
         "ns-memory/",
@@ -1053,23 +1053,44 @@ mod tests {
         "ns-runtime/tests/",
     ];
 
+    /// The files outside those parts that choose by platform: each with how many
+    /// words `platform_choices` finds in it, and why no test left out reaches
+    /// one. The count makes a further choice in such a file a decision of its own:
+    /// whoever adds one says here why the reason covers it.
+    const CHOOSING: [(&str, usize, &str); 3] = [
+        (
+            "ns-analyzer/src/file_uri.rs",
+            1,
+            "the host's path style, which `file_path_of` alone reads once it has recorded `platform`",
+        ),
+        (
+            "ns-analyzer/tests/protocol.rs",
+            1,
+            "the choice is the `#[cfg(unix)]` of one test, which no list has",
+        ),
+        (
+            "ns-tooling/src/processor.rs",
+            11,
+            "`missing_processor_features`, which alone asks the processor, records `platform`; the \
+             rest is what it reads and unit tests of this package, which is left out nowhere",
+        ),
+    ];
+
     /// The tests another platform leaves out answer the same there: the two
     /// packages, their tests and what they are built from choose nothing by
-    /// platform, but where the choice records that a test reached it, or only a
-    /// test of one platform is built, which no list has. What this cannot see is
-    /// a dependency from outside the workspace and the standard library's own
-    /// difference, a path's separator above all, which no test left out prints.
+    /// platform, but for the choices `CHOOSING` counts and gives a reason for.
+    /// What this cannot see is a dependency from outside the workspace and the
+    /// standard library's own difference, a path's separator above all, which no
+    /// test left out prints.
     #[test]
     fn the_packages_left_out_choose_nothing_by_platform() {
-        // One test of a FIFO, `#[cfg(unix)]`.
-        const BUILT_ON_ONE_PLATFORM: [&str; 1] = ["ns-analyzer/tests/protocol.rs"];
         let crates = crate::repository_root().join("crates");
         let mut packages = BTreeSet::new();
         built_from("ns-syntax", &mut packages);
         built_from("ns-analyzer", &mut packages);
         assert!(packages.contains("ns-memory"), "{packages:?}");
-        let mut choosing = BTreeSet::new();
-        let mut unseen = Vec::new();
+        let mut reached_with_the_runtime = BTreeSet::new();
+        let mut found = BTreeMap::new();
         for package in &packages {
             let directory = crates.join(package);
             let manifest = crate::checkout::text(directory.join("Cargo.toml"));
@@ -1087,29 +1108,45 @@ mod tests {
                     .expect("a file of the crates")
                     .to_string_lossy()
                     .replace('\\', "/");
-                let is_seen = text.contains("Reach::Platform)")
-                    || BUILT_ON_ONE_PLATFORM.contains(&name.as_str())
-                    || REACHED_WITH_THE_RUNTIME
-                        .iter()
-                        .any(|start| name.starts_with(start));
-                if !is_seen {
-                    unseen.push(format!("{name}: {choices:?}"));
+                let start = REACHED_WITH_THE_RUNTIME
+                    .iter()
+                    .find(|start| name.starts_with(*start));
+                match start {
+                    Some(start) => {
+                        reached_with_the_runtime.insert(*start);
+                    }
+                    None => {
+                        found.insert(name, choices);
+                    }
                 }
-                choosing.insert(name);
             }
         }
-        assert!(
-            unseen.is_empty(),
-            "a platform leaves out tests of this code (`is_left_out_beside_linux`), and it \
-             chooses by platform without recording it (`ns_runtime::reach`):\n  {}",
-            unseen.join("\n  ")
-        );
-        for start in REACHED_WITH_THE_RUNTIME
+        let counted: BTreeMap<&str, usize> = CHOOSING
             .iter()
-            .chain(&BUILT_ON_ONE_PLATFORM)
-        {
+            .map(|(name, count, _)| (*name, *count))
+            .collect();
+        let miscounted: Vec<String> = found
+            .keys()
+            .map(String::as_str)
+            .chain(counted.keys().copied())
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .filter_map(|name| {
+                let choices = found.get(name).map_or(&[][..], Vec::as_slice);
+                let expected = counted.get(name).copied().unwrap_or(0);
+                (choices.len() != expected)
+                    .then(|| format!("{name}: {} for {expected}, {choices:?}", choices.len()))
+            })
+            .collect();
+        assert!(
+            miscounted.is_empty(),
+            "a platform leaves out tests of this code (`is_left_out_beside_linux`), and it \
+             chooses by platform otherwise than `CHOOSING` counts:\n  {}",
+            miscounted.join("\n  ")
+        );
+        for start in REACHED_WITH_THE_RUNTIME {
             assert!(
-                choosing.iter().any(|name| name.starts_with(start)),
+                reached_with_the_runtime.contains(start),
                 "{start} chooses nothing"
             );
         }

@@ -746,7 +746,7 @@ once, and a broken build reached `master`.
   |---|---|
   | formatting, the specification's book, the issue files, the corpus parse | left out: each reads files and asks the platform nothing |
   | the lint, the type check without debug assertions | whole: only this platform compiles its own `cfg` code, in either profile |
-  | the suite | without the tests of `ns-syntax`, and `ns-analyzer`'s integration tests, that `xtask/unreached-tests.txt` lists as reaching neither the runtime nor platform-dependent code: the front end chooses nothing by platform (the generated profile `platform-ci`; "The tests a gate leaves out"). With the reach record on, so that a listed test that reaches more there fails the gate |
+  | the suite | without the tests of `ns-syntax`, and `ns-analyzer`'s integration tests, that `xtask/unreached-tests.txt` lists under `[nothing]`: the front end chooses nothing by platform (the generated profile `platform-ci`; "The tests a gate leaves out"). With the reach record on, so that a listed test that reaches more there fails the gate |
   | the doctests | whole: `Interpreter::enter`'s boot an interpreter, seconds in all |
   | the plugin's tests | Windows and macOS all six tasks: the ones that start no binary read the system's paths and the line ends of its checkout, the others start `ns-next` or the analyzer. Linux on AArch64 `debugProcessTest` and `traceFileTest`, which read its machine code: a stopped frame's and the trace's listings. The lexers, the protocol and the breakpoints of the other four do not depend on the processor |
 - **By hand, macOS on Apple silicon**: `gh workflow run tests.yml --ref
@@ -978,21 +978,24 @@ everywhere.
 
 What another platform leaves out is decided by package, since the record sees
 only the choices that are marked: the listed tests of `ns-syntax`, and of
-`ns-analyzer`'s integration tests, that reach neither the runtime nor marked
-code (`is_left_out_beside_linux` in `xtask/src/unreached.rs`). They are nearly
-all of what the listed tests cost, and every other listed test runs everywhere.
+`ns-analyzer`'s integration tests, that stand under `[nothing]`
+(`is_left_out_beside_linux` in `xtask/src/unreached.rs`). They are nearly all of
+what the listed tests cost, and every other listed test runs everywhere.
 That they answer the same is held three ways. A test reads the sources of the
 two packages, their tests and what they are built from, and refuses a choice by
 platform -- a `cfg` in any form, the constants in `std::env::consts`, a path's
-separator, a module of `std::os` or `std::arch` -- that records no reach and
-does not lie in the parts of the runtime an interpreter alone reaches. Windows'
+separator, a module of `std::os` or `std::arch` -- outside the parts of the
+runtime that only a test which recorded a reach gets to. The three files there
+that do choose are listed with the number of their choices and the reason no
+test left out reaches one (`CHOOSING`), and one more or fewer fails. Windows'
 checkout may have carriage returns in the sources these tests read, and
 `crates/ns-syntax/tests/line_endings.rs` reads every source under `goldens/`,
 `corpus/modules/`, the core library and `benchmarks/` with either line end, on
 every platform, and finds the same tokens, comments and refusals at the same
-places. And a test that Windows alone builds is left out nowhere. What no check
-sees is a difference inside the standard library or a dependency from outside
-the workspace.
+places and the same text from the formatter, up to its line ends. And a test
+that Windows alone builds is left out nowhere. What no check sees is a
+difference inside the standard library or a dependency from outside the
+workspace.
 
 On every platform the tests that do run are held to the list too: the gate runs
 them with the record on and fails, naming them, when one reaches more than the

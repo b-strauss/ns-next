@@ -67,7 +67,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
 groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
   commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
-  commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching neither the runtime nor platform-dependent code, and on Linux on AArch64 the plugin's tests that read no machine code
+  commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching nothing the reach record knows, and on Linux on AArch64 the plugin's tests that read no machine code
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -1260,7 +1260,7 @@ fn run_platform_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Resul
         .to_string();
     println!(
         "\nwithout the tests of ns-syntax and ns-analyzer's integration tests that {} lists \
-         as reaching neither the runtime nor platform-dependent code; `commit-full` runs them",
+         under `[nothing]`; `commit-full` runs them",
         unreached::LIST
     );
     let narrowing = [
