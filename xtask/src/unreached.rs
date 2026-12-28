@@ -353,14 +353,19 @@ pub(crate) fn could_be_listed(
         .collect()
 }
 
-/// The golden a trial of `ns-cli`'s `run_goldens` runs, `golden::<lowering>::<path>`
-/// or `golden::stress::<modes>::<path>` naming `goldens/<path>.ns`: its path,
-/// or `None` for another test.
+/// The golden a trial of `ns-cli` runs, `goldens/<path>.ns`: its path, or `None`
+/// for another test. In `run_goldens` it is named `golden::<lowering>::<path>`
+/// or `golden::stress::<modes>::<path>`; in `converted_goldens`, which runs it
+/// in the other dialect to the same outcome, after that check's name. Both, so
+/// that each half of the commit gate (`commit_choice::Half`) has programs to
+/// hold its record to.
 fn golden_of(test: &TestId) -> Option<&str> {
-    if test.binary != "ns-cli::run_goldens" {
-        return None;
-    }
-    let rest = test.name.strip_prefix("golden::")?;
+    let start = match test.binary.as_str() {
+        "ns-cli::run_goldens" => "golden::",
+        "ns-cli::converted_goldens" => "every_converted_golden_runs_to_its_outcome::",
+        _ => return None,
+    };
+    let rest = test.name.strip_prefix(start)?;
     Some(rest.rsplit_once("::")?.1)
 }
 
@@ -1196,6 +1201,27 @@ mod tests {
             "golden::stress::COLLECT_HEAP+EXIT_LOOPS::language/a",
         );
         assert_eq!(golden_of(&stressed), Some("language/a"));
+        // The front end's half runs no trial but the converted goldens', which
+        // the record is held to there.
+        let converted = [TestId::new(
+            "ns-cli::converted_goldens",
+            "every_converted_golden_runs_to_its_outcome::reference::language/a",
+        )];
+        let recorded_converted =
+            Reaches::from([(converted[0].clone(), reaches(&[Reach::Program]))]);
+        assert_eq!(
+            sentinel(&converted, &recorded_converted, exits_with_zero),
+            Ok(())
+        );
+        assert!(sentinel(&converted, &Reaches::new(), exits_with_zero).is_err());
+        assert_eq!(
+            golden_of(&TestId::new(
+                "ns-cli::converted_goldens",
+                "source_as_data_runs_otherwise::optimized::language/a"
+            )),
+            None,
+            "a program that ends otherwise than its golden records"
+        );
         assert!(
             sentinel(&tests[1..], &recorded, exits_with_zero).is_err(),
             "no golden of a program ran"

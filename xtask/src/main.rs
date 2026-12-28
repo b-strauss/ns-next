@@ -44,7 +44,7 @@ mod stress;
 mod syntax_differential;
 mod unreached;
 
-use commit_choice::{Choice, GatePart};
+use commit_choice::{Choice, GatePart, Half};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -68,6 +68,10 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
   commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
   commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching nothing the reach record knows, and on Linux on AArch64 the plugin's tests that read no machine code
+  commit-full-front-end, commit-full-runtime
+                       the halves of commit-full, a job each in the CI on Linux x64: the front end's has the tests of ns-syntax and ns-analyzer, the converted goldens, the corpus parse and the plugin, the runtime's everything else
+  commit-platform-front-end, commit-platform-runtime
+                       the halves of commit-platform by the same division, a job each on Windows
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -76,6 +80,8 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress               the suite under the seven stress runs, each several stress modes at once, or the JIT off, without the tests a run need not run, then run-corpus plain and under each run's modes: thinly paced from the constant seed 7, or the one NS_NEXT_STRESS_SEED names. `--only \"stress <run>\"` runs one, `--only \"stress <MODE>[+<MODE>...]\"` any modes over the whole list of tests
   stress-nightly       the same densely paced from a fresh seed, which it prints first, or the one NS_NEXT_STRESS_SEED names, but for the reference half of moving-code, which stays thin
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
+  release-checks-syntax, release-checks-rest
+                       the halves of release-checks, a job each in the CI: the tests of ns-syntax, the editor's work sweep among them, and everything else
   codegen              the hot path's machine code against its budgets (cargo asm, release)
   lean                 the formal model: its proofs built (lake build), each module's peak memory held to 3 GB as it builds, then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar and lexical blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
   lean-sources         the lean group without the long and the generated inputs, for a change to nothing but the sources the differential runs compare or the book's two chapters
@@ -403,17 +409,17 @@ enum Part {
     Steps(Vec<Step>),
     /// The default profile's suite with the reach record on, then the
     /// record checked against the list of unreached tests
-    /// (`unreached.rs`).
-    RecordedSuite,
+    /// (`unreached.rs`): the whole suite, or a half's tests.
+    RecordedSuite(Option<Half>),
     /// The same without the tests the changed files choose to leave out
     /// and the costly ones (`commit_choice.rs`).
     ChosenSuite,
     /// The suite without the front end's listed tests, in the profile
-    /// `platform-ci` (`unreached.rs`), with the reach record on.
-    PlatformSuite,
-    /// A step of another group's label that this one leaves out, and why it
-    /// says nothing here.
-    LeftOut(String, &'static str),
+    /// `platform-ci` (`unreached.rs`), with the reach record on: all of it, or
+    /// a half's tests.
+    PlatformSuite(Option<Half>),
+    /// A step of another group's label that this one leaves out, and why.
+    LeftOut(String, String),
     /// A step that runs where a changed file reaches its part of the gate
     /// (`commit_choice.rs`), or where `--only` names it.
     Chosen(GatePart, Step),
@@ -567,7 +573,7 @@ const ALIKE_EVERYWHERE: [(&str, &str); 4] = [
 /// `Interpreter::enter`'s doctests boot an interpreter.
 fn platform_commit_gate(plugin: Part) -> Vec<Part> {
     commit_gate(
-        Part::PlatformSuite,
+        Part::PlatformSuite(None),
         Part::Steps(vec![corpus_parse_step()]),
         plugin,
     )
@@ -578,10 +584,87 @@ fn platform_commit_gate(plugin: Part) -> Vec<Part> {
             .iter()
             .find(|(label, _)| labels == [*label])
             .map_or(part, |(label, reason)| {
-                Part::LeftOut((*label).to_string(), reason)
+                Part::LeftOut(
+                    (*label).to_string(),
+                    format!("{reason}; `commit-full` runs it"),
+                )
             })
     })
     .collect()
+}
+
+/// The groups of the commit gate the CI runs in two jobs where it is longest.
+const HALVED: [&str; 2] = ["commit-full", "commit-platform"];
+
+/// The group `name` where it is a half of a commit gate, `<group>-<half>`.
+fn half_of_a_gate(name: &str) -> Option<Vec<Part>> {
+    HALVED.into_iter().find_map(|whole| {
+        let half = name.strip_prefix(whole)?.strip_prefix('-')?;
+        let half = Half::ALL.into_iter().find(|known| known.name() == half)?;
+        Some(halved(group(whole)?, whole, half))
+    })
+}
+
+/// The parts of `whole`, a commit gate's, that are `half`'s, each step of the
+/// other half named in its place, so that both have every label and a workflow
+/// need not know which runs what. The shipped code is written in both, since
+/// each builds and tests against it.
+fn halved(parts: Vec<Part>, whole: &str, half: Half) -> Vec<Part> {
+    parts
+        .into_iter()
+        .map(|part| match part {
+            Part::ShippedCode | Part::LeftOut(..) => part,
+            Part::RecordedSuite(_) => Part::RecordedSuite(Some(half)),
+            Part::PlatformSuite(_) => Part::PlatformSuite(Some(half)),
+            part => {
+                let labels = part_labels(&part);
+                let [label] = &labels[..] else {
+                    panic!("a step of the commit gate is a part of its own: {labels:?}");
+                };
+                if half.has_step(label) {
+                    part
+                } else {
+                    Part::LeftOut(
+                        label.clone(),
+                        format!(
+                            "a step of the other half, `{whole}-{}`",
+                            half.other().name()
+                        ),
+                    )
+                }
+            }
+        })
+        .collect()
+}
+
+/// The suite without debug assertions, of the packages `selection` names to
+/// nextest.
+///
+/// The size tests are `cfg(not(debug_assertions))`, so only a build without
+/// debug assertions runs them; the profile skips the release profile's fat LTO,
+/// which a test run does not need. Such a build refuses a copy whose optimizing
+/// compile fails a check of its own rather than stop, which the variable turns
+/// back into the panic a debug build makes, so that every test and every program
+/// the suite runs holds the compiles to no such refusal.
+fn release_suite(selection: &[&str]) -> Step {
+    let profiles = [
+        "--cargo-profile",
+        "release-checks",
+        "--profile",
+        "release-checks",
+    ];
+    let arguments = [&["nextest", "run"], selection, &profiles].concat();
+    Step::cargo("release checks", &arguments).with_environment(INTERNAL_FAILURES_PANIC, "1")
+}
+
+/// The lints beside the release checks' suite: for a target without a JIT, where
+/// no `cfg(ns_jit)` code is compiled, and for Apple's JIT, whose code zone no
+/// other gate builds.
+fn release_lints() -> [Step; 2] {
+    [
+        runtime_lint("lint without a JIT", "aarch64-pc-windows-msvc"),
+        runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
+    ]
 }
 
 /// The plugin's test tasks that can differ on the platform `system` on
@@ -633,6 +716,9 @@ fn plugin_step() -> Step {
 
 /// The parts of `group`, or `None` for a name that is no group.
 fn group(name: &str) -> Option<Vec<Part>> {
+    if let Some(half) = half_of_a_gate(name) {
+        return Some(half);
+    }
     let steps = |steps: Vec<Step>| vec![Part::Steps(steps)];
     Some(match name {
         "commit" => commit_gate(
@@ -641,7 +727,7 @@ fn group(name: &str) -> Option<Vec<Part>> {
             Part::Chosen(GatePart::Plugin, plugin_step()),
         ),
         "commit-full" => commit_gate(
-            Part::RecordedSuite,
+            Part::RecordedSuite(None),
             Part::Steps(vec![corpus_parse_step()]),
             Part::Steps(vec![plugin_step()]),
         ),
@@ -698,33 +784,37 @@ fn group(name: &str) -> Option<Vec<Part>> {
         )]),
         "stress" => stress_parts(Schedule::PullRequest),
         "stress-nightly" => stress_parts(Schedule::Nightly),
-        // The size tests are `cfg(not(debug_assertions))`, so only a build
-        // without debug assertions runs them; the profile skips the release
-        // profile's fat LTO, which a test run does not need. Such a build
-        // refuses a copy whose optimizing compile fails a check of its own
-        // rather than stop, which the variable turns back into the panic a
-        // debug build makes, so that every test and every program the suite
-        // runs holds the compiles to no such refusal. Beside them,
-        // `ns-runtime`'s lint for a target without a JIT, where no
-        // `cfg(ns_jit)` code is compiled, and for Apple's JIT, whose code
-        // zone no other gate builds.
-        "release-checks" => steps(vec![
-            Step::cargo(
-                "release checks",
-                &[
-                    "nextest",
-                    "run",
-                    "--workspace",
-                    "--cargo-profile",
-                    "release-checks",
-                    "--profile",
-                    "release-checks",
-                ],
+        "release-checks" => steps(
+            std::iter::once(release_suite(&["--workspace"]))
+                .chain(release_lints())
+                .collect(),
+        ),
+        // In halves by package: the editor's work sweep of `ns-syntax`, which
+        // keeps every core busy, is half of the suite's work, and that package
+        // builds alone, without the runtime. The other half says what it
+        // is not, so that a new package is in it, and builds the whole
+        // workspace, so that its crates have the features they have in the
+        // whole group.
+        "release-checks-syntax" => std::iter::once(Part::Steps(vec![release_suite(&[
+            "--package",
+            "ns-syntax",
+        ])]))
+        .chain(release_lints().map(|step| {
+            Part::LeftOut(
+                step.label,
+                "a step of the other half, `release-checks-rest`".to_string(),
             )
-            .with_environment(INTERNAL_FAILURES_PANIC, "1"),
-            runtime_lint("lint without a JIT", "aarch64-pc-windows-msvc"),
-            runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
-        ]),
+        }))
+        .collect(),
+        "release-checks-rest" => steps(
+            std::iter::once(release_suite(&[
+                "--workspace",
+                "-E",
+                "not package(ns-syntax)",
+            ]))
+            .chain(release_lints())
+            .collect(),
+        ),
         "codegen" => vec![Part::Codegen],
         // The proofs first, each module's memory measured as they build,
         // then the trust check over what they built,
@@ -1017,14 +1107,18 @@ fn main() -> ExitCode {
             Part::Steps(steps) => steps
                 .iter()
                 .try_for_each(|step| run(step, &root, &mut times)),
-            Part::RecordedSuite => run_recorded_suite(&root, None, &mut times),
-            Part::ChosenSuite => {
-                let choice = chosen(&mut choice, &root);
-                run_recorded_suite(&root, Some(choice), &mut times)
+            Part::RecordedSuite(half) => {
+                run_recorded_suite(&root, half.map(Half::tests), &mut times)
             }
-            Part::PlatformSuite => run_platform_suite(&root, &mut times),
+            Part::ChosenSuite => {
+                let filter = chosen(&mut choice, &root).suite_filter();
+                run_recorded_suite(&root, Some(filter), &mut times)
+            }
+            Part::PlatformSuite(half) => {
+                run_platform_suite(&root, half.map(Half::tests), &mut times)
+            }
             Part::LeftOut(label, reason) => {
-                println!("\n==> {label}: left out here, {reason}; `commit-full` runs it");
+                println!("\n==> {label}: left out here, {reason}");
                 Ok(())
             }
             Part::Chosen(gate_part, step) => {
@@ -1179,14 +1273,15 @@ fn default_tests(root: &Path, filter: Option<&str>) -> Result<Vec<unreached::Tes
 /// list says, and no listed test missing from the run; the tests a
 /// measurement would add to the list are only named.
 ///
-/// With a `choice`, the tests it leaves in run; which listed or costly test
-/// was renamed or removed is told from the names of all of them either way.
+/// With a `filter`, what the changed files choose or a half of the gate, the
+/// tests it selects run and are held to the list; which listed or costly test
+/// was renamed or removed is told from the names of all of them either way, so
+/// that no half takes a test of the other's for one that is gone.
 fn run_recorded_suite(
     root: &Path,
-    choice: Option<&Choice>,
+    filter: Option<String>,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
-    let filter = choice.map(Choice::suite_filter);
     let narrowing: Vec<&str> = filter_arguments(filter.as_deref()).collect();
     let record = recorded_suite(root, "suite", &narrowing, times)?;
     let tests = default_tests(root, filter.as_deref())?;
@@ -1253,8 +1348,13 @@ fn run_recorded_suite(
 /// The suite a platform's commit gate runs beside the whole one on Linux x64:
 /// without what `unreached::is_left_out_beside_linux` leaves out, and with the
 /// record on, so that a listed test that reaches more on this platform fails the
-/// gate that would otherwise go on leaving it out of a stress run.
-fn run_platform_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+/// gate that would otherwise go on leaving it out of a stress run. With a
+/// `filter`, the tests of a half of it.
+fn run_platform_suite(
+    root: &Path,
+    filter: Option<String>,
+    times: &mut Vec<(String, Duration)>,
+) -> Result<(), String> {
     let config = unreached::write_generated_config(root)?
         .display()
         .to_string();
@@ -1263,14 +1363,18 @@ fn run_platform_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Resul
          under `[nothing]`; `commit-full` runs them",
         unreached::LIST
     );
-    let narrowing = [
+    let profile = [
         "--config-file",
         &config,
         "--profile",
         unreached::PLATFORM_CI_PROFILE,
     ];
+    let narrowing: Vec<&str> = profile
+        .into_iter()
+        .chain(filter_arguments(filter.as_deref()))
+        .collect();
     let record = recorded_suite(root, "suite", &narrowing, times)?;
-    unreached::sentinel(&default_tests(root, None)?, &record, |path| {
+    unreached::sentinel(&default_tests(root, filter.as_deref())?, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
     })?;
     let text = std::fs::read_to_string(root.join(unreached::LIST))
@@ -1360,7 +1464,7 @@ fn place_shipped_code(parts: &mut Vec<Part>) {
 fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
-        Part::RecordedSuite | Part::ChosenSuite | Part::PlatformSuite => {
+        Part::RecordedSuite(_) | Part::ChosenSuite | Part::PlatformSuite(_) => {
             vec!["suite".to_string()]
         }
         Part::LeftOut(label, _) => vec![label.clone()],
@@ -1590,9 +1694,9 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
             | Part::StressCorpus(..)
             | Part::ExtractArchive(_)
             | Part::Issues => converted.push(part),
-            Part::RecordedSuite
+            Part::RecordedSuite(_)
             | Part::ChosenSuite
-            | Part::PlatformSuite
+            | Part::PlatformSuite(_)
             | Part::LeftOut(..)
             | Part::Chosen(..)
             | Part::Codegen
@@ -1770,9 +1874,27 @@ mod tests {
             .lines()
             .skip_while(|line| !line.starts_with("groups"))
             .skip(1)
-            .filter_map(|line| line.split_whitespace().next())
+            // Deeper lines go on describing the names above them.
+            .filter(|line| !line.starts_with("   "))
+            .flat_map(|line| {
+                let mut names = Vec::new();
+                for word in line.split_whitespace() {
+                    let name = word.trim_end_matches(',');
+                    names.push(name);
+                    if name == word {
+                        break;
+                    }
+                }
+                names
+            })
             .collect();
         assert!(!named.is_empty());
+        for whole in HALVED {
+            for half in Half::ALL {
+                let name = format!("{whole}-{}", half.name());
+                assert!(named.contains(&name.as_str()), "{name}");
+            }
+        }
         for name in &named {
             assert!(
                 group(name).is_some(),
@@ -1907,7 +2029,7 @@ mod tests {
         let mut parts = group("commit-full").expect("a group");
         place_shipped_code(&mut parts);
         let kept = only(parts, "suite").expect("a part of the group");
-        assert_eq!(kept, [Part::ShippedCode, Part::RecordedSuite]);
+        assert_eq!(kept, [Part::ShippedCode, Part::RecordedSuite(None)]);
     }
 
     #[test]
@@ -2533,9 +2655,9 @@ jobs:
         let whole = group("commit-full").expect("a group");
         let local = group("commit").expect("a group");
         assert_eq!(labels_of(&local), labels_of(&whole));
-        assert!(whole.contains(&Part::RecordedSuite));
+        assert!(whole.contains(&Part::RecordedSuite(None)));
         assert!(local.contains(&Part::ChosenSuite));
-        assert!(!local.contains(&Part::RecordedSuite));
+        assert!(!local.contains(&Part::RecordedSuite(None)));
         let chosen = |parts: &[Part]| -> Vec<(GatePart, String)> {
             parts
                 .iter()
@@ -2725,8 +2847,8 @@ jobs:
             })
             .collect();
         assert_eq!(left_out, ["format", "spec book", "issues", "corpus parse"]);
-        assert!(platform.contains(&Part::PlatformSuite));
-        assert!(!platform.contains(&Part::RecordedSuite));
+        assert!(platform.contains(&Part::PlatformSuite(None)));
+        assert!(!platform.contains(&Part::RecordedSuite(None)));
         for part in &whole {
             let labels = part_labels(part);
             if ["lint", "release type check", "doctests"].contains(&labels[0].as_str()) {
@@ -2765,7 +2887,8 @@ jobs:
             .expect("the commit gate's job")
             .0;
         assert!(job.contains(
-            "      GATE: ${{ matrix.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}\n"
+            "      GATE: ${{ matrix.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}\
+             ${{ matrix.half != 'whole' && format('-{0}', matrix.half) || '' }}\n"
         ));
         let by_platform = job
             .lines()
@@ -2777,12 +2900,158 @@ jobs:
             "a step chosen by its platform in the workflow"
         );
         // What needs the whole gate's tool or its rewritten sources.
-        assert_eq!(job.matches("env.GATE == 'commit-full'").count(), 2);
+        assert_eq!(job.matches("env.GATE == 'commit-full-runtime'").count(), 2);
         assert_eq!(
             job.matches("cargo xtask gates ${{ env.GATE }} --only ")
                 .count(),
             labels_of(&whole).len()
         );
+    }
+
+    /// The two halves of a gate together are the gate, and share nothing but the
+    /// shipped code each builds against: every step runs in one of them, as it
+    /// would in the whole, and is named left out in the other, and the suite's
+    /// halves are a filterset and its negation, so that a test of a package or
+    /// binary no one thought of runs in exactly one.
+    #[test]
+    fn the_halves_of_the_commit_gate_are_the_whole_and_share_nothing() {
+        for name in HALVED {
+            let whole = group(name).expect("a group");
+            let [front_end, runtime] = Half::ALL
+                .map(|half| group(&format!("{name}-{}", half.name())).expect("a half's group"));
+            assert_eq!((front_end.len(), runtime.len()), (whole.len(), whole.len()));
+            for ((part, front_end), runtime) in whole.iter().zip(&front_end).zip(&runtime) {
+                assert_eq!(part_labels(front_end), part_labels(part));
+                assert_eq!(part_labels(runtime), part_labels(part));
+                match part {
+                    Part::ShippedCode | Part::LeftOut(..) => {
+                        assert_eq!((front_end, runtime), (part, part));
+                    }
+                    Part::RecordedSuite(None) => {
+                        assert_eq!(*front_end, Part::RecordedSuite(Some(Half::FrontEnd)));
+                        assert_eq!(*runtime, Part::RecordedSuite(Some(Half::Runtime)));
+                    }
+                    Part::PlatformSuite(None) => {
+                        assert_eq!(*front_end, Part::PlatformSuite(Some(Half::FrontEnd)));
+                        assert_eq!(*runtime, Part::PlatformSuite(Some(Half::Runtime)));
+                    }
+                    part => {
+                        let is_left_out = |half: &Part| matches!(half, Part::LeftOut(..));
+                        assert!(
+                            (front_end == part && is_left_out(runtime))
+                                || (runtime == part && is_left_out(front_end)),
+                            "{part:?}: {front_end:?}, {runtime:?}"
+                        );
+                    }
+                }
+            }
+            for label in ["corpus parse", "plugin"] {
+                assert!(
+                    runtime.iter().any(
+                        |part| matches!(part, Part::LeftOut(left_out, _) if left_out == label)
+                    ),
+                    "{label}"
+                );
+            }
+        }
+        assert_eq!(
+            Half::FrontEnd.tests(),
+            "package(ns-analyzer) | package(ns-syntax) | binary(converted_goldens)"
+        );
+        assert_eq!(
+            Half::Runtime.tests(),
+            format!("not ({})", Half::FrontEnd.tests())
+        );
+        assert!(
+            group("commit-front-end").is_none(),
+            "no half of the local group"
+        );
+    }
+
+    /// The release checks' halves are the group: the suite's a package and all
+    /// but that package, the lints in one of them.
+    #[test]
+    fn the_halves_of_the_release_checks_are_the_whole_and_share_nothing() {
+        let steps_of = |name: &str| -> Vec<Step> {
+            group(name)
+                .expect("a group")
+                .into_iter()
+                .flat_map(|part| match part {
+                    Part::Steps(steps) => steps,
+                    Part::LeftOut(..) => Vec::new(),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let labels = labels_of(&group("release-checks").expect("a group"));
+        for half in ["release-checks-syntax", "release-checks-rest"] {
+            assert_eq!(labels_of(&group(half).expect("a group")), labels, "{half}");
+        }
+        let whole = steps_of("release-checks");
+        let syntax = steps_of("release-checks-syntax");
+        let rest = steps_of("release-checks-rest");
+        assert_eq!(syntax.len(), 1);
+        assert_eq!(rest[1..], whole[1..]);
+        // The suites are the whole's but for the tests they select.
+        let selecting = |suite: &Step, selection: &[&str]| {
+            let mut step = suite.clone();
+            let start = step
+                .arguments
+                .windows(selection.len())
+                .position(|window| window == selection)
+                .unwrap_or_else(|| panic!("{selection:?} in {:?}", suite.arguments));
+            step.arguments
+                .splice(start..start + selection.len(), ["--workspace".to_string()]);
+            step
+        };
+        assert_eq!(selecting(&syntax[0], &["--package", "ns-syntax"]), whole[0]);
+        assert_eq!(
+            selecting(&rest[0], &["--workspace", "-E", "not package(ns-syntax)"]),
+            whole[0]
+        );
+    }
+
+    /// Where the test workflow runs a gate in halves it runs both, and nowhere
+    /// a half and the whole: Linux x64 and Windows the commit gate, every
+    /// platform else the whole of it, and the release checks. One of two halves
+    /// saves the build they share, whose caches would otherwise hold it as
+    /// whichever ended first left it.
+    #[test]
+    fn the_test_workflow_runs_both_halves_of_what_it_halves() {
+        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
+        let halves = Half::ALL.map(Half::name).join(", ");
+        assert!(workflow.contains(&format!("        half: [{halves}, whole]\n")));
+        let excluded: Vec<&str> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- { os: ")?.strip_suffix(" }"))
+            .collect();
+        assert_eq!(
+            excluded,
+            [
+                "ubuntu-latest, half: whole",
+                "windows-latest, half: whole",
+                "ubuntu-24.04-arm, half: front-end",
+                "ubuntu-24.04-arm, half: runtime",
+                "macos-latest, half: front-end",
+                "macos-latest, half: runtime",
+            ]
+        );
+        let groups: Vec<&str> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- group: release-checks"))
+            .collect();
+        assert_eq!(groups, ["-syntax", "-rest"]);
+        for saves in [
+            "matrix.half != 'front-end'",
+            "matrix.group != 'release-checks-syntax'",
+        ] {
+            assert!(
+                workflow.contains(&format!(
+                    "          save-if: ${{{{ github.ref == 'refs/heads/master' && {saves} }}}}\n"
+                )),
+                "{saves}"
+            );
+        }
     }
 
     /// The commit group runs the suite with the reach record checked, in

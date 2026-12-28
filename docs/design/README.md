@@ -526,6 +526,20 @@ and why. `--only "corpus parse"` and `--only plugin` run the step whatever
 changed; `--only suite` still runs the chosen suite, and `commit-full --only
 suite` the whole.
 
+`commit-full` and `commit-platform` also stand in halves, which the CI runs as
+two jobs at once (decided with the user on 2026-12-28): `commit-full-front-end`
+and `commit-full-runtime`, and `commit-platform-` with either. The five parts
+above are the front end's half, and the runtime's is all that is none of them,
+the lint, the book and the doctests among it (`Half` in
+`xtask/src/commit_choice.rs`): the suite's halves are a filter and its negation,
+so that a new package or test binary is in one of them without anyone placing
+it. A half names each step it leaves to the other. Each holds the tests it runs
+to the list of unreached tests, and its record to the goldens it runs, the front
+end's to the converted ones; which listed test is gone both tell, from the names
+of the whole suite's tests. `release-checks` has halves too,
+`release-checks-syntax`, the tests of `ns-syntax`, and `release-checks-rest`,
+everything else.
+
 The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
 the compiler's output and the image format. The commit gate's step
@@ -761,9 +775,15 @@ once, and a broken build reached `master`.
   whole commit gate (`commit-full`) on Linux x64, and what can differ there
   (`commit-platform`) on Linux on AArch64 (`ubuntu-24.04-arm`), where the
   AArch64 JIT runs natively, and Windows x64, a step of the job's log for each
-  xtask step (`--only`; decided with the user on 2026-12-27). What a platform
-  leaves out `xtask/src/main.rs` names, never the workflow, and each step left
-  out says so in its log:
+  xtask step (`--only`; decided with the user on 2026-12-27). On Linux x64 and
+  Windows it is two jobs at once, the group's halves (above, "Gates"). Linux on
+  AArch64 stays one job: whole it takes about as long as the longer half on
+  Windows, so halving it would build the workspace once more and end the run no
+  sooner. Of two halves the runtime's alone saves the build into the cache on
+  `master`, since it builds all the other one does and the lint's and the type
+  check's besides; both read it. What a platform or a half leaves out xtask
+  names, never the workflow, and each step left out says so in its log. What a
+  platform leaves out:
 
   | Step | Beside Linux x64 |
   |---|---|
@@ -795,7 +815,8 @@ once, and a broken build reached `master`.
   (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
   `target/`, since a test names what it starts by the paths cargo built
   it with, once however many of a job's steps run from it.
-  `release-checks` and `codegen` build profiles of their own.
+  `release-checks` and `codegen` build profiles of their own,
+  `release-checks` in two jobs, its halves.
 - **A pull request that changes `editors/jetbrains/`**:
   `plugin-verification`.
 - **A pull request that changes the formal model or what it is held to**
@@ -877,12 +898,12 @@ three times its longest:
 
 | Job of a pull request | PR #14 | PR #31 |
 |---|---|---|
-| commit gate, Linux x64 | 10 to 23, macOS the longest | 24 to 33 |
-| commit gate, Linux on AArch64 | - | 19 to 21 |
-| commit gate, Windows | 10 to 23 | 24 to 40 |
+| commit gate, Linux x64, in one job | 10 to 23, macOS the longest | 24 to 33 |
+| commit gate, Linux on AArch64 | - | 19 to 24 |
+| commit gate, Windows, in one job | 10 to 23 | 24 to 40 |
 | archive | 5 | 6 to 8 |
 | `images`, `caches`, `benchmarks` | 4.5, 2.3, 10 | 3, 1, 7 to 9 |
-| `release-checks`, `codegen` | 10, 3 | 22 to 31, 6 to 8 |
+| `release-checks` in one job, `codegen` | 10, 3 | 22 to 31, 6 to 8 |
 | plugin verification | - | 13 to 14 |
 
 A stress run's job, a pull request's thin and a night's dense (the first night
@@ -906,10 +927,23 @@ longest 27. A night's seven on Linux x64 take 129 minutes together, against 314
 in 18 on 2026-12-27, one a mode and one without the JIT, the longest 66; neither
 figure has the archive's job.
 
-Most of `release-checks` is its suite, 864 s for 2,385 s of tests on four cores.
-One test, the editor's work over every damaged text, takes 469 s of them and ran
-alone at the end; it starts first now (`.config/nextest.toml`), which leaves
-nothing out.
+The two jobs of a halved gate are not measured yet. By the steps of the jobs
+above (runs 52235308478 and 52264754342 of 2026-12-28) they are expected to
+take, in minutes, each with a build of its own:
+
+| Job | Expected |
+|---|---|
+| commit gate, front end and plugin | Linux x64 18 to 19, Windows 16 to 19 |
+| commit gate, runtime, lint and book | Linux x64 17 to 18, Windows 18 to 22 |
+| `release-checks-syntax` | 12 to 13 |
+| `release-checks-rest` | 13 to 15 |
+
+Most of `release-checks` is its suite, and one test, the editor's work over every
+damaged text, is half of that. It runs a thread a core, so parts of it beside the
+other tests would end no sooner than it does whole: alone it took 469 s on four
+cores, beside the others 926 s of the suite's 1,030. So it has a job of its own,
+with the rest of `ns-syntax`, a package that builds without the runtime, and
+starts first there (`.config/nextest.toml`).
 
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress

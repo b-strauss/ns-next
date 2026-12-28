@@ -2821,6 +2821,8 @@ xtask::bin/xtask tests::the_docker_groups_build_the_image_and_copy_the_tree_firs
 xtask::bin/xtask tests::the_docker_suites_leave_out_what_no_platform_reaches
 xtask::bin/xtask tests::the_end_of_batch_runs_no_docker_group
 xtask::bin/xtask tests::the_end_of_batch_runs_the_runtime_gates_and_the_stress_runs
+xtask::bin/xtask tests::the_halves_of_the_commit_gate_are_the_whole_and_share_nothing
+xtask::bin/xtask tests::the_halves_of_the_release_checks_are_the_whole_and_share_nothing
 xtask::bin/xtask tests::the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs
 xtask::bin/xtask tests::the_lean_sources_group_leaves_out_the_long_and_the_generated_inputs_alone
 xtask::bin/xtask tests::the_local_commit_group_chooses_from_the_whole_one
@@ -2828,6 +2830,7 @@ xtask::bin/xtask tests::the_local_suite_builds_and_is_refused_from_an_archive
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_workflows_run_every_run
+xtask::bin/xtask tests::the_test_workflow_runs_both_halves_of_what_it_halves
 xtask::bin/xtask tests::the_usage_names_every_group
 xtask::bin/xtask tests::the_workflows_run_the_whole_commit_gate
 xtask::bin/xtask tests::without_formatting_the_shipped_code_runs_first

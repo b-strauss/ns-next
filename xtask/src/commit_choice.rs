@@ -10,6 +10,9 @@
 //! clean tree and a git that does not answer run every part, so that a row
 //! missing here costs time, never a check.
 //!
+//! The same parts divide the gate where the CI runs it in two jobs (`Half`):
+//! they are the front end's half, and what is no `GatePart` the other's.
+//!
 //! `COSTLY_TESTS` are the runtime tests the group leaves to GitHub, whatever
 //! changed but the few files a test is a check of.
 
@@ -59,6 +62,67 @@ impl GatePart {
             ConvertedGoldens => Some("binary(converted_goldens)"),
             CorpusParse | Plugin => None,
         }
+    }
+
+    /// The label of the step the part is, or `None` for one that is tests of
+    /// the suite.
+    fn step(self) -> Option<&'static str> {
+        match self {
+            AnalyzerTests | SyntaxTests | ConvertedGoldens => None,
+            CorpusParse => Some("corpus parse"),
+            Plugin => Some("plugin"),
+        }
+    }
+}
+
+/// One of the two jobs the CI runs the commit gate in on Linux x64 and Windows
+/// (decided with the user 2026-12-28). The front end's is every `GatePart`, by
+/// its tests or its step; the runtime's is what is left, said as such and never
+/// listed, so that a new package, test binary or step is in one of them
+/// without anyone placing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Half {
+    FrontEnd,
+    Runtime,
+}
+
+impl Half {
+    pub(crate) const ALL: [Half; 2] = [Half::FrontEnd, Half::Runtime];
+
+    /// What a group's name ends in for the half of it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Half::FrontEnd => "front-end",
+            Half::Runtime => "runtime",
+        }
+    }
+
+    pub(crate) fn other(self) -> Half {
+        match self {
+            Half::FrontEnd => Half::Runtime,
+            Half::Runtime => Half::FrontEnd,
+        }
+    }
+
+    /// The suite's tests in this half, as a nextest filterset.
+    pub(crate) fn tests(self) -> String {
+        let front_end: Vec<&str> = GatePart::ALL
+            .into_iter()
+            .filter_map(GatePart::tests)
+            .collect();
+        let front_end = front_end.join(" | ");
+        match self {
+            Half::FrontEnd => front_end,
+            Half::Runtime => format!("not ({front_end})"),
+        }
+    }
+
+    /// Whether the gate's step `label` is this half's.
+    pub(crate) fn has_step(self, label: &str) -> bool {
+        let is_the_front_ends = GatePart::ALL
+            .into_iter()
+            .any(|part| part.step() == Some(label));
+        is_the_front_ends == (self == Half::FrontEnd)
     }
 }
 
