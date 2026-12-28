@@ -63,10 +63,19 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
 Every status of the pull request the user gets, a tick's, an answer to a
 question or a mention beside other work, says how many of how many jobs
 passed, "13 von 22 Jobs durch", from a look made then (decided with the
-user 2026-12-28). Skipped jobs do not count. It stays that short: a
-failure adds the job's name and two words, "17 von 22 Jobs durch. Fehler in
-`stress moving-code`, wird untersucht.", without the steps; that the total
-grew is not said.
+user 2026-12-28). Skipped jobs do not count, and that the total grew is not
+said. Each case has its short form, without the steps taken:
+
+| Case | The message |
+|---|---|
+| Jobs still run | 18 von 22 Jobs durch. |
+| A job failed | 17 von 22 Jobs durch. Fehler in `stress moving-code`, wird untersucht. |
+| Its fix is pushed | Fehler in `stress moving-code` behoben: <the cause in a few words>. Checks laufen neu, 0 von 22 Jobs durch. |
+| No runner was free | 21 von 22 Jobs durch. Kein Runner für `codegen`, wird neu gestartet. |
+| Every job passed | ✅ 22 von 22 Jobs durch, alles grün. |
+| A comment or review | 18 von 22 Jobs durch. Neuer Kommentar: <what it is about>. Soll ich darauf eingehen? |
+| A conflict | 18 von 22 Jobs durch. Konflikt mit `master` in <file>. Soll ich ihn auflösen? |
+| Merged, closed | ✔️ PR #31 ist gemergt. / PR #31 ist geschlossen. |
 
 A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
