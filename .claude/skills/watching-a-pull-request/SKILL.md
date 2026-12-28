@@ -34,12 +34,13 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
    and what comes after the checks, if the session goes on then:
 
    > Look at PR #<number> with these two commands:
-   > `gh pr checks <number> --json name,bucket --jq '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket) \(.name)"'`
-   > (what has not passed) and
+   > `gh pr checks <number> --json name,bucket --jq 'map(select(.bucket != "skipping")) | "\(map(select(.bucket == "pass")) | length) of \(length) jobs passed", (.[] | select(.bucket != "pass") | "\(.bucket) \(.name)")'`
+   > (how many jobs passed, and each that has not) and
    > `gh pr view <number> --json state,mergeable,comments,reviews --jq '"\(.state) \(.mergeable) \(.comments | length) comments \(.reviews | length) reviews"'`.
    > Compare with the last look in this conversation and act on what
-   > changed as the table in the skill watching-a-pull-request says. If
-   > nothing changed, say nothing and send nothing. When a check failed,
+   > changed as the table in the skill watching-a-pull-request says. Every
+   > answer says how many of how many jobs passed; if nothing else changed,
+   > it is that one line, "13 von 22 Jobs durch.", and no push. When a check failed,
    > read why first: a job GitHub cancelled because no runner was free
    > keeps this cron job and is re-run once, as the skill says. Once a check failed for any
    > other reason, none is left, or the pull request is merged or closed,
@@ -52,12 +53,19 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
 
    | Change | Do |
    |---|---|
-   | A check is gone from the list: it passed | Say it in German, several in one sentence; no push notification |
+   | A check is gone from the list: it passed | The line with the count; no push notification |
    | A `fail` or a `cancel` | "When a check fails" |
    | A new comment or review, `CONFLICTING` | Read it (`gh pr view <number> --comments`, `gh api`), report it and push it; wait for the user's word |
-   | The list is empty: every check passed | Tell the user the result and push it, before anything else, a merge the user already allowed included |
+   | No job is listed below the count: every check passed | Tell the user the result and push it, before anything else, a merge the user already allowed included |
    | `MERGED`, `CLOSED` | Report it and push it |
    | A command fails, look after look | Look why (`gh auth status`) and report it |
+
+Every status of the pull request the user gets, a tick's, an answer to a
+question or a mention beside other work, says how many of how many jobs
+passed, "13 von 22 Jobs durch", from a look made then (decided with the
+user 2026-12-28). Skipped jobs do not count. The total grows while a run
+is young, since jobs that wait for another, the stress runs for their
+archive, are listed only once it has ended: say so where the total grew.
 
 A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
@@ -178,6 +186,8 @@ one push, the question it leads to is another, unless one line says both.
   the same failure again.
 - **Reading the whole state of every check into the conversation.**
   `--json` and `--jq` keep every `gh` answer to what is asked.
+- **A status without its count.** "The checks still run" does not say how
+  far they are; "13 von 22 Jobs durch" does.
 - **Pushing every green check.** A check that passed while others still
   run is said, not pushed: the user's phone (`PushNotification`, through
   the Claude app when Remote Control is connected) gets only what to act
