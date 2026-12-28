@@ -2689,25 +2689,23 @@ r[vm.machine.exit-writes-every-scope]
 A frame of optimized code is rebuilt from the description of the address it
 stopped at, or that its callee returns to, kept by offset within the body so a
 compaction moves it with the code: the topmost by the exit that leaves it, with
-every scope it inlined, and each one below it where its callee's return or an observer needs it so, always the topmost of those that stand
+every scope it inlined, and each one below it where its callee's return or an
+observer needs it so, always the topmost of those that stand
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)). What lies above
 it keeps its words, since a frame that waits for its callee is written nowhere
-past the slots of its call. Every place the
-description names -- a frame word, a raw slot, or in the innermost frame
-a machine register, which the exit stub saves every one of before
-anything else runs -- is read before any word of the frame is written,
-since a value may lie in the word another belongs in; a register, an object and
-a class the frame's record holds
+past the slots of its call. Every place the description names -- a frame word, a
+raw slot, or in the innermost frame a machine register, which the exit stub
+saves every one of before anything else runs -- is read before any word of the
+frame is written, since a value may lie in the word another belongs in; a
+register, an object and a class the frame's record holds
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)) stand in their
-place. Then every inlined
-scope's header is written in place, outermost first -- its code, program
-counter, caller and top, flags, feedback base, continuation, guard and
-entered level, register count and an empty reified word -- and every
-register the description names, and the depth count then holds every
-scope. A scope's current class is computed from its receiver, or from a
-scope further out: a receiver that is a value held raw is a `Float`.
-Nothing on the way collects or runs Newspeak code, since the values read
-are in no root.
+place. Then every inlined scope's header is written in place, outermost first --
+its code, program counter, caller and top, flags, feedback base, continuation,
+guard and entered level, register count and an empty reified word -- and every
+register the description names, and the depth count then holds every scope. A
+scope's current class is computed from its receiver, or from a scope further
+out: a receiver that is a value held raw is a `Float`. Nothing on the way
+collects or runs Newspeak code, since the values read are in no root.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),

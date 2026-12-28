@@ -14948,27 +14948,28 @@ mod evaluation {
         /// A variable set at a stop three frames down, in a frame that stood
         /// in machine code, is what the frame goes on with, the last of two
         /// writes; one past its last read shows what it held, though collections
-        /// ran while the frame stood; and a block optimized code never made is one object from the first stop that showed it.
+        /// ran while the frame stood; and a block optimized code never made is
+        /// one object from the first stop that showed it.
         // spec: vm.machine.written-frame-goes-on-interpreted
         // spec: vm.machine.eliminated-block-made-once
         // spec: vm.activation.debugger-reads-no-dead-register
         fn a_variable_set_three_frames_down_is_the_frame_s_when_it_goes_on(lowering) {
             for optimizes in [true, false] {
-            assert_eq!(descending((lowering, optimizes), |_, _, _| ()), 4022);
-            let answer = descending((lowering, optimizes), |remote, stop, frame| {
-                assert_eq!(value_label(remote, frame, "spent"), "3");
-                assert_eq!(value_label(remote, frame, "raw"), "1.0");
-                if stop == 0 {
-                    assert_eq!(value_label(remote, frame, "number"), "1");
-                    value_label(remote, frame, "handed:: block");
-                    assert_eq!(value_label(remote, frame, "number:: 40"), "40");
-                } else {
-                    assert_eq!(value_label(remote, frame, "handed == block"), "true");
-                    assert_eq!(value_label(remote, frame, "handed value: 2"), "3");
-                    assert_eq!(value_label(remote, frame, "number:: 50"), "50");
-                }
-            });
-            assert_eq!(answer, 4022 + 49);
+                assert_eq!(descending((lowering, optimizes), |_, _, _| ()), 4022);
+                let answer = descending((lowering, optimizes), |remote, stop, frame| {
+                    assert_eq!(value_label(remote, frame, "spent"), "3");
+                    assert_eq!(value_label(remote, frame, "raw"), "1.0");
+                    if stop == 0 {
+                        assert_eq!(value_label(remote, frame, "number"), "1");
+                        value_label(remote, frame, "handed:: block");
+                        assert_eq!(value_label(remote, frame, "number:: 40"), "40");
+                    } else {
+                        assert_eq!(value_label(remote, frame, "handed == block"), "true");
+                        assert_eq!(value_label(remote, frame, "handed value: 2"), "3");
+                        assert_eq!(value_label(remote, frame, "number:: 50"), "50");
+                    }
+                });
+                assert_eq!(answer, 4022 + 49);
             }
         }
     }

@@ -85,7 +85,16 @@ pub(crate) fn execute<'gc>(
         ActivationPrimitive::Terminate => {
             held::read_all(mutator);
             let members = &mutator.debug_metadata.members;
-            mutator.last_unhandled_stack = mutator.heap.describe_activations(members);
+            let lines = mutator.heap.describe_activations(members);
+            let compiled = |scope: crate::heap::walk::ScopeCursor<'_>| {
+                (scope.activation())
+                    .is_some_and(|activation| mutator.heap.activation_is_compiled(activation))
+            };
+            mutator.last_unhandled_compiled = (mutator.heap.standing_scopes().zip(&lines))
+                .filter(|(scope, _)| compiled(*scope))
+                .map(|(_, line)| line.clone())
+                .collect();
+            mutator.last_unhandled_stack = lines;
             // Within an evaluation the termination ends at the evaluation's
             // base, whose answer is this exception, held here, the one
             // place that knows it.

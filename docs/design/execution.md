@@ -16844,13 +16844,13 @@ B-tree), so that a walk from the innermost frame down that meets the return
 stub's address takes the next one inwards (`LeavingFrames`) -- the exit's walk,
 the description of the stretch, the cut and the compaction read the original
 there -- and a frame in their midst gets one at the cost of the logarithm of
-their number.
-A record is dropped once, with its word: the cut drops those of the frames it
-pops, an exit that writes a frame that frame's, and the held stretch takes the
-rest (`HeldStretch::leaving`) and gives them back when it is returned into. A
-return into Rust finds none, since each record's frame returns through the stub.
-The unwinder, an abandoned run and the host's end drop a frame's record as they
-pop it. A record names no object: what the frame keeps lies in the frame, where the description at the original address says, and the
+their number. A record is dropped once, with its word: the cut drops those of
+the frames it pops, an exit that writes a frame that frame's, and the held
+stretch takes the rest (`HeldStretch::leaving`) and gives them back when it is
+returned into. A return into Rust finds none, since each record's frame returns
+through the stub. The unwinder, an abandoned run and the host's end drop a
+frame's record as they pop it. A record names no object: what the frame keeps
+lies in the frame, where the description at the original address says, and the
 collections, the stress mode `MOVE_OBJECTS` and the bulk forward's exit find it
 there.
 

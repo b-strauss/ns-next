@@ -621,6 +621,9 @@ pub struct Mutator<'gc> {
     /// The live activations when the last unhandled exception ended a run,
     /// innermost first (`Interpreter::stack_trace`).
     pub(crate) last_unhandled_stack: Vec<String>,
+    /// Those of them that stood in machine code
+    /// (`Interpreter::compiled_frames_of_the_stack_trace`).
+    pub(crate) last_unhandled_compiled: Vec<String>,
     /// The depth limit's reserve (`DEPTH_RESERVE`), while it is held: the
     /// frame of the activation a VM error arose in, whose `signal` -- or,
     /// for a message nothing understood, whose `Object>>doesNotUnderstand:`
@@ -1806,6 +1809,13 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn stack_trace(&mut self) -> Vec<String> {
         self.enter(|mutator| mutator.last_unhandled_stack.clone())
+    }
+
+    /// The lines of `stack_trace` whose activations waited in machine code for
+    /// their callees, innermost first. A test hook, as that one is.
+    #[doc(hidden)]
+    pub fn compiled_frames_of_the_stack_trace(&mut self) -> Vec<String> {
+        self.enter(|mutator| mutator.last_unhandled_compiled.clone())
     }
 
     /// How many of the exceptions `resume_unhandled_exceptions` asked for

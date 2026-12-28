@@ -5714,11 +5714,12 @@ ns_runtime::for_each_lowering! {
                 "{} frames of optimized code materialized",
                 last.optimized_frames_materialized
             );
-            // One that the exit left standing is returned into as it stands.
-            let returned_to = last.optimized_bodies_resumed + last.returns_into_standing;
+            // One a turn: the `on:do:` frame, which the search for the handler
+            // gave an object and which so leaves its code at its return. Those
+            // of `warn` and `guarded` are returned into as they stand.
             assert!(
-                last.optimized_bodies_resumed >= 9_900 && returned_to >= 10_000,
-                "{} frames of optimized bodies resumed in baseline code of {returned_to}",
+                last.optimized_bodies_resumed >= 9_990,
+                "{} frames of optimized bodies resumed in baseline code",
                 last.optimized_bodies_resumed
             );
         }
@@ -5988,9 +5989,18 @@ const CALLED_THEN_CLOSURE: &str = indoc! {"
     ) : ()
 "};
 
+/// What each line of a stack trace names, without where it stands.
+fn methods_of(lines: &[String]) -> Vec<&str> {
+    let named = |line| str::split_once(line, " at ").map_or(line, |(method, _)| method);
+    lines.iter().map(|line| named(line.as_str())).collect()
+}
+
 /// The stack `CALLED_THEN_CLOSURE`'s unhandled error recorded, with the JIT
 /// on or off, and what the JIT did meanwhile.
-fn called_then_closure_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
+fn called_then_closure_stack(
+    lowering: Lowering,
+    jit: bool,
+) -> (Vec<String>, Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(CALLED_THEN_CLOSURE, lowering);
     interpreter.set_jit_enabled(jit);
     let before = interpreter.jit_statistics();
@@ -6002,14 +6012,15 @@ fn called_then_closure_stack(lowering: Lowering, jit: bool) -> (Vec<String>, Jit
         _ => panic!("run: expected the unhandled error"),
     }
     let done = since(interpreter.jit_statistics(), before);
-    (interpreter.stack_trace(), done)
+    let in_code = interpreter.compiled_frames_of_the_stack_trace();
+    (interpreter.stack_trace(), in_code, done)
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     fn an_exit_in_a_called_body_materializes_it_above_its_interpreted_sender(lowering) {
-        let (compiled, statistics) = called_then_closure_stack(lowering, true);
-        let (interpreted, _) = called_then_closure_stack(lowering, false);
+        let (compiled, in_code, statistics) = called_then_closure_stack(lowering, true);
+        let (interpreted, ..) = called_then_closure_stack(lowering, false);
         assert_eq!(compiled, interpreted);
         // The stress mode `SUSPEND_FRAMES` suspends every activation into its
         // frame object at a safepoint and resumes only the top one, and
@@ -6034,10 +6045,9 @@ ns_runtime::for_each_lowering! {
                 statistics.called_entries > 0,
                 "`run:`'s send called `first:with:`'s machine code"
             );
-            assert!(
-                statistics.materialized_frames + statistics.frames_read >= 2,
-                "`first:with:` and `second:with:` were compiled frames: {statistics:?}"
-            );
+            let in_code: Vec<&str> = methods_of(&in_code);
+            assert!(in_code.contains(&"first:with:"), "it waits in machine code: {in_code:?}");
+            assert!(statistics.materialized_frames >= 1, "`second:with:` left it: {statistics:?}");
         }
     }
 }
@@ -6158,7 +6168,7 @@ const THREE_DEEP: &str = indoc! {"
 /// The stack `THREE_DEEP`'s unhandled exception ended the run on, with the
 /// JIT on (under its stress setting, so that every body is compiled at its
 /// first entry) or off.
-fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
+fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(THREE_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
     interpreter.set_stress(StressMode::CompileEarly, jit);
@@ -6171,7 +6181,8 @@ fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistic
         _ => panic!("run: expected the unhandled error"),
     }
     let done = since(interpreter.jit_statistics(), before);
-    (interpreter.stack_trace(), done)
+    let in_code = interpreter.compiled_frames_of_the_stack_trace();
+    (interpreter.stack_trace(), in_code, done)
 }
 
 ns_runtime::for_each_lowering! {
@@ -6185,8 +6196,8 @@ ns_runtime::for_each_lowering! {
         if StressMode::SuspendFrames.is_on_in_environment() {
             return;
         }
-        let (compiled, statistics) = three_deep_stack(lowering, true);
-        let (interpreted, _) = three_deep_stack(lowering, false);
+        let (compiled, in_code, statistics) = three_deep_stack(lowering, true);
+        let (interpreted, ..) = three_deep_stack(lowering, false);
         assert_eq!(compiled, interpreted);
         assert!(
             compiled.iter().any(|frame| frame.starts_with("third:with:")),
@@ -6196,12 +6207,13 @@ ns_runtime::for_each_lowering! {
             compiled.iter().any(|frame| frame.starts_with("run:")),
             "the entry's frame: {compiled:?}"
         );
-        if lowering == Lowering::Optimized {
-            assert!(
-                statistics.materialized_frames + statistics.frames_read >= 3,
-                "`first:with:`, `second:with:` and `third:with:` were compiled frames: \
-                 {statistics:?}"
-            );
+        // A stress mode's exits make some of them the interpreter's before.
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            let in_code: Vec<&str> = methods_of(&in_code);
+            for selector in ["second:with:", "first:with:", "run:"] {
+                assert!(in_code.contains(&selector), "{selector} waits in machine code: {in_code:?}");
+            }
+            assert!(statistics.materialized_frames >= 1, "`third:with:` left it: {statistics:?}");
         }
     }
 }

@@ -1139,6 +1139,41 @@ crate::for_each_lowering! {
     }
 }
 
+crate::for_each_lowering! {
+    /// An unwind past compiled frames that stand takes them off the stack as
+    /// they are, but for one a `sender` was asked for, whose object it ends:
+    /// asked afterwards, that one says its activation is over.
+    // spec: vm.activation.divorce-on-pop
+    // spec: runtime.unwind
+    fn an_unwind_ends_the_object_of_a_frame_that_was_shown(lowering) {
+        let source = SIGNALS_ABOVE.replace("exception resume: 7", "exception return: 7");
+        let mut subject = Subject::new(&source, lowering, true);
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+        body(&mut subject, "signalling:").jit.refuse();
+        subject.warm("run:", 6, 700);
+        SENDERS.take();
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
+        let ran = subject.send("run:", 6);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert_eq!(ran.answer, 700);
+        assert!(no_frame_leaves(&mut subject));
+        let seen = SENDERS.take();
+        assert!(!seen.is_empty(), "the signal looks for its handler");
+        subject.interpreter.enter(|mutator| {
+            for (selector, shown) in seen.iter().flat_map(|(scopes, _)| scopes) {
+                let shown = mutator.fetch(shown).as_object().expect("an activation");
+                let frame = mutator.heap.object_frame(shown).expect("a frame object");
+                assert!(!mutator.heap.frame_is_running(frame), "{selector} is over");
+                assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+            }
+        });
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(ran.after.frames_passed > ran.before.frames_passed, "others are passed");
+    }
+}
+
 /// `holding:` keeps an array, an integer and a `Float` it makes no object of
 /// across a call that raises an error above it, whose handler is its own and
 /// whose `ensure:` block writes all three and then fills the old space, so that
@@ -1200,12 +1235,13 @@ const WRITTEN_BY_AN_UNWIND: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// The block an unwind runs over a frame that stands writes the frame's own
-    /// variables: an object, a `SmallInteger` and a `Float`. Collections run
-    /// above it, and the frame goes on with what was written.
+    /// An unwind stops at the frame of an `ensure:` that stands, though it goes
+    /// further, and runs its block, which writes variables of the frame below:
+    /// an object, a `SmallInteger` and a `Float`. Collections run above it, and
+    /// that frame goes on with what was written.
     // spec: vm.machine.leaving-frames
     // spec: runtime.unwind
-    fn a_block_made_over_a_standing_frame_shares_its_variables(lowering) {
+    fn an_unwind_stops_at_a_standing_ensure(lowering) {
         let mut subject = Subject::new(WRITTEN_BY_AN_UNWIND, lowering, true);
         subject.warm("run:", 0, 14);
         let collections = subject.interpreter.collector_statistics().collections;
@@ -1219,6 +1255,112 @@ crate::for_each_lowering! {
             assert!(ran.after.frames_read > ran.before.frames_read);
         }
         assert!(subject.interpreter.collector_statistics().collections > collections);
+    }
+}
+
+/// `holding:` has `twice:` run a block, both inlined, so that its code never
+/// makes the block. The block waits for a signal that a handler far below
+/// resumes with 7, and then writes three variables of `holding:`, an integer, a
+/// `Float` it makes no object of and an array, which `holding:` answers.
+/// `signalling:` is kept from machine code by a test.
+const SIGNALS_IN_A_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      signalling: value = (
+        ^Exception new signal + value
+      )
+
+      collect = (
+        | index ::= 0. last |
+        last:: (Array new: 400000) size.
+        [index < 20] whileTrue: [
+          last:: {index. index. index. index}.
+          index:: index + 1.
+        ].
+        ^last
+      )
+
+      twice: block = (
+        block value: 1.
+        ^block value: 2
+      )
+
+      holding: value = (
+        | held ::= {value}. number ::= value. raw ::= 0.5. |
+        self twice: [:each |
+          number:: (self signalling: each) + number.
+          raw:: raw * 2.0.
+          held:: {number}.
+          self collect.
+        ].
+        raw = 2.0 ifTrue: [^(held at: 1) * 100 + number].
+        ^0 - 1
+      )
+
+      public run: value = (
+        ^[(self holding: value) + 0] on: Exception do: [:signalled | signalled resume: 7]
+      )
+    ) : ()
+"};
+
+thread_local! {
+    /// The closures of the blocks `see_the_block` found under `signalling:`,
+    /// and whether each search had a frame rebuilt for it.
+    static BLOCKS: std::cell::RefCell<Vec<(crate::Root, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Has the object made of the sender of `signalling:`, as a mirror asks for a
+/// sender's.
+fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut found = false;
+    while !found {
+        let signalling = Symbol::intern("signalling:");
+        found = matches!(
+            scope.kind(&mutator.heap),
+            crate::types::ActivationKind::Method(selector) if selector == signalling
+        );
+        let frame = crate::heap::Heap::physical_frame_of(scope.standing_activation());
+        super::held::make_readable(mutator, frame, true);
+        scope = scope.below(&mutator.heap).expect("the sender lies below");
+    }
+    let peeled = mutator.jit.statistics.frames_peeled;
+    let shown = super::held::reified(mutator, scope);
+    let rebuilt = mutator.jit.statistics.frames_peeled > peeled;
+    let running = mutator.heap.frame_activation(shown).expect("it runs");
+    let closure = mutator.heap.activation_closure(running).expect("a block's");
+    let closure = mutator.stash(crate::Value::object(closure));
+    BLOCKS.with_borrow_mut(|blocks| blocks.push((closure, rebuilt)));
+}
+
+crate::for_each_lowering! {
+    /// A block the code of a frame that stands never made is made over the
+    /// frame once its activation is asked for, the frame rebuilt for it, and
+    /// shares the frame's variables: what it writes from then on, collections
+    /// run in between, the frame answers.
+    // spec: vm.machine.observers-after-exit
+    // spec: vm.machine.eliminated-block-made-once
+    fn a_block_made_over_a_standing_frame_shares_its_variables(lowering) {
+        let mut subject = Subject::new(SIGNALS_IN_A_BLOCK, lowering, true);
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+        body(&mut subject, "signalling:").jit.refuse();
+        subject.warm("run:", 7, 2_424);
+        BLOCKS.take();
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_block));
+        let ran = subject.send("run:", 7);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert_eq!(ran.answer, 2_424);
+        let blocks = BLOCKS.take();
+        subject.interpreter.enter(|mutator| {
+            let closures: Vec<_> = (blocks.iter())
+                .map(|(closure, _)| mutator.fetch(closure).as_object().expect("a closure"))
+                .collect();
+            assert!(closures.windows(2).all(|pair| pair[0].same(pair[1])), "one block");
+        });
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(blocks[0].1, "the frame stood, and its block was not made");
     }
 }
 
