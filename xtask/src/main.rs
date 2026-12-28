@@ -3287,6 +3287,36 @@ jobs:
         }
     }
 
+    /// Every job of the test and stress workflows that can run on Windows
+    /// quiets the runner before anything else, by the same step, which a job
+    /// passes whatever becomes of it.
+    #[test]
+    fn every_windows_job_quiets_its_runner_first() {
+        let named = "- name: Quiet the Windows runner\n";
+        let mut quieting = Vec::new();
+        for (name, job) in [
+            ("archive.yml", "archive"),
+            ("commit-gate.yml", "half"),
+            ("stress.yml", "stress-windows"),
+        ] {
+            let text = workflow(name);
+            assert_eq!(text.matches(named).count(), 1, "{name}");
+            let steps = steps_of(job_of(&text, job));
+            let index = steps
+                .iter()
+                .position(|step| step.contains(named))
+                .unwrap_or_else(|| panic!("{name}: the job {job} does not"));
+            assert!(
+                steps[index + 1].contains("uses: actions/checkout@"),
+                "{name}"
+            );
+            assert!(steps[index].contains("\n        continue-on-error: true\n"));
+            quieting.push(steps[index].trim_end().to_string());
+        }
+        quieting.dedup();
+        assert_eq!(quieting.len(), 1, "{quieting:#?}");
+    }
+
     /// A half runs from an archive whole, the shipped code before what compiles
     /// alone, and a step of it alone as in the half.
     #[test]

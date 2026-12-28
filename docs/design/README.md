@@ -911,8 +911,12 @@ on Linux and 4 on Windows.
 Every workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: it
 took a quarter off rebuilding the workspace and linking its test binaries
 (Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8) and changes no code, while
-a developer's builds keep the full debug info; `rust-lld`, measured beside
-it, linked slower than `link.exe` on Windows. Outside the CI the plugin's tests
+a developer's builds keep the full debug info. Windows links with `link.exe`:
+linking is at most 6 % of what the workspace's build costs there, 45 s of 780
+over four of the development machine's threads, and `rust-lld` brought that build
+from 195 s to 190 and one with every dependency from 89 to 99 (2026-12-28). Each job on Windows first stops Windows Update and Defender's
+own update, which run at a job's start, and moves `TEMP` from `C:` to the faster
+disk the checkout lies on; what either gains is unmeasured. Outside the CI the plugin's tests
 build the binaries they start as the suite does (`cargo build --workspace --tests`):
 `cargo build -p` of one binary resolved `windows-sys` without the
 dev-dependencies' features and rebuilt the runtime after the suite, four

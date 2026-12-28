@@ -2805,6 +2805,7 @@ xtask::bin/xtask tests::a_volume_is_named_after_its_checkout
 xtask::bin/xtask tests::a_workflow_calling_the_local_gate_is_found_in_every_spelling
 xtask::bin/xtask tests::each_platform_leaves_out_what_cannot_differ_there
 xtask::bin/xtask tests::every_job_of_the_test_workflow_runs_each_step_of_its_group
+xtask::bin/xtask tests::every_windows_job_quiets_its_runner_first
 xtask::bin/xtask tests::no_script_of_the_stress_workflow_holds_an_expression
 xtask::bin/xtask tests::no_step_rebuilds_the_running_xtask
 xtask::bin/xtask tests::no_value_of_a_workflow_needs_quotes_it_lacks

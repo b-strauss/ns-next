@@ -72,6 +72,27 @@ jobs:
           echo "::error::no archive to run the gate from: its build ended as '${{ inputs.built }}'"
           exit 1
 
+      # Windows Update and Defender's own update run at a job's start and take
+      # the processor and the disk from the build (actions/runner-images issue
+      # 15542, whose maintainer's workaround this is, a partial one in their
+      # words). TEMP lies on C:, the slower disk, and the runner's own temporary
+      # directory on D: beside the checkout. Each line runs whatever became of the
+      # one before it, and none can fail the job.
+      - name: Quiet the Windows runner
+        if: ${{ runner.os == 'Windows' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $temporary = Join-Path $env:RUNNER_TEMP 'tests'
+          New-Item -ItemType Directory -Force $temporary | Out-Null
+          "TEMP=$temporary", "TMP=$temporary" >> $env:GITHUB_ENV
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
+
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/from-archive
