@@ -12715,6 +12715,75 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `SLOT_HANDLED`'s error, raised and handled twenty times a run, so that the
+/// kernel's machinery runs in machine code.
+const SLOT_HANDLED_AGAIN: &str = indoc! {"
+    class SlotHandledAgain = Object new () (
+      public run = (
+        | handled ::= 0. |
+        1 to: 20 do: [:index |
+          [self raise] on: Error do: Handler new.
+          handled:: handled + 1].
+        ^handled
+      )
+      raise = (
+        ^Error signal: 'slot'
+      )
+      public class Handler = Object new (
+        | public cull ::= nil. |
+      ) ()
+    ) : ()
+"};
+
+/// The name and the program counter of every frame at each of the first six
+/// stops of `SLOT_HANDLED_AGAIN`, with the JIT or without one.
+fn slot_handled_stops(lowering: Lowering, jit: bool) -> Vec<Vec<(String, usize)>> {
+    const STOPS: usize = 6;
+    let (stops, result) = raised(
+        SLOT_HANDLED_AGAIN,
+        lowering,
+        move |interpreter, remote| {
+            interpreter.set_jit_enabled(jit);
+            set_exception_breakpoints(remote, true, true, true, Vec::new());
+        },
+        |remote| {
+            expect_exception_breakpoints_set(remote);
+            let stops: Vec<Vec<(String, usize)>> = (0..STOPS)
+                .map(|stop| {
+                    assert_eq!(expect_stop(remote), exception("Error", "slot", true));
+                    let frames = stack_trace(remote);
+                    if stop + 1 == STOPS {
+                        set_exception_breakpoints(remote, false, false, false, Vec::new());
+                        expect_exception_breakpoints_set(remote);
+                    }
+                    continue_stopped(remote);
+                    (frames.into_iter())
+                        .map(|frame| (frame.name, frame.program_counter))
+                        .collect()
+                })
+                .collect();
+            stops
+        },
+    );
+    assert_eq!(result, Ok(20));
+    stops
+}
+
+ns_runtime::for_each_lowering! {
+    /// A handler that pushed no frame returns to the kernel's `ensure:`, which
+    /// machine code runs and which stands in its code below the frame the
+    /// handler was sent from: the stop asked for meanwhile is made as that
+    /// frame returns, where the interpreter makes it, and not at the next
+    /// poll of the machine code, a statement later.
+    // spec: vm.machine.standing-frames
+    fn a_caught_stop_finds_the_machinery_where_the_interpreter_does(lowering) {
+        assert_eq!(
+            slot_handled_stops(lowering, true),
+            slot_handled_stops(lowering, false)
+        );
+    }
+}
+
 /// A caught error that is its own handler: its class declares a slot
 /// `cull`, whose setter answers the handler's `cull:` without pushing a
 /// frame, and the search then sends `return:` to it.

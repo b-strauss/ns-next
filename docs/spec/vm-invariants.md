@@ -3579,16 +3579,19 @@ An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them. The rebuilt frame's
 continuation says so, and its return enters the frame that called it again, in
 the code its call returns to, with the value where the callee's own return would
-have left it; where a safepoint is asked for, or a stack has no room for the
-entry, that frame is made the interpreter's instead, whose send takes the value.
-Such stretches lie above one another, and every collection, move and compaction
-reads each as it does the one that stopped, but that all their frames wait for a
-callee, the interpreter's frame above lying on the slots of the topmost. An
-unwind takes a frame of one off the stack as its return would have, unless it is
-the unwind's target, carries a marker, has an object, or is the one the run loop
-pushed. A frame of one is made the interpreter's only as the topmost of its
-stretch. It counts in the depth as before, its inlined scopes too, and what an
-exit costs does not grow with the frames it leaves standing.
+have left it. That frame is made the interpreter's instead, whose send takes the
+value, where a stack has no room for the entry and where a collection, a
+scavenge, a compaction of the code zone or a debugger's stop, pause or held step
+waits, or anything of a debugger's while an expression is evaluated; a compile
+or a debugger's command waits for the frame's next poll or push. Such stretches
+lie above one another, and every collection, move and compaction reads each as
+it does the one that stopped, but that all their frames wait for a callee, the
+interpreter's frame above lying on the slots of the topmost. An unwind takes a
+frame of one off the stack as its return would have, unless it is the unwind's
+target, carries a marker, has an object, or is the one the run loop pushed. A
+frame of one is made the interpreter's only as the topmost of its stretch. It
+counts in the depth as before, its inlined scopes too, and what an exit costs
+does not grow with the frames it leaves standing.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),

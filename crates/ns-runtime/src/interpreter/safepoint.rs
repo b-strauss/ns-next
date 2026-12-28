@@ -108,8 +108,9 @@ impl Interpreter {
     ///
     /// A compaction of the code zone a compile that found it full asked
     /// for (`jit::after_compile_trigger`) is served next, before a pending
-    /// collection: here no machine code runs and no compiled frame stands
-    /// (`jit::zone`). The one exception: before a checked
+    /// collection: here no machine code runs, and the return addresses of the
+    /// frames that stand below the interpreter's are rewritten with the
+    /// bodies moved (`jit::zone`). The one exception: before a checked
     /// evaluation takes its marks, the debugger serves every pending
     /// collection and scavenge at once, ahead of a pending compaction,
     /// which moves no object and waits for the end of this safepoint
@@ -489,9 +490,9 @@ impl Interpreter {
         // (`jit::invalidate_optimized_for_stress`).
         self.world.invalidate_optimized_for_stress();
         // A body's budget ran out: its optimized code is compiled and
-        // installed first, here, where every frame is the interpreter's
-        // and none stands in the zone's code (`jit::optimize_requested`),
-        // so that the stress modes below run with it installed.
+        // installed first, here, where no machine code runs, whatever
+        // frames stand in it (`jit::optimize_requested`), so that the
+        // stress modes below run with it installed.
         if self.world.optimization_requested() {
             self.enter(crate::jit::optimize_requested);
         }
@@ -587,10 +588,10 @@ impl Interpreter {
         }
         // A compile found the code zone full: compacted before a
         // collection is served, as Cog compacts its method zone at its next
-        // event check (`cointerp.c:17223-17226`). Here no compiled frame
-        // stands, so a body moves and no frame's address with it; where
-        // some do, `serve_under_standing_frames` has served the request
-        // and rewritten theirs.
+        // event check (`cointerp.c:17223-17226`). The addresses of the
+        // frames an exit left standing below the interpreter's are rewritten
+        // with the bodies; where the stretch that polled stands itself,
+        // `serve_under_standing_frames` has served the request.
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }

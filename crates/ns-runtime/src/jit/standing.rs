@@ -122,11 +122,20 @@ pub(crate) struct NamedByFrames {
 /// passes meet.
 fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
     let jit = &mutator.jit;
-    let debugger = mutator.heap.debugger_bits();
     jit.every_safepoint_exits
-        || debugger & !DEBUGGER_COMMANDS != 0
-        || debugger != 0 && mutator.breakpoints.evaluating()
+        || debugger_needs_the_interpreters_frames(mutator)
         || mutator.stress.force_deopts.is_on() && countdown_is_spent(jit)
+}
+
+/// Whether what a debugger asked for needs every frame to be the
+/// interpreter's: any of its request bits but the commands' -- a pause, a
+/// step's held request, an exception's or a breakpoint's stop --, and the
+/// commands' too while an expression is evaluated. Asked at a safepoint, and
+/// where the interpreter returns into frames that stand
+/// (`held::returned_into`), so that a stop is made at the same place there.
+pub(super) fn debugger_needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
+    let debugger = mutator.heap.debugger_bits();
+    debugger & !DEBUGGER_COMMANDS != 0 || debugger != 0 && mutator.breakpoints.evaluating()
 }
 
 /// Has the frames that stand leave their code before they go on, as what the

@@ -1545,12 +1545,16 @@ fn verify_known(mutator: &Mutator<'_>) {
 /// The rebuilt frame above the innermost held stretch returned `value`'s word
 /// and was popped: enters the frame that called it again, in the code its call
 /// returns to -- in the return stub where it is to leave that code --, as the
-/// callee's own return would have. Where a collection waits for the run loop's
-/// safepoint -- one the frame asked for, whose memory may be needed before the
-/// stretch polls again -- or a stack has no room for the entry, the frame is
-/// made the interpreter's instead, whose send takes the value. Anything else
-/// asked for meanwhile, a compile above all, is served at the stretch's next
-/// poll or push, as where machine code returned.
+/// callee's own return would have. The frame is made the interpreter's instead,
+/// whose send takes the value, where a stack has no room for the entry and where
+/// one of these waits for the run loop's safepoint: a collection, a scavenge or
+/// a compaction, which the frame asked for and whose memory may be needed before
+/// the stretch polls again; and what a debugger asked for that needs the
+/// interpreter's frames, an exception's stop above all, whose handler pushed
+/// nothing: it is made here, where the interpreter makes it, and not at the
+/// stretch's next poll, a statement later. Anything else asked for meanwhile, a
+/// compile or a debugger's command, is served at the stretch's next poll or
+/// push, as where machine code returned.
 #[cold]
 #[inline(never)]
 pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption {
@@ -1565,10 +1569,11 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     if let Some(hook) = mutator.jit.before_resumption {
         hook(mutator);
     }
-    let collects = mutator.heap.collection_requested()
+    let waits = mutator.heap.collection_requested()
         || mutator.heap.scavenge_requested()
-        || mutator.jit.compaction_requested();
-    if collects || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing) {
+        || mutator.jit.compaction_requested()
+        || super::standing::debugger_needs_the_interpreters_frames(mutator);
+    if waits || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing) {
         peel(mutator, index, true);
         let Some(sender) = mutator.heap.top_activation() else {
             unreachable!("internal: the frame just written is the stack's");

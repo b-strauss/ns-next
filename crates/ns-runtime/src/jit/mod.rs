@@ -7702,10 +7702,9 @@ fn stands_in_a_copy(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
 /// the last safepoint (`JitState::optimization_requests`) and installs it
 /// beside the body's baseline code (`docs/design/execution.md`, "The
 /// optimizing JIT"). Run at the run loop's safepoint
-/// (`Interpreter::safepoint`), once no compiled frame stands: a request
-/// waiting has the stretch take the full exit (`standing::stands`). The
-/// compile reads only its snapshot, and the install only appends, so
-/// neither collects nor moves code.
+/// (`Interpreter::safepoint`), with compiled frames standing or without:
+/// the compile reads only its snapshot, and the install only appends, so
+/// neither collects nor moves code, and no frame's address changes.
 ///
 /// Then the budget of every body whose run-out requested another frame
 /// (`JitState::parked_for_recompilees`) is armed afresh, unless something

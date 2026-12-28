@@ -8026,8 +8026,8 @@ mod trapped_frames {
         let exits = done.after.budget_exits - done.before.budget_exits;
         let folding =
             done.after.optimized_switches_folding - done.before.optimized_switches_folding;
-        // A frame each scavenge stopped went back into its copy. The second trap is the copy's, which expects other steps at
-        // `held:with:`'s end.
+        // A frame each scavenge stopped went back into its copy. The second
+        // trap is the copy's, which expects other steps at `held:with:`'s end.
         assert_eq!(
             (done.counts(), exits, folding, bodies),
             ([2, 0, 1 + left], 1, 1, 0)

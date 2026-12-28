@@ -15180,10 +15180,13 @@ loop's head of that very scope that takes frames. An interpreted backward jump
 tries the switch at once (below), so that the frame is back in optimized code
 at its loop's next backward jump, whatever its body's budget says and without
 touching it. Nothing is armed and nothing is remembered: what sends the frame
-back is that it runs interpreted.
+back is that it runs interpreted. Asked is only whether the copy has such a
+head, not where the scope stands: one before its loop, or past the last, goes on
+interpreted too, to that loop or to its end, a stretch without a loop of its own
+that it runs once an exit, its callees in machine code as ever.
 
-Any other scope goes on in baseline code: one that stands in no loop of its own,
-one whose loop's head has no entry ([issue
+Any other scope goes on in baseline code: one whose body has no loop, one whose
+loop's head has no entry ([issue
 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)), one whose
 head holds a block the copy never made, which the exit has made and the code
 would not read, and every scope of a reified frame the copy cannot take.
@@ -15730,8 +15733,8 @@ their path in a plain run, as `--jit-statistics` showed when each was written:
 callees always inlined, inlined recursion that overflows where the interpreter
 does, a type-case that widens after warm-up, an inlined callee that exits to a
 callee not compiled yet, a mixin applied twice inlined, a nested family extended
-in a subclass, an edit below an inlined frame, an allocating inlined loop that
-goes back in at its polls, an eliminated block seen after an exit, a block made
+in a subclass, an edit below an inlined frame, an allocating inlined loop whose
+frame stands at its polls, an eliminated block seen after an exit, a block made
 on a way not run, a block handed to an Array's `do:`, an inlined block's return
 from its home, inlined `to:do:` and fallback blocks that write their home's
 local, and a lexical send in an inlined block of an applied mixin. The four a
@@ -15760,7 +15763,8 @@ Every stress mode runs every golden in the `stress` group;
 `NS_NEXT_STRESS_LEAVE_CALLERS` has the frames that stand leave at their returns.
 `--jit-statistics` prints the stage's counters: sites and scopes inlined,
 type-case arms, blocks eliminated and made, inlined frames written by exits,
-budget exits and recompilees above, and the polls' three outcomes.
+budget exits and recompilees above, the stretches left standing and the scopes
+left interpreted.
 
 ## The optimizing JIT
 
@@ -16931,8 +16935,13 @@ block that say how the run loop came into the stretch are put back first
 (`ENTERED_WORDS`). What the stretch then comes to is what the first entry would
 have answered: another exit, or the return of the frame the loop entered it at,
 which may itself lie above a stretch, met by a loop and no recursion
-(`vm::into_standing`). Where a safepoint is asked for or a stack has no room for
-the entry, the frame is rebuilt instead and its send takes the value.
+(`vm::into_standing`). The frame is rebuilt instead, and its send takes the
+value, where a stack has no room for the entry, where a collection, a scavenge
+or a compaction waits, and where a debugger asked for what needs the
+interpreter's frames (`standing::debugger_needs_the_interpreters_frames`): the
+stop of an exception whose handler pushed no frame is made as that handler's
+sender returns, where the interpreter makes it. A compile or a command waits for
+the frame's next poll or push.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
 place that names the readers. A frame of machine code uses few of the fourteen
