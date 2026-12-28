@@ -674,8 +674,9 @@ detectors held to the stress modes -- and
 renders it with mdBook into `target/spec/html/index.html`, each rule
 listing the tests and detectors that name it, which `.github/workflows/spec.yml` runs
 and publishes on GitHub Pages at every push to `master` that can change
-the book (`spec.rs`, the VM invariants' checks in `spec/invariants.rs`;
-`specification.md`);
+the book, together with the nightly benchmarks' history, for which it runs
+after every benchmark run that left scores too (`spec.rs`, the VM
+invariants' checks in `spec/invariants.rs`; `specification.md`);
 `references`, which downloads the reference papers the repository names
 but does not carry into `docs/references/`, which `.gitignore` keeps out
 of the tree, each held to its SHA-256 (`references.rs`;
@@ -906,7 +907,12 @@ Linux runner by the baseline's protocol and writes how ns-next stands
 against Java and CPython into the run's summary
 (`.github/scripts/benchmark_summary.py`), the scores into an artifact;
 a shared runner's numbers show a large regression, never a small change
-(`execution.md`, "Against Java and CPython").
+(`execution.md`, "Against Java and CPython"). Every timed run of `master`
+is a point of the page <https://b-strauss.github.io/ns-next/benchmarks/>,
+which `.github/scripts/benchmark_history.py` and the one file
+`benchmark_history.html` beside it make: the scores are kept on the website
+alone, `benchmarks/history.json`, and made again at every publication as a
+union with the artifacts' (`execution.md`, "The history on the website").
 
 Read `docs/design/README.md` first — it maps the living design documents and says
 how much of each aspect exists. `docs/PROGRESS.md` is the milestone chronology.
@@ -1389,8 +1395,10 @@ and the commit gate builds the specification with mdBook 0.5.4
 The gates need, beyond that, the rustup targets of `memory`
 (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-pc-windows-msvc`) and `release-checks`
 (`aarch64-pc-windows-msvc`, `aarch64-apple-darwin`), `cargo-show-asm` for
-`codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`,
-`cargo-nextest` and a JDK for `lean`, `elan` alone for `lean-sources`. `linux` and `aarch64` need Docker
+`codegen`, a `python` on `PATH` for `commit`, whose suite runs the tests of
+`.github/scripts/benchmark_history.py`, and for `benchmarks`, a JDK for
+`benchmarks`, and `elan`, `cargo-nextest` and a JDK for `lean`, `elan` alone
+for `lean-sources`. `linux` and `aarch64` need Docker
 (Docker Desktop, or a Docker engine on x86_64); everything else they need,
 QEMU included, is the pinned image `xtask/docker/Dockerfile` describes,
 which the groups build themselves, so nothing is set up by hand.

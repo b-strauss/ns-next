@@ -874,7 +874,9 @@ once, and a broken build reached `master`.
 
   `.github/workflows/benchmarks.yml` times the Are We Fast Yet
   benchmarks the same nights, a measurement rather than a gate
-  ([execution.md](execution.md), "Against Java and CPython").
+  ([execution.md](execution.md), "Against Java and CPython"), and
+  `.github/workflows/spec.yml` publishes their history beside the
+  specification's book (there, "The history on the website").
 
 **One build a platform.** `cargo xtask gates <group> --archive <file>`
 (`xtask/src/archive.rs`) extracts the archive over the checkout's `target/`,

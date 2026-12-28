@@ -25,6 +25,8 @@
 
 mod archive;
 #[cfg(test)]
+mod benchmark_history;
+#[cfg(test)]
 mod checkout;
 mod codegen;
 mod commit_choice;
@@ -3349,8 +3351,9 @@ jobs:
     }
 
     /// No check passes over its failure, which would leave it green: only what
-    /// checks nothing may, the Windows runner's quieting and the lint's
-    /// dependencies compiled for the cache, which the gate's own lint judges.
+    /// checks nothing may: the Windows runner's quieting, the lint's
+    /// dependencies compiled for the cache, which the gate's own lint judges,
+    /// and the benchmarks' history, whose failure leaves the scores standing.
     #[test]
     fn only_steps_that_check_nothing_pass_over_a_failure() {
         let quieting = "Quiet the Windows runner";
@@ -3376,6 +3379,7 @@ jobs:
                 let allowed: &[&str] = match name.as_str() {
                     "archive.yml" => &[quieting, "The lint's dependencies for the cache"],
                     "commit-gate.yml" | "stress.yml" => &[quieting],
+                    "benchmarks.yml" => &["Keep the whole history"],
                     _ => &[],
                 };
                 let text = crate::checkout::text(path);

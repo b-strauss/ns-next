@@ -1,11 +1,23 @@
-# Renders the specification's book (docs/spec/) with `cargo xtask spec` --
+# Publishes the website, https://b-strauss.github.io/ns-next/, whole, as
+# every deployment to GitHub Pages replaces all of it: the specification's
+# book and, under `benchmarks/`, the nightly benchmarks' history. It is the
+# one workflow that deploys, so that neither takes the other's pages away.
+#
+# The book (docs/spec/) is rendered with `cargo xtask spec` --
 # which checks its rules, the tests' references to them and its links, and
 # lists under each rule the tests and the formal model's declarations
-# that name it -- and publishes it on GitHub Pages. The tests are read from
+# that name it. The tests are read from
 # goldens/, crates/ and xtask/, the declarations from formal-model/, so a
 # change to any of them can change the book.
+#
+# The history is kept on the website alone, `benchmarks/history.json`, and
+# made again at every publication from that file and the benchmark runs'
+# artifacts (`.github/scripts/benchmark_history.py`; `docs/design/
+# execution.md`, "The history on the website"). When it cannot be, nothing
+# is published and the website stays as it was; where neither holds any, the
+# book is published alone.
 
-name: Specification
+name: Website
 
 on:
   push:
@@ -16,28 +28,92 @@ on:
       - "crates/**"
       - "xtask/**"
       - "formal-model/**"
+      - ".github/scripts/benchmark_history.*"
       - ".github/workflows/spec.yml"
+  # After every benchmark run on master, however it ended: one that failed
+  # for a program without a score timed the others.
+  workflow_run:
+    workflows: [Benchmarks]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-# One deployment at a time; a newer push replaces a queued one, but a
-# deployment already running finishes.
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 env:
   MDBOOK_VERSION: "0.5.4"
 
 jobs:
-  build:
+  # A benchmark run that timed nothing left no artifact and publishes
+  # nothing. This job stays outside the concurrency group, where such a
+  # night would replace a push's queued publication and then do nothing.
+  changed:
+    name: something to publish
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
     steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIMED_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "workflow_run" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TIMED_RUN/artifacts" \
+            --jq '[.artifacts[] | select(.name | startswith("are-we-fast-yet-"))] | length')
+          if [ "$left" -gt 0 ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "benchmark run $TIMED_RUN timed nothing"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: changed
+    if: ${{ needs.changed.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One publication at a time, from reading the history to deploying it,
+    # so that two cannot lose a run; a newer one replaces a queued one, but
+    # a publication already running finishes.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # master as it is once this job's turn has come, not the commit of
+      # the event: a publication that waited never puts back an older book.
       - uses: actions/checkout@v7
+        with:
+          ref: master
+
+      # First, since it fails in seconds.
+      - name: Gather the benchmarks' history and write its page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES: ${{ runner.temp }}/benchmarks
+        run: |
+          mkdir -p "$PAGES"
+          python3 -E -S -B .github/scripts/benchmark_history.py gather \
+            --repository "$GITHUB_REPOSITORY" --output "$PAGES/history.json"
+          if [ -f "$PAGES/history.json" ]; then
+            python3 -E -S -B .github/scripts/benchmark_history.py page \
+              --history "$PAGES/history.json" --output "$PAGES/index.html"
+          fi
 
       # rust-toolchain.toml pins the toolchain; rustup installs it here.
       - name: Install the pinned toolchain
@@ -56,18 +132,21 @@ jobs:
       - name: Check and render the book
         run: cargo xtask spec
 
+      # A chapter of that name would be overwritten; none may be there.
+      - name: Put the history beside the book
+        env:
+          PAGES: ${{ runner.temp }}/benchmarks
+        run: |
+          test ! -e target/spec/html/benchmarks
+          if [ -f "$PAGES/index.html" ]; then
+            cp -R "$PAGES" target/spec/html/benchmarks
+          fi
+
       - uses: actions/configure-pages@v6
 
       - uses: actions/upload-pages-artifact@v5
         with:
           path: target/spec/html
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - id: deployment
         uses: actions/deploy-pages@v5

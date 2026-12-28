@@ -69,7 +69,8 @@ The test suites run under `cargo-nextest`, installed once per machine with
 `cargo install cargo-nextest --locked`. The `codegen` gate needs `cargo-show-asm`
 (`cargo install cargo-show-asm --locked`) and the target `x86_64-pc-windows-msvc`;
 the `benchmarks` gate needs a JDK and a `python` on `PATH`; the commit gate
-builds the specification's book with mdBook 0.5.4
+needs a `python` too, for the tests of the benchmarks' history, and builds the
+specification's book with mdBook 0.5.4
 (`cargo install mdbook --locked --version 0.5.4`). The project has no external runtime
 dependencies. On x86_64 the binaries require an x86-64-v2 processor (SSE4.2,
 POPCNT) and say so at start when theirs lacks one. On Windows it needs
@@ -151,7 +152,8 @@ changes more than Markdown (`.github/workflows/tests.yml`), and the stress
 modes run on the same three every night that `master` changed, under both
 lowerings, one job a mode and one without the JIT
 (`.github/workflows/stress.yml`); both run on macOS on Apple silicon by hand
-only.
+only. The benchmarks are timed every night that `master` changed, and
+<https://b-strauss.github.io/ns-next/benchmarks/> draws their history.
 
 ```bash
 # every commit: cargo fmt --all, clippy warning-free, the suite with every
