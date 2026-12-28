@@ -1940,7 +1940,8 @@ fn the_queue_is_empty_after_a_run() {
 
 /// `tests/jit.rs`'s program of the same name: `Cell`, applied once over
 /// `Narrow` and once over `Wide`, its lazy getter `step` customized per
-/// receiver application under the stress mode `OPTIMIZE_EARLY`; and `collect`,
+/// receiver application under the stress mode `OPTIMIZE_EARLY`, but for the
+/// loop that sends it, which is a method of `Cell` here; and `collect`,
 /// the program's own full collection, which a build without debug
 /// assertions has no host's for.
 const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
@@ -1964,6 +1965,18 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
       ) (
         public class Cell = base new () (
           lazy public step = 2.
+
+          public steps = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 100] whileTrue: [
+              sum:: sum + step.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
         )
       )
 
@@ -1973,18 +1986,6 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
 
       public narrow = (
         ^(Box on: Narrow) Cell new.
-      )
-
-      public sumOf: cell = (
-        |
-          sum ::= 0.
-          index ::= 0.
-        |
-        [index < 100] whileTrue: [
-          sum:: sum + cell step.
-          index:: index + 1.
-        ].
-        ^sum.
       )
 
       public collect = (
@@ -1997,7 +1998,10 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
 /// frees the copies keyed on its dispatch id, and the invalidation names
 /// the key's class as it was before the id was freed -- never `#<id>`,
 /// which the flush after the collection would find for an id no
-/// application holds.
+/// application holds. The loop that heats `Cell`'s methods is one of them, so
+/// that every copy that relied on `Cell`'s application is keyed on it: a copy
+/// keyed on a class that lives would keep the application, and its id, for as
+/// long as the copy stands, and how long that is the stress modes decide.
 #[test]
 fn a_reclaimed_id_s_invalidation_names_its_class() {
     let module = ns_syntax::parse(ONE_MIXIN_OVER_TWO_BASES).expect("parse");
@@ -2046,8 +2050,8 @@ fn a_reclaimed_id_s_invalidation_names_its_class() {
             "narrow",
         );
         expect_ok(
-            interpreter.send(&subject, Symbol::intern("sumOf:"), &[cell]),
-            "sumOf:",
+            interpreter.send(&cell, Symbol::intern("steps"), &[]),
+            "steps",
         );
     }
     // Served at the safepoint of `collect`'s return.

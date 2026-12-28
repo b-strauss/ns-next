@@ -670,8 +670,23 @@ fn run_recording_after(
     run_recording_configured(source, (warmed, deopt), sends, |_| {})
 }
 
+/// The stress mode `SUSPEND_FRAMES` off, for a test of how a frame below an
+/// exit goes on in machine code: a suspended sender is resumed on the stack
+/// by the run loop and goes on interpreted. Beside a mode that collects, the
+/// traced size stays so small that the suspension comes at every safepoint
+/// and no sender is left on the stack to go on otherwise.
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only a debug build has the mode")
+)]
+fn never_suspended(interpreter: &mut Interpreter) {
+    #[cfg(debug_assertions)]
+    interpreter.set_stress(StressMode::SuspendFrames, false);
+}
+
 /// `run_recording_after`, the interpreter set up by `configure` before the
-/// module is loaded.
+/// module is loaded, the instance made by `usingPlatform:` where the module
+/// declares it.
 fn run_recording_configured(
     source: &str,
     (warmed, deopt): (bool, bool),
@@ -699,7 +714,15 @@ fn run_recording_configured(
     interpreter.set_stress(StressMode::CompileEarly, true);
     configure(&mut interpreter);
     let class = interpreter.load_module(&resolved);
-    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let instance = if source.contains("usingPlatform:") {
+        let platform = interpreter.platform();
+        expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        )
+    } else {
+        expect_ok(interpreter.instantiate(&class, &[]), "instantiate")
+    };
     if warmed {
         // Under the stress mode `OPTIMIZE_EARLY` this run would optimize each
         // body before its caches hold what the plans of the recorded run read.
@@ -950,10 +973,11 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
         recorder,
         sends,
         ..
-    } = run_recording(
+    } = run_recording_configured(
         NESTED,
-        true,
+        (false, true),
         &[("middle:", "probe:"), ("outer:", "middle:")],
+        never_suspended,
     );
     assert_eq!(answer, sum_of_indices(0));
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
@@ -979,8 +1003,7 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
         assert_eq!(exit.frames[0].program_counter, probe_send);
         assert!(exit.frames[1].compiled, "`outer:` stands in machine code");
         // A resumption after this exit is `outer:`'s, past its send; a
-        // stress mode's collections and suspensions resume other frames
-        // between.
+        // stress mode's collections resume other frames between.
         assert!(
             recorder
                 .resumptions
@@ -3418,10 +3441,11 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
         recorder,
         sends,
         ..
-    } = run_recording_after(
+    } = run_recording_configured(
         A_BLOCK_IN_TWO_SCOPES,
         (true, false),
         &[("step:with:", "check:at:with:")],
+        never_suspended,
     );
     assert_eq!(answer, sum_of_indices(0) * 3);
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
@@ -8329,12 +8353,15 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
 /// stub, which shifts it past two slots. The block sends a factory whose
 /// superclass clause places one argument on a class without code of its
 /// own: the level is passed, and `Base`'s initializer, which takes none, lies
-/// on the slot. It and the block send `leave:` to the module, whose
-/// `ensure:`, at every 501st call, machine code does not run, so that its
-/// call is refused.
+/// on the slot. It and the block send `leave:` to the module, which at every
+/// 501st call asks for a full collection and sends `kept:`: a standing
+/// request refuses the next call machine code makes, so that `kept:`'s is
+/// refused at that depth whatever else a stress mode does. The request of a
+/// budget that ran out refuses one too, but wherever the budget ends.
 const EVERY_CALL: &str = indoc! {"
-    class Subject = Object new (
+    class Subject usingPlatform: platform = Object new (
       |
+        kernel = platform kernel.
         action = [:first :second | (Bottom taking: first) kept + (leave: second)].
         count ::= 0.
       |
@@ -8349,8 +8376,14 @@ const EVERY_CALL: &str = indoc! {"
       private leave: value = (
         count:: count + 1.
         ^count \\\\ 501 = 0
-          ifTrue: [[value] ensure: [nil]]
+          ifTrue: [
+            kernel garbageCollect.
+            self kept: value
+          ]
           ifFalse: [value]
+      )
+      private kept: value = (
+        ^value
       )
       middle: value = (
         ^action value: value value: 1
@@ -8372,11 +8405,14 @@ const EVERY_CALL: &str = indoc! {"
     )
 "};
 
-/// `EVERY_CALL`'s run, recorded as `run_recording_after` does.
-fn every_call_recorded(warmed_and_deopt: (bool, bool)) -> Recorder {
+/// `EVERY_CALL`'s run, recorded as `run_recording_configured` does.
+fn every_call_recorded(
+    warmed_and_deopt: (bool, bool),
+    configure: impl FnOnce(&mut Interpreter),
+) -> Recorder {
     let Recording {
         answer, recorder, ..
-    } = run_recording_configured(EVERY_CALL, warmed_and_deopt, &[], |_| {});
+    } = run_recording_configured(EVERY_CALL, warmed_and_deopt, &[], configure);
     assert_eq!(answer, 3000 * 5);
     recorder
 }
@@ -8498,7 +8534,7 @@ fn check_walks(recorder: &Recorder) -> Met {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn the_walk_finds_every_frame_of_a_stretch() {
-    let recorder = every_call_recorded((true, false));
+    let recorder = every_call_recorded((true, false), |_| {});
     let met = check_walks(&recorder);
     assert!(met.of_every_kind > 0, "{met:?}");
 }
@@ -8506,14 +8542,15 @@ fn the_walk_finds_every_frame_of_a_stretch() {
 /// Under the stress mode `FORCE_DEOPTS` optimized code leaves at its interrupt
 /// points, so that stretches begin wherever a frame goes on: at a push and at
 /// an interpreter's call, in a scope an exit rebuilt from an inlined one, and
-/// in a block that a closure stub shifted when it called it. Every walk
-/// still ends at the frame its stretch began at.
+/// in a block that a closure stub shifted when it called it, which a frame
+/// suspended below its callee would never do (`never_suspended`). Every
+/// walk still ends at the frame its stretch began at.
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_ends_at_the_frame_its_stretch_began_at() {
-    let recorder = every_call_recorded((false, true));
+    let recorder = every_call_recorded((false, true), never_suspended);
     let met = check_walks(&recorder);
-    let after_a_run = every_call_recorded((true, true));
+    let after_a_run = every_call_recorded((true, true), never_suspended);
     check_walks(&after_a_run);
     // `COMPACT_CODE`'s compactions at every safepoint leave too few
     // compiled frames in a stretch.
