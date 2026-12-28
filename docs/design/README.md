@@ -403,10 +403,10 @@ often each mode the environment switches on did what it forces
 (`Interpreter::stress_count`). A mode of machine code is excused where the line
 says that the process ran without machine code, in a build without a JIT or
 where the JIT is off though it was wanted, as under a strict shadow stack
-(`Interpreter::jit_unavailable`). The modes are set in the environment of the child process
-the golden runs in, `WIDEN_INSTRUCTIONS` and `EXIT_LOOPS` among them, which are
-decided per process, and in a plain suite the child gets neither a pacing nor a
-seed. Under a stress mode of the environment, or without the JIT, only an entry
+(`Interpreter::jit_unavailable`). The modes are set in the environment of the
+child process the golden runs in, `WIDEN_INSTRUCTIONS` and `EXIT_LOOPS` among
+them, which are decided per process, and in a plain suite the child gets neither
+a pacing nor a seed. Under a stress mode of the environment, or without the JIT, only an entry
 of `OPTIMIZE_EARLY` alone runs, and none where that mode is on or implied. An
 unknown mode, a mode twice in an entry, one run twice -- `FORCE_DEOPTS` beside
 `FORCE_DEOPTS+OPTIMIZE_EARLY`, which it implies --, an empty entry and a key
@@ -595,84 +595,93 @@ touching the model or what it is held to. The group `lean-sources` is
 the model and read by the lexers, the parser and the dumps, never from a
 source or a chapter of the book: a commit that touches, of what `lean` is
 held to, only sources the differential runs compare or the grammar and
-lexical chapters runs it instead. The stress modes run the suite again,
-each with one of the runtime's own stress switches set, and the stress
-gate runs it once more with the JIT off, the one run in which the
-interpreter runs every body:
+lexical chapters runs it instead.
+
+The stress modes, eighteen switches the runtime reads in a debug build, force
+what a program meets seldom, and the run without the JIT, in which the
+interpreter runs every body, acts in every build:
+
+| Mode | What it does |
+|---|---|
+| `MOVE_OBJECTS` | moves every object at the run loop's safepoints |
+| `COLLECT_HEAP` | a full collection at safepoints, the site ranges slid whenever one is free, every reservation given back down to a page above its high mark |
+| `COLLECT_NURSERY` | a scavenge at safepoints after a check of the remembered set |
+| `SUSPEND_FRAMES` | suspends every activation into its frame at safepoints |
+| `CLEAR_CACHES` | vacates every inline cache at safepoints |
+| `VERIFY_CACHES` | after every install's commit, checks every cache entry against a fresh lookup for its key and every cell against its entry |
+| `WIDEN_INSTRUCTIONS` | encodes every instruction in its wide form |
+| `COMPILE_EARLY` | compiles every body at its first entry, and enters it at every push even when its machine code exits at once |
+| `EXIT_LOOPS` | every poll in machine code -- every backward jump it takes -- takes its exit, as if a safepoint were requested |
+| `COMPACT_CODE` | compacts the code zone at safepoints, every body no activation runs freed (every other compaction keeping each body that has optimized code, slid), the reservations given back as under `COLLECT_HEAP` |
+| `OPTIMIZE_EARLY` | arms every body's optimization budget at 0, so that the next safepoint compiles its optimized code once its baseline code first spends |
+| `FORCE_DEOPTS` | `OPTIMIZE_EARLY`, and optimized code leaves at every n-th interrupt point it passes, n drawn afresh at each safepoint |
+| `DISCARD_OPTIMIZED` | `OPTIMIZE_EARLY`, and optimized code leaves for a safepoint at every tenth interrupt point it passes, which frees every body's copies -- a body freed often sitting out ever more rounds -- before it installs what was requested since |
+| `REENTER_LOOPS` | `OPTIMIZE_EARLY`, and the budget of every body with an optimized copy kept armed at 0, so that every backward jump of its baseline code leaves for the interpreter, whose next backward jump switches the frame into the copy wherever the copy's facts allow |
+| `LEAVE_CALLERS` | `OPTIMIZE_EARLY`, and at safepoints every frame of optimized code that stands, but the innermost, is told to leave its code once its callee returns, as one of an invalidated copy is |
+| `PAUSE_DEBUGGER` | stops as for a debugger's pause at safepoints, reads the whole stack and every value one level deep, evaluates the top frame's named variables, then continues |
+| `STEP_DEBUGGER` | stops as for a pause at safepoints and takes a burst of steps into, over and out from there, the shipped filter on and off, the stack read at every stop |
+| `PATCH_STATEMENTS` | patches every statement start of every body found running at a safepoint -- every body whose first entry is interpreted -- with a breakpoint that never stops, each gone past through the run loop's arm |
+
+The groups `stress` and `stress-nightly` run the suite under them in seven
+**stress runs**, each a set of modes that are all on at once
+(`xtask/src/stress.rs`, `STRESS_RUNS`; decided with the user on 2026-12-27):
+
+| Run | Modes | Lowerings |
+|---|---|---|
+| `moving-code` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `COMPACT_CODE`, `DISCARD_OPTIMIZED`, `FORCE_DEOPTS`, `LEAVE_CALLERS`, `WIDEN_INSTRUCTIONS`, `VERIFY_CACHES` | both |
+| `suspended-frames` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`, `OPTIMIZE_EARLY` | both |
+| `debugger-pauses` | `PAUSE_DEBUGGER`, `OPTIMIZE_EARLY` | both |
+| `debugger-steps` | `STEP_DEBUGGER`; `CLEAR_CACHES` in the optimized half | both |
+| `patched-code` | `PATCH_STATEMENTS`, `WIDEN_INSTRUCTIONS` | both |
+| `tier-changes` | `REENTER_LOOPS`, `FORCE_DEOPTS`, `EXIT_LOOPS`, `COMPILE_EARLY` | optimized |
+| `interpreter-only` | `NS_NEXT_NO_JIT`, `VERIFY_CACHES` | both |
+
+A run's time is mostly the suite's own, so several modes in one run cost little
+more than one, and what goes wrong between two of them shows: a compaction of
+the code zone moves the code of frames whose copies the same safepoint gives up,
+which neither `COMPACT_CODE` nor `DISCARD_OPTIMIZED` does alone. One mode can
+also take another's occasions away; that every mode acts beside the others in
+its run, under each lowering, both pacings and several seeds, is held by
+`ns-runtime`'s `every_mode_of_a_stress_run_acts_beside_the_others`, over a table
+`xtask` compares with its own. The reference lowering runs every send uncached,
+so its half of `debugger-steps` has no `CLEAR_CACHES`.
+
+`stress`, a pull request's and a local run's, paces the modes thinly from one
+seed that never changes, 7, so that a check that fails there was broken by the
+change it runs over. `stress-nightly` paces them densely from a seed drawn
+afresh, but for the reference half of `moving-code`, which stays thin: dense
+compactions there free nearly every body before it is optimized, and
+`DISCARD_OPTIMIZED` and `FORCE_DEOPTS` have nothing left to act on
+([memory.md](memory.md), "Thin pacing and a seed"). `NS_NEXT_STRESS_SEED` names
+another seed for either. Each call sets its modes, its pacing and its seed
+itself, whatever the environment held, and prints them, with the line that
+repeats it, before its tests run.
+
+A run whose halves differ in a mode or a pacing is two nextest calls, any other
+one. `cargo xtask gates stress` runs the seven at once, the machine's threads
+shared among them by each run's measured length (`STRESS_RUN_SECONDS`), each
+into its own log, `.temp/stress-<run>.log`, and then `run-corpus` plain and
+under each run's modes. `--only "stress <run>"` runs one alone, on every thread,
+its output shown, `--only "run-corpus under <run>"` the corpus, and `--only
+"stress <MODE>[+<MODE>…]"` any modes, one or several, which is how a failure is
+narrowed to the modes it needs:
 
 ```bash
-NS_NEXT_STRESS_MOVE_OBJECTS=1 cargo nextest run --workspace          # moving everything at the run loop's safepoints
-NS_NEXT_STRESS_CLEAR_CACHES=1 cargo nextest run --workspace          # vacating every inline cache at every safepoint
-NS_NEXT_STRESS_COLLECT_HEAP=1 cargo nextest run --workspace          # collecting at safepoints, sliding the site ranges whenever one is free, every reservation given back down to a page above its high mark
-NS_NEXT_STRESS_COLLECT_NURSERY=1 cargo nextest run --workspace       # scavenging at safepoints after a check of the remembered set
-NS_NEXT_STRESS_WIDEN_INSTRUCTIONS=1 cargo nextest run --workspace    # every instruction in its wide form
-NS_NEXT_STRESS_SUSPEND_FRAMES=1 cargo nextest run --workspace        # suspending every activation into its frame at safepoints
-NS_NEXT_STRESS_COMPILE_EARLY=1 cargo nextest run --workspace         # every body compiled at its first entry, and entered at every push even when its machine code exits at once
-NS_NEXT_STRESS_EXIT_LOOPS=1 cargo nextest run --workspace            # every poll in machine code -- every backward jump it takes -- taking its exit, as if a safepoint were requested
-NS_NEXT_STRESS_COMPACT_CODE=1 cargo nextest run --workspace          # compacting the code zone at safepoints, every body no activation runs freed (every other compaction keeping each body that has optimized code, slid), the reservations given back as under COLLECT_HEAP
-NS_NEXT_STRESS_OPTIMIZE_EARLY=1 cargo nextest run --workspace        # every body's optimization budget armed at 0, so that the next safepoint compiles its optimized code once its baseline code first spends
-NS_NEXT_STRESS_FORCE_DEOPTS=1 cargo nextest run --workspace          # OPTIMIZE_EARLY, and optimized code leaving at every n-th interrupt point it passes, n drawn afresh at each safepoint
-NS_NEXT_STRESS_DISCARD_OPTIMIZED=1 cargo nextest run --workspace     # OPTIMIZE_EARLY, and optimized code leaving for a safepoint at every tenth interrupt point it passes, which frees every body's copies -- a body freed often sitting out ever more rounds -- before it installs what was requested since
-NS_NEXT_STRESS_PAUSE_DEBUGGER=1 cargo nextest run --workspace        # stopping as for a debugger's pause at safepoints, the whole stack and every value one level deep read, the top frame's named variables evaluated, then continuing
-NS_NEXT_STRESS_PATCH_STATEMENTS=1 cargo nextest run --workspace      # every statement start of every body found running at a safepoint -- every body whose first entry is interpreted -- patched with a breakpoint that never stops, each gone past through the run loop's arm
-NS_NEXT_STRESS_STEP_DEBUGGER=1 cargo nextest run --workspace         # stopping as for a pause at safepoints and taking a burst of steps into, over and out from there, the shipped filter on and off, the stack read at every stop
-NS_NEXT_STRESS_VERIFY_CACHES=1 cargo nextest run --workspace         # after every install's commit, every cache entry checked against a fresh lookup for its key and every cell against its entry
-NS_NEXT_STRESS_REENTER_LOOPS=1 cargo nextest run --workspace         # OPTIMIZE_EARLY, and the budget of every body with an optimized copy kept armed at 0, so that every backward jump of its baseline code leaves for the interpreter, whose next backward jump switches the frame into the copy wherever the copy's facts allow
-NS_NEXT_STRESS_LEAVE_CALLERS=1 cargo nextest run --workspace         # OPTIMIZE_EARLY, and at safepoints every frame of optimized code that stands, but the innermost, told to leave its code once its callee returns, as one of an invalidated copy is
-NS_NEXT_NO_JIT=1 cargo nextest run --workspace                       # the JIT off: every body interpreted, in every build
-# and `cargo run -p ns-cli -- run-corpus corpus/modules` under each mode, as
-# plain: "ran 6, failed 0, skipped 205" -- every row under both lowerings
-# `cargo xtask gates stress` runs the nineteen suites at once, the machine's
-# threads shared among them by each suite's measured length (38 on 24
-# cores, one to six a suite: at 18 each they would be 342 test processes,
-# and 288 already stalled tests that wait on a process they start past
-# their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
-# (`--only "stress <MODE>"` runs one alone, on every thread, its output shown,
-# and `--only "stress COLLECT_HEAP 1/2"` or `2/2` half of COLLECT_HEAP's suite,
-# by nextest's hash partition), in the nextest profile `stress`
-# (`.config/nextest.toml`) without `ns-syntax`, `ns-assembler` and `ns-memory`,
-# which cannot reach the runtime, the tests that ended a measured run alone
-# started first, narrowed by a profile generated from it: every mode but
-# WIDEN_INSTRUCTIONS without the tests no switch reaches and `ns-cli`'s
-# `debug_metadata`, which boots an interpreter but runs no program,
-# WIDEN_INSTRUCTIONS without those of them that compile nothing (below, "The
-# tests a gate leaves out"); then, `--only "goldens under COMPACT_CODE and
-# DISCARD_OPTIMIZED"` alone, the goldens of `runtime/jit` and
-# `runtime/optimizer` under both modes at once
+cargo xtask gates stress --only "stress moving-code"
+NS_NEXT_STRESS_SEED=12345 cargo xtask gates stress-nightly --only "stress moving-code"
+cargo xtask gates stress-nightly --only "stress COMPACT_CODE+DISCARD_OPTIMIZED"
+NS_NEXT_STRESS_COMPACT_CODE=1 cargo nextest run -p ns-runtime    # one mode over one crate, dense, its draws constant
 ```
 
-Two stress modes run together over the goldens of the JIT and the
-optimizer, `goldens/runtime/jit` and `goldens/runtime/optimizer`: COMPACT_CODE
-and DISCARD_OPTIMIZED, since a compaction of the code zone moves the code of
-frames whose copies the same safepoint gives up, which neither mode does alone.
-The groups `stress` and `stress-optimized` run each pair of
-`xtask/src/main.rs`'s `STRESS_PAIRS` as a step of its own, `goldens under
-<MODE> and <MODE>`, after `run-corpus`: the goldens' own tests
-(`run_goldens`' `golden::<lowering>::<path>`), each program's status,
-standard output and standard error held to its record, under both
-lowerings or the optimized one as the group's suites. The step fails when a
-directory of the pair, or a lowering, has no golden's test. Under the
-optimized lowering each of the 91 goldens meets both modes: 4.6 million
-compactions, 11,764 copies freed and 12.7 million stretches left standing
-over all of them (2026-12-27). Under the reference lowering no
-frame stands and the copies of 6 goldens alone are freed, so that the
-pair tests little there. The step takes about 135 s on twelve of the
-development machine's cores, which its longest golden bounds.
+What each run leaves out -- all of it in `commit-full` -- is below, "The tests
+a gate leaves out".
 
 How long each group takes run by hand, alone with `cargo xtask
 gates <group>`, its builds included, on the development machine on
 2026-10-29: `images` 14 s, `caches` 4 s, `benchmarks` 70 s,
 `release-checks` 49 s, `codegen` 61 s (about 6 s of it the shipped-code
-step its build needed), and on 2026-11-13 `stress` about 1,050 s --
-1,038 s the suite under the fifteen modes it ran then and with the JIT off
-at once, without the tests no switch reaches (1,233 s with them, 1,642 s
-on the whole suite), beside another build on the machine, and
-`run-corpus` plain and under each mode a few seconds more; on
-2026-11-15, the threads shared by the suites' lengths, the suites 782 s
-(at two threads each 1,323 s, COLLECT_HEAP alone on in the end), and on
-2026-11-30, the sixteen modes and the run without the JIT after the faster
-stress runs' two rounds and the suites' shares measured afresh, 561 s,
-COLLECT_HEAP the last to end (PROGRESS.md, "Faster stress runs, round 2") -- and
+step its build needed); `stress` 376 s, the seven runs at once, and
+`run-corpus` after them about 6 s (2026-12-28); and
 on 2026-11-13, in Docker with a warm image, `linux` about three and a half
 minutes (the copy 7 s, the suite step 80 s with its build, nextest's run
 29 s against 52 s for the whole suite, the doctests 1 s, the Newspeak
@@ -704,11 +713,11 @@ repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
 Open: [issue 68](../issues/0068-no-gate-runs-the-stress-modes-in-pairs.md),
-one pair of stress modes alone runs in a gate, over some of the goldens;
+which stress modes run together in a gate;
 [issue 457](../issues/0457-eighteen-stress-modes-overlap-and-their-names-say-little.md),
-the stress modes run one by one, partly overlap, and their names say little;
+the stress modes consolidated into runs, their lengths in the CI unmeasured;
 [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
-the stress gate takes about 561 s on the development machine;
+the stress gate's time on the development machine;
 [issue 373](../issues/0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md),
 the cast lints' reviews left unbuilt 32-bit paths and unexplained
 narrowings;
@@ -746,11 +755,10 @@ once, and a broken build reached `master`.
   -- and on a match the runtime's groups run on Linux. It fails closed: a
   diff or a list it cannot read fails it, and every gate with it, rather
   than skipping them. One job builds the suites into a nextest archive
-  (`cargo xtask archive`, `.github/workflows/archive.yml`), and every
-  stress run of `stress-optimized` -- the stress group with each suite's
-  reference-lowered halves (`::reference`, `::reference::<path>`) left
-  out --, the goldens under each pair of stress modes, and `images`,
-  `caches` and `benchmarks` run from it, a job each
+  (`cargo xtask archive`, `.github/workflows/archive.yml`), and each of
+  the seven stress runs of `stress`, both lowerings, its suite and
+  `run-corpus` under its modes, and `images`, `caches` and `benchmarks`
+  run from it, a job each
   (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
   `target/`, since a test names what it starts by the paths cargo built
   it with, once however many of a job's steps run from it.
@@ -798,17 +806,11 @@ once, and a broken build reached `master`.
   gate. Gradle's own cache (`setup-gradle`) writes on `master` only by
   default.
 - **Every night that `master` changed, and by hand**
-  (`.github/workflows/stress.yml`): `stress` under both lowerings on
-  Linux on x64 and AArch64 and on Windows, an archive each, each platform's runs
-  waiting only for its own archive, COLLECT_HEAP in two jobs a platform, each
-  half its suite by nextest's hash partition, `run-corpus` under it in
-  the first, since whole it outgrew its job's timeout (decided with the
-  user on 2026-12-22); the goldens under each pair of stress modes in a job
-  a pair and platform; and `release-checks` on AArch64, where
+  (`.github/workflows/stress.yml`): `stress-nightly` on Linux on x64 and
+  AArch64 and on Windows, an archive each, each platform's runs waiting only
+  for its own archive, a job a run; and `release-checks` on AArch64, where
   the size tests pin the types of its JIT. A run by hand takes the platform
-  its input names, or all with macOS among them. What the reference
-  lowering checks under stress is found a night later than at the pull
-  request, which is the price of the pull request's time.
+  its input names, or all with macOS among them.
   `.github/workflows/benchmarks.yml` times the Are We Fast Yet
   benchmarks the same nights, a measurement rather than a gate
   ([execution.md](execution.md), "Against Java and CPython").
@@ -825,14 +827,12 @@ to nine minutes of every commit gate on Windows and macOS.
 
 The lengths measured on PR #14 (2026-11-30), from which each job's
 timeout is about three times: on a pull request the commit gate 10 to 23
-minutes (macOS the longest), the Linux archive 5, a stress job at most 10
-(COMPACT_CODE), `images` 4.5, `caches` 2.3, `benchmarks` 10, `release-checks`
-10, `codegen` 3 -- the pull request's checks about 32 minutes in all, the commit
-gate bounding them; a night the archives 6 (Linux), 9 (macOS) and 10 (Windows)
-minutes, the longest stress job COLLECT_HEAP under both lowerings 33, 25 and 34,
-`release-checks` on macOS 14, and the night 54 minutes in all. Before the
-archive every stress job built the suite itself: on Windows about ten of a job's
-thirteen minutes.
+minutes (macOS the longest), the Linux archive 5, `images` 4.5, `caches`
+2.3, `benchmarks` 10, `release-checks` 10, `codegen` 3; a night's archives 6
+(Linux), 9 (macOS) and 10 (Windows) minutes, `release-checks` on macOS 14. A job
+that built the suite itself would spend about ten minutes on Windows before its
+first test. The jobs of the stress runs are unmeasured there, and their timeouts
+generous until they are.
 
 Linux on AArch64's commit gate took 23 minutes on PR #31 (2026-12-26),
 without a build cache, which only `master` saves: the suite's step 13, the
@@ -841,8 +841,7 @@ plugin's 5.
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
 runs; [issue 446](../issues/0446-the-collect-stress-run-takes-far-longer-than-in-november.md),
-the stress run COLLECT_HEAP grew past its job's limit on Linux, and the split
-into two jobs does not say why.
+the suite under `COLLECT_HEAP` alone grew on Linux, and nothing says why.
 
 ### The tests a gate leaves out
 
@@ -896,16 +895,46 @@ record on and writes `xtask/unreached-tests.txt`: every test that recorded
 no `program`, under the heading of what it did record, but `ns-memory`'s,
 which is the platform layer itself. A test under `[runtime]` makes an
 interpreter or reads a switch and runs no Newspeak code but the boot every
-other test runs; it is listed, and no profile leaves it out. `cargo xtask
-nextest-config` appends three profiles to `.config/nextest.toml` in `target/xtask/nextest.toml`
--- a file, since the filter would pass Windows' 32 KiB command line --
-each inheriting its parent's overrides and narrowing its filter:
-`stress-reached` (`stress` without the listed tests that do not reach the
-runtime, for every mode but WIDEN_INSTRUCTIONS),
-`stress-widen-instructions-reached` (`stress` without those that reach neither
-the runtime nor the compiler) and `platform` (`default` without those that
-reach neither the runtime nor platform-dependent code, for `linux` and
-`aarch64`, which write it in the container). The commit gate runs its suite
+other test runs. `cargo xtask nextest-config` appends generated profiles to
+`.config/nextest.toml` in `target/xtask/nextest.toml` -- a file, since a filter
+would pass Windows' 32 KiB command line -- each inheriting its parent's
+overrides and narrowing its filter: `platform` (`default` without the listed
+tests that reach neither the runtime nor platform-dependent code, for `linux`
+and `aarch64`, which write it in the container), and one a stress run,
+`stress-<run>`, and `stress-modes` for modes set by hand, all of `stress`.
+
+What the stress runs leave out (decided with the user on 2026-12-27), a pull
+request's and a night's alike, every test of it in `commit-full`:
+
+- **the converted goldens** (`converted_goldens`), in every run: the goldens'
+  bodies again;
+- **the goldens with the profile** (`golden_with_the_profile::`), but in
+  `tier-changes`, which changes tiers where the counting tables are handed over;
+- **the listed tests**, which run no Newspeak program. `patched-code` keeps all
+  that reach the runtime or the compiler, since they build what
+  `WIDEN_INSTRUCTIONS` widens. `moving-code` keeps those that reach the runtime
+  -- installs, the code zone, collections made by hand and what the boot built
+  are tested there -- but for the optimizer's own (`jit::optimizing::`), whose
+  compiles the goldens make too and which take longest, and `ns-cli`'s
+  `debug_metadata`. `tier-changes` keeps the comparison of a body assembled for
+  the other architecture (`jit::cross_assembly_tests::`);
+- **the goldens' entries of `OPTIMIZE_EARLY`** where the run has the mode or one
+  that implies it;
+- **the generated number arithmetic** (`number_differential`), but in
+  `moving-code`, `suspended-frames` and `interpreter-only`: minutes of
+  arithmetic whose boxed floats a collection moves, or which the interpreter
+  alone computes;
+- **four tests that set the modes of their processes themselves**, whatever the
+  environment says, by name: `every_mode_of_a_stress_run_acts_beside_the_others`
+  and the golden harness's `an_entry_of_two_stress_modes_runs_with_both_on`,
+  `an_entry_whose_stress_mode_never_acts_fails` and
+  `an_entry_of_machine_code_passes_where_none_can_run`.
+
+A rule by name that no test answers to, and a call no test is left for, fail the
+run before it starts. Modes set by hand run over every test some run keeps,
+`debug_metadata` where `WIDEN_INSTRUCTIONS` is among them.
+
+The commit gate runs its suite
 with the record on and fails, naming them, when a listed test now reaches more
 than the list says or is not there any more (a renamed or removed
 test's entry, told on Windows from the names of every test, whatever the
@@ -923,9 +952,6 @@ platform-dependent code only on Linux or AArch64 -- is judged by its
 reach on Windows, and the Docker groups leave it out if that reach was
 none. The platform sites above are named, not proven complete: code that
 differs by platform only inside the standard library is not marked.
-`debug_metadata` is left out of every mode but WIDEN_INSTRUCTIONS besides: it
-boots an interpreter, so the profiles keep it, but runs no program, only the
-boot every other test runs.
 
 A check that runs over many inputs is split into trials that nextest runs
 in parallel, not kept as one test that runs alone at the end of the suite

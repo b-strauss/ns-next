@@ -27,7 +27,7 @@ Create a todo for each item.
    and one that changes the JIT, the memory layer or the assembler once by hand on macOS before the
    merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites
-   archived once, every stress run under the optimized lowering a job,
+   archived once, each of the seven stress runs a job,
    `images`, `caches`, `benchmarks`, `release-checks` and `codegen`; one
    that changes `editors/jetbrains/` also `plugin-verification`. A change
    to the gates' own paths that the list misses is a defect of the list,
@@ -37,48 +37,19 @@ Create a todo for each item.
 2. **The checks pass** on the pull request (step 8 opens it, the skill
    `watching-a-pull-request` follows it): every job green, a skipped one
    only where its condition says so. A failed check is read in its log and
-   fixed on the branch. Under the stress modes, which act only in debug
-   builds, a failure is the runtime's, not the job's: MOVE_OBJECTS moves every
-   object at the run loop's safepoints, CLEAR_CACHES vacates every inline cache
-   at every safepoint, COLLECT_HEAP collects at every safepoint, COLLECT_NURSERY
-   verifies the remembered set and scavenges at every safepoint,
-   WIDEN_INSTRUCTIONS encodes every instruction in its wide form, SUSPEND_FRAMES
-   suspends every activation into its frame and runs on from the frames,
-   COMPILE_EARLY compiles every body at its first entry and enters it at every
-   push even when its machine code exits at once, EXIT_LOOPS makes every poll in
-   machine code take its exit, COMPACT_CODE compacts the code zone at every
-   safepoint, freeing every body no activation runs -- every other compaction
-   keeping each body that has optimized code, which it slides -- OPTIMIZE_EARLY
-   arms every body's optimization budget at 0, so that the next safepoint
-   compiles its optimized code once its baseline code first spends -- under it
-   the back-off after an abandonment or a trap is void, the budget times 4 to
-   the version still 0 -- FORCE_DEOPTS does what OPTIMIZE_EARLY does and makes
-   optimized code leave at every n-th interrupt point it passes, n drawn afresh
-   at each safepoint, DISCARD_OPTIMIZED does what OPTIMIZE_EARLY does and makes
-   optimized code leave for a safepoint at every tenth interrupt point it
-   passes, which frees every body's optimized copies -- a body freed often
-   sitting out ever more rounds -- before it installs what was requested since,
-   PAUSE_DEBUGGER stops the run as a debugger's pause does at the safepoints its
-   schedule picks, reads its whole stack and every value one level deep, and
-   continues, PATCH_STATEMENTS patches every statement start of the bodies it
-   finds running at its safepoints with a breakpoint that never stops, each gone
-   past through the run loop's arm, STEP_DEBUGGER stops the run at the
-   safepoints its schedule picks and takes a burst of steps into, over and out
-   from there, the shipped filter on and off, reading the stack at every stop,
-   REENTER_LOOPS does what OPTIMIZE_EARLY does and keeps the budget of every
-   body with an optimized copy armed at 0, so that every backward jump of its
-   baseline code leaves for the interpreter, whose next backward jump switches
-   the frame into the copy wherever the copy's facts allow, and VERIFY_CACHES
-   checks, after every install's commit, every cache entry against a fresh
-   lookup for its key and every cell against its entry; beside them the run
-   without the JIT, `NS_NEXT_NO_JIT=1`, the interpreter alone. Each suite leaves
-   out the tests `xtask/unreached-tests.txt` lists as reaching no switch
-   (WIDEN_INSTRUCTIONS keeps those that compile; `docs/design/README.md`, "The
-   tests a gate leaves out"), and `run-corpus` reports "ran 6, failed 0, skipped
-   205". The pull request runs them under the optimized lowering only; the
-   nightly run on `master` runs both lowerings on Linux on x64 and AArch64 and
-   on Windows, so a failure there after the merge is the batch's too, and is
-   fixed at once on a branch of its own. `cargo xtask gates <group>` still runs
+   fixed on the branch. Under a stress run a failure is the runtime's, not
+   the job's: its modes force what a program meets seldom, and the table in
+   `docs/design/README.md`, "Gates", says what each does and which run sets
+   it. The log's lines above the tests name the run's modes, its pacing and
+   its seed and the command that repeats it; `cargo xtask gates stress
+   --only "stress <MODE>[+<MODE>…]"` with the same `NS_NEXT_STRESS_SEED`
+   narrows it to the modes it needs. What each run leaves out is in the same
+   document, "The tests a gate leaves out", and `run-corpus` reports "ran 6,
+   failed 0, skipped 205". The pull request paces the modes thinly from a
+   constant seed; the nightly run on `master` paces them densely from a
+   fresh one, on Linux on x64 and AArch64 and on Windows, so a failure there
+   after the merge is the batch's too, and is fixed at once on a branch of
+   its own. `cargo xtask gates <group>` still runs
    any group by hand, `end-of-batch` all of the runtime's at once, for a
    failure to reproduce locally. Report failures with their output.
 3. **Open work.** Every issue the batch closed is closed in its file --

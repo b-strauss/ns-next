@@ -1045,9 +1045,12 @@ pub fn render(root: &Path, output: &Path) -> Result<(), String> {
     check_references(&rules, &references)?;
     check_pointers(&rules, &pointers_in(root)?)?;
     let detectors = detectors_in(&read(&book.join(VM_CHAPTER))?, Path::new(VM_CHAPTER))?;
-    let stress_modes = crate::stress_detectors();
-    let stress_modes: Vec<&str> = stress_modes.iter().map(String::as_str).collect();
-    check_detectors(&rules, &detectors, &stress_modes)?;
+    check_detectors(
+        &rules,
+        &detectors,
+        &crate::stress::STRESS_MODES,
+        &crate::stress::STRESS_RUNS.map(|run| run.name),
+    )?;
     check_invariants(&book, &rules, &references, &detectors)?;
     check_links(&book)?;
     check_mdbook()?;

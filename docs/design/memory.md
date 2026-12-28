@@ -1298,7 +1298,7 @@ every baseline body no activation runs before it spends its optimization budget
 would ever be optimized, and the mode would lose the optimized code it exists to
 free, slide and remap. The floor's reason, a small program's whole coverage,
 holds for the modes that free nothing and not for this one. Measured with the
-COMPACT_CODE gate (`cargo xtask gates stress-optimized --only "stress
+suite under it alone (`cargo xtask gates stress-nightly --only "stress
 COMPACT_CODE"`, locally): with this floor the suite takes 124 s and passes. A
 floor of 2,000 cells and bodies, weighted, which held 677 of the 701
 goldens that compact at every safepoint, took 278 s and failed
@@ -1332,10 +1332,10 @@ min 5 s under it, against about 3 min 9 s under `NS_NEXT_STRESS_MOVE_OBJECTS`
 (2026-09-16, 3b's head). The two are separate gates, not combined, because an
 entry holds no handle for a move to break.
 
-The stress runs are gates: `CLAUDE.md` requires the whole suite and `run-corpus`
-— every runnable module through `run` and through `build` then `load` — under
-the variable, on a pull request the suite under the optimized lowering and
-`run-corpus` under both, every night both under both (`CLAUDE.md`, "The gates"),
+The stress runs are gates: the whole suite and `run-corpus` -- every runnable
+module through `run` and through `build` then `load` -- run under the mode
+beside others, in `moving-code` and `suspended-frames`, on a pull request that
+changes the runtime and every night ([README.md](README.md), "Gates"),
 as the `finishing-a-batch` skill lists them. A release build contains none of
 it: the epoch, the move, the schedule and the test hooks
 (`Interpreter::move_now`, `moves`, `stress_count`, `stress_safepoints`) are
@@ -2739,9 +2739,9 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are eighteen stress modes, each a gate of its own, a job in the CI
-(and `COMPACT_CODE` with `DISCARD_OPTIMIZED` together over the JIT's and the
-optimizer's goldens; [README.md](README.md), "Gates"), each set by an
+There are eighteen stress modes, run several at once in the seven stress runs of
+the gates `stress` and `stress-nightly` ([README.md](README.md), "Gates"), each
+switchable alone, each set by an
 environment variable to anything but empty or `0`, all of them debug builds
 only: `NS_NEXT_STRESS_MOVE_OBJECTS` ("The stress mode `MOVE_OBJECTS`"),
 `NS_NEXT_STRESS_CLEAR_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
@@ -3886,7 +3886,7 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name eighteen stress modes, `COLLECT_NURSERY` among
+send; the stress runs set eighteen stress modes, `COLLECT_NURSERY` among
 them; and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit
@@ -4699,7 +4699,7 @@ moved".
   each full collection -- rather than by counting allocations: the region's
   top is already in hand where an allocation happens, so the hot path pays
   one predictable branch and carries no new state.
-- **Collecting at every safepoint is a stress mode and a gate of its own**,
+- **Collecting at every safepoint is a stress mode of its own**,
   `NS_NEXT_STRESS_COLLECT_HEAP`, kept beside `MOVE_OBJECTS` rather than
   replacing it, because moving everything without liveness is what separates a
   missing root from a mistake in marking; scavenging at every safepoint,

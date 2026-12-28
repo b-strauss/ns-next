@@ -158,13 +158,14 @@ pub fn detectors_in(markdown: &str, chapter: &Path) -> Result<Vec<Detector>, Str
 }
 
 /// Holds the table of detectors to the rules and to the stress gate: every
-/// rule a row names is a `vm.` rule of the book, every mode the gate runs,
-/// and every pair of modes (`stress_detectors`), has its one `stress` row,
-/// and no `stress` row names another.
+/// rule a row names is a `vm.` rule of the book, every stress mode has its one
+/// `stress` row, a stress run one where what it finds shows under none of its
+/// modes alone, and no `stress` row names anything else.
 pub fn check_detectors(
     rules: &[Rule],
     detectors: &[Detector],
     stress_modes: &[&str],
+    stress_runs: &[&str],
 ) -> Result<(), String> {
     let mut refusals = Vec::new();
     for detector in detectors {
@@ -188,10 +189,13 @@ pub fn check_detectors(
                 ));
             }
         }
-        if detector.kind == DetectorKind::Stress && !stress_modes.contains(&detector.name.as_str())
+        if detector.kind == DetectorKind::Stress
+            && ![stress_modes, stress_runs]
+                .concat()
+                .contains(&detector.name.as_str())
         {
             refusals.push(format!(
-                "{location}: {} is no stress mode the stress gate runs",
+                "{location}: {} is neither a stress mode nor a stress run",
                 detector.name
             ));
         }
@@ -570,7 +574,7 @@ Text.
             "| poison | compiler | q | `vm.b` |",
         ])
         .expect("rows");
-        let refusal = check_detectors(&[], &detectors, &[]).expect_err("two rows");
+        let refusal = check_detectors(&[], &detectors, &[], &[]).expect_err("two rows");
         assert!(
             refusal.contains("vm-invariants.md:5: the detector poison has more than one row"),
             "{refusal}"
@@ -591,7 +595,7 @@ Text.
             rules: Vec::new(),
             line: 5,
         }];
-        let refusal = check_detectors(&[], &detectors, &["MOVE_OBJECTS", "COMPILE_EARLY"])
+        let refusal = check_detectors(&[], &detectors, &["MOVE_OBJECTS", "COMPILE_EARLY"], &[])
             .expect_err("a missing row");
         assert!(
             refusal.contains("the stress mode COMPILE_EARLY has no row in the table of detectors"),
@@ -599,13 +603,33 @@ Text.
         );
     }
 
+    /// A run has a row only where it finds what none of its modes does.
+    #[test]
+    fn a_detector_row_names_a_mode_or_a_run() {
+        let rows = [
+            "| MOVE_OBJECTS | stress | m | |",
+            "| moving-code | stress | c | |",
+        ];
+        let detectors = table_of(&rows).expect("rows");
+        let refusals = |runs: &[&str]| {
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], runs)
+                .expect_err("neither row names a rule")
+        };
+        assert!(!refusals(&["moving-code", "tier-changes"]).contains("neither a stress mode"));
+        assert!(!refusals(&["moving-code", "tier-changes"]).contains("has no row"));
+        assert!(
+            refusals(&["tier-changes"])
+                .contains("moving-code is neither a stress mode nor a stress run")
+        );
+    }
+
     #[test]
     fn a_row_naming_no_stress_mode_is_refused() {
         let markdown = detector_table(&["| ZONES | stress | zones | |"]);
         let detectors = detectors_in(&markdown, Path::new("vm-invariants.md")).expect("rows");
-        let refusal = check_detectors(&[], &detectors, &[]).expect_err("no such mode");
+        let refusal = check_detectors(&[], &detectors, &[], &[]).expect_err("no such mode");
         assert!(
-            refusal.contains("vm-invariants.md:4: ZONES is no stress mode the stress gate runs"),
+            refusal.contains("vm-invariants.md:4: ZONES is neither a stress mode nor a stress run"),
             "{refusal}"
         );
     }
@@ -614,7 +638,7 @@ Text.
     fn a_detector_naming_no_rule_is_refused() {
         let detectors = table_of(&["| MOVE_OBJECTS | stress | moves | |"]).expect("rows");
         let refusal =
-            check_detectors(&[], &detectors, &["MOVE_OBJECTS"]).expect_err("an empty cell");
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], &[]).expect_err("an empty cell");
         assert!(
             refusal.contains("vm-invariants.md:4: the detector MOVE_OBJECTS names no rule"),
             "{refusal}"
@@ -627,7 +651,7 @@ Text.
         let rules = book_rules(&scratch.0).expect("rules");
         let markdown = detector_table(&["| Compiler | compiler | rustc | `semantics.sample` |"]);
         let detectors = detectors_in(&markdown, Path::new("vm-invariants.md")).expect("rows");
-        let refusal = check_detectors(&rules, &detectors, &[]).expect_err("not a vm rule");
+        let refusal = check_detectors(&rules, &detectors, &[], &[]).expect_err("not a vm rule");
         assert!(
             refusal.contains("`semantics.sample` is no rule of the VM invariants"),
             "{refusal}"
@@ -653,10 +677,13 @@ Text.
         let markdown = std::fs::read_to_string(book.join("vm-invariants.md")).expect("the chapter");
         let detectors =
             detectors_in(&markdown, Path::new("vm-invariants.md")).expect("the detectors");
-        let stress_modes = crate::stress_detectors();
-        assert!(stress_modes.contains(&"COMPACT_CODE and DISCARD_OPTIMIZED".to_string()));
-        let stress_modes: Vec<&str> = stress_modes.iter().map(String::as_str).collect();
-        check_detectors(&rules, &detectors, &stress_modes).expect("the detectors");
+        check_detectors(
+            &rules,
+            &detectors,
+            &crate::stress::STRESS_MODES,
+            &crate::stress::STRESS_RUNS.map(|run| run.name),
+        )
+        .expect("the detectors");
         check_invariants(&book, &rules, &references, &detectors).expect("the invariants");
     }
 
@@ -728,7 +755,8 @@ Text.
             "| MOVE_OBJECTS | stress | m | |",
         ])
         .expect("rows");
-        let refusal = check_detectors(&[], &detectors, &["MOVE_OBJECTS"]).expect_err("two rows");
+        let refusal =
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], &[]).expect_err("two rows");
         assert!(
             refusal.contains("vm-invariants.md:5: the detector MOVE_OBJECTS has more than one row"),
             "{refusal}"

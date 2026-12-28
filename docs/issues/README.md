@@ -301,7 +301,7 @@ copy.
 | [127](0127-string-needle-is-encoded-again-at-every-candidate.md) | A `String` needle is encoded again at every candidate position of a `ByteArray` search | performance | library | P3 |
 | [128](0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md) | `StringBuilder>>addCodePoint:` grows for four bytes even for ASCII | performance | library | P3 |
 | [129](0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md) | The image encoder's ephemeron fixpoint rescans its pending list each round | performance | image | P3 |
-| [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 561 s on the development machine | performance | tooling | P3 |
+| [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 376 s on the development machine | performance | tooling | P3 |
 | [136](0136-core-library-has-no-classes-beyond-primordial-soup.md) | The core library has no classes beyond Primordial Soup's core API | enhancement | library | P3 |
 | [137](0137-typed-arrays-have-no-float16array-bulk-leaves-or.md) | The typed arrays have no `Float16Array`, bulk leaves or reading cursor | enhancement | library | P3 |
 | [138](0138-string-outside-latin-1-takes-four-bytes-code.md) | A `String` outside Latin-1 takes four bytes a code point | performance | memory, library | P3 |

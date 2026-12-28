@@ -42,10 +42,12 @@ below that applies:
    named: `cargo xtask gates commit`, the lean local gate, before every
    commit that changes more than Markdown, `analyzer` and `memory` where
    their paths change, and for a change of the runtime the one to three
-   stress modes that fit it, named in the brief (`cargo xtask gates stress
-   --only "stress <MODE>"`). The rest -- `commit-full`, `release-checks`,
-   `codegen`, `images`, `caches`, the other stress modes -- runs in the CI
-   beside the work, and locally only where the brief says so. A subagent
+   stress modes that fit it, named in the brief (`cargo xtask gates
+   stress-nightly --only "stress <MODE>[+<MODE>…]"`, densely paced over
+   every test a stress run keeps; `gates stress` paces them thinly). The
+   rest -- `commit-full`, `release-checks`, `codegen`, `images`, `caches`,
+   the seven stress runs -- runs in the CI beside the work, and locally only
+   where the brief says so. A subagent
    that copies the whole list from `CLAUDE.md` runs them per commit. A
    focused test run claimed as CI-equivalent -- above all under a stress
    mode -- follows `cargo xtask shipped-code` on the current sources, or is

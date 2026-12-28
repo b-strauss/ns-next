@@ -95,30 +95,20 @@ default-filter = "test(/^golden_with_a_two_entry_global_cache::/)"
 [profile.hints]
 default-filter = "(binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmarks\\//)) | binary(incremental_shapes)"
 
-# The suite under a stress mode or without the JIT (`cargo xtask gates
-# stress`, which runs nineteen of them at once, so the gate's time is the
-# work of all of them, plus the tail of the slowest tests where a mode makes
-# a few of them run for minutes;
-# `docs/issues/0131-stress-gate-takes-about-561-s-on-development.md`). It
-# leaves out the crates that cannot reach the runtime --
-# `ns-syntax` and `ns-assembler`, which depend on no crate of the
-# workspace -- so that no new test there runs nineteen times at once, and
-# `ns-memory`, the platform layer, which reads no switch; `xtask`, which
-# depends on `ns-runtime`, is left to the list below. It starts the tests
-# that ended alone in a measured run (2026-11-13) first, so that they
-# overlap the rest, and the generated number differentials, which ran
-# for over ten minutes under the stress modes COLLECT_HEAP and COMPACT_CODE at
-# the end of a pull request's 30-minute job (2026-12-09). The gate runs it
-# through the profiles `cargo xtask nextest-config` appends to this file in
-# `target/xtask/nextest.toml` (`xtask/src/unreached.rs`): every mode but
-# WIDEN_INSTRUCTIONS without the tests `xtask/unreached-tests.txt` lists
-# outside `[runtime]`, measured to make no interpreter and read no runtime
-# switch, and WIDEN_INSTRUCTIONS, which changes what the compiler builds,
-# without those of them that compile nothing; every mode but
-# WIDEN_INSTRUCTIONS also without `ns-cli`'s `debug_metadata`, which boots an
-# interpreter but runs no program.
-# The Docker groups run the profile `platform` it generates from `default` the
-# same way, without the listed tests that reach no platform-dependent code.
+# What the stress runs run the suite from (`cargo xtask gates stress` and
+# `stress-nightly`, `xtask/src/stress.rs`): each run a profile
+# `cargo xtask nextest-config` appends to this file in
+# `target/xtask/nextest.toml` (`xtask/src/unreached.rs`), which narrows this
+# one by the tests the run need not run. This one leaves out the crates that
+# cannot reach the runtime -- `ns-syntax` and `ns-assembler`, which depend on
+# no crate of the workspace, and `ns-memory`, the platform layer, which reads
+# no switch -- so that no new test there runs in every one of them; `xtask`,
+# which depends on `ns-runtime`, is left to the list of unreached tests. It
+# starts the tests that end alone in a measured run first, so that they
+# overlap the rest, and the generated number differentials, which run for
+# minutes under the modes that collect and compact.
+# The Docker groups run the profile `platform` it generates from `default`,
+# without the listed tests that reach no platform-dependent code.
 [profile.stress]
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/)) and not (package(ns-syntax) | package(ns-assembler) | package(ns-memory))"
 

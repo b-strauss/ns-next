@@ -148,9 +148,9 @@ stress_modes! {
 }
 
 impl StressMode {
-    /// Whether the environment switches the mode on: its variable set, and
-    /// neither empty nor `0`. Never in a build without debug assertions. The
-    /// one reading of a mode's variable, made once per process.
+    /// Whether the environment switches the mode on (`is_switched_on_by`).
+    /// Never in a build without debug assertions. The one reading of a mode's
+    /// variable, made once per process.
     pub fn is_on_in_environment(self) -> bool {
         static REQUESTED: [std::sync::OnceLock<bool>; StressMode::ALL.len()] =
             [const { std::sync::OnceLock::new() }; StressMode::ALL.len()];
@@ -162,9 +162,15 @@ impl StressMode {
                     StressMode::WidenInstructions => crate::reach::Reach::Compiler,
                     _ => crate::reach::Reach::Runtime,
                 });
-                std::env::var_os(self.variable())
-                    .is_some_and(|value| !value.is_empty() && value != "0")
+                StressMode::is_switched_on_by(std::env::var_os(self.variable()).as_deref())
             })
+    }
+
+    /// Whether `value`, that of a mode's variable, switches the mode on: any
+    /// but none, the empty text and `0`. It records no reach, so that a
+    /// harness that starts the programs may ask it of its own environment.
+    pub fn is_switched_on_by(value: Option<&std::ffi::OsStr>) -> bool {
+        value.is_some_and(|value| !value.is_empty() && value != "0")
     }
 
     /// Whether `OPTIMIZE_EARLY` is on wherever the mode is.

@@ -10,8 +10,8 @@
 //! clean tree and a git that does not answer run every part, so that a row
 //! missing here costs time, never a check.
 //!
-//! `COSTLY_TESTS` are the runtime tests the group leaves to GitHub whatever
-//! changed.
+//! `COSTLY_TESTS` are the runtime tests the group leaves to GitHub, whatever
+//! changed but the few files a test is a check of.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -242,9 +242,12 @@ enum Decision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
     decisions: Vec<(GatePart, Decision)>,
+    /// The changed paths, none where git did not name them.
+    changed: Vec<String>,
 }
 
-/// A test the group `commit` leaves to GitHub whatever changed.
+/// A test the group `commit` leaves to GitHub, whatever changed but the few
+/// files it is a check of.
 struct CostlyTest {
     binary: &'static str,
     name: &'static str,
@@ -255,6 +258,17 @@ struct CostlyTest {
     /// over less, and that every commit runs. A test that alone holds a
     /// subject's main assertion is none of these, however long it takes.
     covered_by: &'static [(&'static str, &'static str)],
+    /// The files it is a check of, each a path or how one begins: a change of
+    /// one of them runs it.
+    checks: &'static [&'static str],
+}
+
+impl CostlyTest {
+    fn is_a_check_of(&self, changed: &[String]) -> bool {
+        changed
+            .iter()
+            .any(|path| self.checks.iter().any(|checked| path.starts_with(checked)))
+    }
 }
 
 const COSTLY_TESTS: &[CostlyTest] = &[
@@ -274,6 +288,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
                 "a_float_stored_into_an_array_is_tagged_again_past_the_store",
             ),
         ],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::number_differential",
@@ -289,6 +304,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
                 "a_loop_whose_back_edge_a_fold_removes_keeps_its_float_accumulator",
             ),
         ],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::number_differential",
@@ -298,6 +314,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::number_differential",
             "generated_probes_print_alike_optimized_and_interpreted",
         )],
+        checks: &[],
     },
     // The halves under the reference lowering, whose machine code leaves
     // more often: the optimized half asserts the same of the same program.
@@ -309,6 +326,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "a_refused_send_leaves_no_code_address_in_a_register::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -318,6 +336,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "a_copy_with_a_raw_area_calls::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -327,6 +346,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "doubles_in_a_raw_area_survive_a_refused_call_and_the_depth_limit::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -336,6 +356,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "every_way_in_has_its_frame_popped_unread::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -345,6 +366,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "a_block_of_none_to_three_arguments_returns_exits_and_is_cut::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -354,6 +376,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "a_body_entered_in_its_middle_stands_at_its_extent::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -363,6 +386,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "a_frame_divorced_at_its_return_returns_through_its_own_word::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime::return_addresses",
@@ -372,6 +396,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime::return_addresses",
             "an_initializer_of_a_passed_level_returns_exits_and_collects::optimized",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime",
@@ -381,6 +406,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime",
             "jit::leaving_tests::optimized_code_answers_alike_whatever_runs_above_its_frames::optimized",
         )],
+        checks: &[],
     },
     // That a dead body is freed, and that a full zone compacts and goes on
     // compiling every hot method.
@@ -398,6 +424,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
                 "a_full_zone_compacts_and_compiles_again::optimized",
             ),
         ],
+        checks: &[],
     },
     // A debug build's compile replays its allocation and holds every point's
     // description to it, so that compiling the inlining corpus's trees for
@@ -410,6 +437,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime",
             "jit::optimizing::emit::tests::an_inlined_body_assembles_for_aapcs64",
         )],
+        checks: &[],
     },
     CostlyTest {
         binary: "ns-runtime",
@@ -425,6 +453,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
                 "jit::optimizing::description::tests::a_description_lists_the_registers_the_rule_keeps_and_no_other",
             ),
         ],
+        checks: &[],
     },
     // A tagging reused across a frame node is what the graph's verification
     // refuses; one made again needlessly costs a box and no more.
@@ -436,6 +465,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime",
             "jit::optimizing::represent::tests::every_represented_graph_verifies",
         )],
+        checks: &[],
     },
     // The same assertions over one optimized copy's listing, and the bytes
     // of two optimized bodies and of every baseline body.
@@ -457,6 +487,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
                 "jit::cross_assembly_tests::annotating_changes_no_byte",
             ),
         ],
+        checks: &[],
     },
     // The same oracle over generated bodies.
     CostlyTest {
@@ -467,6 +498,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime",
             "bytecode::leftovers::tests::what_crafted_bodies_need_agrees_with_the_oracle",
         )],
+        checks: &[],
     },
     // The same comparison over the goldens, the debugger's tables beside it.
     CostlyTest {
@@ -477,6 +509,22 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "ns-runtime",
             "compiler::shared_literals::tests::every_maker_of_a_literal_records_the_same_tables",
         )],
+        checks: &[],
+    },
+    // Fifty processes, one a half of each stress run, pacing and seed: every
+    // commit holds each mode alone to the same.
+    CostlyTest {
+        binary: "ns-runtime",
+        name: "interpreter::stress_hold_tests::every_mode_of_a_stress_run_acts_beside_the_others",
+        seconds: 9.0,
+        covered_by: &[(
+            "ns-runtime",
+            "interpreter::stress_hold_tests::every_stress_mode_acts_as_long_as_the_program_runs",
+        )],
+        checks: &[
+            "crates/ns-runtime/src/stress/",
+            "crates/ns-runtime/src/interpreter/stress_hold_tests.rs",
+        ],
     },
 ];
 
@@ -488,26 +536,27 @@ impl Choice {
 
     /// What `changed` runs, or everything, for the reason it was not told.
     fn of_changes(changed: Result<Vec<String>, String>) -> Choice {
-        let everything = |reason: String| Choice {
+        let everything = |reason: String, changed: Vec<String>| Choice {
+            changed,
             decisions: GatePart::ALL
                 .map(|part| (part, Decision::Runs(reason.clone())))
                 .to_vec(),
         };
         let paths = match changed {
             Ok(paths) if paths.is_empty() => {
-                return everything("nothing changed against HEAD".to_string());
+                return everything("nothing changed against HEAD".to_string(), paths);
             }
             Ok(paths) => paths,
-            Err(failure) => return everything(failure),
+            Err(failure) => return everything(failure, Vec::new()),
         };
         let mut rows = Vec::new();
         for path in &paths {
             match row_of(path) {
                 Some(row) => rows.push((path, row)),
                 None => {
-                    return everything(format!(
-                        "{path}, which no row of xtask/src/commit_choice.rs names"
-                    ));
+                    let reason =
+                        format!("{path}, which no row of xtask/src/commit_choice.rs names");
+                    return everything(reason, paths);
                 }
             }
         }
@@ -527,7 +576,15 @@ impl Choice {
         };
         Choice {
             decisions: GatePart::ALL.map(|part| (part, decide(part))).to_vec(),
+            changed: paths,
         }
+    }
+
+    /// The costly tests it leaves to GitHub.
+    fn costly_tests_left_out(&self) -> impl Iterator<Item = &'static CostlyTest> {
+        COSTLY_TESTS
+            .iter()
+            .filter(|test| !test.is_a_check_of(&self.changed))
     }
 
     pub(crate) fn runs(&self, part: GatePart) -> bool {
@@ -544,8 +601,8 @@ impl Choice {
             .filter(|part| !self.runs(*part))
             .filter_map(GatePart::tests)
             .map(str::to_string);
-        let costly = COSTLY_TESTS
-            .iter()
+        let costly = self
+            .costly_tests_left_out()
             .map(|test| format!("(binary_id(={}) & test(={}))", test.binary, test.name));
         let left_out: Vec<String> = parts.chain(costly).collect();
         format!("not ({})", left_out.join(" | "))
@@ -570,12 +627,11 @@ impl Choice {
             })
             .collect();
         lines.push(format!(
-            "left out: {} costly tests of the runtime -- run on GitHub whatever changed:",
-            COSTLY_TESTS.len()
+            "left out: {} costly tests of the runtime -- run on GitHub:",
+            self.costly_tests_left_out().count()
         ));
         lines.extend(
-            COSTLY_TESTS
-                .iter()
+            self.costly_tests_left_out()
                 .map(|test| format!("  {:>4.1} s  {} {}", test.seconds, test.binary, test.name)),
         );
         lines.join("\n")
@@ -818,6 +874,35 @@ mod tests {
             for test in COSTLY_TESTS {
                 let costly = format!("binary_id(={}) & test(={})", test.binary, test.name);
                 assert!(filter.contains(&costly), "{filter}");
+            }
+        }
+    }
+
+    /// A costly test that checks a few files runs where one of them changed,
+    /// and only there.
+    #[test]
+    fn a_costly_test_runs_where_what_it_checks_changed() {
+        let every_mode_acts = "every_mode_of_a_stress_run_acts_beside_the_others";
+        for (path, runs) in [
+            ("crates/ns-runtime/src/stress/schedule.rs", true),
+            (
+                "crates/ns-runtime/src/interpreter/stress_hold_tests.rs",
+                true,
+            ),
+            ("crates/ns-runtime/src/interpreter/sends.rs", false),
+            ("xtask/src/stress.rs", false),
+        ] {
+            let choice = choice(&["crates/ns-runtime/src/vm.rs", path]);
+            assert_eq!(
+                !choice.suite_filter().contains(every_mode_acts),
+                runs,
+                "{path}"
+            );
+            assert_eq!(!choice.describe().contains(every_mode_acts), runs, "{path}");
+        }
+        for test in COSTLY_TESTS {
+            for checked in test.checks {
+                assert!(root().join(checked).exists(), "{checked}");
             }
         }
     }

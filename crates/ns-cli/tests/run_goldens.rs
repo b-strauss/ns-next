@@ -240,13 +240,13 @@ struct Environment {
 }
 
 impl Environment {
-    /// Reads the modes' variables itself, a mode on where its variable is
-    /// neither empty nor `0`: `StressMode::is_on_in_environment` would record
-    /// this process as reaching the runtime (`ns_memory::reach`), and the
-    /// record of a golden whose child lost its own would look complete.
+    /// Reads the modes' variables itself: `StressMode::is_on_in_environment`
+    /// would record this process as reaching the runtime (`ns_memory::reach`),
+    /// and the record of a golden whose child lost its own would look
+    /// complete.
     fn of_this_process() -> Environment {
         let is_on = |mode: &StressMode| {
-            std::env::var_os(mode.variable()).is_some_and(|value| !value.is_empty() && value != "0")
+            StressMode::is_switched_on_by(std::env::var_os(mode.variable()).as_deref())
         };
         Environment {
             modes: StressMode::ALL.into_iter().filter(is_on).collect(),

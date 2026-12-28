@@ -41,13 +41,11 @@ None is tested:
 - a change to the runtime made a collection or the mode's checks slower;
 - the Linux runner of that night was slow, which a second run would show.
 
-The nightly run is two jobs a platform, `stress COLLECT_HEAP 1/2` and `2/2`,
-each half the suite (decided with the user on 2026-12-22), which hides the
-growth and does not explain it. A job's length in the table is of the
-whole suite; a half's is not comparable with it.
+`COLLECT_HEAP` runs beside other modes in the stress runs `moving-code` and
+`suspended-frames`, whose lengths are not comparable with the table's, the whole
+suite's under the one mode.
 
 ### Where
 
-- `.github/workflows/stress.yml`; `xtask/src/main.rs`,
-  `STRESS_RUNS_IN_PARTS` and `STRESS_SUITE_SECONDS`
+- `.github/workflows/stress.yml`; `xtask/src/stress.rs`, `STRESS_RUNS`
 - [README.md](../design/README.md), "The gates in the CI"

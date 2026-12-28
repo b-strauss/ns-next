@@ -1958,11 +1958,11 @@ cached, and both are held to every `goldens/**/*.ns` and the outcome recorded
 beside it, and to `run-corpus` from source and as a binary, so a cache defect
 shows as the two lowerings disagreeing. The seven goldens under
 `goldens/runtime/cache/`, added before any cache existed, pin the outcomes a
-cache could change. `NS_NEXT_STRESS_CLEAR_CACHES=1` is a gate of its own beside
-`NS_NEXT_STRESS_MOVE_OBJECTS`; the two are not combined, because an entry holds
+cache could change. `NS_NEXT_STRESS_CLEAR_CACHES` is on in the stress run
+`debugger-steps` and in none with `NS_NEXT_STRESS_MOVE_OBJECTS`: an entry holds
 no handle for a move to break, and emptied caches would leave the moves hardly
-any hit to run under. The suite takes about 1 min 5 s under it, against about 3
-min 9 s under the stress mode `MOVE_OBJECTS`. A test that observes cache states
+any hit to run under.
+A test that observes cache states
 turns the mode off for its own interpreter
 (`Interpreter::set_stress(StressMode::ClearCaches, false)`), so that it still
 runs, and asserts, under the gate. Targeted tests pin, through a test view of a

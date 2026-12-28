@@ -72,7 +72,7 @@ three more defects only pairs showed.
 | STEP_DEBUGGER | takes debugger steps at safepoints |
 | PATCH_STATEMENTS | a breakpoint at every statement |
 
-**The runs** are to become seven, each a set of modes (decided with the user on
+**The runs** are seven, each a set of modes (decided with the user on
 2026-12-27), "heap" being MOVE_OBJECTS, COLLECT_HEAP and COLLECT_NURSERY:
 
 | Run | Modes | Lowerings |
@@ -87,14 +87,14 @@ three more defects only pairs showed.
 
 A combined run must still give each mode its occasions: one mode can take
 another's away, as DISCARD_OPTIMIZED takes frames out of code a test expects
-them in. `stress_hold_tests.rs` counts how often a mode acts and is to say so
-of each run. Against the time saved stands the diagnosis: a failure under
+them in. `stress_hold_tests.rs` counts how often a mode acts and says so of
+each run. Against the time saved stands the diagnosis: a failure under
 several modes does not say which one it needs, so each mode stays switchable
 alone.
 
 ### Where
 
-- `xtask/src/main.rs`, `STRESS_MODES`, `STRESS_SUITE_SECONDS`
+- `xtask/src/stress.rs`, `STRESS_MODES`, `STRESS_RUNS`, `STRESS_RUN_SECONDS`
 - `crates/ns-runtime/src/stress/`, `StressMode`, `Stress` and the refusal
 - `crates/ns-runtime/src/interpreter/stress_hold_tests.rs`
 - `.github/workflows/tests.yml`, `.github/workflows/stress.yml`

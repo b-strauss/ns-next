@@ -11,11 +11,10 @@
 # - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
 #   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
 # - The runtime's: the suites built once into a nextest archive
-#   (`archive.yml`), then from it each stress mode a job -- its suite
-#   under the optimized lowering only (`stress-optimized`; the nightly
-#   `stress.yml` runs both lowerings), run-corpus under both --, the JIT's
-#   and the optimizer's goldens under two modes at once, and the
-#   image round trips, the cache contention and the benchmark programs;
+#   (`archive.yml`), then from it each of the seven stress runs a job,
+#   thinly paced from a constant seed (`stress`; the nightly `stress.yml`
+#   paces them densely from a fresh one), and the image round trips, the
+#   cache contention and the benchmark programs;
 #   the release checks and the codegen budgets build profiles of their
 #   own. All on Linux x64: none of them depends on the
 #   host, and the commit gate runs the platform-dependent code on each.
@@ -280,39 +279,26 @@ jobs:
     with:
       os: ubuntu-latest
 
-  # Each stress mode, and the run without the JIT, a job: the suite under
-  # it from the archive, then run-corpus under it.
+  # Each stress run a job: the suite under it from the archive, thinly paced
+  # from the constant seed, then run-corpus under its modes.
   stress:
     name: stress ${{ matrix.run }}
     needs: archive-linux
     strategy:
       fail-fast: false
       matrix:
-        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
+        # `xtask/src/stress.rs`'s STRESS_RUNS.
         run:
-          - MOVE_OBJECTS
-          - CLEAR_CACHES
-          - COLLECT_HEAP
-          - COLLECT_NURSERY
-          - WIDEN_INSTRUCTIONS
-          - SUSPEND_FRAMES
-          - COMPILE_EARLY
-          - EXIT_LOOPS
-          - COMPACT_CODE
-          - OPTIMIZE_EARLY
-          - FORCE_DEOPTS
-          - DISCARD_OPTIMIZED
-          - PAUSE_DEBUGGER
-          - PATCH_STATEMENTS
-          - STEP_DEBUGGER
-          - VERIFY_CACHES
-          - REENTER_LOOPS
-          - LEAVE_CALLERS
-          - NO_JIT
+          - moving-code
+          - suspended-frames
+          - debugger-pauses
+          - debugger-steps
+          - patched-code
+          - tier-changes
+          - interpreter-only
     runs-on: ubuntu-latest
-    # About three times the longest run's measured length: COLLECT_HEAP took
-    # 18 minutes (PR #25), and a slower runner took over 30.
-    timeout-minutes: 55
+    # Generous until the runs' lengths are measured here.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -320,35 +306,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
-
-  # The goldens of the JIT and the optimizer under two stress modes at
-  # once, from the archive, a job a pair.
-  stress-pairs:
-    name: stress ${{ matrix.pair }}
-    needs: archive-linux
-    strategy:
-      fail-fast: false
-      matrix:
-        # `xtask/src/main.rs`'s STRESS_PAIRS.
-        pair:
-          - COMPACT_CODE and DISCARD_OPTIMIZED
-    runs-on: ubuntu-latest
-    # Estimated, not measured here: the goldens take 930 s of processor
-    # time on the development machine (2026-12-27), so about ten minutes on
-    # this runner's four cores, times three.
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/from-archive
-      - name: Goldens under ${{ matrix.pair }}
-        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "goldens under ${{ matrix.pair }}"
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+      # Once a platform, in the shortest run's job.
+      - name: Corpus
+        if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only run-corpus
 
   # The end-of-batch gates that run the debug build's tests, from the
   # archive.

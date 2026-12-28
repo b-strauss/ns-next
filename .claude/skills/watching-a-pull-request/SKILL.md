@@ -69,7 +69,7 @@ While a pull request is open and stress runs run locally on its branch,
 the committed state is pushed too, without asking, so that the CI runs
 beside the work what the machine does not: locally run the lean `commit`
 group and the one to three stress modes that fit the change, in the CI
-the whole gate and every mode (decided with the user 2026-12-26 and
+the whole gate and the seven stress runs (decided with the user 2026-12-26 and
 2026-12-27):
 
 1. Commit first; what is not committed is not pushed.
