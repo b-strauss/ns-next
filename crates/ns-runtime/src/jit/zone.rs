@@ -1583,6 +1583,10 @@ impl Mutator<'_> {
     fn standing_bodies(&mut self) -> Vec<BodyIndex> {
         let mut standing = super::held::bodies(self);
         let frames = super::standing::bodies(&self.jit);
+        debug_assert!(
+            self.jit.standing.is_none() || !frames.is_empty(),
+            "internal: a body is reclaimed under frames nobody has read"
+        );
         if !frames.is_empty() {
             standing.extend_from_slice(frames);
             standing.sort_unstable();

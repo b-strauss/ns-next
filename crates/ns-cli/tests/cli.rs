@@ -483,6 +483,7 @@ fn jit_statistics_print_one_line_to_stderr() {
          # inlined frames materialized, # budget exits \
          (# recompilees above), # stretches left standing, \
          # optimized switches (# of reified frames, # folding scopes, # refused), \
+         # copies replaced, \
          # scopes left interpreted"
     );
 }
@@ -693,7 +694,10 @@ fn jit_statistics_count_what_inlining_did() {
 /// blocks they hand an Array's `do:`, which traps on no way: the one trap
 /// its run takes is `main:args:`'s, whose frame switched into its copy
 /// mid-loop, at the send past the loop that had never run when the copy
-/// was compiled.
+/// was compiled; and `a_caller_s_copy_that_refuses`'s loop, which its caller's
+/// copy inlined, gets a copy of its own at once where that one refuses its
+/// frame, the caller's never compiled again: the one switch refused is the
+/// caller's own frame's, after it.
 #[test]
 fn the_optimizer_goldens_reach_their_paths_in_a_plain_run() {
     let Some(edits) = plain_jit_counts(
@@ -765,6 +769,18 @@ nil
         "and no way of `do:` traps: {traps:?}"
     );
     assert!(handed[1] <= 1, "{handed:?}");
+    let refused = plain_jit_counts(
+        &common::golden("runtime/optimizer/a_caller_s_copy_that_refuses"),
+        "399999.5
+",
+        &["bodies optimized", "copies replaced", "refused),"],
+    )
+    .expect("a target with a JIT");
+    assert_eq!(
+        refused,
+        [3, 0, 1],
+        "the caller's copy, `stepAt:turningAt:`'s and the loop's own"
+    );
 }
 
 /// `--collector-statistics` prints the collector's counts and pauses to

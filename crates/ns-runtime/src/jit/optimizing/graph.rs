@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::bytecode::leftovers::{self, SortedRanges};
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
+use crate::jit::arrivals::{Arrived, LoopArrivals};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
@@ -168,6 +169,9 @@ pub(crate) struct GraphScope {
     /// trapped in an earlier copy (`Snapshot::entries_trapped`), whose
     /// phis stay tagged.
     pub(crate) entries_trapped: Vec<u32>,
+    /// What refused frames brought at the scope's loop heads
+    /// (`Snapshot::arrivals`), by ascending head.
+    pub(crate) arrivals: Vec<LoopArrivals>,
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
@@ -247,6 +251,7 @@ impl GraphScope {
             nilled: None,
             inlined_lifetimes: Box::default(),
             entries_trapped: Vec::new(),
+            arrivals: Vec::new(),
             block: None,
             eliminated_before: Vec::new(),
             makes: Vec::new(),
@@ -506,6 +511,12 @@ pub(crate) struct Phi {
     pub(crate) register: u16,
     pub(crate) value: ValueId,
     pub(crate) inputs: Vec<ValueId>,
+    /// What frames an earlier copy refused brought in the register at the
+    /// loop's head, if any did: one more input, whose value no block defines,
+    /// since such a frame comes in by the head's entry alone
+    /// (`metadata::head_restores`). The phi is of no kind and held in no form
+    /// that value is not of.
+    pub(crate) arrives: Option<Arrived>,
 }
 
 /// One node of a block.
@@ -1545,6 +1556,24 @@ impl Graph {
         &self.scopes[id.0 as usize]
     }
 
+    /// The registers refused frames brought something in at `block`, if it is a
+    /// loop's head of the body's own scope (`GraphScope::arrivals`). One without
+    /// a phi there is its frame word from the head on, whatever `Float64` every
+    /// way in keeps in it: a frame that switches in would have to bring that
+    /// very one.
+    pub(crate) fn refused_at(&self, block: BlockId) -> impl Iterator<Item = u16> {
+        let block = self.block(block);
+        let own = block.loop_head && block.scope == ScopeId::ROOT;
+        (self.scopes.first().filter(|_| own))
+            .and_then(|scope| {
+                let found = (scope.arrivals)
+                    .binary_search_by_key(&block.program_counter, |arrivals| arrivals.head);
+                Some(&scope.arrivals[found.ok()?])
+            })
+            .into_iter()
+            .flat_map(|arrivals| arrivals.registers.iter().map(|(register, _)| *register))
+    }
+
     /// The physical registers nothing needs any more before the instruction
     /// at `program_counter` of `scope` (`dead_at`); none for a graph that
     /// knows no scope.
@@ -1692,7 +1721,7 @@ impl Graph {
             changed = false;
             for block in &self.blocks {
                 for phi in &block.phis {
-                    let mut met: Option<ValueKind> = None;
+                    let mut met = phi.arrives.map(Arrived::kind);
                     for input in &phi.inputs {
                         // An input the table does not hold is one `verify`
                         // refuses: it says nothing of the phi.

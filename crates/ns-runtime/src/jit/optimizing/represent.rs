@@ -25,6 +25,7 @@ use std::ops::Range;
 use crate::bytecode::HEADER_REGISTERS;
 use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::Immediate;
+use crate::jit::arrivals::Arrived;
 
 use super::Speculation;
 use super::graph::{
@@ -311,6 +312,7 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
             register,
             value,
             inputs,
+            arrives: None,
         });
     }
     // Every frame node's `kept`.
@@ -475,8 +477,10 @@ fn register_number(register: usize) -> u16 {
 /// what its ways in leave it: a phi's register its phi, if a `Float64`; a
 /// register its ways in bring one `Float64` in, that one; different
 /// `Float64`s, the repair's phi; anything else, or a register the frame
-/// needs no more there (`dead`), `Held::Other`. The entry block's
-/// registers are their frame words.
+/// needs no more there (`dead`), `Held::Other`, as is one a frame an earlier
+/// copy refused at a loop's head brought something in (`LoopArrivals`): the
+/// frame would have to bring that very `Float64`. The entry block's registers
+/// are their frame words.
 fn entry_held(
     graph: &Graph,
     index: usize,
@@ -501,6 +505,11 @@ fn entry_held(
                 (Held::Float(_), Held::Float(_)) => Held::Float(Reference::Phi(index, *register)),
                 _ => Held::Other,
             };
+        }
+    }
+    for register in graph.refused_at(BlockId::of_index(index)) {
+        if let Some(slot) = tracked.slot(register) {
+            entry[slot] = Held::Other;
         }
     }
     // A phi decides its register whatever the ways bring, the first phi
@@ -936,20 +945,21 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation) {
                 if !graph.is_float(phi.value) {
                     continue;
                 }
+                // A frame a copy refused brings no `Float` there.
                 let refutes =
-                    phi.inputs
-                        .iter()
-                        .zip(&block.predecessors)
-                        .any(|(input, predecessor)| {
-                            !graph.is_float(*input)
-                                && !converted_at_entry(
-                                    graph,
-                                    speculation,
-                                    index,
-                                    *predecessor,
-                                    *input,
-                                )
-                        });
+                    phi.arrives.is_some_and(|each| each != Arrived::Float)
+                        || phi.inputs.iter().zip(&block.predecessors).any(
+                            |(input, predecessor)| {
+                                !graph.is_float(*input)
+                                    && !converted_at_entry(
+                                        graph,
+                                        speculation,
+                                        index,
+                                        *predecessor,
+                                        *input,
+                                    )
+                            },
+                        );
                 if refutes {
                     refuted.push(phi.value);
                 }
@@ -2996,6 +3006,7 @@ mod tests {
             register: 1,
             value: ValueId(2),
             inputs: vec![ValueId(0), ValueId(3)],
+            arrives: None,
         });
         let mut graph = Graph::from_blocks(vec![
             block(
@@ -3234,6 +3245,7 @@ mod tests {
                         register,
                         value,
                         inputs,
+                        arrives: None,
                     });
             }
             // Every frame node's `kept`.
@@ -4593,6 +4605,133 @@ mod tests {
         }
     }
 
+    /// Two inner loops in a loop that sends: `kept` is a `Float` taken over in
+    /// the first, only kept over the second, which sends nothing, and read before
+    /// the next send; `found` is `nil` throughout.
+    #[cfg(ns_jit)]
+    const KEPT_OVER_LOOPS: &str = indoc! {"
+        class Floats = () (
+          public run = (
+            ^{self kept: 1.5. self kept: 2.5}
+          )
+          kept: start = (
+            |
+              source ::= start + 0.5.
+              kept ::= nil.
+              found ::= nil.
+              read ::= nil.
+              round ::= 1.
+              index ::= 1.
+            |
+            [round <= 4] whileTrue: [
+              index:: 1.
+              [index <= 2] whileTrue: [
+                kept:: source.
+                index:: index + 1.
+              ].
+              index:: round printString size.
+              [index <= 5] whileTrue: [ index:: index + 1. ].
+              read:: kept.
+              round:: round + 1.
+            ].
+            ^{kept. found. read}
+          )
+        )
+    "};
+
+    /// The heads of the loops of `tree`'s root, ascending.
+    #[cfg(ns_jit)]
+    fn heads_of(tree: &SnapshotTree) -> Vec<u32> {
+        let mut heads: Vec<u32> = (0..)
+            .zip(&tree.root.instructions)
+            .filter_map(|(index, instruction)| {
+                instruction.jump_target().filter(|target| *target <= index)
+            })
+            .collect();
+        heads.sort_unstable();
+        heads.dedup();
+        heads
+    }
+
+    /// The graph and the allocation hold where refused frames brought something
+    /// in at the root's loop heads: every value has its place on every way into
+    /// and round each loop, and every register read from the frame holds what
+    /// the interpreter's would. Over the corpus each head's record holds every
+    /// third of the registers, so that a loop meets some at its own head, some
+    /// at an inner one's and some at neither; over loops that keep a `Float`
+    /// for one another, each register at each head alone.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.refusal-is-feedback
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn every_graph_with_arrivals_verifies() {
+        use crate::bytecode::HEADER_REGISTERS;
+        use crate::jit::arrivals::{Arrived, LoopArrivals};
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::{metadata, verify_allocation};
+
+        const KINDS: [Arrived; 4] = [
+            Arrived::Any,
+            Arrived::SmallInteger,
+            Arrived::Float,
+            Arrived::Boolean,
+        ];
+        let holds = |tree: &SnapshotTree| {
+            let graph = represented(tree);
+            let lives = intervals_knowing(&graph, &block_order(&graph));
+            let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+            let described = metadata(&graph, &allocation);
+            assert_eq!(
+                verify_allocation(&graph, &allocation, &described, &lives),
+                Ok(()),
+                "{:?} {graph:#?}",
+                tree.root.arrivals
+            );
+        };
+        let registers_of = |tree: &SnapshotTree| {
+            HEADER_REGISTERS..u16::try_from(tree.root.register_count()).expect("a frame")
+        };
+        let arrivals = |head: u32, registers| LoopArrivals {
+            head,
+            reached: false,
+            registers,
+        };
+        let mut built = 0;
+        for mut tree in inlining_corpus() {
+            let heads = heads_of(&tree);
+            for turn in (0..3_usize).filter(|_| !heads.is_empty()) {
+                tree.root.arrivals = (heads.iter().enumerate())
+                    .map(|(place, head)| {
+                        let registers = registers_of(&tree)
+                            .skip((turn + place) % 3)
+                            .step_by(3)
+                            .map(|register| {
+                                let kind = (usize::from(register) + turn) % KINDS.len();
+                                (register, KINDS[kind])
+                            });
+                        arrivals(*head, registers.collect())
+                    })
+                    .collect();
+                holds(&tree);
+                built += 1;
+            }
+        }
+        assert!(built > 100, "{built} graphs");
+        let mut tree = tree_of_run(KEPT_OVER_LOOPS, "kept:");
+        let heads = heads_of(&tree);
+        assert_eq!(heads.len(), 3, "{heads:?}");
+        for head in heads {
+            for register in registers_of(&tree) {
+                for kind in KINDS {
+                    tree.root.arrivals = vec![arrivals(head, vec![(register, kind)])];
+                    holds(&tree);
+                }
+            }
+        }
+    }
+
     /// Under `Speculation::None` a copy can never trap, so a loop entered
     /// with a tagged value keeps its phi tagged and converts nothing.
     // spec: vm.machine.float-rows-as-leaf
@@ -4930,6 +5069,7 @@ mod tests {
             register: 6,
             value: ValueId(5),
             inputs: vec![ValueId(1), ValueId(4)],
+            arrives: None,
         }];
         join.stands_at = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
         let graph = Graph::from_blocks(vec![fast_path, fallback, join]);
@@ -5109,6 +5249,7 @@ mod tests {
             register: 4,
             value: ValueId(3),
             inputs: vec![ValueId(1), ValueId(2)],
+            arrives: None,
         });
         let mut graph = Graph::from_blocks(vec![
             stepped(

@@ -755,7 +755,9 @@ pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
 /// any other is its frame word, every dirty binding of it written back on
 /// its way in. A register the frame needs no more at `successor`'s top
 /// (`dead`) is `Binding::STALE` where several ways meet and one binds it,
-/// and nothing of it is written back. A `Float64`'s binding holds what every way's holds of
+/// and nothing of it is written back. One a refused frame brought something in
+/// is its frame word at the loop's head, though every way agrees
+/// (`Graph::refused_at`). A `Float64`'s binding holds what every way's holds of
 /// its shadow where they agree, and otherwise the shadow or the mark
 /// (`Shadow::meet`) -- a way that brings a phi's input in another
 /// register holding nothing of it -- but nothing of it in a register
@@ -806,6 +808,13 @@ pub(crate) fn join(
                     *slot = Binding::STALE;
                 }
             }
+        }
+    }
+    for register in graph.refused_at(successor) {
+        if let Some(slot) = joined.get_mut(usize::from(register))
+            && slot.value.is_some()
+        {
+            *slot = Binding::FRAME_WORD;
         }
     }
     // The phis' registers, the first phi of a register deciding it.

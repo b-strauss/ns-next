@@ -7214,6 +7214,81 @@ fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
     }
 }
 
+/// A replacing compile the compiler refuses costs the program nothing but the
+/// compile: the copy that refused the frame stays installed, the frame goes on
+/// in baseline code with its answer unchanged, and the head asks no more.
+// spec: vm.machine.refusal-is-feedback
+#[test]
+fn a_replacing_compile_that_is_refused_leaves_the_copy_where_it_is() {
+    const TURNING: &str = indoc! {"
+        class Subject = Object new () (
+          make: index = (
+            ^index printString
+          )
+          turningAt: turn = (
+            |
+              sum ::= 0.
+              found ::= nil.
+              index ::= 1.
+            |
+            [index <= 200000] whileTrue: [
+              index = turn ifTrue: [found:: self make: index].
+              sum:: sum + index.
+              index:: index + 1.
+            ].
+            ^{found. sum}
+          )
+          public run = (
+            ^(self turningAt: 0) at: 2
+          )
+          public turned = (
+            | answered = self turningAt: 5000. |
+            ^(answered at: 1) isNil ifTrue: [answered at: 2] ifFalse: [0 - (answered at: 2)]
+          )
+        ) : ()
+    "};
+    let module = ns_syntax::parse(TURNING).expect("parse");
+    let resolved = crate::resolve(module, TURNING.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let sum = 200_000 * 200_001 / 2;
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), sum);
+    let before = interpreter.jit_statistics();
+    interpreter.enter(|mutator| mutator.jit.fail_optimizing_compiles = true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "turned"),
+        -sum
+    );
+    let failed = interpreter.jit_statistics();
+    assert_eq!(failed.replaced_copies, before.replaced_copies);
+    assert_eq!(failed.optimized_bodies, before.optimized_bodies);
+    if a_stress_mode_is_on() {
+        return;
+    }
+    assert_eq!(
+        failed.internal_refusals - before.internal_refusals,
+        1,
+        "{failed:?}"
+    );
+    assert_eq!(failed.invalidated_copies, before.invalidated_copies);
+    interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &class,
+            crate::interpreter::inline_cache::MethodSide::Instance,
+            Symbol::intern("turningAt:"),
+        )
+        .expect("the method");
+        assert_eq!(code.jit.copies.borrow().len(), 1, "one key");
+        let key = code.jit.copies.borrow()[0].key;
+        assert!(mutator.jit.copy_of(&code, key).is_some(), "the copy stands");
+    });
+}
+
 /// `run` keeps a block that names `count`, made for a `keeper` that is no
 /// Boolean, so that the block reads and writes it by reference, and then
 /// loops.

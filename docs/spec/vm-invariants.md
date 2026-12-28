@@ -2939,24 +2939,54 @@ return --, the wait beside it less what the frame spent, unless what ends any
 arming ended it. That a frame is held out is its activation's alone: it goes
 with it into a suspension and back, ends at its pop, holds for no activation
 pushed at its offset later, and is written into no image. A refused frame goes
-on in baseline code, the copy kept, and tries again when its body's budget runs
-out where its refusal may pass -- a value of another kind or constant, two words
-no longer one value, or no room -- but a frame reified among the activations a
-copy would inline, which none takes while it lives, is not sent to try, nor a
-reified frame its own copy can never take -- one that does not share with the
-frame's blocks the registers they name, or one of whose own scope no poll takes
-frames --, nor a frame at its body's entry, which stands at no loop's head, nor
-a frame whose facts the poll fails for a reason that lasts as long as the frames
-live -- another scope chain, receiver class or feedback base, a reified frame, a
-frame marked to retain its registers where the scope's code notes none, an
-eliminated block or no poll: such a frame asks for the recompile walk instead,
-and where the walk ends at the frame itself its budget waits the plain wait; the
-activations the copy inlined are taken out of the stack's bookkeeping, as its
-pushes never counted them.
+on in baseline code. Where there was no room, it tries again when its body's
+budget runs out. Where its own copy took a word for a kind, a constant or
+another word's value the frame does not hold there, or has no poll at the head,
+the refusal leads to a copy in that one's place
+([`vm.machine.refusal-is-feedback`](#r-vm.machine.refusal-is-feedback)). But a
+frame reified among the activations a copy would inline, which none takes while
+it lives, is not sent to try, nor a reified frame its own copy can never take --
+one that does not share with the frame's blocks the registers they name, or one
+of whose own scope no poll takes frames --, nor a frame at its body's entry,
+which stands at no loop's head, nor a frame whose facts the poll fails for a
+reason that lasts as long as the frames live -- another scope chain, receiver
+class or feedback base, a reified frame, a frame marked to retain its registers
+where the scope's code notes none, an eliminated block, or, in the copy of a
+caller, no poll or a word that holds something else than the copy takes it for:
+such a frame asks for the recompile walk instead, and where the walk ends at the
+frame itself its budget waits the plain wait; the activations the copy inlined
+are taken out of the stack's bookkeeping, as its pushes never counted them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)
+
+r[vm.machine.refusal-is-feedback]
+A frame its body's own copy refuses at a loop's head because a register does not
+hold the kind, the constant or the other register's value the code takes it for,
+or because the copy has no poll at the head, is recorded for the copy's key and
+the head: each register that failed with what it held, and that the head was
+reached. A record only climbs: from nothing to a `SmallInteger`, a Boolean or a
+`Float`, where every refused frame brought one, and from there to any value. The
+compiles for that key read it, and no other compile, and read it as layout
+alone: at the head and at every loop around it each recorded register is a value
+of its own, of the kind recorded at most, or is read from the frame's word, and
+no site on the way to a head that was reached is taken for one that never ran.
+The compile that reads it takes the place of the copy that refused, once the
+body has run four times as long as the copy waited for, and a loop's head asks
+for at most two a key, the second after four times the first one's wait; a head
+no compile has helped, or whose compile was refused, asks for none. None raises
+the copy's version, and a key that refused no frame is compiled as if nothing
+were recorded. The old copy serves every frame until the new one is installed,
+and every way into it then enters the new one; a frame that stands in the old
+copy goes on there, and its code is kept as long as one does. A refusal by the
+copy of a caller that inlines the loop is not recorded and compiles that caller
+no second time: the frame's body gets a copy of its own.
+
+Protects:
+[`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
+[`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.machine.on-stack-replacement-at-loops]
 An interpreted frame switches into its body's baseline code only at a
@@ -2981,15 +3011,15 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
 
 r[vm.machine.feedback-decides-layout]
-The feedback an optimizing compile reads -- cached receivers, executed,
-trapped and declined bits, the receivers a fallback saw -- and the
-loop-head rule decide only what optimized code loads, stores and how it
-lays out its ways, never what it computes, so every tier answers what
-the interpreter answers. A site's declined bit is set by the cold path
-that decides its `Array new:` -- the interpreter's send and the row
-stub's fallback to the mirror method leaf -- for a case the
-inlined allocation does not take, never for a full eden, and a site
-whose bit is set is sent `new:` rather than allocated inline.
+The feedback an optimizing compile reads -- cached receivers, executed, trapped
+and declined bits, the receivers a fallback saw, what frames refused at a loop's
+head brought there -- and the loop-head rule decide only what optimized code
+loads, stores and how it lays out its ways, never what it computes, so every
+tier answers what the interpreter answers. A site's declined bit is set by the
+cold path that decides its `Array new:` -- the interpreter's send and the row
+stub's fallback to the mirror method leaf -- for a case the inlined allocation
+does not take, never for a full eden, and a site whose bit is set is sent `new:`
+rather than allocated inline.
 
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),

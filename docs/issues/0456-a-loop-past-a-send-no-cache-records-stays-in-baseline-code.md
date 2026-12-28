@@ -3,8 +3,10 @@ title: "A loop past a send no cache records never reaches optimized code in the 
 kind: performance
 areas: [jit]
 priority: P2
-status: open
+status: closed
 opened: 2026-12-27
+closed: 2026-12-28
+resolution: "A switch refused for want of a poll is recorded as feedback, and the copy that replaces the refusing one lays the way to the loop out; branch feature/standing-frames, pull request #31"
 origin: "Review of the inlining corpus's draw, 2026-12-27, branch feature/standing-frames; older than the branch, filed on the user's word of that day"
 related: [74]
 ---
@@ -78,3 +80,51 @@ frame wants to switch into.
 the guards of a site that never ran in `crates/ns-runtime/src/jit/optimizing/`;
 [execution.md](../design/execution.md), "On-stack replacement into optimized
 code", "Guards and traps".
+
+### Resolution
+
+The issue's second proposal, as one case of what every refusal at a loop's head
+now does (`r[vm.machine.refusal-is-feedback]`;
+[execution.md](../design/execution.md), "A refused switch leads to a copy that
+takes the frame"). Where a frame's own copy has no poll at the head the frame
+stands at, `note_refused_switch` in `crates/ns-runtime/src/jit/mod.rs` records
+the head as reached (`arrivals::RefusedAt::NoPoll`, in `JitSlot::arrivals`, by
+the copy's key) and arms the body's budget at four times the copy's wait. The
+run-out asks for a compile in the copy's place (`request_replacement`). Before
+it builds, `build::run_to_reached_loops` takes the traps that keep the graph
+from a jump back to the reached head, and from which one can be reached, for
+sites that trapped, so that the sends there are sent and the loop past them is
+laid out with its poll. No other site is touched. `replace_copy` installs the
+new copy in the old one's place without raising the version, a frame that stands
+in the old one going on there. A head whose new copy still has no poll there
+asks for no other compile (`ArrivalRecords::settle`).
+
+The program above, by `ns-next run --trace=osr,optimize` with debug builds:
+before, one compile of `count:` and ten refusals with `reason=no-poll`, the loop
+in baseline code to its end; after, one refusal, one replacing compile and one
+entry into the copy, whose code grew from 435 to 1316 bytes. The answer is the
+same. Not timed.
+
+Pinned by `a_loop_reached_past_a_site_no_cache_saw_run_gets_its_poll` in
+`crates/ns-runtime/tests/refused_switch.rs` and by
+`a_head_no_compile_helps_asks_no_more` in
+`crates/ns-runtime/src/jit/arrivals.rs`. A site no cache records still reads as
+one that never ran in every other compile: a caller that inlines the body traps
+there, which its own trap then tells it.
+
+### Rationale
+
+The user decided on 2026-12-28 that a refused switch is feedback, recorded with
+the copy that refused, and that a head reached without a poll belongs to the
+same record. The frame at the loop is the evidence: it stands past the send, so
+the code before the loop ran, whatever kept the caches from recording it. That
+holds for every cause of a missing poll, not for a send answered by a
+`doesNotUnderstand` slot alone, and needs no word in the caches and no store on
+a send's path.
+
+The first proposal, a site that records that it ran though no cache holds its
+resolution, would have helped the first compile too and saved the second one. It
+was not built: it writes at the sends no cache records alone, and leaves every
+other loop without a poll where it was. Raising the copy's version instead, as a
+trap does, was rejected, since the copy did nothing wrong and a version more
+brings it closer to the one that speculates nothing.

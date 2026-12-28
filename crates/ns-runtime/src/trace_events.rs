@@ -790,6 +790,10 @@ pub enum RecompileWalkEnd {
     /// No walk was made: the stress mode `OPTIMIZE_EARLY` requests the spending
     /// frame's own copy, and so does a test's request.
     NotWalked,
+    /// No walk was made: the frame's own copy refused it at a loop's head for
+    /// what the frame brought there, and one compiled from what it brought
+    /// takes the copy's place.
+    RefusedSwitch,
 }
 
 impl RecompileWalkEnd {
@@ -803,6 +807,7 @@ impl RecompileWalkEnd {
             RecompileWalkEnd::NotRecompilable => "not-recompilable",
             RecompileWalkEnd::NotInlined => "not-inlined",
             RecompileWalkEnd::NotWalked => "not-walked",
+            RecompileWalkEnd::RefusedSwitch => "refused-switch",
         }
     }
 }
@@ -938,6 +943,10 @@ pub enum InvalidationCause {
     Debugger,
     /// `DISCARD_OPTIMIZED`'s round.
     Stress,
+    /// A copy compiled from what the frames it refused at a loop's head
+    /// brought there took its place. Nothing under the copy changed: a frame
+    /// that stands in it goes on there.
+    Replaced,
 }
 
 impl InvalidationCause {
@@ -950,6 +959,7 @@ impl InvalidationCause {
             InvalidationCause::Breakpoint => "breakpoint",
             InvalidationCause::Debugger => "debugger",
             InvalidationCause::Stress => "stress",
+            InvalidationCause::Replaced => "replaced",
         }
     }
 }

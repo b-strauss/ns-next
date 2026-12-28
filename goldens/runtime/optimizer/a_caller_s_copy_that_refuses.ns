@@ -1,0 +1,51 @@
+/// `run:with:`'s copy inlines `sumTo:turningAt:`. In the last round its frame
+/// has left the copy for a collection, by an exit that is no trap, and sends a
+/// long loop from baseline code whose sum turns into a `Float` at the fifth
+/// turn: the copy, which took the sum for an integer, refuses the loop's frame,
+/// and the loop's own body gets a copy.
+class ACallerSCopyThatRefuses = Object new () (
+  stepAt: index turningAt: turn = (
+    ^index = turn ifTrue: [0.5] ifFalse: [1].
+  )
+
+  sumTo: limit turningAt: turn = (
+    |
+      sum ::= 0.
+      index ::= 1.
+    |
+    [index <= limit] whileTrue: [
+      sum:: sum + (self stepAt: index turningAt: turn).
+      index:: index + 1.
+    ].
+    ^sum.
+  )
+
+  run: rounds with: kernel = (
+    |
+      round ::= 1.
+      last ::= 0.
+      limit ::= 100.
+      turn ::= 0.
+      exitAt ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      round = exitAt ifTrue: [
+        kernel garbageCollect.
+        exitAt:: rounds.
+      ].
+      round = rounds ifTrue: [
+        limit:: 400000.
+        turn:: 5.
+      ].
+      last:: self sumTo: limit turningAt: turn.
+      round:: round + 1.
+    ].
+    ^last.
+  )
+
+  public main: platform args: arguments = (
+    platform transcript
+        show: (self run: 5000 with: platform kernel) printString;
+        newLine.
+  )
+)

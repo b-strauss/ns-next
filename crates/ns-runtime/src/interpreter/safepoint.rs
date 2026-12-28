@@ -222,8 +222,8 @@ impl Interpreter {
     /// those, move every object or free optimized copies have their turn, in
     /// the order `serve_safepoint` gives them. The frames are read once, before
     /// the first of it that reads them, moves what they name or gives code up:
-    /// a compile alone does none of it, unless it finds the code zone full or a
-    /// table past its limit. Last, those whose copy was given up are
+    /// a compile alone does none of it, unless it takes a copy's place, or finds
+    /// the code zone full or a table past its limit. Last, those whose copy was given up are
     /// set to leave it once their callees return (`jit::standing::leave`),
     /// under the stress mode `LEAVE_CALLERS` every one of optimized code. What
     /// is asked for meanwhile stays asked for, as at any safepoint: the frames'

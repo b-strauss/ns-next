@@ -1107,6 +1107,7 @@ mod tests {
             register: 3,
             value: ValueId(1),
             inputs: vec![ValueId(0)],
+            arrives: None,
         });
         let graph = Graph::from_blocks(vec![
             block(
@@ -1212,6 +1213,7 @@ mod tests {
             register: 3,
             value: ValueId(3),
             inputs: vec![ValueId(2), ValueId(2)],
+            arrives: None,
         });
         let graph = Graph::from_blocks(vec![
             block(

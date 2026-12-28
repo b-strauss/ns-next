@@ -97,6 +97,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} inlined frames materialized, {} budget exits \
          ({} recompilees above), {} stretches left standing, \
          {} optimized switches ({} of reified frames, {} folding scopes, {} refused), \
+         {} copies replaced, \
          {} scopes left interpreted",
         statistics.compiled_bodies,
         statistics.compiled_twins,
@@ -131,6 +132,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.optimized_switches_reified,
         statistics.optimized_switches_folding,
         statistics.optimized_switch_refusals,
+        statistics.replaced_copies,
         statistics.scopes_left_interpreted,
     );
 }

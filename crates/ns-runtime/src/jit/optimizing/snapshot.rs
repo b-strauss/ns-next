@@ -27,6 +27,7 @@ use crate::bytecode::{
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
 use crate::jit::CustomizationKey;
+use crate::jit::arrivals::LoopArrivals;
 
 /// What a body says of itself apart from its instructions: the numbers
 /// the push and the prologue lay a frame out by.
@@ -1229,6 +1230,11 @@ pub(crate) struct Snapshot {
     /// in an earlier copy (`JitSlot::entries_trapped`): the compile leaves
     /// those loops' phis tagged (`represent::converted_at_entry`).
     pub(crate) entries_trapped: Vec<u32>,
+    /// What the frames an earlier copy of the compile's key refused at the
+    /// body's loop heads brought there (`JitSlot::arrivals`): empty for a body
+    /// inlined, whose caller's copy takes no frame for it, and for a key no
+    /// copy of which refused a frame.
+    pub(crate) arrivals: Vec<LoopArrivals>,
     /// For each instruction, whether it is an `IntegerBinary` whose
     /// fallback send's site has cached `Float` receivers and no other
     /// (`InlineCaches::saw_only_receivers_of`): float arithmetic, which
@@ -1643,6 +1649,7 @@ impl Snapshot {
             evidence: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),
+            arrivals: Vec::new(),
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,

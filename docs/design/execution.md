@@ -15277,24 +15277,27 @@ frames between reified, the copy's own reified only where the copy can take it,
 and its poll taking frames at all -- a poll whose facts the frames fail for a
 reason that lasts as long as they live, another scope chain, receiver class or
 feedback base, a reified frame, a frame marked to retain its registers where the
-scope's code notes none, an eliminated block or no poll, standing for none of
-them (`refusal_lasts`); otherwise the walk goes on as for a frame below no copy,
-and a frame of a pair whose own copy is installed but can never take it, which
-the budget leaf sent for the switch, asks for the walk too, its budget waiting
-the plain wait where the walk goes nowhere (pinned by `tests/trace.rs`'s
+scope's code notes none, an eliminated block, no poll, or a value the copy took
+for another kind, constant or register's --, standing for none of them
+(`refusal_lasts`; only the want of room passes by itself); otherwise the walk
+goes on as for a frame below no copy, and a frame of a pair whose own copy is
+installed but can never take it, which the budget leaf sent for the switch, asks
+for the walk too, its budget waiting the plain wait where the walk goes nowhere
+(pinned by `tests/trace.rs`'s
 `a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own`).
 `Interpreter::set_optimized_switch` turns the switch off for a test that pins
 what the callees' own copies do. A run-out the install armed for a frame of
 another key counts against the plain wait it replaced (`SwitchArming::Install`),
 so that no key's wait is shortened by another's install. A switch refused is no
 trap -- the speculation did not fail, the frame is only not one the copy was
-compiled for -- and the frame goes on in its baseline code, its budget armed
-again for a try a wait later (`rearm_for_switch`), traced as
-`osr-optimized-refused` with its reason and counted in the profile as
-`optimized-switch-refused` ([developer-tool.md](developer-tool.md), "The events
-and their lines", "The profile"). `NS_NEXT_STRESS_REENTER_LOOPS` arms the row at
-0 again after every run-out of a body with a copy, so that a frame tries the
-switch at every backward jump it takes in baseline code.
+compiled for -- and the frame goes on in its baseline code, where a refusal by
+its own copy may lead to a compile ("A refused switch leads to a copy that takes
+the frame"), traced as `osr-optimized-refused` with its reason and counted in
+the profile as `optimized-switch-refused`
+([developer-tool.md](developer-tool.md), "The events and their lines", "The
+profile"). `NS_NEXT_STRESS_REENTER_LOOPS` arms the row at 0 again after every
+run-out of a body with a copy, so that a frame tries the switch at every
+backward jump it takes in baseline code.
 
 **An arming may be made again.** The budget is one per body and shared by its
 frames and keys. An install's arming that a frame held out of its copy takes
@@ -15695,6 +15698,113 @@ allocation and the barrier").
 Open: [issue 243](../issues/0243-reified-frame-is-never-folded-into-caller-copy.md),
 a reified frame is never folded into a caller's copy.
 
+#### A refused switch leads to a copy that takes the frame
+
+The rule is `r[vm.machine.refusal-is-feedback]` (decided with the user on
+2026-12-28). A copy compiled while a loop's variable held an integer keeps an
+integer there. A frame that comes to the head after the variable turned into a
+`Float`, into another object or into a value of its own holds what the code
+cannot take, and since a loop that has turned stays turned as a rule, waiting
+helps nothing: without an answer to it the loop runs in baseline code to its
+end.
+
+**The refusal is feedback, as a trap is.** `note_refused_switch` records it with
+the body (`JitSlot::arrivals`, `jit/arrivals.rs`), by the key of the copy that
+refused and the program counter of the loop's head: every register that fails a
+fact at once (`failed_words`), so that a loop whose variables turned together
+costs one compile, and what the frame holds in it. Two refusals join. A
+register's `Arrived` is nothing, then a `SmallInteger`, a Boolean or a `Float`,
+then any value, and the join of two that differ is any value; a head's registers
+grow by one; `reached`, set by a refusal for want of a poll, stays set. So a
+record only climbs, two steps a register, and a later compile never takes less
+than an earlier one. The record holds kinds and no value, so that nothing in it
+is moved, traced or kept alive.
+
+**Only the copy that refused is compiled again.** The compiles of its key read
+the record, those of other keys and of callers that inline the loop do not: they
+refused nothing, and stay byte for byte what they were. A caller's copy that
+refuses a frame for a value is a copy that stands for nothing: the walk goes on
+past it, and the loop's body gets a copy of its own. (A loop entry's trap,
+`JitSlot::entries_trapped`, stays with the body, since a caller that inlines the
+loop meets it too.)
+
+**The run-out asks for the compile** (`request_replacement`). The first refusal
+arms the body's budget at four times the wait of the copy, as a retirement
+would, but raises no version: the copy did nothing wrong, and a refusal brings
+no copy closer to the one without traps. At the run-out the frame's words are
+joined once more, and the request names the installation it replaces
+(`OptimizationRequest::replaces`), so that a copy freed or replaced meanwhile
+leaves nothing to do. A loop's head asks twice a key at most
+(`arrivals::MOST_REPLACEMENTS`), the second time after four times the first
+one's wait. A body of *n* loops is thus replaced at most 2*n* times, however
+many of its variables turn and however often a frame is refused; the copies
+between are paid for by waits, each four times the wait before at its head.
+After its two compiles a head records on and asks for nothing: its frame goes on
+in baseline code and tries the switch at its body's run-outs, one check of the
+facts each. A compile the compiler refuses leaves the copy where it is and ends
+the asking, and so does one that still has no poll at a head that was reached.
+
+**The compile gives the head one more way in.** The entry of a loop's head
+brings each phi from its own register's frame word, and every other value from a
+word bound to it (above), so it takes any frame whose words the graph has a phi
+for, or reads from the frame. What a recorded register needs is therefore a phi
+of its own at the head, of no more than the kind that arrived:
+
+- where the graph has a value for the register, `build::Builder::merge` gives
+  the head a phi though every way in brings the same value, and its kind is
+  joined with the kind that arrived (`Phi::arrives`). At a loop around the head
+  the register gets one too (`LoopFacts::arrives_within`), since what came in at
+  the inner head goes round the outer one;
+- where the register is not in the graph but in its frame word at that point, it
+  stays there;
+- `represent.rs` keeps such a phi a `Float64` only where every refused frame
+  brought a `Float`, and no `Float64` is bound to a recorded register without a
+  phi: the liveness and the representations ask the one question alike
+  (`Graph::refused_at`), since a head one of them took for keeping a `Float64`
+  the other had given up would read a frame word nothing wrote;
+- a register that holds a block the compile eliminated is left out. A frame that
+  comes with the closure is refused as `eliminated-block`, which records nothing
+  and asks for nothing: no copy that eliminates the block could take it.
+
+The verifier and a debug build's replay hold every such graph to the same
+promises as any other.
+
+**A loop no way led to** (`no-poll`). A send no inline cache records, as one
+that a slot named `doesNotUnderstand` answers, reads as never run. The copy
+traps there and lays out nothing past it, so that the loop behind it has no
+poll, while the frame that asks is past the send and never meets the trap. That
+it stands at the loop says that the sites before it ran.
+`build::run_to_reached_loops` takes each trap that keeps the graph from a jump
+back to a reached head, and from which such a jump can be reached, for a site
+that has trapped, one such front after another until every reached head has its
+way round. No other site is touched, and none where the graph reaches the heads
+as it is.
+
+**The new copy takes the old one's place at one safepoint** (`replace_copy`).
+Every way into the old copy -- the cells, the machine entry and dispatching
+rows, the callers' stubs -- is written afresh to enter the new one, and the old
+one's code goes once no frame stands in it. A frame that does stand in it goes
+on there to its return: everything the copy relied on is as it was, so that it
+is no copy given up, whose frames would leave at the return into it; an
+invalidation after that gives it up as it would have before. Which bodies the
+frames stand in is asked of the stretches the safepoint serves, so a safepoint
+with such a request reads them (`JitState::gives_copies_up_at_this_safepoint`),
+and a debug build refuses to reclaim a body where nobody has. The replaced copy
+is an `invalidated` event with the cause `replaced` and counted in
+`JitStatistics::replaced_copies`, apart from the invalidated ones.
+
+**What it costs.** A refusal looks at each fact of the head once and at the
+body's records once, one a loop's head and key. A compile looks at each recorded
+register once a block of its loop, finds a head's record by a binary search, and
+walks the body twice for the reached heads. A body that refused no frame has an
+empty record, and its compile does none of it.
+
+Rejected: raising the version at a refusal, which would move a copy that did
+nothing wrong towards the one that speculates nothing; compiling a copy beside
+the old one for the frames it refuses, which makes every cell and row choose
+between two; compiling the caller again, whose own calls the loop's turn never
+touched; and waiting for the value to turn back.
+
 ### Dependencies
 
 A copy records at its install what it relied on beyond its key
@@ -15824,16 +15934,17 @@ constant.
 
 ### Feedback
 
-What is built reads the feedback as layout ("The optimizing tier's
-foundation", "The snapshot") and as each site's executed and trapped
-bits, the sticky bits of an overflow, a non-Boolean and a trap
-("Speculation", "Guards and traps"), and the receiver types as the
-cache entries, unchanged ([dispatch.md](dispatch.md), "3b — The
-caches"), the type-cases' arms in the cache's order, through the table
-from dispatch id back to application; frequencies of bodies come from
-their budgets, within a body from loop depth, as Strongtalk derives
-them from callee counts (`compiler/rscope.cpp:337-346`; "Inlining",
-"The snapshot tree and the plan").
+What is built reads the feedback as layout ("The optimizing tier's foundation",
+"The snapshot") and as each site's executed and trapped bits, the sticky bits of
+an overflow, a non-Boolean and a trap ("Speculation", "Guards and traps"), what
+frames refused at a loop's head brought there ("On-stack replacement into
+optimized code", "A refused switch leads to a copy that takes the frame"), and
+the receiver types as the cache entries, unchanged ([dispatch.md](dispatch.md),
+"3b — The caches"), the type-cases' arms in the cache's order, through the table
+from dispatch id back to application; frequencies of bodies come from their
+budgets, within a body from loop depth, as Strongtalk derives them from callee
+counts (`compiler/rscope.cpp:337-346`; "Inlining", "The snapshot tree and the
+plan").
 
 Open: [issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md),
 polymorphic and megamorphic sites count no receiver frequencies.
@@ -19754,9 +19865,6 @@ goldens under
 Open: [issue 74](../issues/0074-a-sites-trapped-bit-conflates-a-never-run.md),
 a site's trapped bit conflates a never-run site's trap with a failed
 check;
-[issue 456](../issues/0456-a-loop-past-a-send-no-cache-records-stays-in-baseline-code.md),
-a loop past a send no cache records never reaches optimized code in the
-frame that runs it;
 [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
 a value's kind is lost where a fast path meets its taken fallback, to be
 split;

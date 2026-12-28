@@ -21,6 +21,7 @@
     )
 )]
 
+pub(crate) mod arrivals;
 #[cfg(ns_jit)]
 pub(crate) mod baseline;
 #[cfg(ns_jit)]
@@ -148,6 +149,8 @@ use crate::trace_events::{
     OptimizedSwitchRefusal, PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope,
     RecompileWalkEnd, RetireReason,
 };
+#[cfg(ns_jit)]
+use arrivals::{Arrived, Asks, RefusedAt};
 #[cfg(ns_jit)]
 use budgets::{SwitchArming, budget_left};
 #[cfg(ns_jit)]
@@ -605,7 +608,8 @@ pub struct JitStatistics {
     pub frames_passed: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
-    /// Copies retired or invalidated while a compiled frame stood in them.
+    /// Copies retired, invalidated or replaced while a compiled frame stood in
+    /// them.
     pub copies_freed_under_frames: u64,
     /// Frames of those that are to leave their code once their callee
     /// returns (`leaving`): each return address swapped for the return
@@ -632,6 +636,11 @@ pub struct JitStatistics {
     /// they had, for a fact the frames did not hold: each goes on in
     /// baseline code, and tries again once its body's budget has run out.
     pub optimized_switch_refusals: u64,
+    /// Copies compiled in the place of one that refused a frame at a loop's
+    /// head, from what such frames brought there (`arrivals`): of
+    /// `optimized_bodies`. The copies they replaced are none of
+    /// `invalidated_copies`.
+    pub replaced_copies: u64,
     /// Scopes of frames of optimized code that left it for no fault of their
     /// copy and went on interpreted, since the copy holds a loop of theirs, at
     /// whose next backward jump each tries the switch back
@@ -880,6 +889,11 @@ pub(crate) struct JitSlot {
     /// loops' phis tagged, as a trapped site's bit makes it speculate
     /// less there.
     entries_trapped: RefCell<Vec<u32>>,
+    /// What the frames the body's own copies refused at its loops' heads
+    /// brought there, by the key of the copy: read by that key's compiles
+    /// alone, and by none of a caller that inlines the body.
+    #[cfg(ns_jit)]
+    arrivals: RefCell<arrivals::ArrivalRecords>,
     /// Whether the optimizing compiler refused the body for a reason no
     /// compaction removes -- too large for the zone, or unassembled -- or
     /// its uncustomized copy failed past `LAST_VERSION`
@@ -977,11 +991,13 @@ pub(crate) struct CustomizedCopy {
 /// at the next safepoint (`optimize_requested`): held weakly, as the
 /// installed bodies are, with the key of the frame whose spend ran it out,
 /// `None` for a body that is not customized, and the application the
-/// frame was entered at.
+/// frame was entered at; and the copy to be replaced, by its installation,
+/// where one that stands refused the frame (`request_replacement`).
 pub(crate) struct OptimizationRequest {
     pub(crate) code: Weak<CompiledCode>,
     pub(crate) key: Option<CustomizationKey>,
     pub(crate) entered: Weak<MixinApplication>,
+    pub(crate) replaces: Option<u64>,
 }
 
 impl OptimizationRequest {
@@ -991,6 +1007,7 @@ impl OptimizationRequest {
             code: Rc::downgrade(code),
             key: None,
             entered: Weak::new(),
+            replaces: None,
         }
     }
 }
@@ -1030,6 +1047,8 @@ impl Default for JitSlot {
             budget: budgets::BudgetSlot::default(),
             optimized_traps: Cell::new(0),
             entries_trapped: RefCell::new(Vec::new()),
+            #[cfg(ns_jit)]
+            arrivals: RefCell::default(),
             optimized_refused: Cell::new(false),
             copies: RefCell::new(Vec::new()),
             dead_sets: RefCell::new(None),
@@ -2848,8 +2867,9 @@ impl JitState {
     }
 
     /// Whether the safepoint compiled frames stand through is to give copies
-    /// up of its own accord: `DISCARD_OPTIMIZED`'s round, and what a
-    /// test asked for.
+    /// up of its own accord: a compile asked for in a copy's place
+    /// (`OptimizationRequest::replaces`), whose freed copy a frame may stand
+    /// in, `DISCARD_OPTIMIZED`'s round, and what a test asked for.
     #[cfg(ns_jit)]
     pub(crate) fn gives_copies_up_at_this_safepoint(&self, stress: &Stress) -> bool {
         #[cfg(all(test, debug_assertions))]
@@ -2860,7 +2880,10 @@ impl JitState {
         if self.copies_freed_at_safepoints {
             return true;
         }
-        stress.invalidation_due(&self.machine_words)
+        self.optimization_requests
+            .iter()
+            .any(|request| request.replaces.is_some())
+            || stress.invalidation_due(&self.machine_words)
     }
 
     /// The live method bodies that have a key's row, the dead ones
@@ -5032,15 +5055,20 @@ impl JitState {
     /// Whether `copy` can take a reified frame of its own body at a loop's
     /// head, one that keeps its registers for a block if `marked`: it may go
     /// on in such a frame (`InstalledBody::takes_reified`), and one of its
-    /// polls takes a frame of its own scope alone.
+    /// polls takes a frame of its own scope alone -- or it has none, and so
+    /// lays out no loop of the frame's, and one that does may take its place
+    /// (`RefusedAt::NoPoll`).
     #[cfg(ns_jit)]
     fn takes_reified_frames(copy: &InstalledBody, marked: bool) -> bool {
         // A chain of one scope is the copy's own frame's alone.
+        let mut own = (copy.polls.iter()).filter(|poll| poll.facts.scopes.len() == 1);
+        let Some(first) = own.next() else {
+            return true;
+        };
         copy.takes_reified(marked)
-            && copy
-                .polls
-                .iter()
-                .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
+            && std::iter::once(first)
+                .chain(own)
+                .any(|poll| !poll.facts.refused)
     }
 
     /// The customized copy of `code`'s optimized code installed for
@@ -6918,8 +6946,9 @@ fn rearm_without_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// which checks the poll's facts. A poll whose facts the frames between fail
 /// for good (`refusal_lasts`) -- another receiver class, another scope chain --
 /// stands for none of them, so that a frame no copy can ever take is never sent
-/// there, but asks for the walk as a frame below no copy does; every refusal
-/// left to the switch can change while the frames live -- a value, the room.
+/// there, but asks for the walk as a frame below no copy does. So does a
+/// caller's copy whose loop took a value for another kind than the frame
+/// brings: it stands for nothing, and the frame's body gets a copy of its own.
 #[cfg(ns_jit)]
 fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, target: u32) -> bool {
     if !mutator.jit.switch_enabled {
@@ -6976,13 +7005,11 @@ fn may_take(
     })
 }
 
-/// Whether the switch's refusal `reason` stands for as long as the frames
-/// it judged live: what they are -- their bodies, places and program
-/// counters further out, their receivers and classes, their feedback
-/// bases, a reified frame, which never unreifies, one that made a block
-/// reading its registers by reference -- and what the copy is,
-/// a poll it lacks or one holding an eliminated block. A value's kind, a
-/// constant, a shared value and the room can change at the next turn.
+/// Whether the switch's refusal `reason` stands until a copy that differs is
+/// compiled: everything but the room, which the stack gives back. What a frame
+/// brings in a register can change at the next turn, but nothing says that it
+/// will, and a loop that has turned to another kind keeps it as a rule: such a
+/// refusal is recorded and answered by a compile (`own_copy_refuses`).
 #[cfg(ns_jit)]
 fn refusal_lasts(reason: OptimizedSwitchRefusal) -> bool {
     match reason {
@@ -6992,11 +7019,123 @@ fn refusal_lasts(reason: OptimizedSwitchRefusal) -> bool {
         | OptimizedSwitchRefusal::RegistersRetained
         | OptimizedSwitchRefusal::ScopeChain
         | OptimizedSwitchRefusal::ReceiverClass
-        | OptimizedSwitchRefusal::FeedbackBase => true,
-        OptimizedSwitchRefusal::ValueKind
+        | OptimizedSwitchRefusal::FeedbackBase
+        | OptimizedSwitchRefusal::ValueKind
         | OptimizedSwitchRefusal::Constant
-        | OptimizedSwitchRefusal::SharedValue
-        | OptimizedSwitchRefusal::NoRoom => false,
+        | OptimizedSwitchRefusal::SharedValue => true,
+        OptimizedSwitchRefusal::NoRoom => false,
+    }
+}
+
+/// Why `activation`'s own copy refuses it at the backward jump to `target`,
+/// where a copy compiled with that in mind would not: the copy lays out no way
+/// around the loop, or took a register for a kind, a constant or another
+/// register's value the frame does not hold there. With it the key and the
+/// installation of the copy. `None` for a frame the copy takes, one it refuses
+/// for what no compile changes -- an eliminated block, which no frame that runs
+/// without the copy has, a mark, the room --, one without a copy and one held
+/// out of it.
+#[cfg(ns_jit)]
+fn own_copy_refuses(
+    mutator: &Mutator<'_>,
+    activation: ActivationReference,
+    target: u32,
+) -> Option<(Option<CustomizationKey>, u64, RefusedAt)> {
+    let (_, copy) = copy_of_activation(&mutator.jit, &mutator.heap, activation)?;
+    if held_out_of(&mutator.heap, activation, copy) {
+        return None;
+    }
+    let chain = [activation];
+    // Every poll of a head has the same facts.
+    let poll = copy.polls.iter().find(|poll| {
+        let scopes = &poll.facts.scopes;
+        scopes.len() == 1 && scopes[0].program_counter == target
+    });
+    let refused = match poll {
+        None => RefusedAt::NoPoll,
+        Some(poll) => match switch_refusal(mutator, copy, poll, &chain)? {
+            OptimizedSwitchRefusal::ValueKind
+            | OptimizedSwitchRefusal::Constant
+            | OptimizedSwitchRefusal::SharedValue => RefusedAt::Values(
+                failed_words(mutator, &poll.facts, &chain)
+                    .map(|failed| (failed.register.register, failed.arrived))
+                    .collect(),
+            ),
+            _ => return None,
+        },
+    };
+    Some((copy.key, copy.installation, refused))
+}
+
+/// Records that the own copy of `innermost` refused it at the backward jump to
+/// `target` for something a compile can change (`own_copy_refuses`), and, where
+/// no refusal did since the copy was compiled, arms the body's budget at the
+/// wait of the compile that replaces it: four times the last wait, twice at
+/// most (`arrivals::MOST_REPLACEMENTS`). No version is raised: the copy did
+/// nothing wrong, and serves every other frame until then.
+#[cfg(ns_jit)]
+fn note_refused_switch(mutator: &mut Mutator<'_>, innermost: ActivationReference, target: u32) {
+    let Some((key, _, refused)) = own_copy_refuses(mutator, innermost, target) else {
+        return;
+    };
+    let code = mutator.heap.activation_code(innermost);
+    let waits = (code.jit.arrivals.borrow_mut()).note(key, target, &refused);
+    if let Some(waits) = waits {
+        let version = code.jit.optimized_version(key).saturating_add(waits);
+        rearm_optimization_budget(mutator, &code, version);
+    }
+}
+
+/// What the run-out of the budget of `innermost`'s body at the backward jump to
+/// `target` asks for where no copy takes the frame and its own refuses it
+/// (`own_copy_refuses`), answering whether it asked: first the try at the
+/// interpreter's next backward jump, whose refusal is recorded
+/// (`note_refused_switch`), and once the wait that armed is spent, the compile
+/// of a copy in the place of the one that refused. A head that has had every
+/// compile it gets asks for nothing.
+#[cfg(ns_jit)]
+fn request_replacement(
+    mutator: &mut Mutator<'_>,
+    innermost: ActivationReference,
+    target: u32,
+) -> bool {
+    if !mutator.jit.switch_enabled {
+        return false;
+    }
+    let Some((key, installation, refused)) = own_copy_refuses(mutator, innermost, target) else {
+        return false;
+    };
+    let code = mutator.heap.activation_code(innermost);
+    let asks = code.jit.arrivals.borrow().asks(key, target);
+    match asks {
+        Asks::Nothing => false,
+        Asks::Refusal => {
+            rearm_for_switch(mutator, &code);
+            true
+        }
+        Asks::Replacement => {
+            (code.jit.arrivals.borrow_mut()).note(key, target, &refused);
+            let current_class = mutator
+                .heap
+                .activation_receiver_and_current_class(innermost)
+                .1;
+            let entered = key
+                .and(current_class)
+                .and_then(|class| mutator.heap.class_application(class))
+                .map_or_else(Weak::new, |application| Rc::downgrade(&application));
+            let cause = RequestCause {
+                spent_by: &code,
+                walk_end: RecompileWalkEnd::RefusedSwitch,
+            };
+            let replacement = OptimizationRequest {
+                code: Rc::downgrade(&code),
+                key,
+                entered,
+                replaces: Some(installation),
+            };
+            request(mutator, replacement, cause);
+            true
+        }
     }
 }
 
@@ -7613,6 +7752,7 @@ fn request_copy<'gc>(
             code: Rc::downgrade(code),
             key: Some(key),
             entered,
+            replaces: None,
         },
         cause,
     );
@@ -7715,7 +7855,8 @@ fn stands_in_a_copy(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
 pub(crate) fn optimize_requested(mutator: &mut Mutator<'_>) {
     for request in std::mem::take(&mut mutator.jit.optimization_requests) {
         if let Some(code) = request.code.upgrade() {
-            optimize(mutator, &code, request.key, &request.entered);
+            let copy = (request.key, request.replaces);
+            optimize(mutator, &code, copy, &request.entered);
         }
     }
     for (code, version) in std::mem::take(&mut mutator.jit.parked_for_recompilees) {
@@ -7752,21 +7893,33 @@ pub(crate) fn optimize_requested(mutator: &mut Mutator<'_>) {
 /// a refusal: its refusal is the row's, and once it is installed the
 /// body's budget is armed afresh, so that the next run-out, by another
 /// key, compiles that key's copy.
+///
+/// A request that names the installation a copy has (`replaces`) compiles one
+/// in its place, from what the frames it refused brought (`arrivals`): the copy
+/// stands, and is entered, until the new one is installed, which every way into
+/// it is written afresh to enter then. The version stays, and a compile the
+/// compiler refuses leaves the copy where it is, whose heads ask no more.
 #[cfg(ns_jit)]
 fn optimize(
     mutator: &mut Mutator<'_>,
     code: &Rc<CompiledCode>,
-    key: Option<CustomizationKey>,
+    (key, replaces): (Option<CustomizationKey>, Option<u64>),
     entered: &Weak<MixinApplication>,
 ) {
-    let done = match key {
-        None => code.jit.optimized_refused.get() || mutator.jit.optimized(code).is_some(),
-        Some(key) => code
-            .jit
-            .copy_row(key)
-            .is_none_or(|row| row.refused || mutator.jit.copy_of(code, key).is_some()),
+    let (refused, stands) = match key {
+        None => (
+            code.jit.optimized_refused.get(),
+            mutator.jit.optimized(code),
+        ),
+        Some(key) => (
+            code.jit.copy_row(key).is_none_or(|row| row.refused),
+            mutator.jit.copy_of(code, key),
+        ),
     };
-    if done {
+    // A copy freed or replaced since the request, whose freeing armed the
+    // budget, leaves nothing to replace.
+    let stands = stands.map(|copy| copy.installation);
+    if refused || stands != replaces {
         return;
     }
     // A body a breakpoint patched stays in its baseline code, which exits
@@ -7816,7 +7969,8 @@ fn optimize(
     let customization = key
         .and_then(|key| optimizing::snapshot::Customization::entered_at(key, &*entered.upgrade()?));
     let started = std::time::Instant::now();
-    let tree = optimizing::tree::SnapshotTree::take(
+    let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
+    let mut tree = optimizing::tree::SnapshotTree::take(
         code,
         &mut mutator.heap,
         &mutator.caches,
@@ -7824,6 +7978,10 @@ fn optimize(
         customization,
         &optimizing::plan::Limits::STANDARD,
     );
+    if let Some(tree) = &mut tree {
+        tree.root.arrivals = code.jit.arrivals.borrow().of_key(key);
+        optimizing::build::run_to_reached_loops(&mut tree.root, speculation);
+    }
     let mut macro_assembler = macro_assembler::MacroAssembler::new(macro_assembler::Abi::host());
     macro_assembler.set_count_back_edges(settings.counting);
     // The state's, not the baseline body's: a copy is listed if machine
@@ -7851,7 +8009,6 @@ fn optimize(
     let mut inlined = (0_u64, 0_u64, 0_u64, 0_u64);
     // The plan's decisions, traced whether the copy is installed or
     // refused, so that a refusal after the plan says what it planned.
-    let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
     // The compile and the metadata it is described by, which write nothing
     // but what they own: a failed check of their own refuses the copy in a
     // build without debug assertions (`optimizing::internal_failures`).
@@ -7938,9 +8095,14 @@ fn optimize(
             return;
         }
         Err(refusal) => {
-            match key {
-                None => code.jit.optimized_refused.set(true),
-                Some(key) => code.jit.refuse_copy(key),
+            if replaces.is_some() {
+                (code.jit.arrivals.borrow_mut()).settle(key, true, true, |_| true);
+                rearm_without_switch(mutator, code);
+            } else {
+                match key {
+                    None => code.jit.optimized_refused.set(true),
+                    Some(key) => code.jit.refuse_copy(key),
+                }
             }
             if let Refusal::Internal(_) = refusal {
                 mutator.jit.statistics.internal_refusals += 1;
@@ -7964,6 +8126,14 @@ fn optimize(
         }
     };
     mutator.jit.bodies[lean as usize].optimized_needed = 0;
+    // Both copies are installed for a moment, in which nothing runs: the old
+    // one goes first from every place that names it, and what named it is
+    // written afresh once the slot names the new one.
+    let mut entries = Vec::new();
+    if replaces.is_some() {
+        replace_copy(mutator, code, key, &mut entries);
+    }
+    settle_arrivals(mutator, code, key, (index, replaces.is_some()));
     match key {
         // An installed copy counts its traps from none, whether its
         // predecessor was retired or freed with its baseline code.
@@ -8024,14 +8194,68 @@ fn optimize(
             .caches
             .refresh_cells_entering(baseline_entry, &mutator.jit);
     }
+    refresh_cells_entering(mutator, entries);
     if let Some(id) = mutator.heap.clear_machine_entry_row(code) {
         note_block_entry(mutator, id, code);
+    }
+    if replaces.is_some() {
+        mutator.reclaim_unlinked();
     }
     // The frame whose run-out asked for the copy goes on in the baseline
     // code meanwhile: its next spend leaves it for the switch into the
     // copy, and the run-out of a frame of another key arms the plain wait,
     // as an install did before, so that the next run-out is that key's.
     budgets::arm_for_install(mutator, code);
+}
+
+/// Frees `code`'s copy for `key`, whose replacement was just installed, adding
+/// the addresses cells may name of it to `entries` (`unlink_copy`). A frame that
+/// stands in it goes on there, as one does in a copy abandoned or compacted
+/// away: what the copy relied on is as it was, and an invalidation gives it up
+/// as it would have before (`JitState::give_up_unlinked`).
+#[cfg(ns_jit)]
+fn replace_copy(
+    mutator: &mut Mutator<'_>,
+    code: &Rc<CompiledCode>,
+    key: Option<CustomizationKey>,
+    entries: &mut Vec<u64>,
+) {
+    if unlink_copy(mutator, code, key, entries).is_none() {
+        unreachable!("internal: a copy is replaced while it stands");
+    }
+    let old = (mutator.jit.unlinked.last()).expect("internal: the copy was just unlinked");
+    mutator.jit.bodies[*old as usize].given_up = false;
+    mutator.jit.statistics.replaced_copies += 1;
+    if mutator.jit.tracer.traces(TraceCategory::Deoptimize) {
+        mutator.jit.tracer.record(Pending::about(
+            TraceCategory::Deoptimize,
+            code,
+            PendingKind::Invalidated {
+                key,
+                cause: InvalidationCause::Replaced,
+            },
+        ));
+    }
+}
+
+/// Settles what `code`'s loop heads wanted for `key`, the copy at `index` in
+/// `bodies` having been compiled from their records, in the place of another or
+/// not (`ArrivalRecords::settle`).
+#[cfg(ns_jit)]
+fn settle_arrivals(
+    mutator: &Mutator<'_>,
+    code: &Rc<CompiledCode>,
+    key: Option<CustomizationKey>,
+    (index, replaced): (u32, bool),
+) {
+    let polls = &mutator.jit.bodies[index as usize].polls;
+    let has_poll = |head| {
+        (polls.iter()).any(|poll| {
+            let scopes = &poll.facts.scopes;
+            scopes.len() == 1 && scopes[0].program_counter == head
+        })
+    };
+    (code.jit.arrivals.borrow_mut()).settle(key, replaced, false, has_poll);
 }
 
 /// The listing of the copy for `key` installed at `index`, captured as
@@ -9043,8 +9267,9 @@ fn standing_polls(
 /// bookkeeping (`Heap::fold_inlined_scopes`),
 /// and the copy's frame run from the head's entry. A refusal is traced
 /// and counted in the profile, and the frame goes on as it would have,
-/// into baseline code. Not a trap: nothing of the copy changes, and the
-/// frame tries again at its next budget's run-out
+/// into baseline code. Not a trap: nothing of the copy changes. One by its own
+/// copy that another compile can answer is recorded (`note_refused_switch`),
+/// and the frame tries again at a run-out of its body's budget
 /// (`resumption_after_exit`).
 #[cfg(ns_jit)]
 fn switched_into_optimized(
@@ -9062,6 +9287,7 @@ fn switched_into_optimized(
         Err(None) => return None,
         Err(Some(reason)) => {
             mutator.jit.statistics.optimized_switch_refusals += 1;
+            note_refused_switch(mutator, innermost, target);
             let code = mutator.heap.activation_code(innermost);
             if mutator.jit.tracer.traces(TraceCategory::Osr) {
                 mutator.jit.tracer.record(Pending::about(
@@ -9268,9 +9494,6 @@ fn switch_refusal<'gc>(
     poll: &optimizing::emit::PollEntry,
     chain: &[ActivationReference],
 ) -> Option<OptimizedSwitchRefusal> {
-    use crate::heap::Immediate;
-    use optimizing::metadata::Holds;
-
     let heap = &mutator.heap;
     let facts = &*poll.facts;
     if facts.refused {
@@ -9371,13 +9594,46 @@ fn switch_refusal<'gc>(
     ) {
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
+    failed_words(mutator, facts, chain)
+        .next()
+        .map(|failed| failed.reason)
+}
+
+/// A word of a frame at a loop's head that does not hold what the copy takes it
+/// for: its register, why, and what it holds.
+#[cfg(ns_jit)]
+struct FailedWord {
+    register: optimizing::metadata::ScopeRegister,
+    reason: OptimizedSwitchRefusal,
+    arrived: Arrived,
+}
+
+/// The words of the frames of `chain` that fail one of `facts`, which name the
+/// chain's scopes. One look at each fact.
+#[cfg(ns_jit)]
+fn failed_words<'mutator>(
+    mutator: &'mutator Mutator<'_>,
+    facts: &'mutator optimizing::metadata::EntryFacts,
+    chain: &'mutator [ActivationReference],
+) -> impl Iterator<Item = FailedWord> + 'mutator {
+    use crate::heap::Immediate;
+    use optimizing::metadata::Holds;
+
+    let heap = &mutator.heap;
     let position = |register: optimizing::metadata::ScopeRegister| {
         let activation = chain[usize::from(register.scope)];
         (heap.activation_register_base(activation), register.register)
     };
-    let word = |register| {
+    let word = move |register| {
         let (base, register) = position(register);
         heap.frame_word_bits(base, register)
+    };
+    let is_float = move |register| {
+        let (base, register) = position(register);
+        heap.frame_word_is_float(base, register)
+    };
+    let is_boolean = |bits: u64| {
+        bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits()
     };
     // Whether an activation made a block that may still read the word, as the
     // collector's pre-pass asks before it drops one.
@@ -9387,31 +9643,34 @@ fn switch_refusal<'gc>(
             .iter()
             .any(|activation| heap.retains_registers(*activation))
     };
-    facts.words.iter().find_map(|fact| {
+    facts.words.iter().filter_map(move |fact| {
         if !fact.retained_by.is_none_or(made_a_block) {
             return None;
         }
         let bits = word(fact.register);
-        let (holds, refusal) = match fact.holds {
+        let (holds, reason) = match fact.holds {
             Holds::SmallInteger => (
                 Immediate::is_small_integer_word(bits),
                 OptimizedSwitchRefusal::ValueKind,
             ),
-            Holds::Boolean => (
-                bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits(),
-                OptimizedSwitchRefusal::ValueKind,
-            ),
-            Holds::Float => {
-                let (base, register) = position(fact.register);
-                (
-                    heap.frame_word_is_float(base, register),
-                    OptimizedSwitchRefusal::ValueKind,
-                )
-            }
+            Holds::Boolean => (is_boolean(bits), OptimizedSwitchRefusal::ValueKind),
+            Holds::Float => (is_float(fact.register), OptimizedSwitchRefusal::ValueKind),
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
             Holds::SameAs(other) => (bits == word(other), OptimizedSwitchRefusal::SharedValue),
         };
-        (!holds).then_some(refusal)
+        (!holds).then(|| FailedWord {
+            register: fact.register,
+            reason,
+            arrived: if Immediate::is_small_integer_word(bits) {
+                Arrived::SmallInteger
+            } else if is_boolean(bits) {
+                Arrived::Boolean
+            } else if is_float(fact.register) {
+                Arrived::Float
+            } else {
+                Arrived::Any
+            },
+        })
     })
 }
 
@@ -10391,9 +10650,11 @@ fn resumption_after_exit(
             // on interpreted to the backward jump, which switches it into
             // the copy where the copy's facts hold (`at_back_edge`), and
             // the next run-out of its budget tries again.
-            // A frame no copy can take for good asks for the walk instead:
-            // where its own pair has its copy and the walk goes nowhere,
-            // nothing is due, and its budget waits the plain wait.
+            // A frame its own copy refuses for what it brings asks for a copy
+            // in that one's place, a wait later. A frame no copy can take for
+            // good asks for the walk instead: where its own pair has its copy
+            // and the walk goes nowhere, nothing is due, and its budget waits
+            // the plain wait.
             let asked = std::mem::take(&mut mutator.jit.switch_exit);
             let replaced = mutator.jit.replaced_wait.take();
             let code = mutator.heap.activation_code(innermost);
@@ -10406,7 +10667,7 @@ fn resumption_after_exit(
                 budgets::put_back(mutator, &code, recorded, wait);
             } else if switch_candidate(mutator, innermost, program_counter) {
                 rearm_for_switch(mutator, &code);
-            } else {
+            } else if !request_replacement(mutator, innermost, program_counter) {
                 let (recompilee, walk_end) = find_recompilee(mutator, innermost);
                 if asked
                     && Heap::physical_frame_of(recompilee) == Heap::physical_frame_of(innermost)
@@ -11521,6 +11782,7 @@ pub(crate) fn forget_freed_copies(
             );
         }
         code.jit.copies.borrow_mut().retain(|copy| !stale(copy.key));
+        code.jit.arrivals.borrow_mut().forget(stale);
     }
     // A type-case's arm tests a guard the collection mints again for
     // another application, which would run the inlined callee of the dead
@@ -13536,6 +13798,7 @@ mod tests {
                     code: Rc::downgrade(code),
                     key: Some(crate::jit::CustomizationKey { receiver, entered }),
                     entered: std::rc::Weak::new(),
+                    replaces: None,
                 });
         }
 
@@ -13563,6 +13826,7 @@ mod tests {
                             entered: kept,
                         }),
                         entered: std::rc::Weak::new(),
+                        replaces: None,
                     });
                 crate::jit::invalidate_applications(mutator, &[rebuilt]);
                 assert_eq!(mutator.jit.optimization_requests.len(), 1);

@@ -185,6 +185,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
             - before.optimized_switches_reified,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
+        replaced_copies: after.replaced_copies - before.replaced_copies,
         scopes_left_interpreted: after.scopes_left_interpreted - before.scopes_left_interpreted,
         raw_area_frames_materialized: after.raw_area_frames_materialized
             - before.raw_area_frames_materialized,
@@ -1880,7 +1881,9 @@ ns_runtime::for_each_lowering! {
     /// A frame whose word holds a `SmallInteger` where the copy keeps a
     /// `Float64` is refused the switch at the loop's head, as a value of
     /// another kind -- the head's entry decodes the word unchecked -- and
-    /// goes on in baseline code, answering the interpreter's sum.
+    /// goes on in baseline code until a copy that takes either replaces that
+    /// one, answering the interpreter's sum.
+    // spec: vm.machine.refusal-is-feedback
     // spec: vm.machine.switch-into-optimized-code
     fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
         let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
@@ -1892,8 +1895,14 @@ ns_runtime::for_each_lowering! {
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 100_000);
         let done = since(interpreter.jit_statistics(), before);
         if pins_the_tiers(lowering) {
-            assert_eq!(done.optimized_switches, 0, "{done:?}");
-            assert!(done.optimized_switch_refusals >= 1, "{done:?}");
+            assert_eq!(done.optimized_switch_refusals, 1, "{done:?}");
+            assert_eq!(done.replaced_copies, 1, "{done:?}");
+            // The addition's site has seen `Float`s alone, since a sum of two
+            // `SmallInteger`s takes the baseline's fast path, which records
+            // nothing: the copy that takes the frame traps there and is retired
+            // for one that sends.
+            assert_eq!(done.made_not_entrant, 1, "{done:?}");
+            assert_eq!(done.optimized_switches, 3, "{done:?}");
         }
     }
 }

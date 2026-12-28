@@ -799,6 +799,7 @@ pub(crate) fn test_snapshot_within(
         evidence: snapshot::evidence_of(&code, false),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
         entries_trapped: Vec::new(),
+        arrivals: Vec::new(),
         fallback_taken: vec![false; code.instructions().len()],
         sites: vec![None; code.instructions().len()],
         customization: None,

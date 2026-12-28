@@ -1,0 +1,5 @@
+rules = ["runtime.send", "vm.machine.refusal-is-feedback", "vm.machine.switch-into-optimized-code"]
+stress_modes = ["OPTIMIZE_EARLY", "REENTER_LOOPS"]
+stdout = '''
+399999.5
+'''

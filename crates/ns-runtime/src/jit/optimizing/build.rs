@@ -63,6 +63,7 @@ use crate::bytecode::IntegerOperation;
 use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::Refusal;
+use crate::jit::arrivals::{Arrived, LoopArrivals};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
@@ -817,28 +818,144 @@ pub(crate) fn compiled_ways(
         if ways[index] != CompiledWay::Unreached {
             continue;
         }
-        let send_only = matches!(instruction, SnapshotInstruction::IntegerBinary { .. })
-            && snapshot.fallback_taken.get(index).copied().unwrap_or(false);
-        let choice = Choice {
-            send_only,
-            guard: guard_of(snapshot, (index, inlined), send_only, speculation),
-            known_boolean: false,
-        };
+        let choice = choice_of(snapshot, (index, inlined), speculation);
         if matches!(choice.guard, Guard::Send { .. }) {
             ways[index] = CompiledWay::Traps;
             continue;
         }
         ways[index] = CompiledWay::Runs;
-        if choice.may_fall_through() && instruction.falls_through() {
-            work.push(index + 1);
-        }
-        if choice.keeps_target()
-            && let Some(target) = instruction.jump_target()
-        {
-            work.push(target as usize);
-        }
+        work.extend(ways_of(choice, instruction, index));
     }
     ways
+}
+
+/// What the feedback makes of the instruction at `index` of `snapshot`, run by
+/// a scope inlined or not (`inlined`), before any kind is known.
+fn choice_of(
+    snapshot: &Snapshot,
+    (index, inlined): (usize, bool),
+    speculation: Speculation,
+) -> Choice {
+    let send_only = matches!(
+        snapshot.instructions[index],
+        SnapshotInstruction::IntegerBinary { .. }
+    ) && snapshot.fallback_taken.get(index).copied().unwrap_or(false);
+    Choice {
+        send_only,
+        guard: guard_of(snapshot, (index, inlined), send_only, speculation),
+        known_boolean: false,
+    }
+}
+
+/// Where control goes on from `instruction`, at `index`, on the ways `choice`
+/// keeps.
+fn ways_of(
+    choice: Choice,
+    instruction: &SnapshotInstruction,
+    index: usize,
+) -> impl Iterator<Item = usize> {
+    let next = (choice.may_fall_through() && instruction.falls_through()).then_some(index + 1);
+    let jump = (choice.keeps_target())
+        .then(|| instruction.jump_target())
+        .flatten();
+    next.into_iter().chain(jump.map(|target| target as usize))
+}
+
+/// Has the compile of `snapshot`, a copy's own body, take no site for one that
+/// never ran on the way to a loop a refused frame stood in
+/// (`LoopArrivals::reached`): a send that ran unrecorded, as one answered by a
+/// slot named `doesNotUnderstand` does, would trap there, and nothing past it
+/// would be built, the loop least of all. The sites such a trap or a dropped
+/// way rests on read as trapped, until the graph reaches a jump back to every
+/// such head; no site is touched that no such jump lies past, nor any where the
+/// graph reaches them all. Two walks over the body, whatever the heads.
+#[cfg(any(ns_jit, test))]
+pub(crate) fn run_to_reached_loops(snapshot: &mut Snapshot, speculation: Speculation) {
+    let instructions = &snapshot.instructions;
+    let goes_to = |index: usize| {
+        let next = instructions[index].falls_through().then_some(index + 1);
+        let jump = (instructions[index].jump_target()).map(|target| target as usize);
+        next.into_iter()
+            .chain(jump)
+            .filter(|target| *target < instructions.len())
+    };
+    // The jumps back to each head reached.
+    let mut head_of = vec![None; instructions.len()];
+    let mut unmet = 0_usize;
+    // None of a head without a jump back is ever met: it counts as met.
+    let mut met = vec![true; snapshot.arrivals.len()];
+    let mut towards = Vec::new();
+    let heads: HashMap<u32, usize> = (snapshot.arrivals.iter().enumerate())
+        .filter(|(_, arrivals)| arrivals.reached)
+        .map(|(position, arrivals)| (arrivals.head, position))
+        .collect();
+    if heads.is_empty() {
+        return;
+    }
+    for (index, instruction) in instructions.iter().enumerate() {
+        let back = instruction
+            .jump_target()
+            .filter(|target| *target as usize <= index);
+        if let Some(position) = back.and_then(|target| heads.get(&target)) {
+            unmet += usize::from(std::mem::replace(&mut met[*position], false));
+            head_of[index] = Some(*position);
+            towards.push(index);
+        }
+    }
+    let mut comes_from = vec![Vec::new(); instructions.len()];
+    for index in 0..instructions.len() {
+        for target in goes_to(index) {
+            comes_from[target].push(index);
+        }
+    }
+    let mut leads_there = vec![false; instructions.len()];
+    while let Some(index) = towards.pop() {
+        if !std::mem::replace(&mut leads_there[index], true) {
+            towards.extend(&comes_from[index]);
+        }
+    }
+    let mut reached = vec![false; instructions.len()];
+    let mut work = vec![0_usize];
+    let mut trapping = Vec::new();
+    let mut ran = Vec::new();
+    loop {
+        while let Some(index) = work.pop() {
+            if index >= instructions.len() || std::mem::replace(&mut reached[index], true) {
+                continue;
+            }
+            let choice = choice_of(snapshot, (index, false), speculation);
+            if choice.guard != Guard::None {
+                trapping.push(index);
+            }
+            if matches!(choice.guard, Guard::Send { .. }) {
+                continue;
+            }
+            if let Some(position) = head_of[index]
+                && !std::mem::replace(&mut met[position], true)
+            {
+                unmet -= 1;
+            }
+            work.extend(ways_of(choice, &instructions[index], index));
+        }
+        if unmet == 0 {
+            break;
+        }
+        let run: Vec<usize> = (trapping.drain(..))
+            .filter(|index| leads_there[*index])
+            .collect();
+        if run.is_empty() {
+            break;
+        }
+        for index in run {
+            ran.push(index);
+            work.extend(goes_to(index).filter(|target| !reached[*target]));
+        }
+    }
+    for index in ran {
+        if let Some(facts) = &mut snapshot.sites[index] {
+            facts.trapped = true;
+        }
+    }
 }
 
 /// Where an inlined send's receiver is: in a physical register, or, for
@@ -1419,6 +1536,7 @@ fn graph_scope_of(
         nilled: snapshot.nilled.clone(),
         inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
         entries_trapped: snapshot.entries_trapped.clone(),
+        arrivals: snapshot.arrivals.clone(),
         block,
         eliminated_before,
         makes: Vec::new(),
@@ -2644,6 +2762,14 @@ struct LoopFacts {
     /// of the program's, not the way back from a fallback laid out after
     /// the fast path it rejoins.
     natural: bool,
+    /// What refused frames brought at the head, by its register
+    /// (`Snapshot::arrivals`): nothing in a register that holds an eliminated
+    /// block there, which no frame can bring, nor at the head of an inlined
+    /// scope's loop, whose body's own copies take the frames.
+    arrives: HashMap<usize, Arrived>,
+    /// The registers something so arrives in at the head or at one of a loop
+    /// inside this one: what a pass around it leaves there is that head's phi.
+    arrives_within: RegisterSet,
 }
 
 /// Where control goes from a step: on, after the step's writes, at
@@ -3048,6 +3174,7 @@ impl<'flat> Builder<'flat> {
                 }
             }
         };
+        let arrivals = self.arrivals();
         let mut loops = Vec::with_capacity(self.blocks.len());
         for (head, block) in self.blocks.iter().enumerate() {
             if !block.loop_head {
@@ -3067,6 +3194,8 @@ impl<'flat> Builder<'flat> {
                 written: RegisterSet::empty(self.register_count),
                 frame_node: false,
                 natural,
+                arrives: arrivals[head].clone(),
+                arrives_within: RegisterSet::empty(self.register_count),
             };
             if natural {
                 // The loop's body: the head, every block a back edge
@@ -3090,6 +3219,9 @@ impl<'flat> Builder<'flat> {
                     if !inside {
                         continue;
                     }
+                    for register in arrivals[member].keys() {
+                        facts.arrives_within.insert(*register);
+                    }
                     for index in self.shapes[member].instructions.clone() {
                         if matches!(self.kind(index), Kind::Frame) {
                             facts.frame_node = true;
@@ -3101,11 +3233,39 @@ impl<'flat> Builder<'flat> {
                 }
             } else {
                 facts.written = RegisterSet::full(self.register_count);
+                facts.arrives_within = RegisterSet::full(self.register_count);
             }
             facts.written.intersect_with(&self.live_in[head]);
             loops.push(Some(facts));
         }
         loops
+    }
+
+    /// What refused frames brought at each block, as `LoopFacts::arrives` says.
+    /// One look at each block and at each register recorded.
+    fn arrivals(&self) -> Vec<HashMap<usize, Arrived>> {
+        let root = &self.flat.graph_scopes[0];
+        let at_head: HashMap<u32, &LoopArrivals> = (root.arrivals.iter())
+            .map(|arrivals| (arrivals.head, arrivals))
+            .collect();
+        (self.blocks.iter().zip(&self.shapes))
+            .map(|(block, shape)| {
+                let step = &self.flat.steps[shape.top];
+                let arrivals = (at_head.get(&step.program_counter))
+                    .filter(|_| block.loop_head && step.scope == ScopeId::ROOT);
+                let Some(arrivals) = arrivals else {
+                    return HashMap::new();
+                };
+                let mut brought: HashMap<usize, Arrived> = (arrivals.registers.iter())
+                    .map(|(register, arrived)| (usize::from(*register), *arrived))
+                    .collect();
+                let eliminated = root.eliminated_before.get(step.program_counter as usize);
+                for (register, _) in eliminated.into_iter().flatten() {
+                    brought.remove(&usize::from(*register));
+                }
+                brought
+            })
+            .collect()
     }
 
     /// A value, a read of `frame_read`'s register's word in its generation
@@ -3309,10 +3469,19 @@ impl<'flat> Builder<'flat> {
                 self.unbound_at_head[block].insert(register);
                 continue;
             }
+            // What refused frames brought there is one more way in, which
+            // agrees with no other: the register takes its phi, and so it
+            // does at the head of every loop around that one, whose back edge
+            // brings it. A register left its frame word above takes whatever a
+            // frame brings.
+            let facts = self.loops[block].as_ref();
+            let arrives = facts.and_then(|facts| facts.arrives.get(&register).copied());
+            let arrives_within = facts.is_some_and(|facts| facts.arrives_within.contains(register));
             // A register a back edge of an earlier build refuted takes its
             // phi though every way in agrees: the back edge brings another
             // value.
             if !loop_changes
+                && !arrives_within
                 && !self.forced_phis[block].contains(register)
                 && let Some(first) = bindings.first()
                 && bindings.iter().all(|binding| binding == first)
@@ -3335,6 +3504,7 @@ impl<'flat> Builder<'flat> {
                 register: u16::try_from(register).expect("internal: a register number fits a u16"),
                 value,
                 inputs,
+                arrives,
             });
             state[register] = Some(value);
         }
@@ -4498,6 +4668,7 @@ mod tests {
             evidence: crate::jit::optimizing::snapshot::evidence_of(&code, false),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: Vec::new(),
+            arrivals: Vec::new(),
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,

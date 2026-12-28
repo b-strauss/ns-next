@@ -1341,6 +1341,10 @@ ns-runtime interpreter::mirror::tests::every_mirror_selector_is_unique_ends_in_i
 ns-runtime interpreter::tests::a_decision_stays_the_size_it_has_in_a_debug_build
 ns-runtime interpreter::tests::a_lookup_stays_the_size_the_hot_path_was_measured_at
 ns-runtime interpreter::unwind::tests::an_activation_that_has_returned_is_refused_as_a_cannot_return
+ns-runtime jit::arrivals::tests::a_head_no_compile_helps_asks_no_more
+ns-runtime jit::arrivals::tests::a_record_is_read_by_the_key_that_refused_alone
+ns-runtime jit::arrivals::tests::a_refusal_is_joined_with_what_is_there
+ns-runtime jit::arrivals::tests::what_arrived_only_climbs
 ns-runtime jit::closures::tests::a_futures_fields_lie_inside_its_layout
 ns-runtime jit::float_operations::tests::every_float_row_has_its_operation
 ns-runtime jit::float_operations::tests::every_row_with_a_float_operation_has_the_float_stub
@@ -3557,6 +3561,7 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/what_a_frame_
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_handed_to_an_array_s_do_is_eliminated
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_made_on_a_way_not_run_traps
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_boxed_float_lives_across_an_exit
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
@@ -4286,6 +4291,7 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/what_a_frame_
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_handed_to_an_array_s_do_is_eliminated
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_made_on_a_way_not_run_traps
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_boxed_float_lives_across_an_exit
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
