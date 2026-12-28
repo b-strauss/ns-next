@@ -672,9 +672,11 @@ fn run_recording_after(
 
 /// The stress mode `SUSPEND_FRAMES` off, for a test of how a frame below an
 /// exit goes on in machine code: a suspended sender is resumed on the stack
-/// by the run loop and goes on interpreted. Beside a mode that collects, the
-/// traced size stays so small that the suspension comes at every safepoint
-/// and no sender is left on the stack to go on otherwise.
+/// by the run loop and goes on interpreted. Which senders that takes is the
+/// schedule's: alone the mode suspends at about every other safepoint, and
+/// under some seeds leaves none of the frames such a test looks for; beside
+/// a mode that collects, the traced size stays so small that the suspension
+/// comes at every safepoint and leaves none at all.
 #[cfg_attr(
     not(debug_assertions),
     expect(unused_variables, reason = "only a debug build has the mode")
@@ -962,9 +964,9 @@ fn the_exit_writes_the_current_class_of_a_scope_without_a_frame_node() {
 /// activation of its own going on in its own body's code: `middle:`, the
 /// innermost, interpreted from the exit at its `probe:` send; `outer:`,
 /// the scope it was inlined into, stopped at its `middle:` send and
-/// resumed, once `middle:` returns, in `outer:`'s own baseline code right
-/// past that send, as any frame an exit left below the innermost. The
-/// answer is the interpreter's.
+/// resumed, once `middle:` returns and no safepoint is requested, in
+/// `outer:`'s own baseline code right past that send, as any frame an exit
+/// left below the innermost. The answer is the interpreter's.
 // spec: vm.machine.exit-writes-every-scope
 #[test]
 fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
@@ -991,30 +993,43 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
         panic!("two sends");
     };
     let after_send = u32::try_from(middle_send + 1).expect("a small body");
-    let mut checked = 0;
-    for (index, exit) in recorder.exits.iter().enumerate() {
-        if !(exit.inlined
-            && exit.frames.len() >= 2
-            && exit.frames[0].selector == Some(Symbol::intern("middle:"))
-            && exit.frames[1].selector == Some(Symbol::intern("outer:")))
-        {
-            continue;
-        }
+    let inside: Vec<usize> = (0..recorder.exits.len())
+        .filter(|index| {
+            let exit = &recorder.exits[*index];
+            exit.inlined
+                && exit.frames.len() >= 2
+                && exit.frames[0].selector == Some(Symbol::intern("middle:"))
+                && exit.frames[1].selector == Some(Symbol::intern("outer:"))
+        })
+        .collect();
+    assert!(!inside.is_empty(), "an exit inside the inlined scope");
+    for index in &inside {
+        let exit = &recorder.exits[*index];
         assert_eq!(exit.frames[0].program_counter, probe_send);
         assert!(exit.frames[1].compiled, "`outer:` stands in machine code");
-        // A resumption after this exit is `outer:`'s, past its send; a
-        // stress mode's collections resume other frames between.
-        assert!(
+    }
+    assert!(
+        recorder
+            .resumptions
+            .iter()
+            .filter(|(_, code, _, _)| *code == outer)
+            .all(|(_, _, program_counter, _)| *program_counter == after_send),
+        "`outer:` goes on nowhere but past its send"
+    );
+    // An exit's own resumption comes before the next such exit, which a later
+    // activation of `outer:` makes. Not every exit has one: a safepoint
+    // requested by the time `middle:` returns is taken first, and `outer:`
+    // goes on interpreted.
+    let nexts = inside[1..].iter().copied().chain([recorder.exits.len()]);
+    assert!(
+        inside.iter().zip(nexts).any(|(index, next)| {
             recorder
                 .resumptions
                 .iter()
-                .any(|(exits, code, program_counter, _)| *exits > index
-                    && (*code, *program_counter) == (outer, after_send)),
-            "`outer:` goes on in its own baseline code past its send"
-        );
-        checked += 1;
-    }
-    assert!(checked > 0, "an exit inside the inlined scope");
+                .any(|(exits, code, _, _)| (index + 1..=next).contains(exits) && *code == outer)
+        }),
+        "`outer:` goes on in its own baseline code past its send"
+    );
 }
 
 /// A leaf that decides a send inside an inlined scope decides that scope's
@@ -3455,15 +3470,29 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
     if the_stress_mode_compact_code_is_on() {
         return;
     }
-    let [(step, _)] = sends[..] else {
+    let [(step, check_send)] = sends[..] else {
         panic!("one send");
     };
+    let after_send = u32::try_from(check_send + 1).expect("a small body");
+    // Past the send, where the frame is returned to: its loop's backward jump
+    // takes it into the twin too, had it gone on interpreted until then. And
+    // before the next activation's block, whose resumption is another frame's.
+    let made: Vec<usize> = recorder
+        .blocks
+        .iter()
+        .filter(|(_, block)| block.home == step)
+        .map(|(resumed_before, _)| *resumed_before)
+        .collect();
     assert!(
-        recorder.blocks.iter().any(|(resumed_before, block)| {
-            block.home == step
-                && recorder.resumptions[*resumed_before..]
-                    .iter()
-                    .any(|(_, resumed, _, twin)| *resumed == step && *twin)
+        made.iter().enumerate().any(|(position, resumed_before)| {
+            let next = made
+                .get(position + 1)
+                .map_or(recorder.resumptions.len(), |next| *next);
+            recorder.resumptions[*resumed_before..next].iter().any(
+                |(_, resumed, program_counter, twin)| {
+                    (*resumed, *program_counter, *twin) == (step, after_send, true)
+                },
+            )
         }),
         "`step:with:` goes on in its twin after an exit made its block: {:?} {:?}",
         recorder.blocks,
@@ -8575,6 +8604,19 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     // Few stretches do, and where the stress mode `DISCARD_OPTIMIZED` frees the
     // copies that inline, only those of a run whose caches are filled already.
     assert!(begin_in_an_inlined_scope(&recorder) + begin_in_an_inlined_scope(&after_a_run) > 0);
+}
+
+/// Every walk ends at the frame its stretch began at where the stress mode
+/// `SUSPEND_FRAMES`, if the process has it on, rebuilds the frames below an exit
+/// that `FORCE_DEOPTS` forced: what `a_walk_ends_at_the_frame_its_stretch_began_at`
+/// holds with the mode off (`never_suspended`), but for the kinds of stretch,
+/// which the suspensions decide.
+// spec: vm.machine.observers-after-exit
+#[test]
+fn a_walk_ends_right_above_a_suspended_frame() {
+    let recorder = every_call_recorded((false, true), |_| {});
+    let met = check_walks(&recorder);
+    assert!(met.walks > 0, "{met:?}");
 }
 
 /// Blocks of two arguments that call themselves until the depth limit
