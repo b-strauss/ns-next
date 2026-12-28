@@ -646,7 +646,30 @@ also take another's occasions away; that every mode acts beside the others in
 its run, under each lowering, both pacings and several seeds, is held by
 `ns-runtime`'s `every_mode_of_a_stress_run_acts_beside_the_others`, over a table
 `xtask` compares with its own. The reference lowering runs every send uncached,
-so its half of `debugger-steps` has no `CLEAR_CACHES`.
+so its half of `debugger-steps` has no `CLEAR_CACHES`. `REENTER_LOOPS` stays out
+of `moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the
+728 golden programs, thin and optimized, and no defect needed the two together
+(2026-12-28).
+
+**What the runs find.** Five defects were put back one at a time, four the
+branch of standing optimized frames had and one made for the purpose, and the
+suite run over each, thin from seed 7 (2026-12-28; a `-` was not run):
+
+| Defect | The run that finds it, its failed tests | No mode | One mode alone, over goldens |
+|---|---|---|---|
+| an exit's address left stale by a compaction | `moving-code`, 56 | 1 | none; `COMPACT_CODE` with `DISCARD_OPTIMIZED` 18 |
+| what a standing frame keeps, misread in the wide form | `moving-code`, 21; `suspended-frames`, 13 | 7 | - |
+| a breakpoint's hit counted twice at a stop not made | `suspended-frames`, 1 | 0 | - |
+| a divorced frame's copy not remembered | `suspended-frames`, 857 | 3 | `COLLECT_NURSERY` 314 |
+| a freed code id's machine entry row left standing | `moving-code`, 178 | 29 | `COLLECT_HEAP` 80 |
+
+The breakpoint's depended on when a debugger's command arrived, so that one
+night could miss it; a test that decides the moment now finds it at every run,
+with no mode as well. Four omissions in what a full collection keeps or vacates
+showed in no golden under `moving-code`, since nothing a program sees came of
+them. Two have a check of a debug build after every full collection now
+([vm-invariants.md](../spec/vm-invariants.md), "Detectors"), the other two a
+test of the runtime's.
 
 `stress`, a pull request's and a local run's, paces the modes thinly from one
 seed that never changes, 7, so that a check that fails there was broken by the
@@ -714,11 +737,7 @@ what the host needs is `CLAUDE.md`'s, "Working in this
 repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
-Open: [issue 68](../issues/0068-no-gate-runs-the-stress-modes-in-pairs.md),
-which stress modes run together in a gate;
-[issue 457](../issues/0457-eighteen-stress-modes-overlap-and-their-names-say-little.md),
-the stress modes consolidated into runs, their lengths in the CI unmeasured;
-[issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
+Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
 the stress gate's time on the development machine;
 [issue 373](../issues/0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md),
 the cast lints' reviews left unbuilt 32-bit paths and unexplained
@@ -848,23 +867,48 @@ binaries they start as the suite does (`cargo build --workspace --tests`):
 dev-dependencies' features and rebuilt the runtime after the suite, four
 to nine minutes of every commit gate on Windows and macOS.
 
-The lengths measured on PR #14 (2026-11-30), from which each job's
-timeout is about three times: on a pull request the commit gate 10 to 23
-minutes (macOS the longest), the Linux archive 5, `images` 4.5, `caches`
-2.3, `benchmarks` 10, `release-checks` 10, `codegen` 3; a night's archives 6
-(Linux), 9 (macOS) and 10 (Windows) minutes, `release-checks` on macOS 14. A job
-that built the suite itself would spend about ten minutes on Windows before its
-first test. The jobs of the stress runs are unmeasured there, and their timeouts
-generous until they are.
+How long each job takes, in minutes, its setup included, on three runs of
+PR #31 (2026-12-28), beside PR #14's (2026-11-30). A job's timeout is about
+three times its longest:
 
-Linux on AArch64's commit gate took 23 minutes on PR #31 (2026-12-26),
-without a build cache, which only `master` saves: the suite's step 13, the
-plugin's 5.
+| Job of a pull request | PR #14 | PR #31 |
+|---|---|---|
+| commit gate, Linux x64 | 10 to 23, macOS the longest | 24 to 33 |
+| commit gate, Linux on AArch64 | - | 19 to 21 |
+| commit gate, Windows | 10 to 23 | 24 to 40 |
+| archive | 5 | 6 to 8 |
+| `images`, `caches`, `benchmarks` | 4.5, 2.3, 10 | 3, 1, 7 to 9 |
+| `release-checks`, `codegen` | 10, 3 | 22 to 31, 6 to 8 |
+| plugin verification | - | 13 to 14 |
+
+A stress run's job, a pull request's thin and a night's dense (the first night
+of the seven runs, started by hand):
+
+| Run | Pull request | Night, Linux x64 | Linux on AArch64 | Windows |
+|---|---|---|---|---|
+| `moving-code` | 18 to 24 | 38 | 33 | 50 |
+| `suspended-frames` | 7 to 11 | 35 | 28 | 41 |
+| `debugger-pauses` | 11 to 18 | 18 | 14 | 26 |
+| `debugger-steps` | 11 to 16 | 15 | 11 | 17 |
+| `patched-code` | 7 to 11 | 7 | 5 | 12 |
+| `interpreter-only` | 6 to 7 | 7 | 4 | 7 |
+| `tier-changes` | 4 to 6 | 6 | 4 | 6 |
+
+A night's plan takes 1 minute, its archives 8, 4 and 9, `release-checks` on
+AArch64 21. No run takes an hour, so none is split. The seven jobs of a pull
+request take 68 to 85 minutes together, both lowerings; a job a mode took 212 in
+20 jobs on the same branch the day before, the optimized lowering alone, the
+longest 27. A night's jobs on Linux x64 take 138 minutes together, against 313
+with a job a mode on 2026-12-27, the longest 66.
+
+Most of `release-checks` is its suite, 864 s for 2,385 s of tests on four cores.
+One test, the editor's work over every damaged text, takes 469 s of them and ran
+alone at the end; it starts first now (`.config/nextest.toml`), which leaves
+nothing out.
 
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
-runs; [issue 446](../issues/0446-the-collect-stress-run-takes-far-longer-than-in-november.md),
-the suite under `COLLECT_HEAP` alone grew on Linux, and nothing says why.
+runs.
 
 ### The tests a gate leaves out
 

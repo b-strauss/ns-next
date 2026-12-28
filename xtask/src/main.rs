@@ -80,8 +80,8 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   lean                 the formal model: its proofs built (lake build), each module's peak memory held to 3 GB as it builds, then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar and lexical blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
   lean-sources         the lean group without the long and the generated inputs, for a change to nothing but the sources the differential runs compare or the book's two chapters
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
-  linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
-  aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
+  linux                in Docker: clippy, the suite without the front end's tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
+  aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the suite without the front end's tests under the image's qemu-aarch64
   end-of-batch         images, caches, benchmarks, release-checks, codegen and stress, by hand: the CI runs them on a pull request that changes the runtime; linux and aarch64 run on demand";
 
 /// The variable under which a build without debug assertions panics at
@@ -2383,6 +2383,21 @@ mod tests {
                 "{platform}"
             );
         }
+        // A run a job's timeouts do not name would get the longest, or none.
+        for (text, tables) in [(&pull_request, 1), (&nightly, 3)] {
+            let named: Vec<Vec<String>> = text
+                .lines()
+                .filter(|line| line.contains("timeout-minutes") && line.contains("[matrix.run]"))
+                .map(|line| {
+                    line.split('"')
+                        .skip(1)
+                        .step_by(2)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .collect();
+            assert_eq!(named, vec![runs.clone(); tables]);
+        }
         // The form offers the runs there are, and every one.
         let mut choices = vec!["all".to_string()];
         choices.extend(runs);
@@ -2664,9 +2679,9 @@ mod tests {
             .lines()
             .filter(|line| !line.trim_start().starts_with('#') && line.contains("matrix.os"))
             .count();
-        // The job's name, its runner and the group.
+        // The job's name, its runner, its timeout and the group.
         assert_eq!(
-            by_platform, 3,
+            by_platform, 4,
             "a step chosen by its platform in the workflow"
         );
         // What needs the whole gate's tool or its rewritten sources.

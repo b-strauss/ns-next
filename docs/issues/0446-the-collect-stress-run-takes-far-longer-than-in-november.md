@@ -3,8 +3,10 @@ title: "The stress run COLLECT_HEAP takes far longer than in November"
 kind: investigation
 areas: [tooling, memory]
 priority: P2
-status: open
+status: closed
 opened: 2026-12-22
+closed: 2026-12-28
+resolution: "The runner's speed and tests added to the suite; no test became slower by itself"
 origin: "The nightly stress run of 2026-12-22, looked at while the plan of steps 3 to 7 of standing optimized frames was prepared"
 related: [457]
 ---
@@ -49,3 +51,40 @@ suite's under the one mode.
 
 - `.github/workflows/stress.yml`; `xtask/src/stress.rs`, `STRESS_RUNS`
 - [README.md](../design/README.md), "The gates in the CI"
+
+### Resolution
+
+Two of the three hypotheses hold, by the lengths of each test in the logs of the
+Linux jobs, compared on 2026-12-28. Seconds of tests, summed:
+
+| Night | Commit | Tests | Seconds | Job, minutes |
+|---|---|---|---|---|
+| 2026-12-07 | cc4ccc9b | 5,176 | 7,925 | 34 |
+| 2026-12-10 | b1ab35f7 | 5,348 | 16,805 | 72 |
+| 2026-12-16 | 09208d89 | 5,387 | 8,493 | 36 |
+| 2026-12-18 | 09208d89 | 5,387 | 11,656 | 49 |
+| 2026-12-22 | 2afac108 | 6,723, cut off | 23,612 | 100 |
+| 2026-12-23 | 8aea1792 | 6,879 | 12,431 | 53 |
+
+- **The runner.** The nights of 2026-12-16 and 2026-12-18 ran the same tests of
+  the same commit, and each test took 1.4 times as long in the second. The 6,723
+  tests that ran on 2026-12-22 took 1.94 times as long as the same tests the
+  night after, by about the same factor each.
+- **Tests added.** The converted goldens, added between 2026-12-18 and
+  2026-12-22, took 3,534 s of the 12,431 on 2026-12-23. What was added between
+  2026-12-07 and 2026-12-16 took 2,061 s, the generated number arithmetic a
+  third of it.
+- **The runtime did not become slower** under the mode: the tests both nights
+  have took 7,916 s on 2026-12-07 and 6,432 on 2026-12-16.
+
+No job runs the suite under `COLLECT_HEAP` alone any more. The stress runs leave
+the converted goldens out, and the two that set the mode, `moving-code` and
+`suspended-frames`, took 38 and 35 minutes on Linux x64 on 2026-12-28
+([README.md](../design/README.md), "The gates in the CI").
+
+### Rationale
+
+The same tests of one commit differ between two nights by more than any change
+to the runtime made of them, so nothing is left to look for in the collector.
+A job's timeout is about three times its measured length, which allows for a
+runner half as fast.

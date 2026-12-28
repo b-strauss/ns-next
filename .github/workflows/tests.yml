@@ -82,7 +82,9 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"]' || inputs.os == 'all' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # About three times the longest of three pull request runs of 2026-12-28:
+    # 33, 21 and 40 minutes; macOS, which runs by hand only, as the longest.
+    timeout-minutes: ${{ fromJSON('{"ubuntu-latest": 100, "ubuntu-24.04-arm": 65}')[matrix.os] || 120 }}
     # Linux x64 runs the whole gate, every other platform what can differ
     # there. What that is xtask says (`commit-platform`), never a condition
     # here: a step a platform leaves out says so in its log.
@@ -299,8 +301,9 @@ jobs:
           - tier-changes
           - interpreter-only
     runs-on: ubuntu-latest
-    # Generous until the runs' lengths are measured here.
-    timeout-minutes: 90
+    # About three times the longest of three pull request runs of 2026-12-28,
+    # between 6 and 24 minutes.
+    timeout-minutes: ${{ fromJSON('{"moving-code": 75, "suspended-frames": 35, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 35, "tier-changes": 20, "interpreter-only": 25}')[matrix.run] }}
     # The commit the summary names: a pull request runs its merge's, which no
     # branch has.
     env:
@@ -380,7 +383,9 @@ jobs:
             targets: x86_64-pc-windows-msvc
             tools: cargo-show-asm
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # About three times the longest of three pull request runs of 2026-12-28,
+    # 31 and 8 minutes.
+    timeout-minutes: ${{ fromJSON('{"release-checks": 90, "codegen": 25}')[matrix.group] }}
     defaults:
       run:
         shell: bash
@@ -433,7 +438,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.plugin == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 13 to 14 minutes on three pull request runs of 2026-12-28.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain

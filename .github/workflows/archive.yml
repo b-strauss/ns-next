@@ -5,9 +5,9 @@
 # those jobs build nothing: measured on PR #14, the suite's build was most
 # of every stress job's time, about ten of a Windows job's thirteen
 # minutes. Called by `tests.yml` for a pull request and by `stress.yml`
-# for the nightly runs. The archive took 5 to 6 minutes on Linux, 9 on
-# macOS and 10 on Windows (PR #14, 2026-11-30); the timeout is three times
-# and more.
+# for the nightly runs. The archive took 5 to 9 minutes on Linux and on
+# Windows (2026-12-28) and 9 on macOS (PR #14, 2026-11-30); the timeout is
+# about three times.
 
 name: Archive
 
@@ -38,7 +38,7 @@ jobs:
     # "<caller's job> / <this name>", and the caller's job is "archive".
     name: ${{ inputs.os }}
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

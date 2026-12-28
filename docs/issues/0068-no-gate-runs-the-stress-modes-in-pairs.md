@@ -3,8 +3,10 @@ title: "One pair of stress modes alone runs in a gate, over some of the goldens"
 kind: missing-test
 areas: [tooling, jit]
 priority: P2
-status: open
+status: closed
 opened: 2026-11-06
+closed: 2026-12-28
+resolution: "The stress runs set several modes at once over the whole suite; each defect named here is found by one or by a test"
 origin: "Road step 9's second stage, speculation, 2026-11-06, none a wrong answer"
 related: [67, 457]
 ---
@@ -46,3 +48,36 @@ question.
 
 Three defects in the pairs lay unnoticed on `master`, and a fourth on a branch,
 until a run by hand found them.
+
+### Resolution
+
+The seven stress runs of `xtask/src/stress.rs` (`STRESS_RUNS`) set several modes
+at once over the whole suite, on every pull request that changes the runtime and
+every night `master` changed. Every pair named here is on in `moving-code`. The
+defects, on the branch `feature/standing-frames`, pull request 31, 2026-12-28:
+
+- The stale code address (`8e8b4a0a`), put back, fails 56 tests under
+  `moving-code`, thin from seed 7.
+- The refused call that abandoned its caller (`729b4eac`), put back, fails
+  `a_caller_of_callees_never_compiled_is_not_abandoned` with no mode set, so at
+  every commit. `moving-code` passes with it: an abandoned body runs
+  interpreted, which costs time and changes no result.
+- The countdown's rotation (`fbc56be0`) and the verification cubic in a body's
+  size (`168f4403`) were defects of a stress mode and of a debug build's check,
+  not of the runtime. They were not put back. That every mode still acts beside
+  the others of its run is held by
+  `every_mode_of_a_stress_run_acts_beside_the_others`, and a check that slow
+  would show in a run's length.
+
+Any other pair runs by hand: `cargo xtask gates stress --only
+"stress <MODE>+<MODE>"`, or the form of `stress.yml`.
+[README.md](../design/README.md), "Gates", has the runs and what they find.
+
+### Rationale
+
+Eighteen modes have 153 pairs, too many for a run each. A run of several modes
+covers the pairs among them for little more than the time of one, since most of
+it is the suite's own
+([issue 457](0457-eighteen-stress-modes-overlap-and-their-names-say-little.md)).
+Two modes that share no run are tested together by none, `COMPACT_CODE` with
+`REENTER_LOOPS` for one; no defect has needed such a pair so far.

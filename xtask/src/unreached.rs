@@ -4,9 +4,11 @@
 //!
 //! A test whose process makes no interpreter and reads no runtime switch
 //! answers the same under every stress mode but the wide encoding's, and
-//! the same under that one too unless it compiles a body; a test that
-//! reaches no platform-dependent code answers the same in the Docker
-//! containers as on the host, and on every platform a commit gate runs on.
+//! the same under that one too unless it compiles a body. A listed test of
+//! the front end that reaches none of what is recorded (`[nothing]`:
+//! `ns-syntax`'s, and `ns-analyzer`'s integration tests) answers the same on
+//! every platform, so another platform's commit gate and the Docker groups
+//! leave it out (`is_left_out_beside_linux`).
 //! A test that reaches the runtime and runs no Newspeak program runs no
 //! Newspeak code but the core library's boot, which every other test runs too;
 //! it is listed under `[runtime]`, and no profile but a stress run's leaves it

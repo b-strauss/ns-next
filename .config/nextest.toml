@@ -52,14 +52,20 @@ default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(
 
 # The default profile and two sweeps of which the default profile runs a
 # fixed sample: the editor's work per token over every single deletion of
-# a closer or a `.` in the goldens and the corpus, a minute without debug
-# assertions, and the check that a nested class is placed as the module's
+# a closer or a `.` in the goldens and the corpus, eight minutes on GitHub's
+# runner of four cores (2026-12-28), and the check that a nested class is placed as the module's
 # class over every text, half a minute. It is what `cargo xtask gates
 # release-checks` runs, built in the cargo profile `release-checks`, in the
 # CI on every pull request that changes the runtime and on every push to
 # `master`.
 [profile.release-checks]
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/))"
+
+# The sweep is one test and a fifth of the suite's work. Started where its
+# name stands, it ran alone for minutes after every other test had ended.
+[[profile.release-checks.overrides]]
+filter = "test(=parser::repair::tests::editor_work_per_token_stays_below_the_bound_on_every_damage)"
+priority = 100
 
 # The default profile as the CI workflow runs it (`.github/workflows/tests.yml`,
 # through `NEXTEST_PROFILE`): every test run past a failure, so that a run

@@ -56,7 +56,6 @@ copy.
 | [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
 | [56](0056-the-optimizing-tiers-first-stage-left-test-gaps.md) | The optimizing tier's first stage left test gaps | missing-test | jit | P2 |
 | [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
-| [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | One pair of stress modes alone runs in a gate, over some of the goldens | missing-test | tooling, jit | P2 |
 | [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
 | [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
 | [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |
@@ -199,13 +198,11 @@ copy.
 | [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
 | [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [444](0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md) | Every optimized frame is rebuilt before anything observes it | enhancement | jit, interpreter, memory | P2 |
-| [446](0446-the-collect-stress-run-takes-far-longer-than-in-november.md) | The stress run COLLECT_HEAP takes far longer than in November | investigation | tooling, memory | P2 |
 | [448](0448-a-builder-from-source-takes-no-edit-before-its-install.md) | A builder of a new class takes no edit before its first install | enhancement | library | P2 |
 | [449](0449-a-builder-adds-no-member-to-a-newspeaknext-class.md) | A builder adds no member to a NewspeakNext class | bug | library | P2 |
 | [450](0450-super-is-accepted-as-an-operand-that-receives-no-message.md) | `super` is accepted as an operand that receives no message | spec-deviation | syntax | P2 |
 | [451](0451-claude-md-is-too-long-to-be-read-as-rules.md) | `CLAUDE.md` is too long to be read as rules | documentation | tooling | P2 |
 | [456](0456-a-loop-past-a-send-no-cache-records-stays-in-baseline-code.md) | A loop past a send no cache records never reaches optimized code in the frame that runs it | performance | jit | P2 |
-| [457](0457-eighteen-stress-modes-overlap-and-their-names-say-little.md) | The eighteen stress modes run one by one and partly overlap | enhancement | tooling, jit, memory, debugger | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

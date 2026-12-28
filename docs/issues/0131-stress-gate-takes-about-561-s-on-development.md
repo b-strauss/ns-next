@@ -13,14 +13,17 @@ related: [43, 235, 236, 457]
 
 **The stress gate's time** (noted with the user on 2026-11-01). `cargo xtask
 gates stress` takes 376 s on the development machine, its seven runs at once
-(2026-12-28; `docs/design/README.md`, "Gates"). The runs share the cores, so the
-gate is bound by the work of all of them: 8,323 s of tests summed, 2,064 of them
-`moving-code`'s. The longest test is
+(2026-12-28; `docs/design/README.md`, "Gates"), where the seventeen suites of a
+mode each took 561 s on 2026-11-30. One run alone takes 69 s
+(`suspended-frames`) or 103 s (`moving-code`), and since 2026-12-27 a change of
+the runtime needs only the modes that fit it here; the CI runs the rest. The
+runs share the cores, so the gate is bound by the work of all of them: 8,323 s
+of tests summed, 2,064 of them `moving-code`'s. The longest test is
 `the_depth_limit_counts_suspended_activations` under the reference lowering in
 `debugger-pauses`, 102 s, the next
-`a_churn_of_method_edits_collects_without_old_space_growth` in `moving-code`,
-61 s. The dense pacing of a night takes longer.
-`opt-level = 2` and a reference-lowered artifact would shorten the runs ([issue
+`a_churn_of_method_edits_collects_without_old_space_growth` in `moving-code`, 61
+s. The dense pacing of a night takes longer. `opt-level = 2` and a
+reference-lowered artifact would shorten the runs ([issue
 235](0235-dev-profile-opt-level-2-against-1-is.md); [issue
 236](0236-debug-builds-reference-lowered-boot-compiles-source.md)). The
 candidates left, none built:
