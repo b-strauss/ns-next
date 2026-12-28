@@ -3054,6 +3054,196 @@ jobs:
         }
     }
 
+    /// What the expressions of one job of a workflow's matrix name, by name:
+    /// `matrix.half`, `env.GATE`.
+    type JobValues = std::collections::BTreeMap<String, String>;
+
+    fn job_values(values: &[(&str, &str)]) -> JobValues {
+        values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    /// The text of the job `name` in the workflow `text`.
+    fn job_of<'text>(text: &'text str, name: &str) -> &'text str {
+        let (_, rest) = text
+            .split_once(&format!("\n  {name}:\n"))
+            .unwrap_or_else(|| panic!("no job {name}"));
+        let end = rest
+            .match_indices("\n  ")
+            .map(|(index, _)| index)
+            .find(|index| rest[index + 3..].starts_with(|next: char| next.is_ascii_lowercase()))
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    /// The jobs `job`'s matrix lists under `include:`, each by its values.
+    fn included(job: &str) -> Vec<JobValues> {
+        let mut jobs: Vec<JobValues> = Vec::new();
+        for line in job
+            .lines()
+            .skip_while(|line| line.trim() != "include:")
+            .skip(1)
+            .take_while(|line| line.starts_with("          "))
+        {
+            let mut entry = line.trim();
+            if let Some(first) = entry.strip_prefix("- ") {
+                jobs.push(JobValues::new());
+                entry = first;
+            }
+            let (name, value) = entry.split_once(": ").expect("a value of the matrix");
+            jobs.last_mut()
+                .expect("an entry of the matrix")
+                .insert(format!("matrix.{name}"), value.to_string());
+        }
+        assert!(!jobs.is_empty(), "no matrix that lists its jobs");
+        jobs
+    }
+
+    /// Whether a step's `condition` holds in a job with `values`, once every
+    /// step before it, `before`, passed. It is read as what may stand there:
+    /// that the run goes on, that an earlier step of the job passed, and that a
+    /// value of the job is, or is not, a text. Anything else is refused, so that
+    /// no condition passes unread.
+    fn condition_holds(condition: &str, before: &str, values: &JobValues) -> bool {
+        condition.split(" && ").all(|term| {
+            if term == "!cancelled()" {
+                return true;
+            }
+            if let Some(id) = term
+                .strip_prefix("steps.")
+                .and_then(|rest| rest.strip_suffix(".outcome == 'success'"))
+            {
+                assert!(
+                    before
+                        .lines()
+                        .any(|line| line.trim() == format!("id: {id}")),
+                    "`{condition}`: no step before it has the id {id}"
+                );
+                return true;
+            }
+            let compared =
+                [(" == ", true), (" != ", false)]
+                    .into_iter()
+                    .find_map(|(sign, is_equal)| {
+                        let (name, text) = term.split_once(sign)?;
+                        let text = text.strip_prefix('\'')?.strip_suffix('\'')?;
+                        Some((values.get(name)? == text) == is_equal)
+                    });
+            compared.unwrap_or_else(|| panic!("`{condition}`: `{term}` is not known here"))
+        })
+    }
+
+    /// The gate steps that `job` runs with `values`, each as its group and its
+    /// label.
+    fn gate_steps(job: &str, values: &JobValues) -> Vec<(String, String)> {
+        let mut run = Vec::new();
+        let mut calls = 0;
+        let starts: Vec<usize> = job
+            .match_indices("\n      - ")
+            .map(|(index, _)| index + 1)
+            .chain([job.len()])
+            .collect();
+        for bounds in starts.windows(2) {
+            let value_of = |key: &str| {
+                job[bounds[0]..bounds[1]]
+                    .lines()
+                    .find_map(|line| line.trim_start_matches([' ', '-']).strip_prefix(key))
+            };
+            let Some((_, call)) = value_of("run: ").and_then(|run| run.split_once("xtask gates "))
+            else {
+                continue;
+            };
+            calls += 1;
+            let is_run = value_of("if: ").is_none_or(|condition| {
+                let condition = condition
+                    .strip_prefix("${{ ")
+                    .and_then(|condition| condition.strip_suffix(" }}"))
+                    .unwrap_or_else(|| panic!("`{condition}` is no expression"));
+                condition_holds(condition, &job[..bounds[0]], values)
+            });
+            if !is_run {
+                continue;
+            }
+            let call = values.iter().fold(call.to_string(), |call, (name, value)| {
+                call.replace(&format!("${{{{ {name} }}}}"), value)
+            });
+            let (group, label) = call.split_once(" --only ").expect("one step of a group");
+            let group = group.split(' ').next().expect("a group");
+            run.push((group.to_string(), label.trim_matches('"').to_string()));
+        }
+        let written = job
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && line.contains("xtask gates "))
+            .count();
+        assert_eq!(calls, written, "a call the steps above do not show");
+        run
+    }
+
+    /// Each job of the test workflow runs every step of its group, once: the
+    /// steps' conditions are held to the groups themselves, so that one that no
+    /// job meets, which would leave its check out of a green run, fails here.
+    /// Which half does a step's work is the group's to say, and the other half's
+    /// job runs it too, where it says that it is left out.
+    #[test]
+    fn every_job_of_the_test_workflow_runs_each_step_of_its_group() {
+        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
+        let runs_its_group = |job: &str, values: &JobValues, name: &str| {
+            let mut expected = labels_of(&group(name).unwrap_or_else(|| panic!("no group {name}")));
+            let run: Vec<String> = gate_steps(job, values)
+                .into_iter()
+                .map(|(group, label)| {
+                    assert_eq!(group, name, "{label}");
+                    label
+                })
+                .collect();
+            // Every call writes the shipped code first, so that a job may do it
+            // in a step of its own.
+            let shipped_code = "shipped code".to_string();
+            if run.contains(&shipped_code) && !expected.contains(&shipped_code) {
+                expected.insert(0, shipped_code);
+            }
+            assert_eq!(run, expected, "{name}");
+        };
+
+        let commit_gate = job_of(&workflow, "commit-gate");
+        for whole in HALVED {
+            for half in Half::ALL.map(Half::name) {
+                let gate = format!("{whole}-{half}");
+                let values = job_values(&[("matrix.half", half), ("env.GATE", &gate)]);
+                runs_its_group(commit_gate, &values, &gate);
+            }
+        }
+        let whole = job_values(&[("matrix.half", "whole"), ("env.GATE", "commit-platform")]);
+        runs_its_group(commit_gate, &whole, "commit-platform");
+
+        for name in ["own-build", "from-archive"] {
+            let job = job_of(&workflow, name);
+            for values in included(job) {
+                runs_its_group(job, &values, &values["matrix.group"]);
+            }
+        }
+        let verification = job_of(&workflow, "plugin-verification");
+        runs_its_group(verification, &JobValues::new(), "plugin-verification");
+
+        // The stress group is divided among its runs' jobs.
+        let stress = job_of(&workflow, "stress");
+        let mut run: Vec<String> = Suite::all()
+            .iter()
+            .flat_map(|suite| gate_steps(stress, &job_values(&[("matrix.run", &suite.name())])))
+            .map(|(group, label)| {
+                assert_eq!(group, "stress", "{label}");
+                label
+            })
+            .collect();
+        let mut expected = labels_of(&group("stress").expect("a group"));
+        expected.retain(|label| label != "stress suites");
+        run.sort();
+        expected.sort();
+        assert_eq!(run, expected);
+    }
+
     /// The commit group runs the suite with the reach record checked, in
     /// the place of the plain suite.
     #[test]

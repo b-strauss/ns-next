@@ -413,7 +413,8 @@ jobs:
             tools: cargo-show-asm
     runs-on: ubuntu-latest
     # About three times what each is expected to take, by the pull request
-    # runs of 2026-12-28: 12 to 13, 13 to 15 and 8 minutes.
+    # runs of 2026-12-28: 12 to 16, 13 to 20 and 8 minutes, the longer on
+    # a slow runner.
     timeout-minutes: '${{ fromJSON(''{"release-checks-syntax": 40, "release-checks-rest": 45, "codegen": 25}'')[matrix.group] }}'
     defaults:
       run:

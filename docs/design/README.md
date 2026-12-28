@@ -903,7 +903,7 @@ three times its longest:
 | commit gate, Windows, in one job | 10 to 23 | 24 to 40 |
 | archive | 5 | 6 to 8 |
 | `images`, `caches`, `benchmarks` | 4.5, 2.3, 10 | 3, 1, 7 to 9 |
-| `release-checks` in one job, `codegen` | 10, 3 | 22 to 31, 6 to 8 |
+| `release-checks` in one job, `codegen` | 10, 3 | 22 to 34, 6 to 8 |
 | plugin verification | - | 13 to 14 |
 
 A stress run's job, a pull request's thin and a night's dense (the first night
@@ -935,8 +935,8 @@ take, in minutes, each with a build of its own:
 |---|---|
 | commit gate, front end and plugin | Linux x64 18 to 19, Windows 16 to 19 |
 | commit gate, runtime, lint and book | Linux x64 17 to 18, Windows 18 to 22 |
-| `release-checks-syntax` | 12 to 13 |
-| `release-checks-rest` | 13 to 15 |
+| `release-checks-syntax` | 12 to 16 |
+| `release-checks-rest` | 13 to 20 |
 
 Most of `release-checks` is its suite, and one test, the editor's work over every
 damaged text, is half of that. It runs a thread a core, so parts of it beside the
