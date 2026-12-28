@@ -9128,6 +9128,14 @@ fn copy_of_activation<'state>(
         Some(key) => (code.jit.copy_row(key)?.body, state.copy_of(&code, key)?),
         None => (code.jit.optimized.get(), state.optimized(&code)?),
     };
+    // A poll's facts name the copy's own body by nothing (`ScopeFact::runs`),
+    // and two methods run on one receiver at one level have one key: a slot
+    // that named another body's copy would have the frame switch into code
+    // that is not its own, at exit status 0.
+    debug_assert!(
+        std::ptr::eq(body.code.as_ptr(), Rc::as_ptr(&code)),
+        "internal: a body's slot names a copy of its own code"
+    );
     Some((index, body))
 }
 

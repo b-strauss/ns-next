@@ -5956,6 +5956,83 @@ fn a_copy_takes_its_frames_back_after_its_body_s_code_id_changed() {
     }
 }
 
+/// The search for a frame's copy asserts that the copy is one of the frame's
+/// own body, since nothing after it compares the two: `looping` and `keeping`
+/// have one key on one receiver, and `looping`'s row is made to name the copy
+/// of `keeping`, which passes for its own by tier and key.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_slot_that_names_another_body_s_copy_is_found() {
+    use crate::interpreter::{Arguments, inline_cache::FeedbackBase};
+
+    let (mut interpreter, _, instance) = subject_of(LOOPS_LEFT_ONCE, true);
+    for _ in 0..6 {
+        for selector in ["looping", "keeping"] {
+            let answer = send_for_integer(&mut interpreter, &instance, selector);
+            assert_eq!(answer, 139, "{selector}");
+        }
+    }
+    if a_stress_mode_is_on() {
+        return;
+    }
+    interpreter.enter(|mutator| {
+        let receiver = mutator.fetch(&instance);
+        let current_class = mutator.class_of(receiver);
+        let [looping, keeping] = ["looping", "keeping"].map(|name| {
+            mutator
+                .heap
+                .class_application(current_class)
+                .and_then(|application| {
+                    let method = application.mixin.compiled_method(Symbol::intern(name));
+                    method.cloned()
+                })
+                .expect("the method")
+        });
+        let code = std::rc::Rc::clone(&looping.code);
+        let activation = mutator
+            .heap
+            .push_activation(
+                crate::heap::ActivationHeader {
+                    receiver,
+                    current_class: Some(current_class),
+                    kind: crate::types::ActivationKind::Method(looping.selector),
+                    method: Some(looping),
+                    code: std::rc::Rc::clone(&code),
+                    feedback_base: FeedbackBase::NOT_ASSIGNED,
+                    then: crate::types::Continuation::Deliver,
+                    counted: true,
+                },
+                Arguments::Values(&[].as_slice()),
+                0,
+            )
+            .expect("room");
+        let found = |mutator: &Mutator<'_>| {
+            crate::jit::copy_of_activation(&mutator.jit, &mutator.heap, activation)
+                .map(|(index, _)| index)
+        };
+        let key = crate::jit::activation_key(&mutator.heap, &code, activation).expect("a key");
+        let own = found(mutator).expect("`looping` has its copy");
+        let other = keeping.code.jit.copy_row(key).expect("the same key").body;
+        assert_ne!(other, crate::jit::NO_BODY, "`keeping` has its copy");
+        assert_ne!(other, own);
+        code.jit.set_copy_body(key, other);
+        let search = std::panic::AssertUnwindSafe(|| found(mutator));
+        let panic = std::panic::catch_unwind(search).expect_err("the assertion fires");
+        code.jit.set_copy_body(key, own);
+        assert_eq!(found(mutator), Some(own));
+        mutator.heap.pop_activation(activation);
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied());
+        assert_eq!(
+            message,
+            Some("internal: a body's slot names a copy of its own code")
+        );
+    });
+}
+
 /// What becomes of a budget row armed for a switch, and left at 0 by a
 /// frame that entered its copy without spending it, once an exit that is no
 /// collection's throws a frame out of a copy that runs its body.
