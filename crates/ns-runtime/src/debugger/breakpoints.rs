@@ -402,7 +402,10 @@ pub(crate) struct PendingStop {
 /// that fetch counts no breakpoint the reach counted, so that each reach
 /// counts each breakpoint once. `passed` it neither counts nor stops for;
 /// `held`, whose stop was not made, it stops for uncounted. Consumed or
-/// dropped by the next `Breakpoint` arm, as the token is.
+/// dropped by the next `Breakpoint` arm, as the token is; dropped before,
+/// as the token is too, where the slot gets its original back
+/// (`Breakpoints::sweep`) and where the debugger has the frame popped or
+/// begun again (`Breakpoints::forget_the_stopped_fetch`).
 pub(crate) struct CountedReach {
     pub(crate) activation: ActivationReference,
     pub(crate) body: usize,
@@ -482,11 +485,17 @@ impl PendingStop {
     /// The stop is not made: the reach it was decided at is remembered,
     /// so that the frame's fetch of the slot again counts none of its
     /// breakpoints once more, nor evaluates a condition decided there. A
-    /// condition not evaluated yet is evaluated by that fetch, once.
+    /// condition not evaluated yet is evaluated by that fetch, once. Nothing
+    /// is remembered where nothing patches the slot any more, as a token is
+    /// not (`Breakpoints::go_past_once`): that fetch reaches no arm, and the
+    /// reach would outlive its activation.
     pub(crate) fn not_made(self, table: &mut Breakpoints) {
         let PendingStop {
             slot, hits, passed, ..
         } = self;
+        if !table.patches.contains_key(&(slot.body, slot.index)) {
+            return;
+        }
         let held = hits
             .lines
             .into_iter()
@@ -812,6 +821,29 @@ impl Breakpoints {
     /// consumes or drops it, as it does the token.
     pub(crate) fn take_counted_reach(&mut self) -> Option<CountedReach> {
         self.counted_reach.take()
+    }
+
+    /// Drops the token and the reach whose stop was not made: the debugger
+    /// ends the run, restarts a frame or has one return, so the frame both
+    /// name, the one the stop stands in, does not fetch its slot again as it
+    /// goes on. It is popped, and the blocks the unwind runs reuse its
+    /// offset, or begun again, which reaches the slot anew.
+    pub(crate) fn forget_the_stopped_fetch(&mut self) {
+        self.past_once = None;
+        self.counted_reach = None;
+    }
+
+    /// The token and the reach whose stop was not made name `top`, the
+    /// frame the stop stands in, on top again after an evaluation: the
+    /// stress mode `SUSPEND_FRAMES` may have resumed it elsewhere under it,
+    /// where `move_past_once`, told of the evaluation's frame, did not follow.
+    pub(crate) fn stopped_frame_is(&mut self, top: ActivationReference) {
+        if let Some(past) = &mut self.past_once {
+            past.activation = top;
+        }
+        if let Some(reach) = &mut self.counted_reach {
+            reach.activation = top;
+        }
     }
 
     /// Drops the token, the reach whose stop was not made and the reported

@@ -178,11 +178,12 @@ pub(crate) fn start(
         StartedAction::Restart => stepping::stop_at_restart(mutator, stack_frame),
         StartedAction::ForceReturn(_) => {
             stepping::begin(mutator, StepAction::Out, Some(stack_frame));
-            // The frame the stop stands in leaves with the unwind: the slot
-            // it stands at is never fetched again for the step to go past.
-            mutator.breakpoints.take_past_once();
         }
     }
+    // The frame the stop stands in leaves with the unwind or begins again:
+    // the slot it stands at is not fetched again for the step to go past, nor
+    // for a reach already counted.
+    mutator.breakpoints.forget_the_stopped_fetch();
     let reified = stack::reified(&mut mutator.heap, stack_frame);
     let frame = mutator
         .heap

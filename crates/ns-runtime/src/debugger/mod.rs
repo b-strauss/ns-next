@@ -2199,18 +2199,18 @@ impl Interpreter {
             return served;
         }
         let AfterStop { past, rebuilt } = stop.after;
-        if let Some(mut past) = past {
-            let evaluated = stop.evaluated;
-            self.enter(|mutator| {
-                // The frame the stop stands in is the top one, which an
-                // evaluation leaves on top, but may have moved: the
-                // stress mode `SUSPEND_FRAMES` resumes it elsewhere.
-                if evaluated && let Some(top) = mutator.heap.top_activation() {
-                    past.activation = top;
-                }
+        let evaluated = stop.evaluated;
+        self.enter(|mutator| {
+            if let Some(past) = past {
                 mutator.breakpoints.go_past_once(past);
-            });
-        }
+            }
+            // The frame the stop stands in is the top one, which an
+            // evaluation leaves on top, but may have moved: the
+            // stress mode `SUSPEND_FRAMES` resumes it elsewhere.
+            if evaluated && let Some(top) = mutator.heap.top_activation() {
+                mutator.breakpoints.stopped_frame_is(top);
+            }
+        });
         if rebuilt { Served::Rebuilt } else { served }
     }
 
@@ -2338,6 +2338,8 @@ impl Interpreter {
         self.enter(|mutator| {
             mutator.breakpoints.take_pending_exception();
             mutator.breakpoints.set_terminating(true);
+            // The unwind pops the frame that was to fetch its slot again.
+            mutator.breakpoints.forget_the_stopped_fetch();
         });
         // A step in progress ends with the run: its request would lower
         // the depth limit for the `ensure:` blocks the unwind runs, and

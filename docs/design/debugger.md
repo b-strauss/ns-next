@@ -4156,7 +4156,15 @@ is: that fetch counts none of them again, stops for the held ones that
 still stand, and counts only a breakpoint set there since. Without it, a
 breakpoint counted at the reach but not holding, beside one a
 `SetBreakpoints` replaced, would count the same reach twice
-(`a_stop_not_made_counts_no_hit_twice`).
+(`a_stop_not_made_counts_no_hit_twice`). A reach names an activation, whose
+offset another takes once its frame is popped, so it is kept only where its
+frame does fetch the slot again. Nothing is remembered of a slot nothing patches
+any more, whose fetch reaches no arm
+(`a_breakpoint_removed_at_its_own_hit_stops_again_once_set_again`), and the
+reach goes, and a token with it, where the debugger ends the run, restarts a
+frame or has one return (`Breakpoints::forget_the_stopped_fetch`): the frame is
+popped, or begun again, which is a reach of its own
+(`a_reach_remembered_goes_with_the_frame_restarted`).
 
 JDWP counts in-process the same way, its `Count` modifier decremented at
 each event and the event reported at zero

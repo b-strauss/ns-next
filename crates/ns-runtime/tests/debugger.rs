@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ns_runtime::JitStatistics;
 use ns_runtime::debugger::FrameKind;
 use ns_runtime::debugger::{
@@ -13353,6 +13353,362 @@ ns_runtime::for_each_lowering! {
             interpreter.stress_count(StressMode::SuspendFrames) > 0,
             "the run's frames were suspended"
         );
+    }
+}
+
+/// Sends a `Continue` and after it `commands`, which are there when the run
+/// goes on: requests that walk the heap are queued ahead of it, as
+/// `assert_a_stop_not_made_counts_once` says. Answers the events up to the
+/// answer to the last of `commands`, a `SetBreakpoints`, of `answers` such.
+fn going_on_with(remote: &DebugRemote, commands: Vec<Command>) -> Vec<Event> {
+    let answers = commands.len();
+    for _ in 0..HEAP_WALKS_AHEAD {
+        remote.send(Command::InstanceCounts);
+    }
+    remote.send(Command::Continue);
+    for command in commands {
+        remote.send(command);
+    }
+    let mut events = Vec::new();
+    let mut answered = 0;
+    while answered < answers {
+        let event = remote
+            .next_event(EVENT_TIMEOUT)
+            .expect("every command is answered");
+        answered += usize::from(matches!(event, Event::Breakpoints { .. }));
+        events.push(event);
+    }
+    events
+}
+
+/// Whether `events` hold a stop: the commands came too late, and the stop they
+/// were to have served before it was made.
+fn holds_a_stop(events: &[Event]) -> bool {
+    (events.iter()).any(|event| matches!(event, Event::Stopped { .. }))
+}
+
+/// `SetBreakpoints` of `module`, at `offsets`.
+fn line_breakpoints(module: &str, offsets: &[u32]) -> Command {
+    Command::SetBreakpoints {
+        module: module_named(module),
+        breakpoints: (offsets.iter())
+            .map(|offset| LineBreakpoint::at_offset(*offset))
+            .collect(),
+    }
+}
+
+/// Runs `agent` against runs of `instance` until it answers something: `None`
+/// where a command was served later than it was meant to be, which says
+/// nothing. Each run ends by a `Terminate`.
+fn terminated_runs<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    agent: impl Fn(&DebugRemote) -> Option<T> + Clone + Send + 'static,
+) -> T {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let agent = agent.clone();
+        let (answer, result) = debugged_in(
+            interpreter,
+            instance,
+            |remote| remote.pause(),
+            move |remote| {
+                expect_paused(remote);
+                let answer = agent(remote);
+                remote.send(Command::Terminate);
+                answer
+            },
+        );
+        assert_terminated(result);
+        if let Some(answer) = answer {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no run served the commands before it made the stop"
+        );
+    }
+}
+
+/// `STORING`'s method, sent until the debugger ends the run.
+const STORING_FOREVER: &str = indoc! {"
+    class StoringForever = Object new (
+      | last ::= 0. |
+    ) (
+      public run = (
+        [true] whileTrue: [store: 1].
+        ^last
+      )
+      store: value = (
+        last:: value.
+        ^value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint removed at the safepoint its own hit left for leaves
+    /// nothing behind: its slot has its original back, so no fetch of the
+    /// frame would drop a reach remembered there. Set there again, at a
+    /// safepoint of its own, the breakpoint stops the next activation that
+    /// reaches the slot, which stands where the first one stood.
+    // spec: vm.handle.activation-never-stored
+    fn a_breakpoint_removed_at_its_own_hit_stops_again_once_set_again(lowering) {
+        let (mut interpreter, class) = interpreted(STORING_FOREVER, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let (set, stopped) = terminated_runs(&mut interpreter, &instance, |remote| {
+            let first = line_start(STORING_FOREVER, "last:: value.");
+            let returned = line_start(STORING_FOREVER, "^value");
+            set_breakpoints(remote, "StoringForever", vec![first, returned]);
+            let lines = expect_breakpoints(remote, "StoringForever");
+            continue_stopped(remote);
+            assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+            let events = going_on_with(remote, vec![line_breakpoints("StoringForever", &[])]);
+            if holds_a_stop(&events) {
+                return None;
+            }
+            set_breakpoints(remote, "StoringForever", vec![returned]);
+            let again = expect_breakpoints(remote, "StoringForever");
+            Some((again[0].id, expect_breakpoint_stop(remote)))
+        });
+        assert_eq!(stopped, [set]);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint removed at the safepoint its own hit left for and set again
+    /// there by the next command stands at the slot when the frame fetches it
+    /// again: that fetch counts the reach for it once, and for the method
+    /// breakpoint whose exit stands there, counted before, no second time. So
+    /// the one stops at its second reach and the other at the third call's
+    /// entry, its fifth.
+    // spec: vm.handle.activation-never-stored
+    fn a_breakpoint_removed_and_set_again_at_its_own_hit_counts_the_reach_once(lowering) {
+        let (mut interpreter, class) = interpreted(STORING_FOREVER, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for with_method in [false, true] {
+            let (expected, reasons) =
+                terminated_runs(&mut interpreter, &instance, move |remote| {
+                    let first = line_start(STORING_FOREVER, "last:: value.");
+                    let returned = line_start(STORING_FOREVER, "^value");
+                    let mut method = None;
+                    if with_method {
+                        let mut breakpoint =
+                            method_breakpoint("StoringForever", &[], false, "store:");
+                        breakpoint.hit_condition = Some(HitCondition::Equal(5));
+                        set_method_breakpoints(remote, vec![breakpoint]);
+                        let states = expect_method_breakpoints(remote);
+                        method = Some(only_method_breakpoint(&states, true));
+                    }
+                    set_breakpoints(remote, "StoringForever", vec![first, returned]);
+                    let lines = expect_breakpoints(remote, "StoringForever");
+                    continue_stopped(remote);
+                    assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+                    let mut again = LineBreakpoint::at_offset(returned);
+                    again.hit_condition = Some(HitCondition::Equal(2));
+                    let events = going_on_with(
+                        remote,
+                        vec![
+                            line_breakpoints("StoringForever", &[]),
+                            Command::SetBreakpoints {
+                                module: module_named("StoringForever"),
+                                breakpoints: vec![again],
+                            },
+                        ],
+                    );
+                    if holds_a_stop(&events) {
+                        return None;
+                    }
+                    let Some(Event::Breakpoints { breakpoints, .. }) = events.last() else {
+                        unreachable!("the answer waited for");
+                    };
+                    let mut expected = vec![StopReason::Breakpoint {
+                        ids: vec![breakpoints[0].id],
+                    }];
+                    let mut reasons = vec![expect_stop(remote)];
+                    if let Some(id) = method {
+                        expected.push(StopReason::MethodEntry {
+                            id,
+                            others: Vec::new(),
+                        });
+                        continue_stopped(remote);
+                        reasons.push(expect_stop(remote));
+                    }
+                    let stores = top_statement(remote, STORING_FOREVER);
+                    assert_eq!(stores, if with_method { "last:: value" } else { "^value" });
+                    Some((expected, reasons))
+                });
+            assert_eq!(reasons, expected);
+        }
+    }
+}
+
+/// A method of one statement, sent until the debugger ends the run, and once
+/// more by a block the end runs; the block that sends it has `temporaries`
+/// temporaries, which move the method's frame as many registers up.
+fn answering_forever(temporaries: usize) -> String {
+    let declared: String = (0..temporaries)
+        .map(|temporary| format!("unused{temporary} "))
+        .collect();
+    formatdoc! {"
+        class AnsweringForever = Object new () (
+          public run = (
+            [true] whileTrue: [
+              [
+                | {declared}|
+                answer: 1.
+              ] ensure: [answer: 2]].
+            ^0
+          )
+          answer: value = (
+            ^value
+          )
+        ) : ()
+    "}
+}
+
+/// Has the frame of `answer:` in `source`, an `answering_forever`, stand at its
+/// one statement, at a pause's stop, the reach of a line breakpoint there
+/// remembered: removed at the safepoint its hit left for, which made the
+/// pause's stop instead, while a method breakpoint that stops at its hit
+/// numbered `stops_at` keeps the slot patched, counted there for the entry and,
+/// in the optimized lowering, whose one statement is one `Return`, for the
+/// exit. Its id, or `None` where the removal came too late.
+fn paused_at_a_reach(remote: &DebugRemote, source: &str, stops_at: u32) -> Option<BreakpointId> {
+    let sent = line_start(source, "answer: 1.");
+    let answered = line_start(source, "^value");
+    let mut breakpoint = method_breakpoint("AnsweringForever", &[], false, "answer:");
+    breakpoint.hit_condition = Some(HitCondition::Equal(stops_at));
+    set_method_breakpoints(remote, vec![breakpoint]);
+    let method = only_method_breakpoint(&expect_method_breakpoints(remote), true);
+    set_breakpoints(remote, "AnsweringForever", vec![sent]);
+    expect_breakpoints(remote, "AnsweringForever");
+    continue_stopped(remote);
+    expect_breakpoint_stop(remote);
+    // The next poll is the push of `answer:`, whose slot is not reached yet.
+    remote.pause();
+    continue_stopped(remote);
+    expect_paused(remote);
+    set_breakpoints(remote, "AnsweringForever", vec![answered]);
+    let lines = expect_breakpoints(remote, "AnsweringForever");
+    remote.pause();
+    let events = going_on_with(remote, vec![line_breakpoints("AnsweringForever", &[])]);
+    let reached = StopReason::Breakpoint {
+        ids: vec![lines[0].id],
+    };
+    let made = (events.iter())
+        .any(|event| matches!(event, Event::Stopped { reason, .. } if *reason == reached));
+    if made {
+        return None;
+    }
+    if !holds_a_stop(&events) {
+        expect_paused(remote);
+    }
+    assert_eq!(
+        standing(remote, source),
+        (
+            String::from("AnsweringForever>>answer:"),
+            String::from("^value")
+        )
+    );
+    Some(method)
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach of a slot whose stop was not made goes with its frame where
+    /// the debugger restarts it: the frame begun again reaches the slot anew,
+    /// and the method breakpoint there counts its entry, the hit after those
+    /// of the reach before, for which it stops.
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_goes_with_the_frame_restarted(lowering) {
+        let source = answering_forever(0);
+        let entered_again = match lowering {
+            Lowering::Optimized => 3,
+            Lowering::Reference => 2,
+        };
+        let (mut interpreter, class) = interpreted(&source, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let (method, reason) = terminated_runs(&mut interpreter, &instance, move |remote| {
+            let method = paused_at_a_reach(remote, &source, entered_again)?;
+            remote.send(Command::RestartFrame { frame: 0 });
+            match remote.next_event(EVENT_TIMEOUT) {
+                Some(Event::Continued) => {}
+                other => panic!("the restart's confirmation was expected, not {other:?}"),
+            }
+            Some((method, expect_stop(remote)))
+        });
+        assert_eq!(
+            reason,
+            StopReason::MethodEntry {
+                id: method,
+                others: Vec::new()
+            }
+        );
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// It goes with its frame where the debugger ends the run as well: the
+    /// blocks the end runs push activations where the frame stood, one of the
+    /// same method among them -- at the very offset for one of the numbers of
+    /// temporaries, whatever a lowering makes of the blocks.
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_goes_with_the_frame_a_termination_pops(lowering) {
+        for temporaries in 0..8 {
+            let source = answering_forever(temporaries);
+            let (mut interpreter, class) = interpreted(&source, lowering);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            terminated_runs(&mut interpreter, &instance, move |remote| {
+                paused_at_a_reach(remote, &source, 1_000_000)
+            });
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach of a slot whose stop was not made follows its frame through an
+    /// evaluation at the stop made instead, under which the stress mode
+    /// `SUSPEND_FRAMES` takes the frame apart and resumes it as another
+    /// activation: going on, the frame counts the method breakpoint there no
+    /// more, whose third hit is the next call's entry.
+    #[cfg(debug_assertions)]
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_follows_its_frame_through_an_evaluation(lowering) {
+        let source = answering_forever(0);
+        let (mut interpreter, class) = interpreted(&source, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        interpreter.set_stress(StressMode::SuspendFrames, true);
+        let (method, reason, argument) =
+            terminated_runs(&mut interpreter, &instance, move |remote| {
+                let method = paused_at_a_reach(remote, &source, 3)?;
+                let evaluated = request(
+                    remote,
+                    Command::Evaluate {
+                        frame: 0,
+                        expression: String::from("[:each | each + value] value: 1"),
+                        checked: false,
+                    },
+                );
+                assert!(
+                    matches!(
+                        &evaluated,
+                        Event::Evaluated(ns_runtime::debugger::Evaluation::Value(value))
+                            if value.label == "2"
+                    ),
+                    "the evaluation answers 2, not {evaluated:?}"
+                );
+                continue_stopped(remote);
+                let reason = expect_stop(remote);
+                Some((method, reason, top_variable(remote, "value")))
+            });
+        assert_eq!(
+            reason,
+            StopReason::MethodEntry {
+                id: method,
+                others: Vec::new()
+            }
+        );
+        assert_eq!(argument, "2");
     }
 }
 
