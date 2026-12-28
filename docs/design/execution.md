@@ -16801,16 +16801,17 @@ interpreter's. Code that is freed for other reasons -- a baseline body
 abandoned or the twin beside it, a body freed for room -- still says what the
 interpreter does, and a frame that stands in it goes on there.
 
-**What the safepoint does** is one pass over the stretch, after everything that
-could give a copy up. The word the callee of each such frame returns by is
-swapped for the address of the return stub, and a record keeps what it held
-(`LeavingFrame`: where the frame's register 0 lies, and the original address as
-a distance from the zone's start). The frame stays as it is, and so do its code
-and its descriptions, since a body a frame stands in is unlinked and not
-reclaimed. Nothing is rebuilt there, and a copy given up under a thousand frames
-costs a word and a record each. The frame the stretch stopped in waits for no
-callee: it takes the full exit from where it stands instead of going on
-(`standing::resumed`), as one refused for a debugger does.
+**What the safepoint does** is one pass over the stretch that stopped, after
+everything that could give a copy up; those below the interpreter's frames are
+told later ("The interpreter runs above standing frames"). The word the callee
+of each such frame returns by is swapped for the address of the return stub, and
+a record keeps what it held (`LeavingFrame`: where the frame's register 0 lies,
+and the original address as a distance from the zone's start). The frame stays
+as it is, and so do its code and its descriptions, since a body a frame stands
+in is unlinked and not reclaimed. Nothing is rebuilt there, and a copy given up
+under a thousand frames costs a word and a record each. The frame the stretch
+stopped in waits for no callee: it takes the full exit from where it stands
+instead of going on (`standing::resumed`), as one refused for a debugger does.
 
 **The return stub** (`stubs::assemble_return_stub`) is entered by a `ret`, never
 by a call, and so begins with nothing `enter_called` lays down
@@ -16984,37 +16985,53 @@ finds the places that hold an address into the zone before it slides the bodies
 (`held::code_places`) and rewrites them after it (`held::code_moved`).
 
 **The records of a stretch are its own.** Those of its frames that are to leave
-lie in `HeldStretch::leaving`. A copy given up while its frame is
-held gets its record at once, from whoever unlinked it (`held::leave_given_up`,
-from `Mutator::reclaim_unlinked`), since no safepoint need come before the frame
-is returned into. A baseline body abandoned under a held frame, or the twin
-beside it, runs on: its code still says what the interpreter does. An exit or a
-trap of a frame that runs on in a body nothing enters any more counts against
-nothing (`count_exit`, `count_trap`), since it says nothing of the code compiled
-since.
+lie in `HeldStretch::leaving`. A held frame in a copy given up gets its record
+just before control may come back to it (`held::place_mark`, below), and until
+then its body says so (`InstalledBody::given_up`). A baseline body abandoned
+under a held frame, or the twin beside it, runs on: its code still says what the
+interpreter does. An exit or a trap of a frame that runs on in a body nothing
+enters any more counts against nothing (`count_exit`, `count_trap`), since it
+says nothing of the code compiled since.
 
 **An unlinking asks which bodies the frames stand in**, and a body given up is
-asked about for as long as a frame stands in it. So the answer is kept
-(`held::StoodIn`): each stretch is walked once to learn its bodies while it is
-held, and once more each time a body some of its frames stand in is given up, to
-tell those to leave; an unlinking that gives up none of its bodies walks nothing
-(`a_held_stretch_is_walked_once_however_often_copies_are_unlinked`). A stretch
-that is returned into runs without a step of the runtime's, so nothing says which
-of its frames are left when an exit next holds them, and the next unlinking walks
-those afresh, at most twice
-(`an_unlinking_after_a_return_walks_the_frames_at_most_twice`). That is at most
-two steps for each frame that stands, `MAX_ACTIVATION_DEPTH` of them at most, and
-the program has paid for an unlinking: a copy's body spent
-`BUDGET_AFTER_CACHE_CHANGE`, 40,000, at least since the last, and a baseline
-body took 64 exits (`EXIT_BUDGET`) and, once abandoned before, 4,096 entries or
-two collections, each of which reads the whole stack.
+asked about for as long as a frame stands in it. Walking the frames for each
+answer would cost the program's depth each time, and does not: the answer is kept
+by a **mark**, HotSpot's stack watermark (`prior-art/jdk`,
+`runtime/stackWatermark.hpp`).
+
+- The first who asks walks the stretch and keeps how many of its frames stand in
+  each body (`held::StoodIn`, `Known::Everything`). Nothing is told to leave
+  then.
+- When the stretch is returned into, `held::place_mark` walks its topmost 32
+  frames (`FRAMES_ABOVE_A_MARK`). Those in a copy given up get their records, and
+  the next one becomes the mark: it gets a record too, so that its callee returns
+  into the return stub. The 32 run on without a step of the runtime's; those from
+  the mark on down stand until control comes back there.
+- An exit above the mark holds a stretch of which everything from the mark down
+  is known (`Known::Below`), and who asks next walks what lies above alone. A
+  return past the mark writes the mark's frame, one, and holds the rest, all
+  known; the frame's own return then moves the mark down.
+- The cut and an unwind may go past the mark. Each frame popped is taken off what
+  is known, and the cut places the next mark below the frame that goes on
+  (`held::cut_past`).
+- A compaction renumbers the bodies, and so what is known.
+
+So a frame is walked once to learn its body and once as control comes near it. An
+unlinking costs a step for each frame pushed since the last, and at most 64 more
+for each return into a stretch, however deep the program stands
+(`an_unlinking_after_a_return_walks_what_ran_since`). An ordinary return pays
+nothing. A return past a mark costs an exit, and one frame in 33 goes on in
+baseline code, only where an unlinking found the stretch held and only in one of
+more than 64 frames. A debug build holds what is known to a walk of the frames
+after every collection and compaction (`held::verify_known`).
 
 `JitStatistics` counts the stretches (`stretches_held`), the entries into them
 (`returns_into_standing`), the frames read (`frames_read`), those an unwind took
 off unread (`frames_passed`) and those rebuilt (`frames_peeled`).
 
 Rejected: a word per frame that notes which frames of a stretch have been told,
-which every return would have to keep.
+which every return would have to keep; and telling every frame of a stretch as
+its copy is given up, one walk of the whole stretch for each body.
 
 ### What it changes in the book
 

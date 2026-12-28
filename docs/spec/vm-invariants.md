@@ -3604,11 +3604,16 @@ freed because something it relied on changed -- runs none of its instructions
 again. The stopped frame takes the exit from where it stands before the code
 goes on. For every other, the word its callee returns by is made the return
 stub's address and what it held is recorded, the record and the word written
-together at the safepoint; the frame, its code and its description stay as they
-are until then. A return into the stub, the callee's result in the result
-register, makes an exit that writes the frame as the interpreter's, read by the
-description at its recorded address, and leaves those below it standing, and the
-run loop hands the frame's send the result.
+together, at the safepoint for a frame of the stretch that stopped, and for one
+below a frame of the interpreter before control can come back to it: a return
+into such a stretch, and a non-local return that goes on in it, looks at as
+many of its frames as may run on before control returns to the run loop, which
+a record of the next one, whether its copy was given up or not, makes sure of.
+The frame, its code and its description stay as they are until then. A return
+into the stub, the callee's result in the result register, makes an exit that
+writes the frame as the interpreter's, read by the description at its recorded
+address, and leaves those below it standing, and the run loop hands the frame's
+send the result.
 
 A frame that stands leaves its code in the same way where an observer changed
 what the code knows nothing of, and its record says what: an object made of one

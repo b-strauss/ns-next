@@ -50,7 +50,7 @@ use super::optimizing::description::DescribedPlace;
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
 use super::{BodyIndex, Passes, Resumption};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// The words of the entry block that say how the stretch was entered, which
@@ -92,12 +92,8 @@ pub(crate) struct HeldStretch {
     notes_object: bool,
     /// The records of those of its frames that are to leave their code.
     leaving: LeavingRecords,
-    /// Its number among the stretches held so far: those that are held stand
-    /// in the order of their numbers.
-    number: u64,
-    /// The bodies its frames stand in, each once, from the first time
-    /// `StoodIn` asked on.
-    stood_in: Vec<BodyFrames>,
+    /// What is known of the bodies its frames stand in.
+    known: Known,
     /// Those of its frames whose headers are written.
     read: ReadFrames,
 }
@@ -132,73 +128,107 @@ struct ReadFrame {
     described: Rc<Described>,
 }
 
-/// The frames of a held stretch that stand in one body.
-struct BodyFrames {
-    body: BodyIndex,
+/// How many frames stand in each body, of those counted, and in all.
+#[derive(Default)]
+struct Stood {
+    bodies: BTreeMap<BodyIndex, usize>,
     frames: usize,
-    /// Whether each of them has a record.
-    leaves: bool,
 }
 
-/// Which bodies the held frames stand in, kept as the stretches come and go.
-/// A body that was given up stays for as long as a frame stands in it, and
-/// whoever unlinks another asks about it again: an answer that walked the
-/// frames would cost the program's depth each time.
+impl Stood {
+    fn add(&mut self, body: BodyIndex) {
+        *self.bodies.entry(body).or_insert(0) += 1;
+        self.frames += 1;
+    }
+
+    fn take(&mut self, body: BodyIndex) {
+        let Some(frames) = self.bodies.get_mut(&body) else {
+            unreachable!("internal: a frame counted stands in a body counted");
+        };
+        *frames -= 1;
+        if *frames == 0 {
+            self.bodies.remove(&body);
+        }
+        self.frames -= 1;
+    }
+
+    /// Names the bodies as a compaction did, by what `code_moved` was given.
+    fn renumber(&mut self, moved: &[Option<(BodyIndex, u32)>]) {
+        self.bodies = std::mem::take(&mut self.bodies)
+            .into_iter()
+            .map(|(body, frames)| (renumbered(body, moved), frames))
+            .collect();
+    }
+}
+
+fn renumbered(body: BodyIndex, moved: &[Option<(BodyIndex, u32)>]) -> BodyIndex {
+    let Some((body, _)) = moved[body as usize] else {
+        unreachable!("internal: a body a frame stands in is not reclaimed");
+    };
+    body
+}
+
+/// A frame of a stretch from which on down the bodies are known: HotSpot's
+/// watermark (`prior-art/jdk`, `runtime/stackWatermark.hpp`). Whoever asked
+/// had walked the stretch, and then it was returned into. Its frames run
+/// without a step of the runtime's from there, so that nothing says how many
+/// are left when an exit next leaves some standing; but none below this one
+/// returns before this one does, whose callee returns into the return stub, as
+/// for a frame that is to leave its code (`jit::leaving`). So a walk ends here,
+/// and what was given up since is looked for below here only once control
+/// comes back (`place_mark`).
+pub(crate) struct Mark {
+    /// Where its register 0 lies, and its header.
+    registers: StackPosition,
+    header: PhysicalFrame,
+    body: BodyIndex,
+    /// The bodies of it and of the frames below it, down to the stretch's
+    /// outermost.
+    stood: Stood,
+}
+
+impl Mark {
+    fn renumber(&mut self, moved: &[Option<(BodyIndex, u32)>]) {
+        self.body = renumbered(self.body, moved);
+        self.stood.renumber(moved);
+    }
+}
+
+/// What is known of the bodies the frames of a held stretch stand in.
+enum Known {
+    /// Nothing: no code was given up since a frame of it ran.
+    Nothing,
+    /// Those from the mark on down.
+    Below(Mark),
+    /// All of them.
+    Everything(Stood),
+}
+
+/// How many frames of a stretch known run on past the return into it before
+/// control comes back at the mark. One frame in so many leaves its code for
+/// it, and an unlinking walks as many again at most.
+const FRAMES_ABOVE_A_MARK: usize = 32;
+
+/// Which bodies the held frames stand in, and those below the mark of the
+/// stretch that runs, kept as they come and go. A body that was given up stays
+/// for as long as a frame stands in it, and whoever unlinks another asks about
+/// it again: an answer that walked the frames would cost the program's depth
+/// each time.
 ///
-/// While it is held, a stretch is walked once to learn its bodies, and once
-/// more each time a body some of its frames stand in is given up, to tell
-/// those to leave (`leave`); an unlinking that gives up none of its bodies
-/// walks nothing. Once it is returned into, its
-/// frames run without a step of the runtime's, so that nothing says which of
-/// them stand when an exit makes the next stretch of what is left: it is
-/// walked afresh. An unlinking therefore costs at most two steps for each
-/// frame that stands, of which there are at most `MAX_ACTIVATION_DEPTH`, and
-/// the program has paid for each: a copy is unlinked after its body spent
-/// `BUDGET_AFTER_CACHE_CHANGE` at least since the last, a baseline body after
-/// `EXIT_BUDGET` exits and, abandoned before, `REVIVAL_ENTRIES` entries or two
-/// collections, each of which reads the whole stack.
+/// A frame is walked once to learn its body, by the first who asks while it
+/// stands (`bodies`), and once more as the stretch it is in is returned into,
+/// at most `FRAMES_ABOVE_A_MARK` ahead of the return to it, to tell it to leave
+/// where its body was given up (`place_mark`). Those that then ran on are
+/// walked again by the next who asks. So an unlinking costs a step for each
+/// frame pushed since the last, and two for each of the at most twice
+/// `FRAMES_ABOVE_A_MARK` known frames that each return into a stretch lets run,
+/// however deep the program stands.
 #[derive(Default)]
 pub(crate) struct StoodIn {
-    bodies: std::collections::BTreeMap<BodyIndex, BodyStretches>,
-    /// The number of the first stretch not asked for its bodies yet: none
-    /// from there on was.
-    unasked_from: u64,
-    /// The number of the next stretch.
-    next: u64,
+    all: Stood,
     /// How many steps down held stretches were taken so far.
     #[cfg(test)]
     pub(super) steps: std::cell::Cell<u64>,
-}
-
-/// The stretches with a frame in one body.
-#[derive(Default)]
-struct BodyStretches {
-    count: usize,
-    /// The numbers of those whose frames in the body may lack a record,
-    /// ascending.
-    untold: Vec<u64>,
-}
-
-impl StoodIn {
-    /// Forgets that the stretch of `number` has a frame in `body`.
-    fn leave(&mut self, number: u64, body: BodyIndex) {
-        let Some(stretches) = self.bodies.get_mut(&body) else {
-            unreachable!("internal: a body frames stand in is counted");
-        };
-        stretches.count -= 1;
-        if stretches.count == 0 {
-            self.bodies.remove(&body);
-        } else if let Ok(position) = stretches.untold.binary_search(&number) {
-            stretches.untold.remove(position);
-        }
-    }
-
-    /// Forgets the stretch `held`, which is gone.
-    fn forget(&mut self, held: &HeldStretch) {
-        for each in &held.stood_in {
-            self.leave(held.number, each.body);
-        }
-    }
 }
 
 impl HeldStretch {
@@ -286,6 +316,7 @@ pub(super) fn stand_below(mutator: &mut Mutator<'_>, entry: StackPosition, calle
 /// above them returns into them from here on.
 pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
     let Some(ToHold { callee, entry, top }) = mutator.jit.to_hold.take() else {
+        forget_mark(mutator);
         return false;
     };
     let notes_object = match entered {
@@ -296,8 +327,17 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
     mutator.heap.return_into_standing(above);
     let entered_words = ENTERED_WORDS.map(|word| mutator.jit.block.get(word.index()));
     let leaving = std::mem::take(&mut mutator.jit.leaving);
-    let number = mutator.jit.stood_in.next;
-    mutator.jit.stood_in.next += 1;
+    let known = match mutator.jit.mark.take() {
+        None => Known::Nothing,
+        // The callee of the mark's frame returned, and it is the one written.
+        Some(mark) if mark.registers == callee.registers => {
+            let mut stood = mark.stood;
+            stood.take(mark.body);
+            mutator.jit.stood_in.all.take(mark.body);
+            Known::Everything(stood)
+        }
+        Some(mark) => Known::Below(mark),
+    };
     mutator.jit.held.push(HeldStretch {
         callee,
         entry,
@@ -306,12 +346,33 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
         entered_words,
         notes_object,
         leaving,
-        number,
-        stood_in: Vec::new(),
+        known,
         read: ReadFrames::default(),
     });
     mutator.jit.statistics.stretches_held += 1;
     true
+}
+
+/// Whether no frame is held, and none counted: what a test asks between runs.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn holds_nothing(mutator: &Mutator<'_>) -> bool {
+    let jit = &mutator.jit;
+    jit.held.is_empty() && jit.mark.is_none() && jit.stood_in.all.frames == 0
+}
+
+/// Forgets the mark of the stretch that ran, whose frames are gone.
+pub(super) fn forget_mark(mutator: &mut Mutator<'_>) {
+    if let Some(mark) = mutator.jit.mark.take() {
+        forget_stood(&mut mutator.jit.stood_in.all, &mark.stood);
+    }
+}
+
+fn forget_stood(all: &mut Stood, stood: &Stood) {
+    for (body, frames) in &stood.bodies {
+        for _ in 0..*frames {
+            all.take(*body);
+        }
+    }
 }
 
 /// One step down a held stretch: the frame `callee` returns into, and that
@@ -419,7 +480,7 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     mutator.jit.statistics.frames_peeled += 1;
     #[cfg(test)]
     super::inlining_tests::record_step(mutator, step.frame.registers);
-    stands_no_more(mutator, index, step.frame.call.body);
+    stands_no_more(mutator, index, &step.frame);
     if is_entry {
         mutator.jit.held.remove(index);
         return;
@@ -429,16 +490,21 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     mutator.jit.held[index].callee = step.next;
 }
 
-/// Takes one frame in `body` off what the stretch at `index` has.
-fn stands_no_more(mutator: &mut Mutator<'_>, index: usize, body: BodyIndex) {
+/// Takes `frame`, the topmost, off what is known of the stretch at `index`.
+fn stands_no_more(mutator: &mut Mutator<'_>, index: usize, frame: &WalkedFrame) {
     let held = &mut mutator.jit.held[index];
-    if let Some(position) = held.stood_in.iter().position(|each| each.body == body) {
-        held.stood_in[position].frames -= 1;
-        if held.stood_in[position].frames == 0 {
-            held.stood_in.swap_remove(position);
-            mutator.jit.stood_in.leave(held.number, body);
+    let body = frame.call.body;
+    let mut stood = match std::mem::replace(&mut held.known, Known::Nothing) {
+        Known::Everything(stood) => stood,
+        Known::Below(mark) if mark.registers == frame.registers => mark.stood,
+        other => {
+            held.known = other;
+            return;
         }
-    }
+    };
+    stood.take(body);
+    held.known = Known::Everything(stood);
+    mutator.jit.stood_in.all.take(body);
 }
 
 /// Makes every held frame the interpreter's, as an exit that rebuilds every
@@ -950,7 +1016,7 @@ pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {
         };
         let activations = said.activations() - i64::from(!counted);
         mutator.heap.adjust_counted_depth(-activations);
-        stands_no_more(mutator, index, frame.call.body);
+        stands_no_more(mutator, index, &frame);
         let held = &mut mutator.jit.held[index];
         held.callee = step.next;
         if step.leaves {
@@ -1084,25 +1150,20 @@ pub(super) fn activation_unless_held<'gc>(
     mutator.heap.frame_activation(frame)
 }
 
-/// The bodies the frames of `held` stand in, each once: one step a frame.
-fn stood_in(mutator: &Mutator<'_>, held: &HeldStretch) -> Vec<BodyFrames> {
-    let mut bodies = std::collections::BTreeMap::new();
+/// The bodies the frames of `held` stand in from the topmost down, to its
+/// outermost or to before the one at `until`: one step a frame.
+fn stood_in(mutator: &Mutator<'_>, held: &HeldStretch, until: Option<StackPosition>) -> Stood {
+    let mut stood = Stood::default();
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let mut step = step_below(mutator, &held.callee, &mut leaving);
-    loop {
-        *bodies.entry(step.frame.call.body).or_insert(0) += 1;
+    while Some(step.frame.registers) != until {
+        stood.add(step.frame.call.body);
         if step.frame.registers == held.entry {
             break;
         }
         step = step_below(mutator, &step.next, &mut leaving);
     }
-    (bodies.into_iter())
-        .map(|(body, frames)| BodyFrames {
-            body,
-            frames,
-            leaves: false,
-        })
-        .collect()
+    stood
 }
 
 /// How many frames the held stretches have, and the code whose optimized copy
@@ -1117,9 +1178,11 @@ pub(super) fn frames_held(
     forget_what_was_read(mutator);
     let mutator = &*mutator;
     let steps = mutator.jit.stood_in.steps.get();
-    let mut frames = std::collections::BTreeMap::new();
-    for each in (mutator.jit.held.iter()).flat_map(|held| stood_in(mutator, held)) {
-        *frames.entry(each.body).or_insert(0) += each.frames;
+    let mut frames = BTreeMap::new();
+    for held in &mutator.jit.held {
+        for (body, count) in stood_in(mutator, held, None).bodies {
+            *frames.entry(body).or_insert(0) += count;
+        }
     }
     mutator.jit.stood_in.steps.set(steps);
     let most = (frames.iter())
@@ -1130,97 +1193,168 @@ pub(super) fn frames_held(
     (frames.values().sum(), most)
 }
 
-/// The held stretch of `number`, unless it is gone.
-fn index_of_number(held: &[HeldStretch], number: u64) -> Option<usize> {
-    held.binary_search_by_key(&number, |held| held.number).ok()
-}
-
-/// The bodies the held frames stand in, ascending, each once: a step for
-/// each, and one for each frame of the stretches not asked before.
+/// The bodies the held frames stand in, and those below the mark of the
+/// stretch that stopped, ascending, each once: a step for each, for each held
+/// stretch, and for each frame not asked about before.
 pub(crate) fn bodies(mutator: &mut Mutator<'_>) -> Vec<BodyIndex> {
-    let unasked_from = mutator.jit.stood_in.unasked_from;
-    mutator.jit.stood_in.unasked_from = mutator.jit.stood_in.next;
-    let first = (mutator.jit.held).partition_point(|held| held.number < unasked_from);
-    for index in first..mutator.jit.held.len() {
+    // Whoever is returned into is asked about whole, and lies above every
+    // stretch that is.
+    for index in (0..mutator.jit.held.len()).rev() {
+        let until = match &mutator.jit.held[index].known {
+            Known::Everything(_) => break,
+            Known::Below(mark) => Some(mark.registers),
+            Known::Nothing => None,
+        };
         forget_read(mutator, index);
-        let number = mutator.jit.held[index].number;
-        let bodies = stood_in(mutator, &mutator.jit.held[index]);
-        for each in &bodies {
-            let stretches = mutator.jit.stood_in.bodies.entry(each.body).or_default();
-            stretches.count += 1;
-            stretches.untold.push(number);
+        let above = stood_in(mutator, &mutator.jit.held[index], until);
+        let held = &mut mutator.jit.held[index];
+        let mut stood = match std::mem::replace(&mut held.known, Known::Nothing) {
+            Known::Below(mark) => mark.stood,
+            _ => Stood::default(),
+        };
+        for (body, frames) in above.bodies {
+            for _ in 0..frames {
+                stood.add(body);
+                mutator.jit.stood_in.all.add(body);
+            }
         }
-        mutator.jit.held[index].stood_in = bodies;
+        held.known = Known::Everything(stood);
     }
-    mutator.jit.stood_in.bodies.keys().copied().collect()
+    mutator.jit.stood_in.all.bodies.keys().copied().collect()
 }
 
-/// Has every held frame in a copy given up since it was compiled leave it once
-/// its callee returns, but for those that are to leave already
-/// (`standing::leave`): what whoever unlinks code asks last, once `bodies`
-/// answered.
-pub(crate) fn leave_given_up(mutator: &mut Mutator<'_>) {
-    leave(mutator, false);
+/// Has the topmost frames of `stood` leave their code once their callees return
+/// where it was given up since it was compiled, as they are about to run:
+/// `callee`, which returns into the topmost, is the one whose own return
+/// address this may change. All of them where they are few, and otherwise
+/// `FRAMES_ABOVE_A_MARK`, the next being the mark answered. One step a frame.
+/// `leaving` holds the records of the stretch.
+fn place_mark(
+    mutator: &mut Mutator<'_>,
+    callee: &mut AboveStanding,
+    leaving: &mut LeavingRecords,
+    mut stood: Stood,
+) -> Option<Mark> {
+    let marks = stood.frames > 2 * FRAMES_ABOVE_A_MARK;
+    let mut mark = None;
+    let mut above = *callee;
+    // Where the word is that the next frame's callee returns by: `callee`'s own
+    // for the topmost.
+    let mut place: Option<StackPosition> = None;
+    let mut told = Vec::new();
+    let mut walk = mutator.jit.leaving_frames_of(leaving, None);
+    let mut passed = 0;
+    while stood.frames > 0 {
+        let step = step_below(mutator, &above, &mut walk);
+        let frame = &step.frame;
+        let body = frame.call.body;
+        let is_mark = marks && passed == FRAMES_ABOVE_A_MARK;
+        if !step.leaves && (is_mark || mutator.jit.bodies[body as usize].given_up) {
+            told.push((place, frame.registers, frame.return_address));
+        }
+        if is_mark {
+            mark = Some((frame.registers, step.next.header, body));
+            break;
+        }
+        stood.take(body);
+        mutator.jit.stood_in.all.take(body);
+        passed += 1;
+        place = Some(return_address_place(
+            frame.registers,
+            frame.call.frame_arguments,
+        ));
+        above = step.next;
+    }
+    tell_to_leave(mutator, callee, leaving, told);
+    mark.map(|(registers, header, body)| Mark {
+        registers,
+        header,
+        body,
+        stood,
+    })
 }
 
-/// Has every held frame in a copy given up leave it once its callee returns,
-/// or `all` of optimized code, as the stress mode `LEAVE_CALLERS` asks. One
-/// walk over the frames of each stretch some of which are still to be told so,
-/// and a step for each body a held frame stands in.
-pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
-    let standing_in = bodies(mutator);
-    let mut untold = Vec::new();
-    for body in standing_in {
-        let installed = &mutator.jit.bodies[body as usize];
-        if (installed.given_up || all && installed.tier == super::Tier::Optimized)
-            && let Some(stretches) = mutator.jit.stood_in.bodies.get_mut(&body)
-        {
-            untold.append(&mut stretches.untold);
-        }
-    }
-    untold.sort_unstable();
-    untold.dedup();
-    if untold.is_empty() {
-        return;
-    }
-    for number in &untold {
-        if let Some(index) = index_of_number(&mutator.jit.held, *number) {
-            forget_read(mutator, index);
-        }
-    }
+/// Has each frame `told` names leave its code once its callee returns: by the
+/// word that one returns by, `callee`'s own for none, where the frame's
+/// register 0 lies, and where it would have been returned into.
+fn tell_to_leave(
+    mutator: &mut Mutator<'_>,
+    callee: &mut AboveStanding,
+    leaving: &mut LeavingRecords,
+    told: Vec<(Option<StackPosition>, StackPosition, u64)>,
+) {
     let return_stub = mutator.jit.leaving_frames().return_stub();
     let zone = mutator.jit.zone_address();
+    for (place, registers, return_address) in told {
+        let Ok(original) = u32::try_from(return_address - zone) else {
+            unreachable!("internal: a frame returns into the code zone");
+        };
+        leaving.insert(LeavingFrame::new(registers, CodeOffset(original)));
+        match place {
+            Some(place) => mutator.heap.set_walked_word(place, return_stub),
+            None => callee.return_address = return_stub,
+        }
+        mutator.jit.statistics.leaving_frames += 1;
+    }
+}
+
+/// Notes that the cut took the frames whose headers and bodies `popped` names
+/// off the stretch that runs, the last of them the one whose caller goes on.
+/// `last` says where that one's register 0 and its header lay, and `None` that
+/// it was the outermost. Where the mark's frame went with them the next is
+/// placed, below where code runs from here on. Answers where it does: at
+/// `return_address`, the last one's own, unless its caller is to leave its code.
+pub(super) fn cut_past(
+    mutator: &mut Mutator<'_>,
+    popped: impl Iterator<Item = (PhysicalFrame, BodyIndex)>,
+    last: Option<(StackPosition, PhysicalFrame)>,
+    return_address: u64,
+) -> u64 {
+    let Some(mark) = mutator.jit.mark.take() else {
+        return return_address;
+    };
+    if mutator.jit.leaving.get(mark.registers).is_some() {
+        mutator.jit.mark = Some(mark);
+        return return_address;
+    }
+    let mut stood = mark.stood;
+    for (_, body) in popped.filter(|(header, _)| !header.is_above(mark.header)) {
+        stood.take(body);
+        mutator.jit.stood_in.all.take(body);
+    }
+    let Some((registers, header)) = last else {
+        forget_stood(&mut mutator.jit.stood_in.all, &stood);
+        return return_address;
+    };
+    // No block is the home of a return.
+    let mut callee = AboveStanding {
+        registers,
+        header,
+        past_slots: false,
+        return_address,
+    };
+    let mut leaving = std::mem::take(&mut mutator.jit.leaving);
+    mutator.jit.mark = place_mark(mutator, &mut callee, &mut leaving, stood);
+    mutator.jit.leaving = leaving;
+    callee.return_address
+}
+
+/// Has every held frame of optimized code, and every one in a copy given up,
+/// leave it once its callee returns, as the stress mode `LEAVE_CALLERS` asks.
+/// One step a frame.
+pub(crate) fn leave_all(mutator: &mut Mutator<'_>) {
+    forget_what_was_read(mutator);
     let mut stretches = std::mem::take(&mut mutator.jit.held);
-    for number in untold {
-        let Some(index) = index_of_number(&stretches, number) else {
-            continue;
-        };
-        let held = &mut stretches[index];
-        let is_to_leave = |body: BodyIndex| {
-            let body = &mutator.jit.bodies[body as usize];
-            body.given_up || all && body.tier == super::Tier::Optimized
-        };
-        if !(held.stood_in.iter()).any(|each| !each.leaves && is_to_leave(each.body)) {
-            continue;
-        }
-        for each in &mut held.stood_in {
-            each.leaves |= is_to_leave(each.body);
-        }
-        let mut records = Vec::new();
-        // Where the word is that the next frame's callee returns by: the
-        // stretch's own for the topmost.
-        let mut place: Option<StackPosition> = None;
+    for held in &mut stretches {
+        let mut told = Vec::new();
+        let mut place = None;
         let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
         let mut step = step_below(mutator, &held.callee, &mut leaving);
-        let mut swapped = Vec::new();
         loop {
             let frame = &step.frame;
-            if !step.leaves && is_to_leave(frame.call.body) {
-                let Ok(original) = u32::try_from(frame.return_address - zone) else {
-                    unreachable!("internal: a frame returns into the code zone");
-                };
-                records.push(LeavingFrame::new(frame.registers, CodeOffset(original)));
-                swapped.push(place);
+            let body = &mutator.jit.bodies[frame.call.body as usize];
+            if !step.leaves && (body.given_up || body.tier == super::Tier::Optimized) {
+                told.push((place, frame.registers, frame.return_address));
             }
             if frame.registers == held.entry {
                 break;
@@ -1231,16 +1365,7 @@ pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
             ));
             step = step_below(mutator, &step.next, &mut leaving);
         }
-        for place in swapped {
-            match place {
-                Some(place) => mutator.heap.set_walked_word(place, return_stub),
-                None => held.callee.return_address = return_stub,
-            }
-            mutator.jit.statistics.leaving_frames += 1;
-        }
-        for record in records {
-            held.leaving.insert(record);
-        }
+        tell_to_leave(mutator, &mut held.callee, &mut held.leaving, told);
     }
     mutator.jit.held = stretches;
 }
@@ -1301,12 +1426,17 @@ pub(super) fn code_moved(
     places: &[Vec<CodePlace>],
     moved: &[Option<(BodyIndex, u32)>],
 ) {
-    // The bodies have other numbers now: every stretch is asked afresh.
-    mutator.jit.stood_in.bodies.clear();
-    mutator.jit.stood_in.unasked_from = 0;
+    mutator.jit.stood_in.all.renumber(moved);
+    if let Some(mark) = &mut mutator.jit.mark {
+        mark.renumber(moved);
+    }
     let mut all = std::mem::take(&mut mutator.jit.held);
     for (held, places) in all.iter_mut().zip(places) {
-        held.stood_in.clear();
+        match &mut held.known {
+            Known::Nothing => {}
+            Known::Below(mark) => mark.renumber(moved),
+            Known::Everything(stood) => stood.renumber(moved),
+        }
         for CodePlace { body, held_in } in places {
             let Some((_, delta)) = moved[*body as usize] else {
                 unreachable!("internal: a body a frame stands in is not reclaimed");
@@ -1342,6 +1472,56 @@ pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
         }
         assert_eq!(leaving.len(), 0, "internal: a record names a held frame");
     }
+    verify_known(mutator);
+}
+
+/// That what is known of the bodies the frames stand in is so, and that no
+/// more is counted.
+#[cfg(debug_assertions)]
+fn verify_known(mutator: &Mutator<'_>) {
+    let mut all: BTreeMap<BodyIndex, usize> = BTreeMap::new();
+    let mut count = |stood: &Stood| {
+        for (body, frames) in &stood.bodies {
+            *all.entry(*body).or_insert(0) += frames;
+        }
+    };
+    #[cfg(test)]
+    let steps = mutator.jit.stood_in.steps.get();
+    for held in &mutator.jit.held {
+        let (known, above) = match &held.known {
+            Known::Nothing => continue,
+            Known::Below(mark) => {
+                assert!(
+                    held.leaving.get(mark.registers).is_some(),
+                    "internal: a mark"
+                );
+                (&mark.stood, stood_in(mutator, held, Some(mark.registers)))
+            }
+            Known::Everything(stood) => (stood, Stood::default()),
+        };
+        count(known);
+        let mut stood = stood_in(mutator, held, None);
+        for (body, frames) in above.bodies {
+            for _ in 0..frames {
+                stood.take(body);
+            }
+        }
+        assert_eq!(known.frames, stood.frames, "internal: the frames known");
+        assert_eq!(known.bodies, stood.bodies, "internal: the bodies known");
+    }
+    #[cfg(test)]
+    mutator.jit.stood_in.steps.set(steps);
+    if let Some(mark) = &mutator.jit.mark {
+        assert!(
+            mutator.jit.leaving.get(mark.registers).is_some(),
+            "internal: a mark"
+        );
+        count(&mark.stood);
+    }
+    assert_eq!(
+        mutator.jit.stood_in.all.bodies, all,
+        "internal: all counted"
+    );
 }
 
 /// The rebuilt frame above the innermost held stretch returned `value`'s word
@@ -1374,10 +1554,18 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         return Resumption::ReturnedToSend { sender, value };
     }
     forget_read(mutator, index);
-    let Some(held) = mutator.jit.held.pop() else {
+    let Some(mut held) = mutator.jit.held.pop() else {
         unreachable!("internal: found above");
     };
-    mutator.jit.stood_in.forget(&held);
+    debug_assert!(
+        mutator.jit.mark.is_none(),
+        "internal: no stretch above the one returned into is left"
+    );
+    mutator.jit.mark = match held.known {
+        Known::Nothing => None,
+        Known::Below(mark) => Some(mark),
+        Known::Everything(stood) => place_mark(mutator, &mut held.callee, &mut held.leaving, stood),
+    };
     // A return takes the frame register back to the slots its call placed
     // its arguments on, which a block a closure stub shifted lies past.
     let slots = {

@@ -1560,15 +1560,16 @@ impl Mutator<'_> {
     /// (`JitState::reclaim`): what whoever unlinks calls once it has
     /// written the holders afresh, after the last body it unlinked, and a
     /// full collection before it marks, so that a body whose last frame has
-    /// left since goes then. The frames are walked once, and only when
-    /// something is unlinked. Only between entries.
+    /// left since goes then. Only frames not asked about before are walked
+    /// (`held::StoodIn`), and only when something is unlinked. One in a copy
+    /// given up is told to leave it as control comes near
+    /// (`held::place_mark`). Only between entries.
     pub(crate) fn reclaim_unlinked(&mut self) {
         if self.jit.unlinked.is_empty() {
             return;
         }
         let standing = self.standing_bodies();
         self.jit.reclaim_unlinked_since(0, &standing);
-        super::held::leave_given_up(self);
     }
 
     /// The installed bodies a frame stands in, ascending, whose bytes must

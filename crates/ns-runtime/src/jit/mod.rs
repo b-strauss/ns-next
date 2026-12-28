@@ -85,8 +85,6 @@ pub(crate) mod held {
     ) {
         scope.set_register(&mut mutator.heap, register, value);
     }
-
-    pub(crate) fn leave_given_up(_mutator: &mut Mutator<'_>) {}
 }
 pub(crate) mod integer_operations;
 #[cfg(ns_jit)]
@@ -2200,6 +2198,10 @@ pub(crate) struct JitState {
     /// The bodies those frames stand in.
     #[cfg(ns_jit)]
     pub(crate) stood_in: held::StoodIn,
+    /// The mark in the stretch of frames that runs, or that stopped, if it has
+    /// one: the held ones have their own.
+    #[cfg(ns_jit)]
+    pub(crate) mark: Option<held::Mark>,
     /// What the exit being taken leaves standing, from its walk until the run
     /// loop's side has it (`held::hold`).
     #[cfg(ns_jit)]
@@ -2553,6 +2555,8 @@ impl JitState {
             held: Vec::new(),
             #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
+            #[cfg(ns_jit)]
+            mark: None,
             #[cfg(ns_jit)]
             to_hold: None,
             #[cfg(ns_jit)]
@@ -3753,6 +3757,8 @@ impl JitState {
             held: Vec::new(),
             #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
+            #[cfg(ns_jit)]
+            mark: None,
             #[cfg(ns_jit)]
             to_hold: None,
             #[cfg(ns_jit)]

@@ -292,7 +292,7 @@ impl Interpreter {
         self.enter(|mutator| {
             crate::jit::standing::leave(mutator, every_frame_leaves);
             if every_frame_leaves {
-                crate::jit::held::leave(mutator, true);
+                crate::jit::held::leave_all(mutator);
             }
         });
         let more = self.world.collection_requested()
@@ -527,7 +527,7 @@ impl Interpreter {
                     && some_stand
                     && stress.due(traced_size)
                 {
-                    self.enter(|mutator| crate::jit::held::leave(mutator, true));
+                    self.enter(crate::jit::held::leave_all);
                 }
             }
             // After the others, which leave the stack as they find it:

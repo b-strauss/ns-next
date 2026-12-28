@@ -54,7 +54,7 @@ pub(crate) struct CutAnswer {
     pub(crate) frame_register: u64,
 }
 
-/// A frame above the home the walk passed: the frame by its header, its
+/// A frame the walk passed, or the home: the frame by its header, its
 /// body, and the program counter it stopped at -- the `NonLocalReturn` for
 /// the innermost, a send for every other.
 struct PassedFrame {
@@ -67,10 +67,11 @@ struct PassedFrame {
 /// the `cut_frame` that answers. Rust's alone; machine code never reads it.
 #[derive(Default)]
 pub(crate) struct CutWalk {
-    /// The frame the walk stands at, whose return address the next step
-    /// reads: its register 0's position, and its body.
-    current: Option<(StackPosition, Installed)>,
-    /// Every frame above the home passed so far, innermost first.
+    /// Where register 0 of the frame the walk stands at lies, the last of
+    /// `passed`, whose return address the next step reads.
+    current: Option<StackPosition>,
+    /// Every frame above the home passed so far, innermost first, and once the
+    /// walk is through, the home where it is a compiled frame.
     passed: Vec<PassedFrame>,
     /// The frame of the home's activation, set where the walk is set out.
     home: PhysicalFrame,
@@ -189,10 +190,10 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     walk.value = value;
     walk.passed.push(PassedFrame {
         header,
-        installed: installed.clone(),
+        installed,
         program_counter,
     });
-    walk.current = Some((register_base, installed));
+    walk.current = Some(register_base);
     u64::from(CONTINUE)
 }
 
@@ -212,10 +213,13 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// handler the interpreter's unwinder decides; `CONTINUE` for any other
 /// caller, which the walk passes.
 pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
-    let Some((current_base, current)) = mutator.jit.cut.current.take() else {
+    let walk = &mut mutator.jit.cut;
+    let (Some(current_base), Some(current)) = (walk.current.take(), walk.passed.last()) else {
         unreachable!("internal: the cut's walk stands at a frame");
     };
-    let place = return_address_place(current_base, current.code.argument_count);
+    let current = &current.installed.code;
+    let current_is_block = current.kind == CodeKind::Block;
+    let place = return_address_place(current_base, current.argument_count);
     let mut return_address = mutator.heap.walked_word(place);
     let mut leaving = mutator.jit.leaving_frames_below(mutator.jit.cut.leaving);
     if let Some((original, registers)) = leaving.named_by(return_address) {
@@ -252,7 +256,7 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
         mutator.jit.cut_declined_for_a_method_exit = true;
         return u64::from(EXIT);
     }
-    let caller_base = caller_of(current_base, current.code.kind == CodeKind::Block, &call);
+    let caller_base = caller_of(current_base, current_is_block, &call);
     let walk = &mut mutator.jit.cut;
     let (home, entry) = (walk.home, walk.entry);
     let at_entry = caller_base == walk.entry_base;
@@ -290,12 +294,14 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
             resume_address: mutator.heap.walked_word(home_place),
             frame_register: mutator.heap.machine_address_of(caller_base),
         };
-        let home = (!at_entry).then_some(PassedFrame {
-            header: caller_frame,
-            installed: caller,
-            program_counter,
-        });
-        return pop_to_the_home(mutator, home, answer);
+        if !at_entry {
+            mutator.jit.cut.passed.push(PassedFrame {
+                header: caller_frame,
+                installed: caller,
+                program_counter,
+            });
+        }
+        return pop_to_the_home(mutator, (!at_entry).then_some(caller_base), answer);
     }
     if !caller_frame.is_above(entry) || caller.code.unwind_marker.is_some() {
         walk.reset();
@@ -303,32 +309,61 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     }
     walk.passed.push(PassedFrame {
         header: caller_frame,
-        installed: caller.clone(),
+        installed: caller,
         program_counter,
     });
-    walk.current = Some((caller_base, caller));
+    walk.current = Some(caller_base);
     u64::from(CONTINUE)
 }
 
-/// Pops every frame the walk passed and the home -- a compiled frame
-/// `home` describes, or the stretch's entry frame for `None` -- as their
-/// returns pop them: each reified one divorced, recording the program
-/// counter its frame stopped at, as the interpreter's unwind and the
-/// home's return divorce it, and each one's count taken off the depth
-/// count, which every compiled frame's prologue took and the home's own
-/// return takes, whatever the stub it returns into does next. Writes the
-/// answer into the entry block for the stub and answers the address it
-/// resumes at.
-fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer: CutAnswer) -> u64 {
+/// Drops the records of the frames popped, `passed` in the walk's list, down to
+/// `outermost`, the outermost that has one. `home_base` is `pop_to_the_home`'s.
+/// Answers where code resumes (`held::cut_past`): at `resume_address` or in
+/// the return stub. Out of line of the leaf, which passes such a frame seldom.
+#[cold]
+#[inline(never)]
+fn drop_records(
+    mutator: &mut Mutator<'_>,
+    outermost: StackPosition,
+    home_base: Option<StackPosition>,
+    resume_address: u64,
+) -> u64 {
+    mutator.jit.leaving.drop_from(outermost);
     let passed = std::mem::take(&mut mutator.jit.cut.passed);
+    let popped = (passed.iter()).map(|frame| (frame.header, frame.installed.index));
+    let last = home_base.zip(passed.last().map(|home| home.header));
+    let address = super::held::cut_past(mutator, popped, last, resume_address);
+    mutator.jit.cut.passed = passed;
+    address
+}
+
+/// Pops every frame the walk passed and the home -- a compiled frame, the last
+/// of the walk's list, whose register 0 lies at `home_base`, or the stretch's
+/// entry frame for `None` -- as their returns pop them: each reified one
+/// divorced, recording the program counter its frame stopped at, as the
+/// interpreter's unwind and the home's return divorce it, and each one's
+/// count taken off the depth count, which every compiled frame's prologue
+/// took and the home's own return takes, whatever the stub it returns into
+/// does next. Writes the answer into the entry block for the stub and
+/// answers the address it resumes at, the return stub's where the caller of
+/// the home turns out to stand in a copy given up (`held::cut_past`).
+fn pop_to_the_home(
+    mutator: &mut Mutator<'_>,
+    home_base: Option<StackPosition>,
+    mut answer: CutAnswer,
+) -> u64 {
     #[cfg(test)]
     {
         let lookups = mutator.jit.return_lookups.get() - mutator.jit.cut.lookups_before;
+        // The home is popped, never passed.
+        let passed = &mutator.jit.cut.passed;
+        let passed = &passed[..passed.len() - usize::from(home_base.is_some())];
         let optimized = passed.iter().filter(|frame| frame.installed.optimized);
         let optimized = optimized.count();
-        super::inlining_tests::record_cut(mutator, (passed.len(), optimized), lookups);
+        let counts = (passed.len(), optimized);
+        super::inlining_tests::record_cut(mutator, counts, lookups);
     }
-    for frame in passed.iter().chain(home.iter()) {
+    for frame in &mutator.jit.cut.passed {
         if frame.installed.reifies {
             divorce_machine_frame(
                 &mut mutator.heap,
@@ -339,7 +374,7 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
             );
         }
     }
-    if home.is_none() {
+    if home_base.is_none() {
         let Some(entry) = mutator.heap.top_activation() else {
             unreachable!("internal: machine code runs above its entry's frame");
         };
@@ -355,18 +390,18 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
         );
     }
     // The frames are bounded by the depth limit and its reserve.
-    let Ok(popped) = i64::try_from(passed.len()) else {
+    let Ok(popped) = i64::try_from(mutator.jit.cut.passed.len()) else {
         unreachable!("internal: a stretch holds fewer frames than the depth limit allows");
     };
-    mutator.heap.adjust_counted_depth(-(popped + 1));
+    let entry = i64::from(home_base.is_none());
+    mutator.heap.adjust_counted_depth(-(popped + entry));
     // The records of the popped frames go with them, the home's among them.
     // Its caller's stays: the home's own return address names it, by which
     // the walk took no step.
     if let Some(outermost) = mutator.jit.cut.leaving {
-        mutator.jit.leaving.drop_from(outermost);
+        answer.resume_address = drop_records(mutator, outermost, home_base, answer.resume_address);
     }
     let walk = &mut mutator.jit.cut;
-    walk.passed = passed;
     let value = walk.value;
     walk.reset();
     let block = &mutator.jit.block;

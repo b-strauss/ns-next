@@ -249,6 +249,9 @@ pub(crate) enum AtSafepoint {
     /// The body's machine code, in which no frame stands, is freed and the
     /// code zone compacted, so that every body past it moves.
     Compact(Weak<CompiledCode>),
+    /// Every frame of optimized code that stands below the interpreter is told
+    /// to leave it.
+    LeaveHeld,
     /// Each of these, in their order, at the one safepoint.
     All(Vec<AtSafepoint>),
 }
@@ -291,6 +294,7 @@ pub(super) fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
                 act(mutator, action);
             }
         }
+        AtSafepoint::LeaveHeld => super::held::leave_all(mutator),
         AtSafepoint::Invalidate(codes) => {
             let mut entries = Vec::new();
             for code in codes {
