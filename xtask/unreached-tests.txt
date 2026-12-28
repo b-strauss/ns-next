@@ -2819,6 +2819,7 @@ xtask::bin/xtask tests::only_formatting_runs_without_the_shipped_code
 xtask::bin/xtask tests::only_keeps_the_named_step_and_the_shipped_code
 xtask::bin/xtask tests::only_linux_runs_the_benchmark_programs
 xtask::bin/xtask tests::only_one_stress_run_keeps_that_run_alone
+xtask::bin/xtask tests::only_steps_that_check_nothing_pass_over_a_failure
 xtask::bin/xtask tests::only_the_shipped_code_keeps_it_alone
 xtask::bin/xtask tests::the_aarch64_suite_runs_for_its_target
 xtask::bin/xtask tests::the_codegen_group_runs_the_budgets

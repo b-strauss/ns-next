@@ -54,10 +54,12 @@ jobs:
       # 15542, whose maintainer's workaround this is, a partial one in their
       # words). TEMP lies on C:, the slower disk, and the runner's own temporary
       # directory on D: beside the checkout. Each line runs whatever became of the
-      # one before it, and none can fail the job.
+      # one before it, and none can fail the job, a service that never stops
+      # included: a step past its time limit has failed, which this one may.
       - name: Quiet the Windows runner
         if: ${{ runner.os == 'Windows' }}
         continue-on-error: true
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'

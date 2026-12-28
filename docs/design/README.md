@@ -916,7 +916,10 @@ linking is at most 6 % of what the workspace's build costs there, 45 s of 780
 over four of the development machine's threads, and `rust-lld` brought that build
 from 195 s to 190 and one with every dependency from 89 to 99 (2026-12-28). Each job on Windows first stops Windows Update and Defender's
 own update, which run at a job's start, and moves `TEMP` from `C:` to the faster
-disk the checkout lies on; what either gains is unmeasured. Outside the CI the plugin's tests
+disk the checkout lies on, in 7 seconds. In the first run with it the tasks built
+in 81 s, against 125 and 134 before, and the suites in 6.3 minutes, against 10.0
+and 9.5; runners differ by a third, so one run does not say what of that the step
+gained. Outside the CI the plugin's tests
 build the binaries they start as the suite does (`cargo build --workspace --tests`):
 `cargo build -p` of one binary resolved `windows-sys` without the
 dev-dependencies' features and rebuilt the runtime after the suite, four
@@ -957,19 +960,18 @@ longest 27. A night's seven on Linux x64 take 129 minutes together, against 314
 in 18 on 2026-12-27, one a mode and one without the JIT, the longest 66; neither
 figure has the archive's job.
 
-The jobs from one build are not measured yet. By the steps of run 52286050564 of
-2026-12-28, in which each half built for itself, they are expected to take, in
-minutes:
+The jobs from one build took, in minutes, in run 52307681530 of 2026-12-28, the
+first of them; "was" is run 52286050564 of the same day, in which each job built
+for itself:
 
 | Job | Linux x64 | Linux on AArch64 | Windows |
 |---|---|---|---|
-| the build | 6 | 6 | 12 |
-| commit gate, the front end's half from the archive | 15 | 6 | 15 |
-| commit gate, the runtime's half from the archive | 14 | 9 | 13 |
-| the gate in all, where the half took and built for itself | 21, was 24 | 15, was 21 in one job | 27, was 30 |
+| the build | 5 | 6 | 8 |
+| commit gate, the front end's half from the archive | 16 | 6 | 10 |
+| commit gate, the runtime's half from the archive | 9 | 11, 2 of them the runner's set-up | 9 |
+| the gate in all | 21, was 24 | 17, was 21 in one job | 19, was 30 |
 
-`release-checks-syntax` is expected at 11 to 15 minutes and `release-checks-rest`
-at 11 to 18.
+`release-checks-syntax` took 11 minutes there and `release-checks-rest` 18.
 
 Most of `release-checks` is its suite, and one test, the editor's work over every
 damaged text, is half of that. It runs a thread a core, so parts of it beside the

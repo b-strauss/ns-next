@@ -3310,11 +3310,106 @@ jobs:
                 steps[index + 1].contains("uses: actions/checkout@"),
                 "{name}"
             );
-            assert!(steps[index].contains("\n        continue-on-error: true\n"));
+            for line in ["continue-on-error: true", "timeout-minutes: 2"] {
+                assert!(
+                    steps[index].contains(&format!("\n        {line}\n")),
+                    "{name}: {line}"
+                );
+            }
             quieting.push(steps[index].trim_end().to_string());
         }
         quieting.dedup();
         assert_eq!(quieting.len(), 1, "{quieting:#?}");
+    }
+
+    /// What in a workflow or an action passes over its failure: the name of each
+    /// step that sets `continue-on-error`, and the line itself where a job sets
+    /// it or the step has no name.
+    fn passing_over_failure(text: &str) -> Vec<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.contains("continue-on-error") && !line.trim_start().starts_with('#')
+            })
+            .map(|(index, line)| {
+                // A step's own keys stand at this depth and no job's do.
+                let of_a_step = line.starts_with("        continue-on-error:");
+                lines[..index]
+                    .iter()
+                    .rev()
+                    .find_map(|above| above.strip_prefix("      - "))
+                    .and_then(|first| first.strip_prefix("name: "))
+                    .filter(|_| of_a_step)
+                    .unwrap_or(line)
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// No check passes over its failure, which would leave it green: only what
+    /// checks nothing may, the Windows runner's quieting and the lint's
+    /// dependencies compiled for the cache, which the gate's own lint judges.
+    #[test]
+    fn only_steps_that_check_nothing_pass_over_a_failure() {
+        let quieting = "Quiet the Windows runner";
+        let github = repository_root().join(".github");
+        let mut directories = vec![github.join("workflows"), github.join("actions")];
+        let mut read = 0;
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory).expect("a directory of .github") {
+                let path = entry.expect("an entry of the directory").path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .expect("a file's name")
+                    .to_string_lossy()
+                    .into_owned();
+                if !name.ends_with(".yml") && !name.ends_with(".yaml") {
+                    continue;
+                }
+                read += 1;
+                let allowed: &[&str] = match name.as_str() {
+                    "archive.yml" => &[quieting, "The lint's dependencies for the cache"],
+                    "commit-gate.yml" | "stress.yml" => &[quieting],
+                    _ => &[],
+                };
+                let text = crate::checkout::text(path);
+                assert_eq!(passing_over_failure(&text), allowed, "{name}");
+            }
+        }
+        assert!(read >= 8, "{read} files read");
+
+        // The key where it would hide a failure is seen: on the suite, on the
+        // check that there is an archive, and on the whole job.
+        let gate = workflow("commit-gate.yml");
+        for (place, key, found) in [
+            (
+                "      - name: Suite\n",
+                "        continue-on-error: true\n",
+                "Suite",
+            ),
+            (
+                "      - name: The archive was built\n",
+                "        continue-on-error: true\n",
+                "The archive was built",
+            ),
+            (
+                "    runs-on: ${{ inputs.os }}\n",
+                "    continue-on-error: true\n",
+                "    continue-on-error: true",
+            ),
+        ] {
+            assert_eq!(gate.matches(place).count(), 1, "{place}");
+            let changed = gate.replace(place, &format!("{place}{key}"));
+            let mut findings = passing_over_failure(&changed);
+            findings.retain(|finding| finding != quieting);
+            assert_eq!(findings, [found]);
+        }
     }
 
     /// A half runs from an archive whole, the shipped code before what compiles
