@@ -69,9 +69,9 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
   commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching nothing the reach record knows, and on Linux on AArch64 the plugin's tests that read no machine code
   commit-full-front-end, commit-full-runtime
-                       the halves of commit-full, a job each in the CI on Linux x64: the front end's has the tests of ns-syntax and ns-analyzer, the converted goldens, the corpus parse and the plugin, the runtime's everything else
+                       the halves of commit-full, a job each in the CI on Linux x64, both from its one archive: the front end's has the tests of ns-syntax and ns-analyzer, the converted goldens, the corpus parse and the plugin, the runtime's everything else
   commit-platform-front-end, commit-platform-runtime
-                       the halves of commit-platform by the same division, a job each on Windows
+                       the halves of commit-platform by the same division, a job each on every other platform, but that clippy, the check without debug assertions and the doctests are the front end's everywhere but on Linux
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -286,8 +286,8 @@ enum Program {
     /// `docker`: the gate image's build, or a bash script in a container
     /// of it.
     Docker,
-    /// The `ns-next` of the archive a gate runs from (`archive.rs`).
-    ArchivedNsNext,
+    /// The binary of that name of the archive a gate runs from (`archive.rs`).
+    Archived(&'static str),
     /// Lean's `lake`, run in the formal model's directory, `FORMAL_MODEL`,
     /// whose `lean-toolchain` makes `elan` pick the pinned toolchain.
     Lake,
@@ -593,7 +593,7 @@ fn platform_commit_gate(plugin: Part) -> Vec<Part> {
     .collect()
 }
 
-/// The groups of the commit gate the CI runs in two jobs where it is longest.
+/// The groups of the commit gate, which the CI runs in two jobs a platform.
 const HALVED: [&str; 2] = ["commit-full", "commit-platform"];
 
 /// The group `name` where it is a half of a commit gate, `<group>-<half>`.
@@ -601,15 +601,35 @@ fn half_of_a_gate(name: &str) -> Option<Vec<Part>> {
     HALVED.into_iter().find_map(|whole| {
         let half = name.strip_prefix(whole)?.strip_prefix('-')?;
         let half = Half::ALL.into_iter().find(|known| known.name() == half)?;
-        Some(halved(group(whole)?, whole, half))
+        Some(halved(
+            group(whole)?,
+            whole,
+            half,
+            compiling_half(whole, std::env::consts::OS),
+        ))
     })
+}
+
+/// The half of `whole` that has the steps that compile for themselves on the
+/// platform `system`, as `std::env::consts` names it: the one that ends sooner
+/// without them (decided with the user 2026-12-28). On Linux the plugin's tests
+/// make the front end's the longer or they are about equal; elsewhere the front
+/// end's tests are few beside the runtime's, since the platform leaves most of
+/// them to Linux.
+fn compiling_half(whole: &str, system: &str) -> Half {
+    if whole == "commit-platform" && system != "linux" {
+        Half::FrontEnd
+    } else {
+        Half::Runtime
+    }
 }
 
 /// The parts of `whole`, a commit gate's, that are `half`'s, each step of the
 /// other half named in its place, so that both have every label and a workflow
-/// need not know which runs what. The shipped code is written in both, since
-/// each builds and tests against it.
-fn halved(parts: Vec<Part>, whole: &str, half: Half) -> Vec<Part> {
+/// need not know which runs what. `compiling` has the steps that compile for
+/// themselves. The shipped code is written in both, since each builds and tests
+/// against it.
+fn halved(parts: Vec<Part>, whole: &str, half: Half, compiling: Half) -> Vec<Part> {
     parts
         .into_iter()
         .map(|part| match part {
@@ -621,7 +641,7 @@ fn halved(parts: Vec<Part>, whole: &str, half: Half) -> Vec<Part> {
                 let [label] = &labels[..] else {
                     panic!("a step of the commit gate is a part of its own: {labels:?}");
                 };
-                if half.has_step(label) {
+                if half.has_step(label, compiling) {
                     part
                 } else {
                     Part::LeftOut(
@@ -1099,6 +1119,10 @@ fn main() -> ExitCode {
     if let Some(seed) = seed {
         println!("{}", seed.describe());
     }
+    let tested = Tested {
+        root: &root,
+        from_an_archive: archive_file.is_some(),
+    };
     let mut times = Vec::new();
     let mut choice = None;
     for part in &parts {
@@ -1108,14 +1132,14 @@ fn main() -> ExitCode {
                 .iter()
                 .try_for_each(|step| run(step, &root, &mut times)),
             Part::RecordedSuite(half) => {
-                run_recorded_suite(&root, half.map(Half::tests), &mut times)
+                run_recorded_suite(tested, half.map(Half::tests), &mut times)
             }
             Part::ChosenSuite => {
                 let filter = chosen(&mut choice, &root).suite_filter();
-                run_recorded_suite(&root, Some(filter), &mut times)
+                run_recorded_suite(tested, Some(filter), &mut times)
             }
             Part::PlatformSuite(half) => {
-                run_platform_suite(&root, half.map(Half::tests), &mut times)
+                run_platform_suite(tested, half.map(Half::tests), &mut times)
             }
             Part::LeftOut(label, reason) => {
                 println!("\n==> {label}: left out here, {reason}");
@@ -1145,6 +1169,10 @@ fn main() -> ExitCode {
             Part::LeanBuild => run_lean_build(&root, &mut times),
             Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
+        let outcome = outcome.and_then(|()| match &archive_file {
+            Some(_) => archive::unchanged_binaries(&root),
+            None => Ok(()),
+        });
         if let Err(failure) = outcome {
             report(&times);
             eprintln!("\nFAILED: {failure}");
@@ -1193,17 +1221,37 @@ fn report_outcome(outcome: Result<(), String>) -> ExitCode {
     }
 }
 
+/// The checkout whose suite runs, and whether from an archive extracted over
+/// it rather than from a build.
+#[derive(Clone, Copy)]
+struct Tested<'gate> {
+    root: &'gate Path,
+    from_an_archive: bool,
+}
+
+impl Tested<'_> {
+    /// `step`, a nextest call, as it runs here.
+    fn step(self, step: Step) -> Result<Step, String> {
+        if self.from_an_archive {
+            archive::from_archive(&step, self.root)
+        } else {
+            Ok(step)
+        }
+    }
+}
+
 /// The default profile's suite run with the reach record on, into
 /// `RECORD_DIRECTORY` emptied first; the record it left. It runs under no
 /// stress mode, so that it measures what a test reaches in the default
 /// configuration, the one the list is held to. `narrowing` is what nextest
 /// is told of the tests it runs: a filterset, or another profile.
 fn recorded_suite(
-    root: &Path,
+    tested: Tested<'_>,
     label: &str,
     narrowing: &[&str],
     times: &mut Vec<(String, Duration)>,
 ) -> Result<unreached::Reaches, String> {
+    let root = tested.root;
     let directory = root.join(unreached::RECORD_DIRECTORY);
     if directory.exists() {
         std::fs::remove_dir_all(&directory)
@@ -1214,6 +1262,7 @@ fn recorded_suite(
     let mut step = Step::cargo(label, &["nextest", "run", "--workspace"]);
     step.arguments
         .extend(narrowing.iter().map(ToString::to_string));
+    let mut step = tested.step(step)?;
     step.environment.push((
         ns_runtime::reach::VARIABLE.to_string(),
         directory.display().to_string(),
@@ -1239,20 +1288,23 @@ fn filter_arguments(filter: Option<&str>) -> impl Iterator<Item = &str> {
 
 /// The tests of the default profile that `filter` selects, as `nextest
 /// list` names them.
-fn default_tests(root: &Path, filter: Option<&str>) -> Result<Vec<unreached::TestId>, String> {
-    let output = Command::new(cargo())
-        .args([
-            "nextest",
-            "list",
-            "--workspace",
-            "--message-format",
-            "oneline",
-            // The names are parsed: no colour, whatever CARGO_TERM_COLOR asks.
-            "--color",
-            "never",
-        ])
-        .args(filter_arguments(filter))
-        .current_dir(root)
+fn default_tests(
+    tested: Tested<'_>,
+    filter: Option<&str>,
+) -> Result<Vec<unreached::TestId>, String> {
+    let mut arguments = vec![
+        "nextest",
+        "list",
+        "--workspace",
+        "--message-format",
+        "oneline",
+        // The names are parsed: no colour, whatever CARGO_TERM_COLOR asks.
+        "--color",
+        "never",
+    ];
+    arguments.extend(filter_arguments(filter));
+    let listing = tested.step(Step::cargo("nextest list", &arguments))?;
+    let output = command_of(&listing, tested.root)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("nextest list: could not start: {error}"))?;
@@ -1278,13 +1330,14 @@ fn default_tests(root: &Path, filter: Option<&str>) -> Result<Vec<unreached::Tes
 /// was renamed or removed is told from the names of all of them either way, so
 /// that no half takes a test of the other's for one that is gone.
 fn run_recorded_suite(
-    root: &Path,
+    tested: Tested<'_>,
     filter: Option<String>,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
+    let root = tested.root;
     let narrowing: Vec<&str> = filter_arguments(filter.as_deref()).collect();
-    let record = recorded_suite(root, "suite", &narrowing, times)?;
-    let tests = default_tests(root, filter.as_deref())?;
+    let record = recorded_suite(tested, "suite", &narrowing, times)?;
+    let tests = default_tests(tested, filter.as_deref())?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
     })?;
@@ -1308,7 +1361,7 @@ fn run_recorded_suite(
     let mut dead = Vec::new();
     if TELLS_DEAD_ENTRIES {
         let every_test = match filter {
-            Some(_) => default_tests(root, None)?,
+            Some(_) => default_tests(tested, None)?,
             None => tests,
         };
         let missing = commit_choice::missing_costly_tests(&every_test);
@@ -1351,10 +1404,11 @@ fn run_recorded_suite(
 /// gate that would otherwise go on leaving it out of a stress run. With a
 /// `filter`, the tests of a half of it.
 fn run_platform_suite(
-    root: &Path,
+    tested: Tested<'_>,
     filter: Option<String>,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
+    let root = tested.root;
     let config = unreached::write_generated_config(root)?
         .display()
         .to_string();
@@ -1373,10 +1427,12 @@ fn run_platform_suite(
         .into_iter()
         .chain(filter_arguments(filter.as_deref()))
         .collect();
-    let record = recorded_suite(root, "suite", &narrowing, times)?;
-    unreached::sentinel(&default_tests(root, filter.as_deref())?, &record, |path| {
-        unreached::golden_exits_with_zero(root, path)
-    })?;
+    let record = recorded_suite(tested, "suite", &narrowing, times)?;
+    unreached::sentinel(
+        &default_tests(tested, filter.as_deref())?,
+        &record,
+        |path| unreached::golden_exits_with_zero(root, path),
+    )?;
     let text = std::fs::read_to_string(root.join(unreached::LIST))
         .map_err(|error| format!("read {}: {error}", unreached::LIST))?;
     let listed =
@@ -1407,8 +1463,12 @@ const TELLS_DEAD_ENTRIES: bool =
 fn unreached_tests(root: &Path) -> Result<(), String> {
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
-    let record = recorded_suite(root, "the suite, recorded", &[], &mut times)?;
-    let tests = default_tests(root, None)?;
+    let tested = Tested {
+        root,
+        from_an_archive: false,
+    };
+    let record = recorded_suite(tested, "the suite, recorded", &[], &mut times)?;
+    let tests = default_tests(tested, None)?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
     })?;
@@ -1558,10 +1618,14 @@ fn stress_modes_step(parts: &[Part], label: &str) -> Option<Result<Part, String>
 /// The shipped-code step of a gate call: nothing but the check when the
 /// artifact's header carries the code fingerprint of the sources as they
 /// are now, computed here by `build.rs`'s own code, before anything is
-/// built -- the boot's judgement of the same bytes (`written_for`) -- and
-/// otherwise `cargo xtask shipped-code` as its own build
-/// (`shipped_code_step`), which writes it. A process whose generation would
-/// refuse runs the step anyway, so that the gate refuses with it.
+/// built -- the boot's judgement of the same bytes (`written_for`). A stale
+/// one this process writes itself where it was built from those very sources,
+/// as what it generates says, so that no second build of the runtime comes
+/// before it, a minute on GitHub's Linux and two on its Windows; only where
+/// formatting or an edit left this process behind does `cargo xtask
+/// shipped-code` write it, as its own build (`shipped_code_step`). A process
+/// whose generation would refuse runs the step anyway, so that the gate
+/// refuses with it.
 fn run_shipped_code(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
     let step = shipped_code_step();
     let started = Instant::now();
@@ -1571,18 +1635,30 @@ fn run_shipped_code(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<
         times.push((step.label, started.elapsed()));
         return Ok(());
     }
+    if let Ok(generated) = ns_runtime::shipped_code::generate()
+        && is_written_for_the_sources(&generated, root)
+    {
+        println!("\n==> {}", step.label);
+        write_shipped_code(root, &generated);
+        times.push((step.label, started.elapsed()));
+        return Ok(());
+    }
     run(&step, root, times)
 }
 
 /// Whether the artifact under `root` was written for the sources there as
-/// they are now. A source that cannot be read answers `false`, leaving the
-/// judgement to the step, which reports it.
+/// they are now.
 fn shipped_code_is_current(root: &Path) -> bool {
-    let Ok(fingerprints) = ns_runtime::shipped_code::fingerprint::compute(root) else {
-        return false;
-    };
     std::fs::read(root.join(SHIPPED_CODE))
-        .is_ok_and(|bytes| ns_runtime::shipped_code::written_for(&bytes, fingerprints.code))
+        .is_ok_and(|bytes| is_written_for_the_sources(&bytes, root))
+}
+
+/// Whether the artifact `bytes` was generated from the sources under `root`
+/// as they are now. A source that cannot be read answers `false`, leaving the
+/// judgement to the step, which reports it.
+fn is_written_for_the_sources(bytes: &[u8], root: &Path) -> bool {
+    ns_runtime::shipped_code::fingerprint::compute(root)
+        .is_ok_and(|fingerprints| ns_runtime::shipped_code::written_for(bytes, fingerprints.code))
 }
 
 /// Writes the shipped modules' compiled mixins where `ns-runtime`'s
@@ -1596,28 +1672,32 @@ fn shipped_code(root: &Path, check: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let path = root.join(SHIPPED_CODE);
-    let current = std::fs::read(&path).is_ok_and(|existing| existing == generated);
     if check {
-        if current {
+        if std::fs::read(root.join(SHIPPED_CODE)).is_ok_and(|existing| existing == generated) {
             println!("{SHIPPED_CODE} is current");
             return ExitCode::SUCCESS;
         }
         println!("{SHIPPED_CODE} is missing or stale: run `cargo xtask shipped-code`");
         return ExitCode::FAILURE;
     }
-    // Writing only a changed file keeps `build.rs` from rebuilding
-    // `ns-runtime` after an unchanged run. Written beside it and renamed, so
-    // that a build running meanwhile embeds the old file or the new one,
-    // never a half-written one whose valid header would make every boot of
-    // that binary panic.
-    if !current {
+    write_shipped_code(root, &generated);
+    ExitCode::SUCCESS
+}
+
+/// Writes the artifact `generated` under `root`.
+///
+/// Writing only a changed file keeps `build.rs` from rebuilding `ns-runtime`
+/// after an unchanged run. Written beside it and renamed, so that a build
+/// running meanwhile embeds the old file or the new one, never a half-written
+/// one whose valid header would make every boot of that binary panic.
+fn write_shipped_code(root: &Path, generated: &[u8]) {
+    let path = root.join(SHIPPED_CODE);
+    if !std::fs::read(&path).is_ok_and(|existing| existing == generated) {
         let temporary = path.with_extension("bin.tmp");
-        std::fs::write(&temporary, &generated).expect("the core library directory is writable");
+        std::fs::write(&temporary, generated).expect("the core library directory is writable");
         std::fs::rename(&temporary, &path).expect("the artifact can be replaced");
     }
     println!("{SHIPPED_CODE}: {} bytes", generated.len());
-    ExitCode::SUCCESS
 }
 
 /// The repository's root, the directory above this crate's.
@@ -1650,7 +1730,7 @@ fn command_of(step: &Step, root: &Path) -> Command {
         Program::Cargo => Command::new(cargo()),
         Program::Gradle => gradle_command(root),
         Program::Docker => Command::new("docker"),
-        Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
+        Program::Archived(name) => Command::new(archive::binary(root, name)),
         Program::Lake => Command::new("lake"),
     };
     let directory = if step.program == Program::Lake {
@@ -1666,24 +1746,32 @@ fn command_of(step: &Step, root: &Path) -> Command {
 }
 
 /// `cargo xtask archive <file>`: the shipped code written unless current,
-/// then the suites built into the nextest archive `file`, which embeds it.
+/// then the suites built into the nextest archive `file`, which embeds it, and
+/// the commit they were built from written beside it.
 fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
     run(&archive::archive_step(file), root, &mut times)?;
+    archive::record_commit(file, root)?;
     report(&times);
     Ok(())
 }
 
-/// `parts` run from the archive `file`: extracted first, then without the
-/// shipped code, which the archive's binaries embed, each step converted
-/// (`archive::from_archive`). A part that builds -- the recorded suite,
-/// the codegen budgets, the book -- is refused.
+/// `parts` run from the archive `file`: extracted first, then each step
+/// converted (`archive::from_archive`), the suites by `Tested`. The shipped
+/// code, which the archive's binaries embed, is asked for only where a step
+/// compiles for itself, so that it compiles against what they embed. The book
+/// is rendered from sources alone. A part that builds what an archive could
+/// hold, or chooses from a developer's changes, is refused.
 fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>, String> {
     let mut converted = vec![Part::ExtractArchive(file.to_path_buf())];
+    let compiles = parts.iter().any(|part| {
+        matches!(part, Part::Steps(steps)
+            if steps.iter().any(|step| step.label != "format" && archive::compiles_for_itself(step)))
+    });
     for part in parts {
         match part {
-            Part::ShippedCode => {}
+            Part::ShippedCode if !compiles => {}
             Part::Steps(steps) => converted.push(Part::Steps(
                 steps
                     .iter()
@@ -1693,14 +1781,15 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
             Part::StressSuites(..)
             | Part::StressCorpus(..)
             | Part::ExtractArchive(_)
-            | Part::Issues => converted.push(part),
-            Part::RecordedSuite(_)
-            | Part::ChosenSuite
+            | Part::ShippedCode
+            | Part::RecordedSuite(_)
             | Part::PlatformSuite(_)
             | Part::LeftOut(..)
+            | Part::Spec
+            | Part::Issues => converted.push(part),
+            Part::ChosenSuite
             | Part::Chosen(..)
             | Part::Codegen
-            | Part::Spec
             | Part::GrammarBlocks
             | Part::LongInputs
             | Part::LexerDifferential
@@ -1731,9 +1820,11 @@ fn run_extraction(
         && archive::extracted(root).as_deref() == Some(identity.as_str())
     {
         println!("\n==> extract the archive: extracted already");
-        return Ok(());
+        return archive::unchanged_binaries(root);
     }
+    archive::is_of_this_commit(file, root)?;
     run(&archive::extract_step(file, root), root, times)?;
+    archive::record_binaries(root)?;
     match identity {
         Some(identity) => archive::mark_extracted(root, &identity),
         None => Ok(()),
@@ -2737,9 +2828,10 @@ jobs:
                 gate.local.push(line.to_string());
             }
             // The test workflow names the group by the platform.
-            if let Some((start, step)) = line
-                .split_once(" gates commit-full --only ")
-                .or_else(|| line.split_once(" gates ${{ env.GATE }} --only "))
+            if let Some((start, step)) =
+                line.split_once(" gates commit-full --only ").or_else(|| {
+                    line.split_once(" gates ${{ env.GATE }} --archive suite.tar.zst --only ")
+                })
                 && start.contains("xtask")
             {
                 gate.steps.push(step.trim().trim_matches('"').to_string());
@@ -2827,7 +2919,10 @@ jobs:
             run.extend(gate.steps);
         }
         for label in labels_of(&group("commit-full").expect("a group")) {
-            assert!(run.contains(&label), "{label}: {run:?}");
+            // The archive's build writes it for every job that runs from it.
+            if label != "shipped code" {
+                assert!(run.contains(&label), "{label}: {run:?}");
+            }
         }
     }
 
@@ -2880,32 +2975,29 @@ jobs:
             );
         }
 
-        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
-        let job = workflow
-            .split_once("\n  commit-gate:\n")
-            .and_then(|(_, rest)| rest.split_once("\n  changes:\n"))
-            .expect("the commit gate's job")
-            .0;
+        let workflow = workflow("commit-gate.yml");
+        let job = job_of(&workflow, "half");
         assert!(job.contains(
-            "      GATE: ${{ matrix.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}\
-             ${{ matrix.half != 'whole' && format('-{0}', matrix.half) || '' }}\n"
+            "      GATE: ${{ inputs.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}\
+             -${{ matrix.half }}\n"
         ));
         let by_platform = job
             .lines()
-            .filter(|line| !line.trim_start().starts_with('#') && line.contains("matrix.os"))
+            .filter(|line| !line.trim_start().starts_with('#') && line.contains("inputs.os"))
             .count();
-        // The job's name, its runner, its timeout and the group.
+        // The job's name, its runner, its timeout, the group and what needs
+        // the cache.
         assert_eq!(
-            by_platform, 4,
+            by_platform, 5,
             "a step chosen by its platform in the workflow"
         );
         // What needs the whole gate's tool or its rewritten sources.
         assert_eq!(job.matches("env.GATE == 'commit-full-runtime'").count(), 2);
-        assert_eq!(
-            job.matches("cargo xtask gates ${{ env.GATE }} --only ")
-                .count(),
-            labels_of(&whole).len()
-        );
+    }
+
+    /// The text of the workflow `name`.
+    fn workflow(name: &str) -> String {
+        crate::checkout::text(repository_root().join(".github/workflows").join(name))
     }
 
     /// The two halves of a gate together are the gate, and share nothing but the
@@ -2915,10 +3007,35 @@ jobs:
     /// binary no one thought of runs in exactly one.
     #[test]
     fn the_halves_of_the_commit_gate_are_the_whole_and_share_nothing() {
-        for name in HALVED {
+        let gates = HALVED
+            .into_iter()
+            .flat_map(|name| ["linux", "windows", "macos"].map(|system| (name, system)));
+        for (name, system) in gates {
             let whole = group(name).expect("a group");
-            let [front_end, runtime] = Half::ALL
-                .map(|half| group(&format!("{name}-{}", half.name())).expect("a half's group"));
+            let compiling = compiling_half(name, system);
+            let [front_end, runtime] =
+                Half::ALL.map(|half| halved(whole.clone(), name, half, compiling));
+            if system == std::env::consts::OS {
+                assert_eq!(
+                    [Some(front_end.clone()), Some(runtime.clone())],
+                    Half::ALL.map(|half| group(&format!("{name}-{}", half.name())))
+                );
+            }
+            // Beside the front end's tests on Linux nothing compiles, and
+            // elsewhere everything that does.
+            let compiled = if name == "commit-platform" && system != "linux" {
+                &front_end
+            } else {
+                &runtime
+            };
+            for label in ["lint", "release type check", "doctests"] {
+                assert!(
+                    compiled
+                        .iter()
+                        .any(|part| matches!(part, Part::Steps(steps) if steps[0].label == label)),
+                    "{name} on {system}: {label}"
+                );
+            }
             assert_eq!((front_end.len(), runtime.len()), (whole.len(), whole.len()));
             for ((part, front_end), runtime) in whole.iter().zip(&front_end).zip(&runtime) {
                 assert_eq!(part_labels(front_end), part_labels(part));
@@ -3011,46 +3128,189 @@ jobs:
         );
     }
 
-    /// Where the test workflow runs a gate in halves it runs both, and nowhere
-    /// a half and the whole: Linux x64 and Windows the commit gate, every
-    /// platform else the whole of it, and the release checks. One of two halves
-    /// saves the build they share, whose caches would otherwise hold it as
-    /// whichever ended first left it.
+    /// Every platform's commit gate runs in both its halves, from its own
+    /// archive and whatever became of that one, so that a build that failed or
+    /// was skipped leaves a failed gate and never a skipped one, which GitHub
+    /// counts as passed. The release checks are two jobs too.
     #[test]
-    fn the_test_workflow_runs_both_halves_of_what_it_halves() {
-        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
-        let halves = Half::ALL.map(Half::name).join(", ");
-        assert!(workflow.contains(&format!("        half: [{halves}, whole]\n")));
-        let excluded: Vec<&str> = workflow
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("- { os: ")?.strip_suffix(" }"))
-            .collect();
+    fn the_test_workflow_runs_every_gate_from_its_platforms_archive() {
+        let tests = workflow("tests.yml");
+        let platforms = [
+            ("linux", "ubuntu-latest", "linux"),
+            ("linux-arm", "ubuntu-24.04-arm", "linux"),
+            ("windows", "windows-latest", "windows"),
+            ("macos", "macos-latest", "macos"),
+        ];
+        for called in ["archive.yml", "commit-gate.yml"] {
+            assert_eq!(
+                tests
+                    .matches(&format!("    uses: ./.github/workflows/{called}\n"))
+                    .count(),
+                platforms.len(),
+                "{called}"
+            );
+        }
+        let halves = workflow("commit-gate.yml");
+        let half = job_of(&halves, "half");
+        let names = Half::ALL.map(Half::name).join(", ");
+        assert!(half.contains(&format!("        half: [{names}]\n")));
+        // The half that compiles, and so reads the cache, is xtask's.
+        assert!(half.contains(
+            "      COMPILES: ${{ startsWith(inputs.os, 'ubuntu') == (matrix.half == 'runtime') }}\n"
+        ));
+        for (name, runner, system) in platforms {
+            let gate = if runner == "ubuntu-latest" {
+                "commit-full"
+            } else {
+                "commit-platform"
+            };
+            let compiling = if runner.starts_with("ubuntu") {
+                Half::Runtime
+            } else {
+                Half::FrontEnd
+            };
+            assert_eq!(compiling_half(gate, system), compiling, "{runner}");
+
+            let asked_for = format!("contains(fromJSON('[\"all\", \"{runner}\"]'), inputs.os)");
+            let (built, tested) = if name == "macos" {
+                let by_hand = format!("github.event_name == 'workflow_dispatch' && {asked_for}");
+                (by_hand.clone(), by_hand)
+            } else {
+                let always = format!("github.event_name != 'workflow_dispatch' || {asked_for}");
+                (always.clone(), format!("({always})"))
+            };
+            let archive = job_of(&tests, &format!("archive-{name}"));
+            let gate = job_of(&tests, &format!("commit-gate-{name}"));
+            for (job, line) in [
+                (archive, format!("if: ${{{{ {built} }}}}")),
+                (archive, format!("  os: {runner}")),
+                (gate, format!("needs: archive-{name}")),
+                (gate, format!("if: ${{{{ !cancelled() && {tested} }}}}")),
+                (gate, format!("  os: {runner}")),
+                (
+                    gate,
+                    format!("  built: ${{{{ needs.archive-{name}.result }}}}"),
+                ),
+            ] {
+                assert!(job.contains(&format!("    {line}\n")), "{name}: {line}");
+            }
+        }
+
+        // Without an archive the first step fails, and every step of the gate
+        // waits for the archive.
+        let steps = steps_of(half);
         assert_eq!(
-            excluded,
-            [
-                "ubuntu-latest, half: whole",
-                "windows-latest, half: whole",
-                "ubuntu-24.04-arm, half: front-end",
-                "ubuntu-24.04-arm, half: runtime",
-                "macos-latest, half: front-end",
-                "macos-latest, half: runtime",
-            ]
+            value_of(steps[0], "if: "),
+            Some("${{ inputs.built != 'success' }}")
         );
-        let groups: Vec<&str> = workflow
+        assert!(steps[0].contains("\n          exit 1\n"), "{}", steps[0]);
+        for step in &steps {
+            if value_of(step, "run: ").is_some_and(|run| run.contains("xtask gates ")) {
+                assert_eq!(
+                    value_of(step, "if: "),
+                    Some("${{ !cancelled() && steps.archive.outcome == 'success' }}"),
+                    "{step}"
+                );
+            }
+        }
+
+        // What runs from Linux x64's archive beside the gate waits for it.
+        for name in ["stress", "from-archive"] {
+            let job = job_of(&tests, name);
+            for line in [
+                "needs: [changes, archive-linux]",
+                "if: ${{ needs.changes.outputs.runtime == 'true' }}",
+                "runs-on: ubuntu-latest",
+            ] {
+                assert!(job.contains(&format!("    {line}\n")), "{name}: {line}");
+            }
+        }
+        assert_eq!(
+            tests
+                .matches("uses: ./.github/actions/from-archive\n")
+                .count(),
+            2
+        );
+
+        let groups: Vec<&str> = tests
             .lines()
             .filter_map(|line| line.trim().strip_prefix("- group: release-checks"))
             .collect();
         assert_eq!(groups, ["-syntax", "-rest"]);
-        for saves in [
-            "matrix.half != 'front-end'",
-            "matrix.group != 'release-checks-syntax'",
+    }
+
+    /// One job a build saves the cache every other one reads, for `master`
+    /// alone: the archive's for the debug build, and of the release checks'
+    /// halves the one that builds the whole workspace.
+    #[test]
+    fn one_job_saves_each_cache() {
+        let tests = workflow("tests.yml");
+        assert_eq!(
+            tests
+                .matches("      save: ${{ github.ref == 'refs/heads/master' }}\n")
+                .count(),
+            4
+        );
+        assert!(tests.contains(
+            "          save-if: ${{ github.ref == 'refs/heads/master' && matrix.group != \
+             'release-checks-syntax' }}\n"
+        ));
+        assert!(workflow("archive.yml").contains("          save-if: ${{ inputs.save }}\n"));
+        for name in [
+            "tests.yml",
+            "archive.yml",
+            "commit-gate.yml",
+            "stress.yml",
+            "lean.yml",
         ] {
-            assert!(
-                workflow.contains(&format!(
-                    "          save-if: ${{{{ github.ref == 'refs/heads/master' && {saves} }}}}\n"
-                )),
-                "{saves}"
-            );
+            let text = workflow(name);
+            let saving: Vec<&str> = text
+                .split("- uses: Swatinem/rust-cache@v2\n")
+                .skip(1)
+                .filter(|step| {
+                    step.lines()
+                        .find_map(|line| line.trim().strip_prefix("shared-key: "))
+                        == Some("debug-build")
+                })
+                .filter_map(|step| {
+                    step.lines()
+                        .find_map(|line| line.trim().strip_prefix("save-if: "))
+                })
+                .filter(|condition| *condition != "false")
+                .collect();
+            let expected: &[&str] = if name == "archive.yml" {
+                &["${{ inputs.save }}"]
+            } else {
+                &[]
+            };
+            assert_eq!(saving, expected, "{name}");
+        }
+    }
+
+    /// A half runs from an archive whole, the shipped code before what compiles
+    /// alone, and a step of it alone as in the half.
+    #[test]
+    fn a_half_runs_from_an_archive() {
+        let root = Path::new("checkout");
+        let file = Path::new("suite.tar.zst");
+        for name in HALVED {
+            for half in Half::ALL {
+                let parts = group(&format!("{name}-{}", half.name())).expect("a half");
+                let whole = from_archive(parts.clone(), file, root).expect("a half's steps");
+                assert_eq!(whole[0], Part::ExtractArchive(file.to_path_buf()));
+                let compiles = labels_of(&parts).contains(&"lint".to_string())
+                    && !parts
+                        .iter()
+                        .any(|part| matches!(part, Part::LeftOut(label, _) if label == "lint"));
+                assert_eq!(whole.contains(&Part::ShippedCode), compiles);
+                for label in labels_of(&parts) {
+                    let step = only(parts.clone(), &label).expect("a step");
+                    let step = from_archive(step, file, root).expect("a step from the archive");
+                    let asks = compiles
+                        && ["lint", "release type check", "doctests"].contains(&label.as_str());
+                    assert_eq!(step.contains(&Part::ShippedCode), asks, "{label}");
+                }
+            }
         }
     }
 
@@ -3207,7 +3467,8 @@ jobs:
     /// job runs it too, where it says that it is left out.
     #[test]
     fn every_job_of_the_test_workflow_runs_each_step_of_its_group() {
-        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
+        let halves = workflow("commit-gate.yml");
+        let workflow = workflow("tests.yml");
         let runs_its_group = |job: &str, values: &JobValues, name: &str| {
             let mut expected = labels_of(&group(name).unwrap_or_else(|| panic!("no group {name}")));
             let run: Vec<String> = gate_steps(job, values)
@@ -3226,16 +3487,24 @@ jobs:
             assert_eq!(run, expected, "{name}");
         };
 
-        let commit_gate = job_of(&workflow, "commit-gate");
+        // From the archive, whose build wrote the shipped code; the suite goes
+        // before what compiles.
+        let commit_gate = job_of(&halves, "half");
         for whole in HALVED {
             for half in Half::ALL.map(Half::name) {
                 let gate = format!("{whole}-{half}");
                 let values = job_values(&[("matrix.half", half), ("env.GATE", &gate)]);
-                runs_its_group(commit_gate, &values, &gate);
+                let mut expected: Vec<(String, String)> = labels_of(&group(&gate).expect("a half"))
+                    .into_iter()
+                    .filter(|label| label != "shipped code")
+                    .map(|label| (gate.clone(), label))
+                    .collect();
+                let mut run = gate_steps(commit_gate, &values);
+                expected.sort();
+                run.sort();
+                assert_eq!(run, expected, "{gate}");
             }
         }
-        let whole = job_values(&[("matrix.half", "whole"), ("env.GATE", "commit-platform")]);
-        runs_its_group(commit_gate, &whole, "commit-platform");
 
         for name in ["own-build", "from-archive"] {
             let job = job_of(&workflow, name);

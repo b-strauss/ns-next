@@ -1,0 +1,174 @@
+# Runs one platform's commit gate from the archive `archive.yml` built for it,
+# in two jobs at once, its halves (decided with the user on 2026-12-28; what is
+# whose xtask says, `commit_choice.rs`'s `Half`): the front end's -- the tests
+# of ns-syntax and ns-analyzer, the converted goldens, the corpus parse and the
+# plugin -- and the runtime's, everything else. The whole gate runs on Linux
+# x64 (`cargo xtask gates commit-full`), what can differ elsewhere on every
+# other platform (`commit-platform`).
+#
+# What runs the archive's tests and binaries builds nothing. The lint, the type
+# check without debug assertions and the doctests compile for themselves, in
+# the half whose tests are shorter: the runtime's on Linux, the front end's on
+# Windows and macOS.
+#
+# Called by `tests.yml`, a platform a call.
+
+name: Commit gate
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner the gate runs on, its archive built on the same.
+        required: true
+        type: string
+      built:
+        description: How the job that built the archive ended.
+        required: true
+        type: string
+
+# The same as `archive.yml`'s, which says why, so that what compiles here finds
+# the dependencies in the cache that job saves.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The nextest profiles pin 18 threads for the development machine; these
+  # runners have three or four cores.
+  NEXTEST_TEST_THREADS: num-cpus
+
+permissions:
+  contents: read
+
+jobs:
+  half:
+    # GitHub shows a called workflow's job as "<caller's job> / <this name>",
+    # and the caller's job is "commit gate".
+    name: '${{ fromJSON(''{"ubuntu-latest front-end": "front end and plugin", "ubuntu-latest runtime": "runtime, lint and book", "ubuntu-24.04-arm front-end": "front end and plugin", "ubuntu-24.04-arm runtime": "runtime and lint"}'')[format(''{0} {1}'', inputs.os, matrix.half)] || matrix.half == ''runtime'' && ''runtime'' || ''front end, plugin and lint'' }} (${{ inputs.os }})'
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [front-end, runtime]
+    runs-on: ${{ inputs.os }}
+    # About three times what each is expected to take from the archive, by the
+    # steps of the pull request runs of 2026-12-28: 15 and 14 minutes on Linux
+    # x64, 6 and 9 on AArch64, 15 and 13 on Windows; macOS is unmeasured.
+    timeout-minutes: '${{ fromJSON(''{"ubuntu-latest front-end": 45, "ubuntu-latest runtime": 45, "ubuntu-24.04-arm front-end": 25, "ubuntu-24.04-arm runtime": 30, "windows-latest front-end": 50, "windows-latest runtime": 45}'')[format(''{0} {1}'', inputs.os, matrix.half)] || 90 }}'
+    # What a platform or a half leaves out xtask says, never a condition here: a
+    # step left out says so in its log.
+    env:
+      GATE: ${{ inputs.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}-${{ matrix.half }}
+      # Whether this half has the steps that compile for themselves
+      # (`xtask/src/main.rs`, `compiling_half`), and so needs the cache.
+      COMPILES: ${{ startsWith(inputs.os, 'ubuntu') == (matrix.half == 'runtime') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The caller runs this job however the build ended: GitHub counts a job
+      # skipped for a failed or skipped one as passed.
+      - name: The archive was built
+        if: ${{ inputs.built != 'success' }}
+        run: |
+          echo "::error::no archive to run the gate from: its build ended as '${{ inputs.built }}'"
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/from-archive
+        id: archive
+
+      # The archive's build saves it, on master only (`archive.yml`).
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ env.COMPILES == 'true' }}
+        with:
+          shared-key: debug-build
+          save-if: false
+
+      # Only Linux x64 renders the specification's book, in the runtime's half
+      # (the step "Specification" below), so only it installs mdBook: on
+      # Windows its archive is a zip, which the action unpacks with an `unzip`
+      # the runner image no longer carries (2026-12-09).
+      - uses: taiki-e/install-action@v2
+        if: ${{ env.GATE == 'commit-full-runtime' }}
+        with:
+          tool: mdbook@0.5.4
+
+      # The plugin's Gradle build asks for a JDK 21 toolchain; the runtime's
+      # half does not run it.
+      - uses: actions/setup-java@v6
+        if: ${{ matrix.half == 'front-end' }}
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # v5, not v6, decided with the user on 2026-12-01: v6's default
+      # caching is a proprietary component under Gradle's Terms of Use, and
+      # its MIT alternative (`cache-provider: basic`) keys one entry on the
+      # build files alone, so the plugin's test results would stop coming
+      # from the cache once the runtime changed; v5 is MIT and caches as v6's
+      # proprietary one does. Once v5 is no longer maintained: v6's basic
+      # provider beside an `actions/cache` of Gradle's build cache per commit.
+      - uses: gradle/actions/setup-gradle@v5
+        if: ${{ matrix.half == 'front-end' }}
+
+      # The tests' scratch directory (CARGO_TARGET_TMPDIR) comes back from
+      # the cache pruned to half-written state -- a directory of shipped
+      # sources without its fingerprint file -- which a test must never
+      # inherit.
+      - name: Clear the tests' scratch directory
+        run: rm -rf target/tmp
+
+      # The commit group one step at a time (`--only`), each a check of its
+      # own on the pull request; the group stays defined once, in xtask. The
+      # shipped code came with the archive, which embeds it.
+      # Each step runs however the ones before it ended, once the archive is
+      # here, so that a run reports every check, not only the first failure.
+      # What compiles comes after the suite, whose outcome is waited for most.
+      - name: Format
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only format
+
+      # Formatting rewrites the sources in place; a diff means a commit
+      # that was not formatted.
+      - name: Sources are formatted
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' && env.GATE == 'commit-full-runtime' }}
+        run: git diff --exit-code
+
+      - name: Suite
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        # Linux x64's in the default profile, run past a failure
+        # (`.config/nextest.toml`); a platform's names its own.
+        env:
+          NEXTEST_PROFILE: ci
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only suite
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only lint
+
+      # The workspace type-checked without debug assertions, where code
+      # under `cfg(not(debug_assertions))` compiles, on every platform as
+      # the lint, since what compiles differs by platform.
+      - name: Release type check
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "release type check"
+
+      - name: Doctests
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only doctests
+
+      - name: Specification
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "spec book"
+
+      - name: Issues
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only issues
+
+      - name: Corpus parse
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "corpus parse"
+
+      - name: Plugin
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only plugin

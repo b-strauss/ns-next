@@ -530,10 +530,12 @@ suite` the whole.
 two jobs at once (decided with the user on 2026-12-28): `commit-full-front-end`
 and `commit-full-runtime`, and `commit-platform-` with either. The five parts
 above are the front end's half, and the runtime's is all that is none of them,
-the lint, the book and the doctests among it (`Half` in
-`xtask/src/commit_choice.rs`): the suite's halves are a filter and its negation,
-so that a new package or test binary is in one of them without anyone placing
-it. A half names each step it leaves to the other. Each holds the tests it runs
+the book among it (`Half` in `xtask/src/commit_choice.rs`): the suite's halves
+are a filter and its negation, so that a new package or test binary is in one of
+them without anyone placing it. The lint, the type check without debug
+assertions and the doctests compile the workspace for themselves; they are the
+runtime's on Linux and the front end's on Windows and macOS, whose tests are the
+shorter there (`compiling_half` in `xtask/src/main.rs`). A half names each step it leaves to the other. Each holds the tests it runs
 to the list of unreached tests, and its record to the goldens it runs, the front
 end's to the converted ones; which listed test is gone both tell, from the names
 of the whole suite's tests. `release-checks` has halves too,
@@ -775,13 +777,12 @@ once, and a broken build reached `master`.
   whole commit gate (`commit-full`) on Linux x64, and what can differ there
   (`commit-platform`) on Linux on AArch64 (`ubuntu-24.04-arm`), where the
   AArch64 JIT runs natively, and Windows x64, a step of the job's log for each
-  xtask step (`--only`; decided with the user on 2026-12-27). On Linux x64 and
-  Windows it is two jobs at once, the group's halves (above, "Gates"). Linux on
-  AArch64 stays one job: whole it takes about as long as the longer half on
-  Windows, so halving it would build the workspace once more and end the run no
-  sooner. Of two halves the runtime's alone saves the build into the cache on
-  `master`, since it builds all the other one does and the lint's and the type
-  check's besides; both read it. What a platform or a half leaves out xtask
+  xtask step (`--only`; decided with the user on 2026-12-27). Each platform is
+  three jobs: one builds the suites into a nextest archive
+  (`cargo xtask archive`, `.github/workflows/archive.yml`), and the group's two
+  halves (above, "Gates") run from it at once
+  (`.github/workflows/commit-gate.yml`; decided with the user on 2026-12-28).
+  Below, "One build a platform". What a platform or a half leaves out xtask
   names, never the workflow, and each step left out says so in its log. What a
   platform leaves out:
 
@@ -806,15 +807,10 @@ once, and a broken build reached `master`.
   `.github/runtime-paths.txt` -- the crates `ns-next` is built from, which
   `xtask/src/runtime_paths.rs` holds the list to, and what the gates run
   -- and on a match the runtime's groups run on Linux. It fails closed: a
-  diff or a list it cannot read fails it, and every gate with it, rather
-  than skipping them. One job builds the suites into a nextest archive
-  (`cargo xtask archive`, `.github/workflows/archive.yml`), and each of
-  the seven stress runs of `stress`, both lowerings, its suite and
+  diff or a list it cannot read fails it, and with it the pull request.
+  Each of the seven stress runs of `stress`, both lowerings, its suite and
   `run-corpus` under its modes, and `images`, `caches` and `benchmarks`
-  run from it, a job each
-  (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
-  `target/`, since a test names what it starts by the paths cargo built
-  it with, once however many of a job's steps run from it.
+  run from Linux x64's archive, the one its commit gate runs from, a job each.
   `release-checks` and `codegen` build profiles of their own,
   `release-checks` in two jobs, its halves.
 - **A pull request that changes `editors/jetbrains/`**:
@@ -882,12 +878,42 @@ once, and a broken build reached `master`.
   benchmarks the same nights, a measurement rather than a gate
   ([execution.md](execution.md), "Against Java and CPython").
 
+**One build a platform.** `cargo xtask gates <group> --archive <file>`
+(`xtask/src/archive.rs`) extracts the archive over the checkout's `target/`,
+since a test names what it starts by the paths cargo built it with, once however
+many of a job's steps run from it. Every test step runs the archive's binaries
+and builds nothing: the suites, the reach record and the lists of tests through
+nextest, `run-corpus` and `parse-corpus` through the archived `ns-next` and
+`ns-next-analyzer`, and the plugin's tests against the same two, told by
+`NS_NEXT_BINARIES_ARE_BUILT` that no Cargo build is to run. A step that would
+build one again is refused. That no test runs another binary than this commit's
+is held twice: beside the archive stands the commit it was built from, which must
+be the one checked out, and after every step the two binaries must be as they
+were extracted. The lint, the type check without debug assertions and the
+doctests are compilations the archive does not hold, so they build beside it,
+from the dependencies in the cache and against the shipped code that comes with
+the archive.
+
+A half runs however its platform's build ended, and fails where that did not
+succeed: skipped, it would count as passed with GitHub. The jobs are held to the
+groups by `xtask`'s tests over the workflows, the conditions, the `needs` and the
+halves among them.
+
+The build saves the caches, on `master` alone: its own, with the dependencies as
+the lint and the type check compile them, which it adds only where the entry is
+new, and the shipped code. The tasks' binary writes the shipped code itself where
+it was built from the sources as they are, and the workflows go on with that
+binary (`target/debug/xtask`) rather than through `cargo xtask`: the runtime
+embeds the file, so Cargo builds the runtime and the tasks again once it is
+written. Both together had cost every job two builds of the runtime, 2.5 minutes
+on Linux and 4 on Windows.
+
 Every workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: it
 took a quarter off rebuilding the workspace and linking its test binaries
 (Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8) and changes no code, while
 a developer's builds keep the full debug info; `rust-lld`, measured beside
-it, linked slower than `link.exe` on Windows. The plugin's tests build the
-binaries they start as the suite does (`cargo build --workspace --tests`):
+it, linked slower than `link.exe` on Windows. Outside the CI the plugin's tests
+build the binaries they start as the suite does (`cargo build --workspace --tests`):
 `cargo build -p` of one binary resolved `windows-sys` without the
 dev-dependencies' features and rebuilt the runtime after the suite, four
 to nine minutes of every commit gate on Windows and macOS.
@@ -927,16 +953,19 @@ longest 27. A night's seven on Linux x64 take 129 minutes together, against 314
 in 18 on 2026-12-27, one a mode and one without the JIT, the longest 66; neither
 figure has the archive's job.
 
-The two jobs of a halved gate are not measured yet. By the steps of the jobs
-above (runs 52235308478 and 52264754342 of 2026-12-28) they are expected to
-take, in minutes, each with a build of its own:
+The jobs from one build are not measured yet. By the steps of run 52286050564 of
+2026-12-28, in which each half built for itself, they are expected to take, in
+minutes:
 
-| Job | Expected |
-|---|---|
-| commit gate, front end and plugin | Linux x64 18 to 19, Windows 16 to 19 |
-| commit gate, runtime, lint and book | Linux x64 17 to 18, Windows 18 to 22 |
-| `release-checks-syntax` | 12 to 16 |
-| `release-checks-rest` | 13 to 20 |
+| Job | Linux x64 | Linux on AArch64 | Windows |
+|---|---|---|---|
+| the build | 6 | 6 | 12 |
+| commit gate, the front end's half from the archive | 15 | 6 | 15 |
+| commit gate, the runtime's half from the archive | 14 | 9 | 13 |
+| the gate in all, where the half took and built for itself | 21, was 24 | 15, was 21 in one job | 27, was 30 |
+
+`release-checks-syntax` is expected at 11 to 15 minutes and `release-checks-rest`
+at 11 to 18.
 
 Most of `release-checks` is its suite, and one test, the editor's work over every
 damaged text, is half of that. It runs a thread a core, so parts of it beside the

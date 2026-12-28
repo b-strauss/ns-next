@@ -199,7 +199,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # v5, for the reason `tests.yml`'s commit gate says.
+      # v5, for the reason `commit-gate.yml` says.
       - uses: gradle/actions/setup-gradle@v5
         if: ${{ steps.extent.outputs.group != 'lean-sources' }}
 

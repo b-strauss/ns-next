@@ -69,10 +69,22 @@ val executableSuffix = if (System.getProperty("os.name").startsWith("Windows")) 
  */
 val cargoBuildAsTheSuite = listOf("cargo", "build", "--workspace", "--tests")
 
+/**
+ * Whether `target/debug/` holds the binaries of this very checkout already,
+ * extracted from the archive a CI job runs its gate from: no Cargo build runs
+ * then, which would build the workspace a second time for binaries that are
+ * there. The gate that says so holds them to the archive before and after this
+ * build (`xtask/src/archive.rs`). The tests take them from where Cargo puts
+ * them and their inputs are the same sources, so that a result still comes from
+ * Gradle's cache where nothing it derives from changed.
+ */
+val binariesAreBuilt = providers.environmentVariable("NS_NEXT_BINARIES_ARE_BUILT").isPresent
+
 val buildLanguageServerDebug = tasks.register<Exec>("buildLanguageServerDebug") {
     description = "Builds ns-next-analyzer (debug) with Cargo for the tests."
     workingDir = repositoryRoot
     commandLine(cargoBuildAsTheSuite)
+    enabled = !binariesAreBuilt
 }
 
 /**
@@ -281,6 +293,7 @@ val buildRuntimeDebug = tasks.register<Exec>("buildRuntimeDebug") {
     description = "Builds ns-next (debug) with Cargo for the tests."
     workingDir = repositoryRoot
     commandLine(cargoBuildAsTheSuite)
+    enabled = !binariesAreBuilt
 }
 
 /**

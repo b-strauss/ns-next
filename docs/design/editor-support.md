@@ -2655,7 +2655,10 @@ library.
   without the dev-dependencies' and rebuilt the runtime after the suite had
   built it, minutes of every commit gate on Windows and macOS. The `lean`
   gate, which builds the analyzer itself, names it to the comparison by
-  `NS_NEXT_BUILT_LANGUAGE_SERVER`, and Gradle then builds none.
+  `NS_NEXT_BUILT_LANGUAGE_SERVER`, and Gradle then builds none; nor does it
+  under `NS_NEXT_BINARIES_ARE_BUILT`, by which a CI job says that `target/debug/`
+  holds the binaries of its archive ([README.md](README.md), "The gates in the
+  CI").
   `buildLanguageServerRelease` runs `cargo build -p ns-analyzer --release`. Every sandbox an IDE starts from depends on the
   release build and gets the binary in `bin/<os>-<arch>/` for the host it
   runs on, the directory `platform-directories.properties` names for it (a

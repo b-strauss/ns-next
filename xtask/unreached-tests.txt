@@ -2586,11 +2586,15 @@ ns-tooling processor::tests::a_leaf_lacking_one_bit_names_exactly_that_feature
 ns-tooling processor::tests::a_leaf_with_every_bit_set_lacks_nothing
 ns-tooling processor::tests::an_empty_leaf_lacks_every_feature
 ns-tooling processor::tests::the_refusal_names_the_program_and_every_missing_feature
+xtask::bin/xtask archive::tests::a_binary_built_after_the_extraction_is_refused
 xtask::bin/xtask archive::tests::a_corpus_run_takes_the_archived_binary
 xtask::bin/xtask archive::tests::a_nextest_run_takes_the_archives_metadata
 xtask::bin/xtask archive::tests::a_package_selection_becomes_one_filter_with_the_runs_own
 xtask::bin/xtask archive::tests::a_step_that_builds_is_refused
 xtask::bin/xtask archive::tests::an_archive_is_extracted_once_within_a_job_only
+xtask::bin/xtask archive::tests::an_archive_of_another_commit_is_refused
+xtask::bin/xtask archive::tests::the_plugins_tests_build_no_binary
+xtask::bin/xtask archive::tests::what_compiles_for_itself_runs_beside_an_archive
 xtask::bin/xtask checkout::tests::a_text_has_line_feeds_whatever_the_checkout_has
 xtask::bin/xtask checkout::tests::every_test_reads_the_checkout_here
 xtask::bin/xtask codegen::tests::a_call_names_its_callee
@@ -2793,6 +2797,7 @@ xtask::bin/xtask stress::tests::the_stress_group_runs_seven_runs
 xtask::bin/xtask stress::tests::the_stress_runs_share_the_threads_by_their_lengths
 xtask::bin/xtask syntax_differential::tests::the_fixtures_index_names_every_fixture
 xtask::bin/xtask syntax_differential::tests::the_sources_are_found_under_every_directory
+xtask::bin/xtask tests::a_half_runs_from_an_archive
 xtask::bin/xtask tests::a_linked_worktree_mounts_the_repositorys_git_metadata
 xtask::bin/xtask tests::a_plain_value_yaml_would_split_is_found
 xtask::bin/xtask tests::a_step_commented_out_of_a_workflow_is_no_run
@@ -2803,6 +2808,7 @@ xtask::bin/xtask tests::every_job_of_the_test_workflow_runs_each_step_of_its_gro
 xtask::bin/xtask tests::no_script_of_the_stress_workflow_holds_an_expression
 xtask::bin/xtask tests::no_step_rebuilds_the_running_xtask
 xtask::bin/xtask tests::no_value_of_a_workflow_needs_quotes_it_lacks
+xtask::bin/xtask tests::one_job_saves_each_cache
 xtask::bin/xtask tests::one_mode_or_several_run_alone
 xtask::bin/xtask tests::only_a_chosen_step_runs_it_unasked_of_the_choice
 xtask::bin/xtask tests::only_a_group_of_stress_runs_has_a_seed
@@ -2831,7 +2837,7 @@ xtask::bin/xtask tests::the_local_suite_builds_and_is_refused_from_an_archive
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_workflows_run_every_run
-xtask::bin/xtask tests::the_test_workflow_runs_both_halves_of_what_it_halves
+xtask::bin/xtask tests::the_test_workflow_runs_every_gate_from_its_platforms_archive
 xtask::bin/xtask tests::the_usage_names_every_group
 xtask::bin/xtask tests::the_workflows_run_the_whole_commit_gate
 xtask::bin/xtask tests::without_formatting_the_shipped_code_runs_first

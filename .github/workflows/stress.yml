@@ -335,16 +335,17 @@ jobs:
       - name: Build the tasks
         id: build
         run: cargo build --package xtask
+      # By the tasks' binary, as `tests.yml`'s release checks say.
       - name: Shipped code
         id: shipped-code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates release-checks --only "shipped code"
+        run: target/debug/xtask gates release-checks --only "shipped code"
       - name: Release checks
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
-        run: cargo xtask gates release-checks --only "release checks"
+        run: target/debug/xtask gates release-checks --only "release checks"
       - name: Lint without a JIT
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
-        run: cargo xtask gates release-checks --only "lint without a JIT"
+        run: target/debug/xtask gates release-checks --only "lint without a JIT"
       - name: Lint for Apple's JIT
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
-        run: cargo xtask gates release-checks --only "lint for Apple's JIT"
+        run: target/debug/xtask gates release-checks --only "lint for Apple's JIT"

@@ -11,7 +11,9 @@
 //! missing here costs time, never a check.
 //!
 //! The same parts divide the gate where the CI runs it in two jobs (`Half`):
-//! they are the front end's half, and what is no `GatePart` the other's.
+//! they are the front end's half, and what is no `GatePart` the other's, but
+//! for what compiles for itself, which is with the half whose tests are shorter
+//! there.
 //!
 //! `COSTLY_TESTS` are the runtime tests the group leaves to GitHub, whatever
 //! changed but the few files a test is a check of.
@@ -75,11 +77,15 @@ impl GatePart {
     }
 }
 
-/// One of the two jobs the CI runs the commit gate in on Linux x64 and Windows
-/// (decided with the user 2026-12-28). The front end's is every `GatePart`, by
-/// its tests or its step; the runtime's is what is left, said as such and never
-/// listed, so that a new package, test binary or step is in one of them
-/// without anyone placing it.
+/// The steps that compile the workspace for themselves, whichever job runs
+/// them: their half is chosen by the platform's lengths.
+const COMPILING_STEPS: [&str; 3] = ["lint", "release type check", "doctests"];
+
+/// One of the two jobs the CI runs a platform's commit gate in, both from one
+/// build (decided with the user 2026-12-28). The front end's is every
+/// `GatePart`, by its tests or its step; the runtime's is what is left, said as
+/// such and never listed, so that a new package, test binary or step is in one
+/// of them without anyone placing it. `COMPILING_STEPS` are either's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Half {
     FrontEnd,
@@ -117,12 +123,20 @@ impl Half {
         }
     }
 
-    /// Whether the gate's step `label` is this half's.
-    pub(crate) fn has_step(self, label: &str) -> bool {
-        let is_the_front_ends = GatePart::ALL
+    /// Whether the gate's step `label` is this half's, where `compiling` has
+    /// the steps that compile for themselves.
+    pub(crate) fn has_step(self, label: &str, compiling: Half) -> bool {
+        let is_a_part = GatePart::ALL
             .into_iter()
             .any(|part| part.step() == Some(label));
-        is_the_front_ends == (self == Half::FrontEnd)
+        let owner = if is_a_part {
+            Half::FrontEnd
+        } else if COMPILING_STEPS.contains(&label) {
+            compiling
+        } else {
+            Half::Runtime
+        };
+        owner == self
     }
 }
 
