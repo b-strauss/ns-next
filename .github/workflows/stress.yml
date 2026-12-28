@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-latest
     # About three times the run's length on 2026-12-28; modes set by hand, whose
     # length nothing says, get the longest.
-    timeout-minutes: ${{ fromJSON('{"moving-code": 115, "suspended-frames": 110, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 25, "tier-changes": 20, "interpreter-only": 25}')[matrix.run] || 180 }}
+    timeout-minutes: '${{ fromJSON(''{"moving-code": 115, "suspended-frames": 110, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 25, "tier-changes": 20, "interpreter-only": 25}'')[matrix.run] || 180 }}'
     env:
       GROUP: ${{ needs.plan.outputs.group }}
       NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
@@ -216,7 +216,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # About three times the run's length on 2026-12-28; modes set by hand, whose
     # length nothing says, get the longest.
-    timeout-minutes: ${{ fromJSON('{"moving-code": 100, "suspended-frames": 85, "debugger-pauses": 45, "debugger-steps": 40, "patched-code": 20, "tier-changes": 15, "interpreter-only": 15}')[matrix.run] || 180 }}
+    timeout-minutes: '${{ fromJSON(''{"moving-code": 100, "suspended-frames": 85, "debugger-pauses": 45, "debugger-steps": 40, "patched-code": 20, "tier-changes": 15, "interpreter-only": 15}'')[matrix.run] || 180 }}'
     env:
       GROUP: ${{ needs.plan.outputs.group }}
       NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
@@ -277,7 +277,7 @@ jobs:
     runs-on: windows-latest
     # About three times the run's length on 2026-12-28; modes set by hand, whose
     # length nothing says, get the longest.
-    timeout-minutes: ${{ fromJSON('{"moving-code": 150, "suspended-frames": 125, "debugger-pauses": 80, "debugger-steps": 55, "patched-code": 40, "tier-changes": 20, "interpreter-only": 25}')[matrix.run] || 180 }}
+    timeout-minutes: '${{ fromJSON(''{"moving-code": 150, "suspended-frames": 125, "debugger-pauses": 80, "debugger-steps": 55, "patched-code": 40, "tier-changes": 20, "interpreter-only": 25}'')[matrix.run] || 180 }}'
     env:
       GROUP: ${{ needs.plan.outputs.group }}
       NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}

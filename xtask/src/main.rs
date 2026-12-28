@@ -2407,6 +2407,98 @@ mod tests {
         );
     }
 
+    /// The lines of the workflow `text` whose value YAML reads otherwise than
+    /// it is written: one without quotes, a block's sign or a bracket, a plain
+    /// scalar, which `: ` turns into a mapping and ` #` ends. GitHub refuses a
+    /// workflow with the first whole, so that none of its jobs run and no
+    /// check says so.
+    fn lines_that_need_quotes(text: &str) -> Vec<&str> {
+        let is_plain = |value: &str| !value.starts_with(['"', '\'', '|', '>', '[', '{', '#']);
+        // The column of the key whose block the lines below lie in.
+        let mut block: Option<usize> = None;
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let written = line.trim_start();
+            let mut column = line.len() - written.len();
+            if written.is_empty() || block.is_some_and(|key| column > key) {
+                continue;
+            }
+            block = None;
+            let mut entry = written;
+            while let Some(item) = entry.strip_prefix("- ") {
+                column += entry.len() - item.trim_start().len();
+                entry = item.trim_start();
+            }
+            // `${{ … }}` and the like are no keys: a value, an item's.
+            let value = match entry.split_once(':') {
+                Some((key, value))
+                    if key
+                        .chars()
+                        .all(|letter| letter.is_ascii_alphanumeric() || "_-".contains(letter))
+                        && (value.is_empty() || value.starts_with(' ')) =>
+                {
+                    value.trim()
+                }
+                _ => entry.trim_end(),
+            };
+            if value.starts_with(['|', '>']) {
+                block = Some(column);
+            }
+            if is_plain(value)
+                && (value.contains(": ") || value.ends_with(':') || value.contains(" #"))
+            {
+                found.push(line);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_plain_value_yaml_would_split_is_found() {
+        let text = "\
+# A comment: read by no one # at all
+on:
+  schedule:
+    - cron: '17 1 * * *'
+jobs:
+  suite:
+    timeout-minutes: ${{ fromJSON('{\"codegen\": 25}')[matrix.group] }}
+    if: ${{ needs.changes.outputs.plugin == 'true' }}
+    name: a name # cut
+    env:
+      QUOTED: '${{ fromJSON(''{\"codegen\": 25}'')[matrix.group] }}'
+      LIST: [\"a: b\"]
+    steps:
+      - run: |
+          echo \"a: b\" # the script's own
+        name: beside: the block
+      - an item: of two
+";
+        assert_eq!(
+            lines_that_need_quotes(text),
+            [
+                "    timeout-minutes: ${{ fromJSON('{\"codegen\": 25}')[matrix.group] }}",
+                "    name: a name # cut",
+                "        name: beside: the block",
+                "      - an item: of two",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_value_of_a_workflow_needs_quotes_it_lacks() {
+        let workflows = repository_root().join(".github/workflows");
+        let mut read = 0;
+        for entry in std::fs::read_dir(&workflows).expect("the workflows") {
+            let path = entry.expect("an entry").path();
+            let text = crate::checkout::text(path.clone());
+            let lines = lines_that_need_quotes(&text);
+            assert!(lines.is_empty(), "{}: {lines:#?}", path.display());
+            read += 1;
+        }
+        assert!(read > 0, "no workflow in {}", workflows.display());
+    }
+
     /// What a person writes into the form reaches a script through its
     /// environment alone, never as text of the script, where a shell would
     /// read it.

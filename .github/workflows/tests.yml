@@ -84,7 +84,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # About three times the longest of three pull request runs of 2026-12-28:
     # 33, 21 and 40 minutes; macOS, which runs by hand only, as the longest.
-    timeout-minutes: ${{ fromJSON('{"ubuntu-latest": 100, "ubuntu-24.04-arm": 65}')[matrix.os] || 120 }}
+    timeout-minutes: '${{ fromJSON(''{"ubuntu-latest": 100, "ubuntu-24.04-arm": 65}'')[matrix.os] || 120 }}'
     # Linux x64 runs the whole gate, every other platform what can differ
     # there. What that is xtask says (`commit-platform`), never a condition
     # here: a step a platform leaves out says so in its log.
@@ -303,7 +303,7 @@ jobs:
     runs-on: ubuntu-latest
     # About three times the longest of three pull request runs of 2026-12-28,
     # between 6 and 24 minutes.
-    timeout-minutes: ${{ fromJSON('{"moving-code": 75, "suspended-frames": 35, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 35, "tier-changes": 20, "interpreter-only": 25}')[matrix.run] }}
+    timeout-minutes: '${{ fromJSON(''{"moving-code": 75, "suspended-frames": 35, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 35, "tier-changes": 20, "interpreter-only": 25}'')[matrix.run] }}'
     # The commit the summary names: a pull request runs its merge's, which no
     # branch has.
     env:
@@ -385,7 +385,7 @@ jobs:
     runs-on: ubuntu-latest
     # About three times the longest of three pull request runs of 2026-12-28,
     # 31 and 8 minutes.
-    timeout-minutes: ${{ fromJSON('{"release-checks": 90, "codegen": 25}')[matrix.group] }}
+    timeout-minutes: '${{ fromJSON(''{"release-checks": 90, "codegen": 25}'')[matrix.group] }}'
     defaults:
       run:
         shell: bash
