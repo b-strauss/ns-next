@@ -1752,6 +1752,86 @@ fn returns_and_exits() -> String {
 }
 
 thread_local! {
+    /// The body `patch_the_deepest` is still to free, as a breakpoint does.
+    static TO_PATCH: std::cell::RefCell<Option<Weak<CompiledCode>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Frees the baseline code `ASKED_ABOVE` frames stand in as a breakpoint set in
+/// its body does, once, compiles it again, and then asks a hundred times which
+/// unlinked bodies may be reclaimed.
+fn patch_the_deepest(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let steps = |mutator: &crate::interpreter::Mutator<'_>| mutator.jit.stood_in.steps.get();
+    let (held, _) = super::held::frames_held(mutator);
+    if held < ASKED_ABOVE {
+        return;
+    }
+    let Some(code) = TO_PATCH.take().and_then(|code| code.upgrade()) else {
+        return;
+    };
+    let lean = mutator.jit.installed(&code).expect("baseline code");
+    let (base, literal_base) = (lean.feedback_base, lean.settings.literal_base);
+    let method = lean.method.as_ref().and_then(Weak::upgrade);
+    let leaving = mutator.jit.statistics.leaving_frames;
+    let before = steps(mutator);
+    super::free_for_patch(mutator, &code);
+    super::give_up_for_patches(mutator, &[Rc::clone(&code)]);
+    mutator.reclaim_unlinked();
+    let learning = steps(mutator) - before;
+    while !code.jit.is_compiled() {
+        super::note_entry(
+            &mut mutator.jit,
+            &code,
+            base,
+            literal_base,
+            method.as_ref(),
+            crate::trace_events::CompileTrigger::Entry,
+        );
+    }
+    super::after_compile_trigger(mutator);
+    let before = steps(mutator);
+    for _ in 0..100 {
+        assert!(!mutator.jit.unlinked.is_empty(), "frames stand in it");
+        mutator.reclaim_unlinked();
+    }
+    let told = mutator.jit.statistics.leaving_frames - leaving;
+    ASKED.set(Some((told, learning, steps(mutator) - before)));
+}
+
+crate::for_each_lowering! {
+    /// Baseline code a breakpoint freed under a deep stack is given up as a
+    /// copy is: each frame that stands in it leaves it as control comes near
+    /// and goes on interpreted, not in what the body was compiled to since, and
+    /// the held stretch is walked once, however often it is asked about.
+    // spec: vm.machine.leaving-frames
+    // spec: vm.compiler.patched-slot-runs-original-once
+    fn frames_of_baseline_code_freed_for_a_patch_go_on_interpreted(lowering) {
+        let mut subject = Subject::new(EXITS_AT_THE_TOP, lowering, false);
+        subject.warm("few:", 20, 30);
+        let code = weak_body(&mut subject, "down:exits:");
+        TO_PATCH.replace(Some(code));
+        ASKED.set(None);
+        (subject.interpreter)
+            .enter(|mutator| mutator.jit.before_resumption = Some(patch_the_deepest));
+        let ran = subject.send("few:", 5_000);
+        assert_eq!(ran.answer, 5_010);
+        TO_PATCH.take();
+        assert!(no_frame_leaves(&mut subject));
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        let (leaving, learning, asking) = ASKED.take().expect("the recursion was returned into");
+        assert_eq!(leaving, 0, "no frame is told before control comes near");
+        assert!((5_000..=11_000).contains(&learning), "{learning}");
+        assert_eq!(asking, 0);
+        let left = ran.after.exits_at_a_return - ran.before.exits_at_a_return;
+        assert!(left >= 4_900, "{left} frames left their code");
+        let resumed = ran.after.resumed_entries - ran.before.resumed_entries;
+        assert!(resumed <= 200, "{resumed} went on in machine code");
+    }
+}
+
+thread_local! {
     /// What each time of asking in `ask_at_a_return` cost, beside how many
     /// frames were held.
     static ASKED_EACH_TIME: std::cell::RefCell<Vec<(u64, u64)>> =

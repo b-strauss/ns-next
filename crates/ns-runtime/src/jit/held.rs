@@ -1357,7 +1357,7 @@ pub(super) fn cut_past(
     callee.return_address
 }
 
-/// Has every held frame of optimized code, and every one in a copy given up,
+/// Has every held frame of optimized code, and every one in code given up,
 /// leave it once its callee returns, as the stress mode `LEAVE_CALLERS` asks.
 /// One step a frame.
 pub(crate) fn leave_all(mutator: &mut Mutator<'_>) {

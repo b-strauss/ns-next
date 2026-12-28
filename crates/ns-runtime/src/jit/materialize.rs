@@ -2020,6 +2020,7 @@ fn write_baseline_frame(
 ) {
     let Some(callee) = callee else {
         stop_the_entry(mutator, program_counter);
+        go_on_interpreted_if_given_up(mutator, installed);
         return;
     };
     let kept = Kept::by_record_of(mutator, callee.registers);
@@ -2033,6 +2034,18 @@ fn write_baseline_frame(
     write_and_adopt(mutator, &header);
     kept.give_objects_back(mutator);
     let _ = kept.write_registers(mutator, callee.registers);
+    go_on_interpreted_if_given_up(mutator, installed);
+}
+
+/// Has the frame of baseline code just written, the stack's topmost, go on
+/// interpreted where its code was given up for a breakpoint
+/// (`super::give_up_for_patches`).
+fn go_on_interpreted_if_given_up(mutator: &mut Mutator<'_>, installed: &Installed) {
+    if mutator.jit.bodies[installed.index as usize].given_up
+        && let Some(written) = mutator.heap.top_activation()
+    {
+        mutator.heap.clear_compiled(written);
+    }
 }
 
 /// What a frame of optimized code is rebuilt for.

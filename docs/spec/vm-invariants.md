@@ -2554,8 +2554,9 @@ debugger's stop and a breakpoint's decision, which have every one written. An
 install and a bulk forward leave them standing. An exit at a poll writes every
 frame of its stretch, and so does every exit while a step is in progress, an
 expression is evaluated or a method breakpoint is set; a frame that left
-optimized code at a poll is sent on in baseline code, its eliminated blocks made, before anything
-reads or rebuilds the stack, and an image carries no machine state.
+optimized code at a poll is sent on in baseline code, its eliminated blocks
+made, before anything reads or rebuilds the stack, and an image carries no
+machine state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
@@ -3102,16 +3103,16 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.slot.read`](runtime.md#r-runtime.slot.read)
 
 r[vm.machine.stale-copies-freed]
-Whatever changes something an optimized copy relied on frees it at once,
-its cells, dispatching rows and machine entry row written afresh to
-enter baseline code: an install frees every copy whose key or recorded
-dependencies name an application it rebuilt, found through a list per
-application of the copies depending on it that holds every installed
-copy and no freed one, the bulk forward every
-copy, a full collection that reclaims an application id every key row
-and copy naming it, and a breakpoint set or removed every copy naming the
-body; each runs at a safepoint or between entries. A frame that stands in a
-copy freed so goes on in it nowhere
+Whatever changes something an optimized copy relied on frees it at once, its
+cells, dispatching rows and machine entry row written afresh to enter baseline
+code: an install frees every copy whose key or recorded dependencies name an
+application it rebuilt, found through a list per application of the copies
+depending on it that holds every installed copy and no freed one, the bulk
+forward every copy, a full collection that reclaims an application id every key
+row and copy naming it, and a breakpoint set or removed every copy naming the
+body, with the body's own machine code; each runs at a safepoint or between
+entries. A frame that stands in code freed so, or in code that names the same
+and was unlinked before, goes on in it nowhere
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)).
 
 Protects: [`runtime.install`](runtime.md#r-runtime.install),
@@ -3545,15 +3546,16 @@ or give copies up: a scavenge, a full collection with its slide of the site
 ranges and its reclaiming of ids, a compaction, an invalidation or a retirement,
 or a stress mode's. No frame of it is materialized while the safepoint runs, no
 exit is counted, and it goes on where it stopped in the same machine code,
-wherever that lies then, but for a frame whose copy was given up
+wherever that lies then, but for a frame whose code was given up
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). It takes the exit
 instead, its frames materialized before anything else happens, where an
-optimizing compile or anything of a debugger's is asked for, under a stress mode that suspends or patches or,
-`DISCARD_OPTIMIZED`'s apart, that forced the stop, where a stub refused the
-push or the prologue of the body the run loop called, and where eden is empty
-and still too small. Whether it stands is decided once before anything is
-changed, and asked again before it goes on: a request of the other kind made
-meanwhile, or a stack without room, sends it from where it stands into the exit.
+optimizing compile or anything of a debugger's is asked for, under a stress mode
+that suspends or patches or, `DISCARD_OPTIMIZED`'s apart, that forced the stop,
+where a stub refused the push or the prologue of the body the run loop called,
+and where eden is empty and still too small. Whether it stands is decided once
+before anything is changed, and asked again before it goes on: a request of the
+other kind made meanwhile, or a stack without room, sends it from where it
+stands into the exit.
 
 The collection reads and rewrites, of each frame, exactly the words that the
 code at its return address, or at the stop, needs: those the description of
@@ -3602,21 +3604,24 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
 
 r[vm.machine.leaving-frames]
-A frame that stands in an optimized copy given up -- retired for its traps, or
-freed because something it relied on changed -- runs none of its instructions
-again. The stopped frame takes the exit from where it stands before the code
-goes on. For every other, the word its callee returns by is made the return
-stub's address and what it held is recorded, the record and the word written
-together, at the safepoint for a frame of the stretch that stopped, and for one
-below a frame of the interpreter before control can come back to it: a return
-into such a stretch, and a non-local return that goes on in it, looks at as
-many of its frames as may run on before control returns to the run loop, which
-a record of the next one, whether its copy was given up or not, makes sure of.
-The frame, its code and its description stay as they are until then. A return
-into the stub, the callee's result in the result register, makes an exit that
-writes the frame as the interpreter's, read by the description at its recorded
-address, and leaves those below it standing, and the run loop hands the frame's
-send the result.
+A frame that stands in code given up -- an optimized copy retired for its traps,
+or one something it relied on changed under, and any code of a body a slot of
+which a breakpoint patched or restored, or that inlined such a body -- runs none
+of its instructions again, whether that code was unlinked for this or for
+another reason before. The stopped frame takes the exit from where it stands
+before the code goes on. For every other, the word its callee returns by is made
+the return stub's address and what it held is recorded, the record and the word
+written together, at the safepoint for a frame of the stretch that stopped, and
+for one below a frame of the interpreter before control can come back to it: a
+return into such a stretch, and a non-local return that goes on in it, looks at
+as many of its frames as may run on before control returns to the run loop,
+which a record of the next one, whether its code was given up or not, makes sure
+of. The frame, its code and its description stay as they are until then. A
+return into the stub, the callee's result in the result register, makes an exit
+that writes the frame as the interpreter's, read by the description at its
+recorded address, and leaves those below it standing, and the run loop hands the
+frame's send the result. A frame of baseline code given up goes on interpreted
+from there, never in the machine code its body was compiled to since.
 
 A frame that stands leaves its code in the same way where an observer changed
 what the code knows nothing of, and its record says what: an object made of one

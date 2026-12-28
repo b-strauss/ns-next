@@ -14463,29 +14463,27 @@ in `JitStatistics::invalidated_copies`:
   (`invalidate_all_optimized`; [debugger.md](debugger.md), "A breakpoint
   in a method with a fast path").
 
-The copies are **freed at once** (`r[vm.machine.stale-copies-freed]`),
-their cells, dispatching rows and machine entry rows written afresh: an
-install and a forward are mirror leaves machine code exits for
-(`MachineCall::Exit`), and a breakpoint is set or removed at a safepoint,
-between runs, or as an interpreted module build or install resolves it again, and
-has the compiled frames below made the interpreter's first (`held::settle`), so
-that every one goes on in its baseline code. An install, a forward, a
-collection that reclaims an application id, the retirement of a copy and
-`DISCARD_OPTIMIZED`'s round may find frames standing: they only unlink a copy
-one of them stands in, which is reclaimed once none does ("The code zone"), and
-the frame leaves it when its callee returns ("Code is left at the return"). No
-frame is converted while anything is freed, even one that stands for several
-inlined activations: the exit writes them as activations ("Inlining", "The exit
-that writes the scopes"). Beside the key, a copy's recorded dependencies free it
-too ("Inlining", "Dependencies"). An invalidation is no failure of a
-speculation: it raises no version and counts no trap, and the body's budget is
-armed at the longest wait the freed copies' versions earned, so that the next
-copy waits for feedback gathered since. The caches go on being flushed whole
-([dispatch.md](dispatch.md), "Invalidation"). Each copy an invalidation frees is
-traced in the category `deoptimize` with its cause -- an edit, a bulk forward, a
-reclaimed id, a breakpoint, a debugger attached or gone, or
-`DISCARD_OPTIMIZED`'s round ([developer-tool.md](developer-tool.md), "Stage 1:
-tracing").
+The copies are **freed at once** (`r[vm.machine.stale-copies-freed]`), their
+cells, dispatching rows and machine entry rows written afresh: an install and a
+forward are mirror leaves machine code exits for (`MachineCall::Exit`), and a
+breakpoint is set or removed at a safepoint, between runs, or as an interpreted
+module build or install resolves it again. An install, whose own breakpoints it
+resolves among them, a forward, a collection that reclaims an application id,
+the retirement of a copy and `DISCARD_OPTIMIZED`'s round may find frames
+standing: they only unlink the code one of them stands in, which is reclaimed
+once none does ("The code zone"), and the frame leaves it when its callee
+returns ("Code is left at the return"). No frame is converted while anything is
+freed, even one that stands for several inlined activations: the exit writes
+them as activations ("Inlining", "The exit that writes the scopes"). Beside the
+key, a copy's recorded dependencies free it too ("Inlining", "Dependencies"). An
+invalidation is no failure of a speculation: it raises no version and counts no
+trap, and the body's budget is armed at the longest wait the freed copies'
+versions earned, so that the next copy waits for feedback gathered since. The
+caches go on being flushed whole ([dispatch.md](dispatch.md), "Invalidation").
+Each copy an invalidation frees is traced in the category `deoptimize` with its
+cause -- an edit, a bulk forward, a reclaimed id, a breakpoint, a debugger
+attached or gone, or `DISCARD_OPTIMIZED`'s round
+([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
 ### Verification
 
@@ -16792,14 +16790,19 @@ such a register under the same note (`description::RetainedRegisters`).
 
 Built (`jit/leaving.rs`, `standing::leave`; `r[vm.machine.leaving-frames]`). A
 copy is given up under a frame that stands in it where a retirement for its
-traps, a collection that reclaims an id its key or its dependencies name, or
-`DISCARD_OPTIMIZED`'s round frees it (`InstalledBody::given_up`). Its
-code no longer says what the program does, so the frame runs no instruction of
-it again. An install and a bulk forward free copies under frames that stand
-below the interpreter; a breakpoint does only once every one was made the
-interpreter's. Code that is freed for other reasons -- a baseline body
-abandoned or the twin beside it, a body freed for room -- still says what the
-interpreter does, and a frame that stands in it goes on there.
+traps, a collection that reclaims an id its key or its dependencies name, an
+install, a bulk forward or `DISCARD_OPTIMIZED`'s round frees it
+(`InstalledBody::given_up`). A breakpoint set or removed gives up every body
+compiled from the one it patches, baseline code and its twin included, and every
+copy that inlined it (`jit::give_up_for_patches`). Such code no longer says what
+the program does, so the frame runs no instruction of it again. An install, the
+breakpoints it resolves again and a bulk forward free code under frames that
+stand below the interpreter. Code that is freed for other reasons -- a baseline
+body abandoned or the twin beside it, a body freed for room -- still says what
+the interpreter does, and a frame that stands in it goes on there. No index
+lists it any more, though, so whatever gives code up looks through the unlinked
+bodies beside (`JitState::give_up_unlinked`), one step each: an abandoned copy
+whose application an install then rebuilds is given up like one still entered.
 
 **What the safepoint does** is one pass over the stretch that stopped, after
 everything that could give a copy up; those below the interpreter's frames are
@@ -16821,9 +16824,12 @@ value lies in the result register. The stub hands the value on in the register
 an exit's program counter travels in and jumps to the exit stub with a kind of
 its own (`ExitKind::LeftAtReturn`), whose walk begins at the last record's
 frame, since no code address says where it stands. That frame is written as the
-interpreter's, and the run loop hands the send the value, as it does where a frame an interpreter ran returns
-(`Resumption::ReturnedToSend`). The value lies in a Rust local from the stub to
-its register, and nothing in between allocates or polls.
+interpreter's, and the run loop hands the send the value, as it does where a
+frame an interpreter ran returns (`Resumption::ReturnedToSend`). A frame of
+baseline code given up goes on interpreted, its compiled mark cleared as it is
+written, and one of optimized code in the baseline code its scopes' bodies have
+by then, which has the patch as an exit. The value lies in a Rust local from the
+stub to its register, and nothing in between allocates or polls.
 
 The rest of the stretch stands on ("The interpreter runs above standing
 frames"), with the records of those that are to leave too. So each frame is
@@ -16991,7 +16997,7 @@ finds the places that hold an address into the zone before it slides the bodies
 (`held::code_places`) and rewrites them after it (`held::code_moved`).
 
 **The records of a stretch are its own.** Those of its frames that are to leave
-lie in `HeldStretch::leaving`. A held frame in a copy given up gets its record
+lie in `HeldStretch::leaving`. A held frame in code given up gets its record
 just before control may come back to it (`held::place_mark`, below), and until
 then its body says so (`InstalledBody::given_up`). A baseline body abandoned
 under a held frame, or the twin beside it, runs on: its code still says what the
@@ -17009,10 +17015,10 @@ by a **mark**, HotSpot's stack watermark (`prior-art/jdk`,
   each body (`held::StoodIn`, `Known::Everything`). Nothing is told to leave
   then.
 - When the stretch is returned into, `held::place_mark` walks its topmost 32
-  frames (`FRAMES_ABOVE_A_MARK`). Those in a copy given up get their records, and
-  the next one becomes the mark: it gets a record too, so that its callee returns
-  into the return stub. The 32 run on without a step of the runtime's; those from
-  the mark on down stand until control comes back there.
+  frames (`FRAMES_ABOVE_A_MARK`). Those in code given up get their records, and
+  the next one becomes the mark: it gets a record too, so that its callee
+  returns into the return stub. The 32 run on without a step of the runtime's;
+  those from the mark on down stand until control comes back there.
 - An exit above the mark holds a stretch of which everything from the mark down
   is known (`Known::Below`), and who asks next walks what lies above alone. A
   return past the mark writes the mark's frame, one, and holds the rest, all

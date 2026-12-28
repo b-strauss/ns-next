@@ -2949,6 +2949,72 @@ mod tests {
         });
     }
 
+    /// Code unlinked for no fault of its own, as an abandonment unlinks it,
+    /// keeps its frames until what it says changes, though no index lists it
+    /// any more: an application a copy relied on, a body a breakpoint patched,
+    /// its own or one it inlined, or any object forwarded.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.leaving-frames
+    // spec: vm.machine.stale-copies-freed
+    #[test]
+    fn an_abandoned_body_is_given_up_once_what_it_says_changes() {
+        use std::rc::Rc;
+        type Change = fn(&mut crate::interpreter::Mutator<'_>, &Rc<crate::bytecode::CompiledCode>);
+        let changes: [(&str, [bool; 2], Change); 4] = [
+            ("an application", [false, true], |mutator, code| {
+                let copy = kept_copy(mutator, code);
+                let guards = mutator.jit.bodies[copy as usize].depended_on_guards();
+                crate::jit::invalidate_applications(mutator, &guards[..1]);
+            }),
+            ("the body", [true, true], |mutator, code| {
+                crate::jit::give_up_for_patches(mutator, &[Rc::clone(code)]);
+            }),
+            ("a body it inlined", [false, true], |mutator, code| {
+                let copy = kept_copy(mutator, code);
+                let id = mutator.jit.bodies[copy as usize].dependencies.code_ids[0];
+                let inlined = mutator.heap.code(id).expect("a row");
+                crate::jit::give_up_for_patches(mutator, &[inlined]);
+            }),
+            ("a forward", [false, true], |mutator, _| {
+                let cause = crate::trace_events::InvalidationCause::BulkForward;
+                crate::jit::invalidate_all_optimized(mutator, cause);
+            }),
+        ];
+        for (what, expected, change) in changes {
+            let Some((mut interpreter, _subject, code)) = total_with_a_copy() else {
+                return;
+            };
+            interpreter.enter(|mutator| {
+                let (lean, copy) = lean_and_copy(mutator, &code);
+                stand_in(mutator, &[lean, copy]);
+                crate::jit::abandon(mutator, &code);
+                let given_up = |mutator: &crate::interpreter::Mutator<'_>| {
+                    [lean, copy].map(|body| mutator.jit.bodies[body as usize].given_up)
+                };
+                assert_eq!(given_up(mutator), [false, false], "{what}");
+                change(mutator, &code);
+                assert_eq!(given_up(mutator), expected, "{what}");
+                assert_eq!(states(mutator, &[lean, copy]), [NotEntrant, NotEntrant]);
+                stand_in(mutator, &[]);
+                mutator.reclaim_unlinked();
+            });
+        }
+    }
+
+    /// The unlinked copy of `code`.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn kept_copy(
+        mutator: &crate::interpreter::Mutator<'_>,
+        code: &std::rc::Rc<crate::bytecode::CompiledCode>,
+    ) -> BodyIndex {
+        let copy = mutator.jit.unlinked.iter().find(|index| {
+            let body = &mutator.jit.bodies[**index as usize];
+            body.tier == crate::jit::Tier::Optimized
+                && (body.code.upgrade()).is_some_and(|each| std::rc::Rc::ptr_eq(&each, code))
+        });
+        *copy.expect("unlinked")
+    }
+
     /// A body compiled again while a frame still stands in the code it had
     /// has two bodies: the slot, every entry and the optimized code installed
     /// now are the new one's, the old one answers only for the return

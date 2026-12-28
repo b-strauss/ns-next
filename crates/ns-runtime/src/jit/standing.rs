@@ -6,7 +6,7 @@
 //! finds their tagged words by their return addresses and maps (`describe`),
 //! the registers in the entry block, where the exit stub saved them, and the
 //! frames go on in the same code (`resumed`), wherever a compaction put it
-//! (`code_moved`). A frame whose copy was given up meanwhile goes on nowhere:
+//! (`code_moved`). A frame whose code was given up meanwhile goes on nowhere:
 //! it leaves once its callee returns (`leave`, `jit::leaving`), and at once
 //! where it is the innermost.
 //!
@@ -1433,7 +1433,7 @@ fn return_into_at(
     }
 }
 
-/// Has every frame that stands in a copy given up since it was compiled leave
+/// Has every frame that stands in code given up since it was compiled leave
 /// it once its callee returns -- under the stress mode `LEAVE_CALLERS`, where
 /// `all` is set, every frame of optimized code --, but for those that are to
 /// leave already: the last thing the safepoint does, so that whatever gave a
@@ -1610,7 +1610,7 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     super::refresh_lasting_words(mutator, &block);
     super::reset_counting_words(mutator, &block);
     let abi = Abi::host();
-    // No frame goes on in a copy that was given up; those further down wait
+    // No frame goes on in code that was given up; those further down wait
     // for their callees (`leave`).
     let leaves = needs_the_interpreters_frames(mutator)
         || mutator.jit.bodies[standing.body as usize].given_up

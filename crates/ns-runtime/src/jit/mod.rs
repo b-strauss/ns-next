@@ -1887,9 +1887,11 @@ struct InstalledBody {
     /// and never its baseline code, whose slot counts the baseline's
     /// (`count_exit`). Unused for baseline code.
     exits: Cell<u32>,
-    /// Whether this copy of optimized code was retired or invalidated: no
-    /// frame that stands in it is to go on in it (`leaving`), as one may in
-    /// any other body unlinked, whose code is as good as it was.
+    /// Whether what this code says no longer holds: optimized code that was
+    /// retired or invalidated, and any body a slot of which a breakpoint
+    /// patched or restored. No frame that stands in it is to go on in it
+    /// (`leaving`), as one may in any other body unlinked, whose code is as
+    /// good as it was.
     #[cfg(ns_jit)]
     given_up: bool,
     /// The sites optimized code trapped at, each by its family's feedback
@@ -11640,6 +11642,10 @@ pub(crate) fn invalidate_applications(mutator: &mut Mutator<'_>, rebuilt: &[Disp
     invalidate_dependent_copies(mutator, dependent, InvalidationCause::Edit, &mut entries);
     rearm_after_dropped_requests(mutator, dropped, None);
     refresh_cells_entering(mutator, entries);
+    (mutator.jit).give_up_unlinked(|body| {
+        body.tier == Tier::Optimized
+            && (body.depended_on_guards().into_iter()).any(|guard| rebuilt.contains(&guard))
+    });
     mutator.reclaim_unlinked();
 }
 
@@ -11740,6 +11746,9 @@ pub(crate) fn invalidate_all_optimized(mutator: &mut Mutator<'_>, cause: Invalid
         invalidate_copies_of(mutator, &code, &|_| true, true, cause, &mut entries);
     }
     refresh_cells_entering(mutator, entries);
+    mutator
+        .jit
+        .give_up_unlinked(|body| body.tier == Tier::Optimized);
     mutator.reclaim_unlinked();
 }
 
@@ -12211,6 +12220,22 @@ impl JitState {
         Some(installed.index)
     }
 
+    /// Gives up every body unlinked but not reclaimed that `goes` is true of:
+    /// one unlinked for no fault of its code, as an abandonment or a compaction
+    /// unlinks, keeps its frames, but no index lists it any more, so that
+    /// whoever changes what code relies on asks here beside. The caller has the
+    /// frames asked about afterwards (`Mutator::reclaim_unlinked`), which is
+    /// what has them told. One step an unlinked body.
+    #[cfg(ns_jit)]
+    fn give_up_unlinked(&mut self, goes: impl Fn(&InstalledBody) -> bool) {
+        for index in &self.unlinked {
+            let body = &mut self.bodies[*index as usize];
+            if body.state == BodyState::NotEntrant && goes(body) {
+                body.given_up = true;
+            }
+        }
+    }
+
     /// Unlinks `code`'s optimized code for `key` alone (`optimized_for`), if
     /// it has some here, and forgets it in the slot -- the key's row
     /// staying -- answering its start for the cells that named it and the
@@ -12321,12 +12346,13 @@ fn refuse_for_its_twin(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// that named the code freed is written afresh from its entry, and every
 /// cell at all when the body was abandoned or exiting at once, since a
 /// cell that refused its calls then refuses them no more. Only between
-/// entries -- at the run loop's safepoint, between runs, or in the
-/// interpreter's own instruction -- where no compiled frame stands: the
-/// debugger's requests have the stretch take the full exit
-/// (`standing::stands`). The caller, which may patch many bodies at once,
-/// reclaims what was unlinked after the last of them
-/// (`Mutator::reclaim_unlinked`), so that the frames are walked once.
+/// entries: at the run loop's safepoint, between runs, or in the
+/// interpreter's own instruction, where compiled frames may stand below the
+/// interpreter's, as while an install resolves a breakpoint again. The caller,
+/// which may patch many bodies at once, gives up what such a frame may stand
+/// in (`give_up_for_patches`) and reclaims what was unlinked
+/// (`Mutator::reclaim_unlinked`) after the last of them, so that the unlinked
+/// bodies and the frames are walked once.
 #[cfg(ns_jit)]
 pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     let mut entries = mutator.jit.unlink_entered_code(code, FreeCause::Breakpoint);
@@ -12370,9 +12396,40 @@ pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>)
     }
 }
 
+/// Has no frame go on in machine code that runs a body of `changed` as it was
+/// before a breakpoint patched or restored one of its slots: every body
+/// unlinked that was compiled from one, or inlined one, counts as given up, the
+/// baseline code and its twin included, so that a frame standing in it leaves
+/// it as its callee returns (`held::place_mark`) and goes on interpreted
+/// (`materialize::write_baseline_frame`) or, out of optimized code, in what the
+/// body is compiled to with the patch. Unlinked just now (`free_for_patch`) or
+/// long before, by an abandonment or a compaction. One pass over the unlinked
+/// bodies, however many slots changed.
+#[cfg(ns_jit)]
+pub(crate) fn give_up_for_patches(mutator: &mut Mutator<'_>, changed: &[Rc<CompiledCode>]) {
+    if changed.is_empty() {
+        return;
+    }
+    let bodies: HashSet<usize, IdentityBuildHasher> =
+        (changed.iter().map(|code| Rc::as_ptr(code) as usize)).collect();
+    let code_ids: std::collections::BTreeSet<_> = changed
+        .iter()
+        .filter_map(|code| mutator.heap.minted_code_id(code))
+        .map(CodeId::index)
+        .collect();
+    mutator.jit.give_up_unlinked(|body| {
+        bodies.contains(&(body.code.as_ptr() as usize))
+            || (body.dependencies.code_ids.iter()).any(|id| code_ids.contains(&id.index()))
+    });
+}
+
 /// Without a JIT no machine code runs a patched slot.
 #[cfg(not(ns_jit))]
 pub(crate) fn free_for_patch(_mutator: &mut Mutator<'_>, _code: &Rc<CompiledCode>) {}
+
+/// Without a JIT no frame stands in machine code.
+#[cfg(not(ns_jit))]
+pub(crate) fn give_up_for_patches(_mutator: &mut Mutator<'_>, _changed: &[Rc<CompiledCode>]) {}
 
 #[cfg(not(ns_jit))]
 fn run_machine_code(

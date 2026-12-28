@@ -346,7 +346,7 @@ fn drop_records(
 /// took and the home's own return takes, whatever the stub it returns into
 /// does next. Writes the answer into the entry block for the stub and
 /// answers the address it resumes at, the return stub's where the caller of
-/// the home turns out to stand in a copy given up (`held::cut_past`).
+/// the home turns out to stand in code given up (`held::cut_past`).
 fn pop_to_the_home(
     mutator: &mut Mutator<'_>,
     home_base: Option<StackPosition>,

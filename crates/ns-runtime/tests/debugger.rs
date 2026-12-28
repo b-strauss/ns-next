@@ -3606,6 +3606,96 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `work` sends `change`, which installs a longer `aside` into the class
+/// before it: a breakpoint set by its offset in the method `later`, which
+/// never runs, then lies in `work`, at the statement after the send.
+const MOVES_A_BREAKPOINT_INTO_ITS_CALLER: &str = indoc! {"
+    class Editing usingPlatform: platform = Object new (
+      |
+        mirrors = platform mirrors.
+        edits ::= 0.
+      |
+    ) (
+      class Aside = Object new () (
+        public aside = (^1)
+      )
+      class Subject = Object new (| public total ::= 0. |) (
+        public work: owner = (
+          total:: 1.
+          owner change.
+          total:: total + 100.
+          total:: total + 200.
+          ^total
+        )
+        public later = (
+          total:: 7.
+          ^total
+        )
+      )
+      public change = (
+        | builder |
+        edits:: edits + 1.
+        edits < 4 ifTrue: [^self].
+        builder:: (mirrors ClassMirror reflecting: Aside) mixin declaration asBuilder.
+        builder instanceSide methods addFromSource: 'public aside = (LONGER ^2)'.
+        builder install.
+      )
+      public run = (
+        | subject = Subject new. |
+        subject work: self.
+        subject work: self.
+        subject work: self.
+        ^subject work: self
+      )
+    )
+"};
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A breakpoint an install moves into a method that waits for the
+    /// install's return stops there, though the method's frame stands in
+    /// machine code compiled before the breakpoint: the code is given up and
+    /// the frame goes on in the interpreter once its callee returns.
+    // spec: vm.compiler.patched-slot-runs-original-once
+    // spec: vm.machine.stale-copies-freed
+    fn a_breakpoint_an_install_sets_in_a_waiting_caller_stops_there(lowering) {
+        for optimizes in [false, true] {
+            let source = MOVES_A_BREAKPOINT_INTO_ITS_CALLER;
+            let target = source.find("total:: total + 100").expect("the statement after");
+            let later = source.find("total:: 7").expect("the statement never run");
+            // As much longer as the statement lies before the breakpoint, whose
+            // offset the install leaves as it is.
+            let longer = "x".repeat(later - target - "(**) ".len());
+            let source = source.replace("LONGER", &format!("(*{longer}*)"));
+            let offset = u32::try_from(later).expect("a test's source is small");
+            let (mut interpreter, class) = load(&source, lowering);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Editing", vec![offset]),
+                move |remote| {
+                    let (id, first) = resolved(&expect_breakpoints(remote, "Editing"));
+                    assert_eq!(first.start, offset);
+                    let (_, moved) = resolved(&expect_breakpoints(remote, "Editing"));
+                    assert_ne!(moved, first);
+                    assert_eq!(expect_breakpoint_stop(remote), [id], "{optimizes}");
+                    let frames = stack_trace(remote);
+                    assert_eq!(frames[0].name, "Editing/Subject>>work:");
+                    continue_stopped(remote);
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 301);
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
     /// A full collection keeps a patched body's code id, though no

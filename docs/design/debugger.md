@@ -3983,29 +3983,34 @@ A full collection reclaims code ids nothing names (`heap/tables.rs`,
 `heap/reclaim.rs`), so a breakpoint keyed by code id could restore its
 original into another body that later gets the id. The breakpoint table
 (`debugger::breakpoints::Breakpoints`, on the `Mutator`;
-`r[vm.compiler.patch-kept-with-its-body]`) holds the body
-itself (`Rc<CompiledCode>`), keyed by its address and the index, with
-every breakpoint standing there; restoring the last of an index restores
-the slot. A full collection treats every patched body's code id as named
+`r[vm.compiler.patch-kept-with-its-body]`) holds the body itself
+(`Rc<CompiledCode>`), keyed by its address and the index, with every
+breakpoint standing there; restoring the last of an index restores the
+slot. A full collection treats every patched body's code id as named
 (`Breakpoints::patched_code_ids`, beside `jit::inlined_code_ids` in
 `Mutator::reclaim_ids`), as it does `CopyDependencies::code_ids`; a body
 without an id yet is given one when it is patched. Every body a slot of
 which the table patched or restored has its machine code freed once the
 command is served (`jit::free_for_patch`, called by `settle`): its
-baseline code, its twin and its optimized copies, as an abandonment frees
-them, and, keyed by its code id over every copy's
+baseline code, its twin and its optimized copies, as an abandonment
+frees them, and, keyed by its code id over every copy's
 `CopyDependencies::code_ids`, every copy that inlined it, as an
 invalidation frees them -- code compiled before the change runs the slot
 as it was, past a breakpoint set since or into an exit at one removed
-since. An inlined lazy slot's getter names no code id
-(`AlwaysInlined::LazyGetter`), so a patch of one frees every copy: a
-method breakpoint's entry and exit stand at the getter's first
-instruction, which a copy's inlined read of the filled slot stands for. The
-body then counts its entries afresh, whatever its state was -- compiled,
-abandoned, or exiting at once at its patch -- unless it was refused for a
-reason no patch changes, so that a breakpoint never leaves it interpreted
-for good: it is compiled again with its patches as they are now, and,
-once the last is removed, without exits.
+since. A frame that waits in such code for its callee -- an install's
+caller, whose breakpoint the install resolves again -- leaves it as the
+callee returns and goes on interpreted, or out of optimized code in what
+the body is compiled to with its patches (`jit::give_up_for_patches`;
+[execution.md](execution.md), "Code is left at the return"). An inlined
+lazy slot's getter names no code id (`AlwaysInlined::LazyGetter`), so a
+patch of one frees every copy: a method breakpoint's entry and exit
+stand at the getter's first instruction, which a copy's inlined read of
+the filled slot stands for. The body then counts its entries afresh,
+whatever its state was -- compiled, abandoned, or exiting at once at its
+patch -- unless it was refused for a reason no patch changes, so that a
+breakpoint never leaves it interpreted for good: it is compiled again
+with its patches as they are now, and, once the last is removed, without
+exits.
 
 ### A breakpoint names a source position
 

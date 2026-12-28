@@ -1699,16 +1699,20 @@ fn take_changed(mutator: &mut Mutator<'_>) -> Vec<Rc<CompiledCode>> {
 /// Settles what the table changed since it last did: the machine code of
 /// every body a slot of which it patched or restored is freed, with every
 /// optimized copy that inlined the body (`jit::free_for_patch`), so that
-/// the body is compiled again with its patches lowered as exits; and once
+/// the body is compiled again with its patches lowered as exits, and a frame
+/// that stands in code freed so leaves it as its callee returns
+/// (`jit::give_up_for_patches`); and once
 /// a method's fast path was switched, every cache is vacated and every
 /// optimized copy freed, since each recorded what the fast path decided,
 /// a copy that inlined a quick method without naming its body among them
 /// (`docs/design/debugger.md`, "A breakpoint in a method with a fast
 /// path"). Setting a breakpoint is rare, so neither costs a send a check.
 pub(crate) fn settle(mutator: &mut Mutator<'_>) {
-    for code in take_changed(mutator) {
-        crate::jit::free_for_patch(mutator, &code);
+    let changed = take_changed(mutator);
+    for code in &changed {
+        crate::jit::free_for_patch(mutator, code);
     }
+    crate::jit::give_up_for_patches(mutator, &changed);
     mutator.reclaim_unlinked();
     if std::mem::take(&mut mutator.breakpoints.fast_paths_switched) {
         crate::interpreter::inline_cache::vacate_every_cache(
