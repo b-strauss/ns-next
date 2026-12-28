@@ -655,8 +655,9 @@ of `moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the
 the suite run over each, thin from seed 7 (2026-12-28). The branch of standing
 optimized frames had had the first three, the second of them put back in another
 form, since its old one changes nothing any more. The last two were made for the
-purpose. A mode alone ran over the goldens only, but for the third defect, which
-no golden shows:
+purpose. A mode alone ran densely and over the goldens only, but for the third
+defect, which no golden shows; thin were the two modes together over the first
+and `COLLECT_HEAP` and `MOVE_OBJECTS` over the fourth:
 
 | Defect | The run that finds it, its failed tests | No mode | One mode alone |
 |---|---|---|---|

@@ -80,8 +80,10 @@ Linux jobs, compared on 2026-12-28. Seconds of tests, summed:
   2026-12-22, took 3,534 s of the 12,431 on 2026-12-23. What was added between
   2026-12-07 and 2026-12-16 took 2,061 s, the generated number arithmetic a
   third of it.
-- **The runtime did not become slower** under the mode: the tests both nights
-  have took 7,916 s on 2026-12-07 and 6,432 on 2026-12-16.
+- **No slowdown of the runtime shows** under the mode: the tests both nights
+  have took 7,916 s on 2026-12-07 and 6,432 on 2026-12-16, and by the factor
+  of 1.4 about 9,000 on 2026-12-18. The runners differ by more than that, so
+  the logs bound a slowdown and do not rule out a small one.
 
 No job runs the suite under `COLLECT_HEAP` alone any more. The stress runs leave
 the converted goldens out, and the two that set the mode, `moving-code` and
@@ -90,7 +92,7 @@ the converted goldens out, and the two that set the mode, `moving-code` and
 
 ### Rationale
 
-The same tests of one commit differ between two nights by more than any change
-to the runtime made of them, so nothing is left to look for in the collector.
-A job's timeout is about three times its measured length, which allows for a
-runner half as fast.
+The same tests differ between two nights by up to 1.94 times, by the runner
+alone, and the tests added explain more of the job's growth, so nothing points
+at the collector. A job's timeout is about three times its measured length,
+which allows for a runner half as fast.
