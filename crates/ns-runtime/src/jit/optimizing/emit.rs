@@ -54,7 +54,7 @@ use super::graph::{
     ValueId, ValueKind,
 };
 use super::liveness::poll_target;
-use super::metadata::{Metadata, PollSource};
+use super::metadata::{HeadPlace, HeadSource, Metadata};
 use super::snapshot::{Snapshot, SnapshotInstruction};
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
@@ -124,8 +124,8 @@ pub(crate) struct OptimizedBody {
     /// The offset in the code where the run loop's push enters, past the
     /// prologue a compiled call enters at: the body's first block.
     pub(crate) push_entry: u32,
-    /// Each back edge's poll a frame goes back into the code at once the
-    /// safepoint its exit stopped at is served.
+    /// Each back edge's poll whose loop's head takes a frame, with the
+    /// head's entry.
     pub(crate) polls: Vec<PollEntry>,
     /// Each exit of the code a frame may stand at while a collection runs,
     /// in the order of their addresses: every poll's and every full eden's.
@@ -150,28 +150,27 @@ pub(crate) struct OptimizedBody {
     pub(crate) small_integer_tag_tests: usize,
 }
 
-/// A back edge's poll a frame of the code goes back in at once the
-/// safepoint its exit stopped at is served (`jit::resumed_at_poll`,
-/// `docs/design/execution.md`, "Between the tiers"): the offsets in the
-/// code of the address its exit hands over, which names the poll, and of
-/// its entry, and the index of its interrupt point. The entry restores
-/// every value live there from the frame's words a collection at the
-/// safepoint kept current (`metadata::poll_restores`), the frame register
-/// at the physical frame's register 0, as the poll stood, and goes on
-/// past the poll's test, so that a request standing still costs a turn
-/// of the loop, never a turn without one. A frame that did not leave the
-/// code there -- one in baseline code or the interpreter at the backward
-/// jump to the poll's loop head -- enters at the same entry once it holds
-/// `facts`, unless they refuse every such frame (`jit::switch_into_optimized`,
-/// `metadata::entry_facts`).
+/// A back edge's poll, whose loop's head the code takes a frame at
+/// (`docs/design/execution.md`, "On-stack replacement into optimized code"):
+/// the offsets in the code of the address the poll's exit hands over, which
+/// names the poll, and of the head's entry, which every poll of the head
+/// names, and the index of its interrupt point. The entry is taken with the
+/// frame register at the physical frame's register 0, brings every value the
+/// code goes on with from the head from the frame's words
+/// (`metadata::head_restores`), and jumps to the head: past it the frame is one
+/// the back edge brought there. A frame at the backward jump to the head
+/// enters once it holds `facts`, unless they refuse every one
+/// (`jit::switch_into_optimized`, `metadata::entry_facts`), and one that left
+/// the code at the poll once the safepoint is served
+/// (`jit::resumed_at_poll`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
     pub(crate) point: u32,
     pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
-    /// Whether the entry writes a value back into a frame word the
-    /// collector's pre-pass may have dropped, which the tests read.
+    /// Whether the entry writes a value into a frame word the collector's
+    /// pre-pass may have dropped, which the tests read.
     #[cfg(test)]
     pub(crate) rewrites_lost_words: bool,
     /// The frame words the entry loads values into machine registers
@@ -220,9 +219,8 @@ pub(crate) struct EmittedPoll {
     pub(crate) exit: Label,
     pub(crate) entry: Label,
     pub(crate) point: u32,
-    /// Its position, at which the allocation recorded what is live there
-    /// (`Allocation::poll_values`).
-    pub(crate) position: u32,
+    /// The loop's head.
+    pub(crate) head: BlockId,
     #[cfg(test)]
     pub(crate) rewrites_lost_words: bool,
     #[cfg(test)]
@@ -285,7 +283,7 @@ pub(crate) struct EmittedScope<'tree> {
 /// body's own first -- allocated as `allocation` says and described by
 /// `metadata`, into `body`, which `BodyAssembler::for_optimized` made;
 /// answers the label the run loop's push enters at, past the prologue,
-/// each poll a frame goes back in at and, when `body` annotates, the
+/// each poll whose head takes a frame and, when `body` annotates, the
 /// code's positions.
 pub(in crate::jit) fn emit(
     scopes: &[EmittedScope<'_>],
@@ -560,7 +558,7 @@ impl Positions {
 }
 
 /// What `emit` answers beside the code: the label the run loop's push
-/// enters at, past the prologue, each poll a frame goes back in at, and,
+/// enters at, past the prologue, each poll whose head takes a frame, and,
 /// when annotating, the positions of the code (`EmittedPosition`).
 pub(crate) struct Emitted {
     pub(crate) push_entry: Label,
@@ -577,8 +575,8 @@ pub(crate) type EmittedPosition = Option<(ScopeId, u32)>;
 /// A back edge's poll, out of line: the label its test jumps to, the
 /// stores it owes the frame there, its interrupt point, whose innermost
 /// scope it exits in, at the loop head's program counter, its position,
-/// and the label past its test, where a frame that goes back in at the
-/// poll goes on.
+/// the label past its test, where a frame that stood there goes on, and the
+/// loop's head.
 struct Poll {
     label: Label,
     stores: Vec<(u16, Register)>,
@@ -586,6 +584,7 @@ struct Poll {
     point: usize,
     position: u32,
     resume: Label,
+    head: BlockId,
 }
 
 /// A `SmallInteger` fast path's mixed operation, out of line
@@ -2347,6 +2346,7 @@ impl Emitter<'_> {
             point: point_index,
             position: end_use,
             resume,
+            head,
         });
     }
 
@@ -2475,16 +2475,14 @@ impl Emitter<'_> {
     }
 
     /// Each back edge's way to its exit: the write-back, then the exit at
-    /// the loop's head, where the interpreter takes the safepoint; and
-    /// the poll's entry, where the frame goes back into the code once the
-    /// safepoint is served (`PollEntry`), for a poll whose every live
-    /// value it can restore (`metadata::poll_restores`).
+    /// the loop's head, where the interpreter takes the safepoint; and past
+    /// all of them each head's entry (`emit_head_entries`).
     fn emit_polls(&mut self, body: &mut BodyAssembler) {
-        let reads = super::metadata::ReadsOn::of_graph(self.graph);
+        let mut exits = Vec::new();
         for poll in std::mem::take(&mut self.polls) {
             body.macro_assembler.assembler().bind(poll.label);
             // The poll exits in its point's innermost scope, at the loop's
-            // head, and its entry goes back in there.
+            // head.
             let innermost = &self.metadata.points[poll.point].scopes[0];
             let position = Some((innermost.scope, innermost.program_counter));
             self.record_position(body, position);
@@ -2507,129 +2505,124 @@ impl Emitter<'_> {
                 point: poll.point,
                 position: poll.position,
             });
-            // A test's way to the exit of a poll without an entry, which
-            // only a value no restore rebuilds makes otherwise.
-            #[cfg(test)]
-            if body.macro_assembler.refuses_poll_entries() {
-                continue;
-            }
-            let Some(restores) = super::metadata::poll_restores(
+            exits.push((poll.head, exit, poll.point));
+        }
+        // A test's way to the exit of a poll without an entry, which only a
+        // value no word of the frame holds makes otherwise.
+        #[cfg(test)]
+        if body.macro_assembler.refuses_poll_entries() {
+            return;
+        }
+        self.emit_head_entries(body, exits);
+    }
+
+    /// The entry of each loop's head a frame can enter at, for the polls
+    /// `exits` names by their head, their exit and their interrupt point: what
+    /// it brings (`metadata::head_restores`), then the jump to the head. The
+    /// head's own label takes the frame as the back edge leaves it.
+    fn emit_head_entries(&mut self, body: &mut BodyAssembler, exits: Vec<(BlockId, Label, usize)>) {
+        let reads = super::metadata::ReadsOn::of_graph(self.graph);
+        let mut heads: std::collections::BTreeMap<BlockId, Vec<(Label, usize)>> =
+            std::collections::BTreeMap::new();
+        for (head, exit, point) in exits {
+            heads.entry(head).or_default().push((exit, point));
+        }
+        for (head, polls) in heads {
+            // Every poll of a head stands where the head does.
+            let described = &self.metadata.points[polls[0].1];
+            let Some(restores) = super::metadata::head_restores(
                 self.graph,
                 self.allocation,
-                &self.metadata.points[poll.point],
-                poll.position,
+                described,
+                head,
                 &reads,
             ) else {
                 continue;
             };
+            let innermost = &described.scopes[0];
+            self.record_position(body, Some((innermost.scope, innermost.program_counter)));
             let entry = body.macro_assembler.assembler().label();
             body.macro_assembler.assembler().bind(entry);
-            // The run loop enters the physical frame at its register 0,
-            // where the frame register stood at the poll.
+            // The run loop enters the physical frame at its register 0.
             body.macro_assembler.assume_frame_shift(0);
-            self.hold(body, poll.position);
+            // The registers the values at the head lie in, its phis' among
+            // them, are no temporary's.
+            self.hold(body, self.allocation.positions.phi_definition(head));
             #[cfg(test)]
             let rewrites_lost_words = restores.iter().any(|restore| !restore.lost.is_empty());
             #[cfg(test)]
-            let machine_sources = restores
+            let machine_sources: Vec<u16> = restores
                 .iter()
-                .filter(|restore| restore.machine.is_some())
+                .filter(|restore| matches!(restore.place, HeadPlace::Machine(_)))
                 .filter_map(|restore| match restore.source {
-                    PollSource::Frame(register) | PollSource::Retained(register) => Some(register),
-                    PollSource::Word(_) | PollSource::Nil => None,
+                    HeadSource::Frame(register) => Some(register),
+                    HeadSource::Word(_) => None,
                 })
                 .collect();
             for restore in restores {
-                Self::restore(body, restore);
+                Self::restore(body, &restore);
             }
-            body.macro_assembler.assembler().jump(poll.resume);
-            self.poll_entries.push(EmittedPoll {
-                exit,
-                entry,
-                point: u32::try_from(poll.point)
-                    .expect("internal: a body's points are numbered in 32 bits"),
-                position: poll.position,
-                #[cfg(test)]
-                rewrites_lost_words,
-                #[cfg(test)]
-                machine_sources,
-            });
-        }
-    }
-
-    /// Emits `restore`: its value into its machine register, if it has
-    /// one, then into each frame word lost; a `Float64`'s decoded into its
-    /// float register and its raw slot (`decode_float`).
-    fn restore(body: &mut BodyAssembler, restore: super::metadata::PollRestore) {
-        if restore.decode {
-            Self::decode_float(body, &restore);
-            return;
-        }
-        let macro_assembler = &mut body.macro_assembler;
-        let held = match restore.machine {
-            Some(register) => register,
-            None => macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left),
-        };
-        match restore.source {
-            PollSource::Frame(register) => macro_assembler.load_physical_register(held, register),
-            PollSource::Retained(register) => {
-                macro_assembler.load_physical_written_word(held, register);
-            }
-            PollSource::Word(word) => macro_assembler.assembler().move_immediate(held, word),
-            PollSource::Nil => macro_assembler
+            body.macro_assembler
                 .assembler()
-                .move_immediate(held, Immediate::NIL.bits()),
-        }
-        for register in restore.lost {
-            macro_assembler.store_physical_register(register, held);
+                .jump(self.labels[head.index()]);
+            for (exit, point) in polls {
+                self.poll_entries.push(EmittedPoll {
+                    exit,
+                    entry,
+                    point: u32::try_from(point)
+                        .expect("internal: a body's points are numbered in 32 bits"),
+                    head,
+                    #[cfg(test)]
+                    rewrites_lost_words,
+                    #[cfg(test)]
+                    machine_sources: machine_sources.clone(),
+                });
+            }
         }
     }
 
-    /// Emits the restore of a `Float64`: its `Float`'s word, from the
-    /// frame or the constant, decoded as a float operation decodes an
-    /// operand, into its float register -- or a float scratch register
-    /// where it has none -- and stored into its raw slot where the code
-    /// holds it there. The decode cannot decline (`PollRestore::decode`):
-    /// a decline is a defect, which stops the program.
-    fn decode_float(body: &mut BodyAssembler, restore: &super::metadata::PollRestore) {
+    /// Emits `restore`: its word from the frame or its constant into the
+    /// machine register the head holds the value in, or into a temporary,
+    /// then into each frame word lost; a `Float64`'s, decoded as a float
+    /// operation decodes an operand, into its raw slot. The decode cannot
+    /// decline (`HeadPlace::Raw`): a decline is a defect, which stops the
+    /// program.
+    fn restore(body: &mut BodyAssembler, restore: &super::metadata::HeadRestore) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
-        let (word, scratch) = (
-            macro_assembler.temporary(temporaries.left),
-            macro_assembler.temporary(temporaries.right),
-        );
+        let word = match restore.place {
+            HeadPlace::Machine(register) => register,
+            HeadPlace::Raw(_) | HeadPlace::Words => macro_assembler.temporary(temporaries.left),
+        };
         match restore.source {
-            PollSource::Frame(register) => macro_assembler.load_physical_register(word, register),
-            PollSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
-            // No code reads the value, whose register and slot may hold
-            // anything.
-            PollSource::Retained(_) | PollSource::Nil => return,
+            HeadSource::Frame(register) => macro_assembler.load_physical_register(word, register),
+            HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
         }
         for register in &restore.lost {
             macro_assembler.store_physical_register(*register, word);
         }
-        let target = restore
-            .float
-            .unwrap_or(macro_assembler.roles().float_scratch[0]);
+        let HeadPlace::Raw(slot) = restore.place else {
+            return;
+        };
+        let scratch = macro_assembler.temporary(temporaries.right);
+        let double = macro_assembler.roles().float_scratch[0];
         let (declined, decoded) = (
             macro_assembler.assembler().label(),
             macro_assembler.assembler().label(),
         );
         macro_assembler.load_float(
             word,
-            target,
+            double,
             scratch,
             crate::jit::macro_assembler::FloatOperand::Float,
             declined,
         );
+        macro_assembler.store_float(slot, double);
         let assembler = macro_assembler.assembler();
         assembler.jump(decoded);
         assembler.bind(declined);
         assembler.trap();
         assembler.bind(decoded);
-        if let Some(slot) = restore.slot {
-            macro_assembler.store_float(slot, target);
-        }
     }
 
     /// Each template's jump into a block made with the frame register at

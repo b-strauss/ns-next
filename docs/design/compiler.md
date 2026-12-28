@@ -623,7 +623,7 @@ is checked edge by edge against a dead set that follows control flow, which
 a stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
 writes it, whose frame word the pre-pass drops at the next collection all
-the same, and which a poll's entry therefore never reads back
+the same, and which the entry at a loop's head therefore never reads
 (`metadata::kept_at`). The leftover analysis holds every body to them in
 the pass that checks its leftovers (`bytecode::leftovers::check`, given the
 lifetimes): outside every stretch of a block's, its registers are tainted

@@ -2670,15 +2670,14 @@ mod tests {
 
     /// A loop's accumulator that no way in brings a shadow of -- `0.0` in,
     /// a sum on the back edge -- is taken at the head for its shadow or
-    /// the mark, since a frame entering at the poll's entry is a way in
-    /// whose frame word holds the value's word: the back edge stores the
-    /// mark before its poll, so the poll's exit boxes it in the mark's
-    /// place and the entry keeps that box as the shadow, no mark past
-    /// the poll overwriting it.
+    /// the mark, since a frame that switches in there is a way in whose
+    /// frame word holds the value's word: the back edge stores the mark on
+    /// its way into the head, past its poll, and the entry, which goes to
+    /// the head itself, keeps the `Float` the frame holds as the shadow.
     #[cfg(ns_jit)]
     // spec: vm.machine.float-shadow
     #[test]
-    fn a_loop_entered_at_its_poll_keeps_the_frame_word_as_the_shadow() {
+    fn a_loop_entered_at_its_head_keeps_the_frame_word_as_the_shadow() {
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::{Move, PointKind, allocate};
         use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
@@ -2712,12 +2711,12 @@ mod tests {
                 .moves_at(position)
                 .contains(&Move::Mark { register })
         };
-        assert!(marks(poll.position), "{:?}", allocation.moves);
-        assert!(!marks(poll.position + 1), "{:?}", allocation.moves);
+        assert!(!marks(poll.position), "{:?}", allocation.moves);
+        assert!(marks(poll.position + 1), "{:?}", allocation.moves);
         assert!(
             poll.raw_registers
                 .iter()
-                .any(|(physical, _, _, shadow_or_mark)| *physical == register && *shadow_or_mark),
+                .any(|(physical, _, _, shadow_or_mark)| *physical == register && !*shadow_or_mark),
             "{:?}",
             poll.raw_registers
         );
@@ -2790,7 +2789,7 @@ mod tests {
     /// A merge no poll enters has no way in but its predecessors': a
     /// tagged phi every way brings its input clean to is clean, and a
     /// `Float64` every way holds the shadow of holds it there, neither met
-    /// with a poll's entry that does not exist.
+    /// with an entry that does not exist.
     // spec: vm.machine.float-shadow
     #[test]
     fn a_merge_no_poll_enters_keeps_what_every_way_holds() {

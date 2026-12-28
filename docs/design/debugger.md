@@ -311,7 +311,7 @@ debugging API at the safepoint". What it and the later stages build on:
   safepoint is served the frame goes back into its optimized code at the
   poll (`vm::after_safepoint`, `jit::resumed_at_poll`), restoring what the
   code past the poll reads from frame words or from the code's constants
-  (`metadata::poll_restores`) and never looking at the frame's compiled
+  (`metadata::head_restores`) and never looking at the frame's compiled
   mark; `jit::deoptimize_stopped_at_poll`, in every JIT build, makes the
   deferred blocks and sends the frame on in baseline code instead, which
   the debugger's stop and termination and the stress mode `SUSPEND_FRAMES` call

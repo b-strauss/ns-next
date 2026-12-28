@@ -630,16 +630,16 @@ pub struct JitStatistics {
     /// the blocks its code eliminated were made and every scope went on in
     /// baseline code (`resumed_at_poll`): of `safepoint_exits`.
     pub poll_deoptimizations: u64,
-    /// Exits of optimized code at a poll its compile gave no entry -- one
-    /// past which it reads a value no restore rebuilds
-    /// (`optimizing::metadata`'s `poll_restores`) -- so that the frame goes
+    /// Exits of optimized code at a poll whose loop's head has no entry --
+    /// one from which on it reads a value no word of the frame gives
+    /// (`optimizing::metadata`'s `head_restores`) -- so that the frame goes
     /// on in baseline code as after any exit. With `poll_reentries` and
     /// `poll_deoptimizations`, every exit of optimized code at a poll.
     pub polls_without_an_entry: u64,
     /// Frames at a backward jump -- interpreted, their body's baseline
     /// code having left them at its loop's head -- that entered an
-    /// optimized copy at the poll of that head, their frames checked
-    /// against the poll's facts (`switch_into_optimized`): on-stack
+    /// optimized copy at that head, their frames checked against its
+    /// facts (`switch_into_optimized`): on-stack
     /// replacement into optimized code.
     pub optimized_switches: u64,
     /// Of `optimized_switches`, those that entered a caller's copy,
@@ -8679,7 +8679,7 @@ pub(crate) struct StoppedAtPoll {
     /// a test compares with where it is entered again.
     #[cfg(all(test, ns_jit))]
     exit_start: u32,
-    /// The objects the frame words the poll's entry loads machine
+    /// The objects the frame words the head's entry loads machine
     /// registers from named when the frame left, by their offsets, which
     /// a test compares with what they name when it goes back in.
     #[cfg(all(test, ns_jit))]
@@ -9189,7 +9189,7 @@ pub(crate) fn at_back_edge(
 const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
 
 /// A switch into optimized code `switch_into_optimized` found the facts
-/// for: the copy's frame, where it enters the copy -- the poll's entry --
+/// for: the copy's frame, where it enters the copy -- the head's entry --
 /// how many activations above it the copy inlined, and whether the frame
 /// had its object already.
 #[cfg(ns_jit)]
@@ -9250,7 +9250,7 @@ fn standing_polls(
 /// replacement into optimized code"), made when `switch_into_optimized`
 /// finds one: the activations the copy inlined taken out of the stack's
 /// bookkeeping as a poll's re-entry takes them (`Heap::fold_inlined_scopes`),
-/// and the copy's frame run from the poll's entry. A refusal is traced
+/// and the copy's frame run from the head's entry. A refusal is traced
 /// and counted in the profile, and the frame goes on as it would have,
 /// into baseline code. Not a trap: nothing of the copy changes, and the
 /// frame tries again at its next budget's run-out
@@ -9354,7 +9354,7 @@ fn switched_into_optimized(
 }
 
 /// Where `innermost`, interpreted at the backward jump to `target`, enters
-/// optimized code: the poll at that loop's head of the copy of its own
+/// optimized code: the entry at that loop's head of the copy of its own
 /// frame or of a caller's -- `SWITCH_SEARCH_LENGTH` frames at most, none
 /// below `floor`, the outermost whose facts hold preferred, since its
 /// copy takes the most of the stack in -- whose scopes the frames between
@@ -9362,9 +9362,9 @@ fn switched_into_optimized(
 /// against them (`switch_refusal`). A reified frame enters its own copy
 /// alone, whether that tests for the frame's object or not, and is the last
 /// frame searched: a longer chain would hold it among the inlined
-/// scopes. The poll's entry restores what the
-/// code reads on from the very words checked, so that the code past it
-/// computes what the interpreter would. `Err(None)` where no frame has a
+/// scopes. The head's entry brings what the code reads from the head on
+/// from the very words checked, each phi's from its own register's, so that
+/// the code computes what the interpreter would. `Err(None)` where no frame has a
 /// copy with a poll at the head of `innermost`'s body but for the frame
 /// itself, `Err(Some)` with the first fact the innermost candidate did
 /// not hold otherwise.

@@ -776,11 +776,11 @@ pub(crate) fn join(
     floats: bool,
 ) -> Vec<Binding> {
     let block = graph.block(successor);
-    // A loop's head is entered besides at a poll's entry -- a frame
-    // switching in from the interpreter or going back in after the
-    // poll's exit -- whose frame words hold what the interpreter's frame
-    // holds: the shadow of every `Float64` the code restores from them, a
-    // way in that holds it (`r[vm.machine.float-shadow]`).
+    // A loop's head has an entry besides, of a frame switching in from the
+    // interpreter or going back in after a poll's exit, whose frame words
+    // hold what the interpreter's frame holds: the shadow of every `Float64`
+    // the entry reads from them, a way in that holds it
+    // (`r[vm.machine.float-shadow]`).
     // A block no poll enters has no such way: nothing to meet.
     let switched_in = (floats
         && block
@@ -797,7 +797,7 @@ pub(crate) fn join(
     }
     // A value bound to a register nobody needs at the merge is held there
     // for no one: kept bound, a loop's head would keep it live round the
-    // loop, for write-backs nobody reads and a poll's entry to restore.
+    // loop, for write-backs nobody reads and the head's entry to bring.
     if incoming.len() > 1 {
         for range in tops.get().dead_ranges() {
             let end = usize::from(range.end).min(register_count);
@@ -875,7 +875,7 @@ fn join_registers<const FLOATS: bool>(
             return;
         }
         let Some(entry) = switched_in else {
-            // Without a way in at a poll's entry, a binding keeps the
+            // Without a frame's entry as a way in, a binding keeps the
             // shadow its way brings, but in a register the pre-pass may
             // drop: only those are asked after, not every register.
             let count = joined.len();
@@ -1784,11 +1784,11 @@ pub(crate) mod tests {
             floats: bool,
         ) -> Vec<Binding> {
             let block = graph.block(successor);
-            // A loop's head is entered besides at a poll's entry -- a frame
-            // switching in from the interpreter or going back in after the
-            // poll's exit -- whose frame words hold what the interpreter's frame
-            // holds: the shadow of every `Float64` the code restores from them, a
-            // way in that holds it (`r[vm.machine.float-shadow]`).
+            // A loop's head has an entry besides, of a frame switching in from
+            // the interpreter or going back in after a poll's exit, whose frame
+            // words hold what the interpreter's frame holds: the shadow of every
+            // `Float64` the entry reads from them, a way in that holds it
+            // (`r[vm.machine.float-shadow]`).
             // A block no poll enters has no such way: nothing to meet.
             let switched_in = (floats
                 && block

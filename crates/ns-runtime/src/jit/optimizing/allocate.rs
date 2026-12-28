@@ -69,10 +69,8 @@
 //! the shadow on some ways only, or a frame node keeps that holds nothing
 //! of it, holds the shadow or the mark (`Word::NO_SHADOW_BITS`, stored by
 //! `Move::Mark`), which a tagging and an exit test; a `Copy` copies the
-//! word (`Move::CopyWord`). A loop's head counts a frame entering at its
-//! poll's entry as a way in whose words hold the shadows, and a back edge
-//! stores its marks before its poll (`Allocator::marks_before_poll`). So
-//! a value the program has seen as a `Float` stays that `Float`: no
+//! word (`Move::CopyWord`). A loop's head counts a frame that enters there
+//! as a way in whose words hold the shadows. So a value the program has seen as a `Float` stays that `Float`: no
 //! tagging and no exit boxes it a second time.
 //!
 //! Nothing here emits code, and no move takes a temporary but the idioms'
@@ -354,10 +352,6 @@ pub(crate) struct Allocation {
     pub(crate) raw_slot_of: Vec<Option<u16>>,
     /// The raw area's size in words: one past the highest slot.
     pub(crate) raw_slots: u16,
-    /// Each back edge's poll, by its position: every value live there, as
-    /// a frame going back into the code at the poll after its safepoint
-    /// finds it again (`emit`'s poll entry).
-    pub(crate) poll_values: BTreeMap<u32, Vec<PolledValue>>,
     /// Each tagging's source and stores, by its node's use position.
     pub(crate) taggings: BTreeMap<u32, Tagging>,
     /// Each `Node::FloatForBlocks`'s registers, by its use position.
@@ -366,31 +360,6 @@ pub(crate) struct Allocation {
     /// where a frame that stands there keeps it (`StandingValues`).
     pub(crate) standing_at: BTreeMap<u32, StandingValues>,
     ranges: Vec<Vec<(u32, u32)>>,
-}
-
-/// A value live at a back edge's poll: the machine register it is in, if
-/// it is in one -- for a `Float64`, the float register and the raw slot
-/// that hold it, either or both -- every bytecode register bound to it --
-/// each of whose frame words holds it once the poll's write-back stored
-/// the dirty ones, a `Float64`'s once the exit boxed it there -- and of
-/// those the ones whose frame words the code after the poll takes to hold
-/// it, which it may read it back from; and whether the code past the poll
-/// reads it at all: it is live into the loop's head, or the input of a
-/// phi there that is, rather than live only for the stores of its dirty
-/// bindings, the poll's on its way out and the merge's on its way in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PolledValue {
-    pub(crate) value: ValueId,
-    pub(crate) machine: Option<Register>,
-    pub(crate) float: Option<FloatRegister>,
-    pub(crate) slot: Option<u16>,
-    pub(crate) bound: Vec<u16>,
-    pub(crate) clean: Vec<u16>,
-    /// For a `Float64`, the registers bound to it whose frame words hold
-    /// its shadow, or the shadow or the mark, at the poll: those whose
-    /// words the code past it takes for its shadow.
-    pub(crate) shadowed: Vec<u16>,
-    pub(crate) read_on: bool,
 }
 
 /// Where the tagged words lie that the code at a poll or a trap goes on
@@ -471,15 +440,22 @@ impl Allocation {
         records[before - 1].1
     }
 
+    /// Whether code past `position` reads `value`, a write-back included.
+    pub(crate) fn live_at(&self, value: ValueId, position: u32) -> bool {
+        self.ranges[value.index()]
+            .iter()
+            .any(|(start, end)| *start <= position && position < *end)
+    }
+
     /// The machine register that holds `value` at `position`, if one does:
     /// none past the value's last range, where another value may be in the
     /// register it was in, so that a frame node's read of a value its frame
     /// word holds asks here before it reads the register instead.
     pub(crate) fn register_holding(&self, value: ValueId, position: u32) -> Option<Register> {
-        let live = self.ranges[value.index()]
-            .iter()
-            .any(|(start, end)| *start <= position && position < *end);
-        match live.then(|| self.location_of(value, position)) {
+        match self
+            .live_at(value, position)
+            .then(|| self.location_of(value, position))
+        {
             Some(Location::Register(register)) => Some(register),
             _ => None,
         }
@@ -703,7 +679,6 @@ fn allocate_with<const FLOATS: bool>(
             float_survive_leaf_calls: float_survivors,
             raw_slot_of: vec![None; graph.values.len()],
             raw_slots: 0,
-            poll_values: BTreeMap::new(),
             taggings: BTreeMap::new(),
             for_blocks: BTreeMap::new(),
             standing_at: BTreeMap::new(),
@@ -1046,16 +1021,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         "internal: a merge holds the shadow of a Float64 every way in holds it of"
                     );
                 } else if assumed.shadow_or_mark && way_holds == Shadow::None {
-                    // A back edge's marks are stored before its poll
-                    // (`marks_before_poll`), where a frame switching in
-                    // has not yet written its word: the edge brings each
-                    // `Float64` the head takes the shadow or the mark of
-                    // bound to the very value, never to another of its
-                    // word, so none is left to store here, past the poll.
-                    assert!(
-                        poll_target(self.graph, predecessor) != Some(merge),
-                        "internal: a back edge brings a Float64 its poll left unmarked"
-                    );
                     moves.push(Move::Mark {
                         register: u16::try_from(register)
                             .expect("internal: a register number fits a u16"),
@@ -1403,83 +1368,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         }
     }
 
-    /// Every value live at a poll, here, where it is and the registers
-    /// bound to it (`PolledValue`).
-    fn polled_values(&self, block: BlockId) -> Vec<PolledValue> {
-        let number = |register: usize| {
-            u16::try_from(register).expect("internal: a register number fits a u16")
-        };
-        let graph = self.graph;
-        let positions = self.positions();
-        let head = poll_target(graph, block).expect("internal: a poll's block jumps back");
-        let way = graph
-            .block(head)
-            .predecessors
-            .iter()
-            .position(|predecessor| *predecessor == block);
-        let read_on = |value: ValueId| {
-            self.intervals.live_at(value, positions.entry(head))
-                || way.is_some_and(|way| {
-                    graph.block(head).phis.iter().any(|phi| {
-                        phi.inputs[way] == value
-                            && self
-                                .intervals
-                                .live_at(phi.value, positions.phi_definition(head) + 1)
-                    })
-                })
-        };
-        self.state
-            .placed
-            .iter()
-            .map(|(value, location)| {
-                let bound = || {
-                    self.state
-                        .bindings
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, binding)| binding.value == Some(*value))
-                };
-                PolledValue {
-                    value: *value,
-                    machine: match location {
-                        Location::Register(register) => Some(*register),
-                        Location::FrameWord
-                        | Location::EliminatedBlock(_)
-                        | Location::FloatRegister(_)
-                        | Location::RawSlot(_)
-                        | Location::ShadowOrRawSlot(_)
-                        | Location::ShadowOrFloatRegister(_) => None,
-                    },
-                    float: match location {
-                        Location::FloatRegister(register) => Some(*register),
-                        _ => None,
-                    },
-                    // The code past the poll reads a `Float64` its slot
-                    // holds from the slot, as well as from its register.
-                    slot: match location {
-                        Location::RawSlot(slot) => Some(*slot),
-                        _ if self.state.in_slot.contains(value) => {
-                            self.allocation.raw_slot_of[value.index()]
-                        }
-                        _ => None,
-                    },
-                    bound: bound().map(|(register, _)| number(register)).collect(),
-                    clean: bound()
-                        .filter(|(_, binding)| binding.clean)
-                        .map(|(register, _)| number(register))
-                        .collect(),
-                    shadowed: bound()
-                        .filter(|(_, binding)| {
-                            self.is_float(*value) && binding.holds_shadow_or_mark()
-                        })
-                        .map(|(register, _)| number(register))
-                        .collect(),
-                    read_on: read_on(*value),
-                }
-            })
-            .collect()
-    }
-
     /// The raw slot of the `Float64` `value`, given one the first time it
     /// is asked for: the lowest slot no value it interferes with holds
     /// (`interference`).
@@ -1652,52 +1540,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 (register, value, double, shadow_or_mark)
             })
             .collect()
-    }
-
-    /// The marks a back edge's way into `head` stores before its poll
-    /// rather than past it: each register bound on the way to the value it
-    /// brings to a `Float64` binding of the head that holds the shadow or
-    /// the mark, its word holding nothing of it. Stored before the poll,
-    /// the mark is what the poll's exit finds and boxes in its place, and
-    /// a frame going back in, or switching in from the interpreter, at the
-    /// poll's entry keeps the word its frame holds as the value's shadow
-    /// (`liveness::join`), which a mark past the poll would overwrite
-    /// (`r[vm.machine.float-shadow]`).
-    fn marks_before_poll(&mut self, block: BlockId, head: BlockId) -> Vec<Move> {
-        let graph = self.graph;
-        let Some(entry) = self.allocation.entries[head.index()].as_ref() else {
-            return Vec::new();
-        };
-        let head_block = graph.block(head);
-        let way = head_block
-            .predecessors
-            .iter()
-            .position(|each| *each == block)
-            .expect("internal: a back edge is a way into its head");
-        let mut marks = Vec::new();
-        for (register, assumed) in entry.bindings.iter().enumerate() {
-            let Some(merged) = assumed.value else {
-                continue;
-            };
-            if !self.is_float(merged) || !assumed.shadow_or_mark {
-                continue;
-            }
-            let brought = head_block
-                .phis
-                .iter()
-                .find(|phi| phi.value == merged)
-                .map_or(merged, |phi| phi.inputs[way]);
-            let held = &mut self.state.bindings[register];
-            if held.value == Some(brought) && brought_shadow(graph, *held, brought) == Shadow::None
-            {
-                held.shadow_or_mark = true;
-                marks.push(Move::Mark {
-                    register: u16::try_from(register)
-                        .expect("internal: a register number fits a u16"),
-                });
-            }
-        }
-        marks
     }
 
     /// The values of `values` some register holds the shadow of, its
@@ -2243,9 +2085,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             self.ensure_register(value, use_position, &[value], &mut moves);
         }
         self.push_moves(use_position, moves);
-        if let Some(head) = poll_target(graph, block) {
-            let marks = self.marks_before_poll(block, head);
-            self.push_moves(use_position, marks);
+        if poll_target(graph, block).is_some() {
             let stores = self.dirty_stores();
             let raw_stores = self.raw_stores(false, |_| false);
             let raw_registers = self.raw_registers(false);
@@ -2259,8 +2099,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             });
             let standing = self.standing_values(use_position);
             self.allocation.standing_at.insert(use_position, standing);
-            let values = self.polled_values(block);
-            self.allocation.poll_values.insert(use_position, values);
         }
         if graph.end_trap(block).is_some() {
             self.trap_point(use_position, block, None);

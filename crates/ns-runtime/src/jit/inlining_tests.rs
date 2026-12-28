@@ -4568,49 +4568,55 @@ mod polls {
         );
     }
 
-    /// `run: limit` counts the slot `index` up to `limit` in a loop whose
-    /// head's first instruction is `self done`, a send the copy inlines,
-    /// each turn allocating: as `tests/jit.rs`'s program of the same name.
-    /// `run: limit` answers `2 * limit - 1`.
-    const A_LOOP_HEADED_BY_AN_INLINED_SEND: &str = indoc! {"
+    /// `run: limit` sums the `Float` `step`, which `kept` holds too, each
+    /// turn allocating. Only the block `yes` would be handed were it no Boolean
+    /// reads `kept`, by reference, so that nothing does in the loop, and the
+    /// frame, which made no such block, does not keep its word. `run: limit`
+    /// answers `2 * limit - 1`.
+    const A_STEP_TWO_VARIABLES_HOLD: &str = indoc! {"
         class Subject = Object new (
           |
-            index ::= 0.
-            count ::= 0.
+            half = 0.5.
+            yes = true.
           |
         ) (
-          done = (
-            ^index >= count
-          )
-
           public run: limit = (
-            | last |
-            index:: 0.
-            count:: limit.
-            [self done] whileFalse: [
+            |
+              step ::= half + half.
+              kept ::= step.
+              sum ::= 0.0.
+              index ::= 0.
+              last
+            |
+            yes ifTrue: [
+              kept:: step.
+              kept
+            ].
+            [index < limit] whileTrue: [
               last:: {index. index. index. index. index. index. index. index}.
               index:: index + 1.
+              sum:: sum + step.
             ].
-            ^index + (last at: 8)
+            ^sum = index ifTrue: [index + (last at: 8)] ifFalse: [0]
           )
         )
     "};
 
-    /// A poll's entry writes a value the code holds back into a frame word
-    /// the collector's pre-pass drops, where the code after the poll reads
-    /// it -- a clean binding of a register the frame no longer needs at
-    /// the loop's head -- and the frame that goes back in there after
+    /// A loop head's entry writes a value the code holds into a frame word
+    /// the collector's pre-pass drops, where the code from the head on may read
+    /// it there -- the shadow of a `Float64` in a register only a block the
+    /// frame never made reads -- and the frame that enters there after
     /// `COLLECT_NURSERY`'s scavenges answers the interpreter's count.
-    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_poll_s_entry_writes_back_what_the_collector_nilled() {
+    fn a_loop_head_s_entry_writes_what_the_collector_nilled() {
         let Polled {
             answer,
             recorder,
             statistics,
             ..
         } = run_polling_with(
-            (A_LOOP_HEADED_BY_AN_INLINED_SEND, 199),
+            (A_STEP_TWO_VARIABLES_HOLD, 199),
             2_000,
             None,
             (

@@ -1437,9 +1437,7 @@ impl MacroAssembler {
     /// `target :=` the frame word of the physical frame's register
     /// `physical`, which optimized code wrote itself -- a `Float64`'s
     /// shadow or the mark (`r[vm.machine.float-shadow]`) -- and so is never
-    /// dead, or which no code reads on, so that a dead word may stand there
-    /// (`metadata::PollSource::Retained`), wherever the frame register
-    /// stands. Unlike
+    /// dead, wherever the frame register stands. Unlike
     /// `load_physical_register` it may load into the idioms' scratch
     /// register. Keeps the flags.
     pub(crate) fn load_physical_written_word(&mut self, target: Register, physical: u16) {
@@ -2792,7 +2790,8 @@ impl MacroAssembler {
 
     /// `exit`, answering a label bound at the address it hands over: what
     /// names a poll's exit in optimized code, so that the run loop finds
-    /// the entry the frame goes back in at once the safepoint is served
+    /// the entry of its loop's head, where the frame goes back in once the
+    /// safepoint is served
     /// (`optimizing::emit::PollEntry`).
     pub(crate) fn exit_naming_its_address(
         &mut self,

@@ -11654,10 +11654,10 @@ at a jump and not where it lands; without them the
 optimized code may write such a register's last value back at an
 interrupt point, and the pre-pass drops it at the next collection, the
 frame being the interpreter's word for word there. What a frame keeps
-for a poll's entry to read back (`metadata::kept_at`) leaves such a
+for the entry at a loop's head to read (`metadata::kept_at`) leaves such a
 register out, and the replay of the entry takes its word as holding
 nothing, so a frame switched into the copy or gone back in
-after a collection at the poll reads none of them. A frame's program counter is the
+after a collection reads none of them. A frame's program counter is the
 instruction it runs next, or the send or signal it stopped at, and a
 machine frame is the interpreter's word for word wherever the collector
 sees it, so one stretch rule serves the interpreter, baseline and
@@ -13812,13 +13812,13 @@ registers a frame needs depends on whether it made such a block
 point. So the snapshot carries two sets where a body can make one: `dead`,
 taking every such block as made, which says where a value is owed to the
 frame word, and `nilled`, taking none as made, which says what the
-collector's pre-pass may drop and a poll's entry must therefore not read
-back (`metadata::kept_at`) -- but for a value no code reads on, whose word it
-takes as it stands, dropped or not (`PollSource::Retained`), so that a store
-at the merge writes the same word again. Where two activations of the chain
+collector's pre-pass may drop and the entry at a loop's head must therefore not
+read (`metadata::kept_at`); a `Float64` in such words alone that no code reads
+from the head on stays in them, dropped or not, and is not brought. Where two
+activations of the chain
 keep such a word for blocks of their own, one of them may have dropped its
-word at the poll's collection while the other holds the object, so that no
-word stands for the value and the poll has no entry; and an exit takes a
+word at a collection while the other holds the object, so that no
+word stands for the value and the head has no entry; and an exit takes a
 dropped word for no `Float64`'s shadow. A word in between is written as the
 interpreter writes it and read by the block alone. The frame's
 `retains_registers` flag
@@ -14546,7 +14546,7 @@ geometric mean of the twenty-seven sources against `master`, and the
 `build.rs` (`build_inlined`, the scopes' layout, the always-inlined
 nodes, `compiled_ways`), `graph.rs` (`GraphScope`, `Node::CurrentClass`,
 `Node::Overlay`, `Node::EliminatedBlock`, `End::TypeCase`), `metadata.rs`
-(`InterruptPoint`, `ScopeAtPoint`, `poll_restores`), `description.rs`
+(`InterruptPoint`, `ScopeAtPoint`, `head_restores`), `description.rs`
 (`Descriptions`) and `emit.rs`; in
 `crates/ns-runtime/src/jit/`, `materialize.rs` (the scopes' headers, the
 blocks, the current class a leaf finds for a scope) and `mod.rs`
@@ -15128,7 +15128,8 @@ a copy freed, or freed and installed again, has another --, and room on both
 stacks and against the depth limit (`Heap::machine_frame_fits_without`). Then
 the scopes are folded back into the physical frame
 (`Heap::fold_inlined_scopes`), the depth count less the scopes, and the frame
-enters the poll's entry as the copy now lies, past the poll's test, so that a
+enters at the loop's head, where it stands, by the entry a switch takes
+("On-stack replacement into optimized code"), so that a
 request still standing costs a turn of the loop. Otherwise its blocks are made
 and every scope goes on in baseline code, as after any exit
 (`deoptimize_at_poll`); the stress mode `SUSPEND_FRAMES`, the one rebuild of the
@@ -15138,19 +15139,8 @@ agent reads the stack and its termination before the unwind pops the frame
 ([debugger.md](debugger.md), "The stop"), and a forced exit at a poll is
 deoptimized at once.
 
-**The poll's entry restores what the code past it reads**
-(`metadata::poll_restores`, which the emitter and a debug build's
-replay share): every value live at the poll back into its machine
-register and into every frame word the code reads it back from, each
-from a word the frame kept -- one the interrupt point's metadata names,
-which the pre-pass leaves to the frame and the collector kept
-current -- or for a constant from its word, and a value the code past
-the poll never reads, live only for the stores of its dirty bindings,
-from a kept word one of them names or else as `nil`, written only into
-words nothing reads; a `Float64` decoded from a kept word bound to it,
-which the exit boxed it into, or from its constant's word, into its
-float register and its raw slot ("Numbers", decision 5). A value read
-on that no such word holds gives the poll no entry, and its exit is any interrupt point's
+A loop's head whose entry cannot bring a value gives its polls none, and
+their exits are any interrupt point's
 ([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)). `--jit-statistics` counts the three
 outcomes: `poll_reentries`, `poll_deoptimizations` and
 `polls_without_an_entry`.
@@ -15164,7 +15154,7 @@ a poll whose entry cannot restore a value keeps the full exit.
 (`r[vm.machine.switch-into-optimized-code]`; decided with the user on
 2026-12-04): a frame interpreted at a backward jump -- the body's own, or
 that of a body the copy of a caller within `SWITCH_SEARCH_LENGTH`, 10,
-frames inlined -- enters the copy at the poll of that loop's head
+frames inlined -- enters the copy at that loop's head
 (`jit::switched_into_optimized`), the copy found through the frame's
 key (`activation_key`, `JitState::copy_of`) or, for a body with no
 customized copy installed for any key -- a body optimized as one copy
@@ -15172,14 +15162,31 @@ among them --, the uncustomized one, whose root assumes no receiver.
 Without it, a body sent once with its
 loop inside -- Mandelbrot's `mandelbrot:` -- never runs its copy: the
 copy is entered at the next call, which never comes, and a version
-retired for a trap waits for the next call again. It is the poll's
-re-entry ("Back into optimized code at a poll") for a frame that never
-left: the same entry, the same restores (`metadata::poll_restores`), the
-activations the copy inlined folded into its frame
+retired for a trap waits for the next call again. The
+activations the copy inlined are folded into its frame
 (`Heap::fold_inlined_scopes`) -- a caller stopped at its send in
 baseline code becomes the copy's frame, its compiled mark cleared --
-but where the poll's re-entry knows the frame left that very code, the
-switch checks first that the frame is one the code may take.
+and the switch checks first that the frame is one the code may take.
+
+**The entry brings the state at the head, not a back edge's**
+(`metadata::head_restores`, which the emitter and a debug build's replay
+share). A frame at the backward jump has finished its turn, whichever way it
+took, so what a back edge of the copy knows of a value -- a constant it
+assigns, the kind its sum has, two variables it gave one value -- says nothing
+of the frame. The head knows only what every way in brings: its phis, each with
+its own kind, and the values defined before the loop. So each loop's head has
+one entry, laid out past the body and shared by the head's polls, which brings
+every value live there -- each phi from its own register's frame word, any other
+from a word bound to it, a constant from its word -- to where the head takes it:
+a machine register; a `Float64`'s raw slot, the word decoded, which stays its
+shadow ("Numbers", decision 5); and any frame word the head reads it from that
+the pre-pass may have dropped. Then it jumps to the head, past the moves and the
+marks of every back edge. The words it reads are those the frame keeps where it
+stands, which the pre-pass leaves and the collector keeps current, and the
+receiver and current class of each scope. A value bound but dead at the head
+asks for nothing. One read on that no such word and no constant gives leaves the
+head without an entry
+([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)).
 
 **The trigger is the budget.** An install arms the body's row to run out
 at once (`budgets::arm_for_install`), so that a frame going on in baseline
@@ -15437,8 +15444,8 @@ sources once warm, any processor but the development machine's x64, and
 AArch64.
 
 **What a frame must hold is read off the compile, not listed**
-(`metadata::entry_facts`, `PollEntry::facts`). The code past a poll
-depends on the machine registers the entry restores from frame words,
+(`metadata::entry_facts`, `PollEntry::facts`). The code from the head on
+depends on the values the entry brings from frame words,
 on the frame's and its scopes' header words, on the heap, and on what
 the compile took for granted. The graph takes something for granted
 only in four ways, and each is derived where the compile has it:
@@ -15452,11 +15459,11 @@ only in four ways, and each is derived where the compile has it:
    guard's success defines no new value the code then reads unchecked
    elsewhere --, numbers no two nodes as one and moves no node across a
    loop's head, and a phi's kind is the meet of its inputs', so what the
-   code assumes of a value at the poll is what its definition there
-   gives it. Every register the allocation binds to a polled value
-   (`PolledValue::bound`) whose word the frame keeps -- one the
+   code assumes of a value at the head is what its definition
+   gives it. Every register the head binds to a value live there
+   (`metadata::values_at_head`) whose word the frame keeps -- one the
    interrupt point's metadata leaves to the frame
-   (`InterruptPoint::kept_at`), or a scope's receiver or current class --
+   (`metadata::kept_at`), or a scope's receiver or current class --
    names a fact: the first of a value's its kind or word, every other
    its sameness with the first (`Holds`). So does every register only a
    block reading the frame by reference still reads
@@ -15467,8 +15474,7 @@ only in four ways, and each is derived where the compile has it:
    dropped already, whose kind or sameness would keep every such frame out
    for good, and nothing reads them, neither the code, which reads no such
    value on, nor a block, as there is none. A value no such word holds is
-   a constant the entry restores or is read by nothing past the poll,
-   as the poll's re-entry already requires.
+   a constant the entry brings or is read by nothing from the head on.
 2. **A binding**: which registers hold one value, the sameness above.
 3. **The scope chain**: each scope's body -- an inlined one by its code id, the
    copy's own by the copy having been found through it --, instruction, register
@@ -15490,14 +15496,15 @@ only in four ways, and each is derived where the compile has it:
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 
-A poll whose scopes hold a block the compile eliminated, or that run
+A head whose scopes hold a block the compile eliminated, or that run
 one, takes no such frame (`EntryFacts::refused`): the frame holds the
-closure, which the code would not read. The check (`switch_refusal`)
-refuses where a fact does not hold, by its kind
-(`OptimizedSwitchRefusal`), and checks the room the copy's frame needs
-as the poll's re-entry does. The stress mode `REENTER_LOOPS` enters every copy
-wherever a frame can, so that every golden runs its copies from the
-middle of their loops.
+closure, which the code would not read. A block eliminated within the turn,
+which nothing reads from the head on, keeps no frame out. The check
+(`switch_refusal`) refuses where a fact does not hold, by its kind
+(`OptimizedSwitchRefusal`), and checks the room the copy's frame needs as the
+poll's re-entry does. The stress mode `REENTER_LOOPS` enters every copy wherever
+a frame can, so that every golden runs its copies from the middle of their
+loops.
 
 **A poll's head is an instruction of the looping scope's own.** An
 inlined scope's entry is a step of its own, which a poll would describe
@@ -15745,7 +15752,7 @@ of the bodies (`optimizing/corpus.rs`), never from a code id or a body's
 place, so that a stress mode sees the trees a plain run does and a change
 to one body changes only the trees that hold it. The replay checks
 every scope's words at every interrupt point, the header bindings
-among them, and each poll's entry. Every stress mode runs every golden
+among them, and each loop head's entry. Every stress mode runs every golden
 in the `stress` group; `NS_NEXT_STRESS_FORCE_DEOPTS` exits inside inlined
 scopes, `NS_NEXT_STRESS_DISCARD_OPTIMIZED` frees copies with frames inlining
 below, `NS_NEXT_STRESS_COMPACT_CODE` moves copies under frames that stand, and
@@ -15944,7 +15951,7 @@ solves for every node after such a merge (below, and
    going back in at a poll, holds the phi's value tagged in its frame
    word: the entry's facts gain "a `Float`", checked as every fact is,
    a refusal tried again as any other is, and the restore decodes it
-   (`metadata::entry_facts`, `poll_restores`). Built, in every optimizing
+   (`metadata::entry_facts`, `head_restores`). Built, in every optimizing
    compile (`optimizing::compile_planned`): every value's `Representation`, the conversions
    `Node::FloatToTagged` and `Node::TaggedToFloat` and the constant
    `Node::FloatConstant` (`graph.rs`), and the pass that chooses them
@@ -16037,18 +16044,18 @@ solves for every node after such a merge (below, and
    (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing reads a frame before an
    exit, so every observer reads it as the interpreter's. A poll's cold path
    stores its `Float64`s raw and leaves by the exit, which boxes each into the
-   frame words bound to it; the poll's entry decodes it again from one of those
-   words -- or from its constant's `SmallFloat64` -- into its float register and
-   its raw slot, wherever the code past the poll holds it, never from the raw
+   frame words bound to it; the entry at the loop's head decodes it again from
+   one of those words -- or from its constant's `SmallFloat64` -- into its raw
+   slot, where every way into the head leaves a `Float64`, never from the raw
    area the frame left, which the entry reserves afresh
-   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s `decode_float`).
-   A frame switching in at the loop's head is checked first to hold a `Float` in
-   each such word (`Holds::Float`, decision 3), so the decode cannot fail; a
-   `Float64` the code holds that no kept word and no constant gives leaves the
-   poll without an entry. A loop's entry check (`Node::TaggedToFloat`) rests on
-   no site (`jit::NO_SITE`): no cache's trapped bit is set, but the copy records
-   it among its trapped sites as any other, so a copy whose loop entry traps
-   twice is made not entrant, and the body records the loop's head
+   (`metadata::head_restores`, `HeadPlace::Raw`). A frame switching in at the
+   loop's head is checked first to hold a `Float` in each such word
+   (`Holds::Float`, decision 3), so the decode cannot fail; a `Float64` the code
+   holds that no kept word and no constant gives leaves the head without an
+   entry. A loop's entry check (`Node::TaggedToFloat`) rests on no site
+   (`jit::NO_SITE`): no cache's trapped bit is set, but the copy records it
+   among its trapped sites as any other, so a copy whose loop entry traps twice
+   is made not entrant, and the body records the loop's head
    (`JitSlot::entries_trapped`), so that its recompile leaves the loop's phis
    tagged (decision 3). Rejected: tagging every live float into its frame word
    at every send, Oil's way (`spillLiveAt`, `:49047`), about 13 instructions a
@@ -16148,27 +16155,24 @@ solves for every node after such a merge (below, and
    of its value, the word holds the shadow or the mark, a word no value
    is (`Word::NO_SHADOW_BITS`), stored by the way or before the node
    (`Move::Mark`), which a tagging tests before it boxes. A loop's head
-   counts a frame entering at its poll's entry -- switching in from the
-   interpreter or going back in after the poll's exit -- as one more way
+   counts a frame entering there -- switching in from the
+   interpreter or going back in after a poll's exit -- as one more way
    in, whose frame words hold the shadows of the `Float64`s the entry
-   restores from them, so that a head no way of the code brings a
-   shadow into still takes the word for the shadow or the mark, the
-   switch accepts any `Float` there (`Holds::Float`), and the back edge
-   stores its mark before its poll rather than past it, where it would
-   overwrite the word the entering frame holds
-   (`Allocator::marks_before_poll`). A register the collector's pre-pass
-   may drop holds nothing of its value from there on; the leftover
-   analysis does not keep it alive, since every other register bound to
-   the value keeps the shadow -- the code reads a value only through a
-   register bound to it, which no pre-pass drops before that read, and takes no
-   shadow past a frame node from a register only a block still reads where
-   another holds the value (`liveness::unshadowed_past_frame`), and where
-   none does, only once the frame's note says that it made such a block
-   (`Node::FloatForBlocks`) -- as the
-   allocation and its replay assert at every frame node
-   (`r[vm.activation.dead-registers-nilled]`). The description names a register
-   holding the shadow by its frame word, one holding the shadow or the mark by
-   that word with the raw slot or the float register behind it
+   reads from them, so that a head no way of the code brings a
+   shadow into still takes the word for the shadow or the mark, and the
+   switch accepts any `Float` there (`Holds::Float`). A back edge stores its
+   mark on its way into the head, which the entry does not pass. A register the
+   collector's pre-pass may drop holds nothing of its value from there on; the
+   leftover analysis does not keep it alive, since every other register bound to
+   the value keeps the shadow -- the code reads a value only through a register
+   bound to it, which no pre-pass drops before that read, and takes no shadow
+   past a frame node from a register only a block still reads where another
+   holds the value (`liveness::unshadowed_past_frame`), and where none does,
+   only once the frame's note says that it made such a block
+   (`Node::FloatForBlocks`) -- as the allocation and its replay assert at every
+   frame node (`r[vm.activation.dead-registers-nilled]`). The description names
+   a register holding the shadow by its frame word, one holding the shadow or
+   the mark by that word with the raw slot or the float register behind it
    (`DescribedPlace::ShadowOrRaw`, `ShadowOrFloatRegister`) -- and, among them,
    every register holding the shadow of a value another register holds nothing
    of -- and the exit boxes only a value without one, once for every register
@@ -16313,9 +16317,9 @@ optimizing tier's foundation", "Verification"),
 `NS_NEXT_STRESS_DISCARD_OPTIMIZED` ("Speculation", "Verification") and
 `NS_NEXT_STRESS_LEAVE_CALLERS` ("Code is left at the return"), with the graph's
 and the allocation's verifiers, the replay of every inlined scope's words and of
-each poll's entry, and the optimizer's goldens ("Inlining", "Verification"); a
-stress mode joins the gate table when it is built. The verification the later
-stages bring is in their issues.
+each loop head's entry, and the optimizer's goldens ("Inlining",
+"Verification"); a stress mode joins the gate table when it is built. The
+verification the later stages bring is in their issues.
 
 Open: [issue 403](../issues/0403-no-stress-mode-switches-at-the-first-back-jump.md),
 no stress mode switches into optimized code at the first back jump.
@@ -16364,7 +16368,7 @@ fourth and the eleventh their form:
    unboxed floats moved").
 6. **On-stack replacement into optimized code**, built ("On-stack
    replacement into optimized code" above): the normal copy entered at
-   a poll's entry by a frame that never left it, after the check of the
+   a loop's head by a frame that never left it, after the check of the
    facts the compile derived, the stress mode `REENTER_LOOPS`, and the refusal
    traced and profiled.
 7. **Counting at polymorphic and megamorphic sites**

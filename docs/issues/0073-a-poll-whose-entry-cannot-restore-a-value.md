@@ -10,13 +10,13 @@ origin: "Road step 9's third stage, inlining, 2026-11-08"
 
 ### What is slow or unexplained
 
-A frame of optimized code that left at a poll goes back in at the poll's entry,
-which reads every value the code reads past the poll back from a frame word the
-leftover analysis leaves to the frame there, or from a constant's word
-(`optimizing::metadata`'s `poll_restores`). A value read past the poll that is
+A frame enters optimized code at a loop's head, after a poll's exit there or
+from the interpreter, by an entry that reads every value the code reads from
+the head on from a frame word the leftover analysis leaves to the frame there,
+or from a constant's word (`optimizing::metadata`'s `head_restores`). A value
 bound only to registers the analysis taints at the loop's head, and no constant,
-has no such source: the compile gives that poll no entry, and every scavenge
-sends the frame on in baseline code until its next push
+has no such source: the compile gives that head no entry, and every exit at its
+poll sends the frame on in baseline code until its next push
 (`JitStatistics::polls_without_an_entry`).
 
 ### Measurement
@@ -32,6 +32,6 @@ the field.
 
 ### Where
 
-`optimizing::metadata`'s `poll_restores`;
+`optimizing::metadata`'s `head_restores`;
 `JitStatistics::polls_without_an_entry`; [execution.md](../design/execution.md),
 "Back into optimized code at a poll".

@@ -1120,15 +1120,14 @@ fn a_send_result_kept_in_a_dead_register() -> Snapshot {
     snapshot
 }
 
-/// A frame that goes back into its code at the loop's poll finds a
-/// register dropped that the frame needs no more at the head, as the
-/// collector's pre-pass leaves it: the head's clean binding of it is no
-/// disagreement while the value it names is read past the head by no one,
-/// and is one -- the way back in brings the head a word that does not
-/// hold its value -- once the value counts as read there.
+/// A frame that enters its code at a loop's head may hold a register dropped
+/// that it needs no more there, as the collector's pre-pass leaves it: the
+/// head's clean binding of it asks for nothing, since no one reads the value it
+/// names from there on.
+// spec: vm.machine.switch-into-optimized-code
 #[test]
-fn a_poll_s_re_entry_holds_a_dead_register_to_its_binding_only_while_its_value_is_read() {
-    use crate::jit::optimizing::metadata::EVERY_VALUE_LIVE_AT_A_HEAD;
+fn a_loop_head_s_entry_leaves_a_dead_register_as_it_stands() {
+    use crate::jit::optimizing::metadata::verify_head_entry_with;
 
     let snapshot = a_send_result_kept_in_a_dead_register();
     let (graph, allocation) = allocated(&snapshot, Abi::Windows64);
@@ -1136,19 +1135,56 @@ fn a_poll_s_re_entry_holds_a_dead_register_to_its_binding_only_while_its_value_i
     let entry = allocation.entries[head.index()]
         .as_ref()
         .expect("the head is in the order");
-    assert!(
-        entry.bindings[21].clean && entry.bindings[21].value.is_some(),
-        "{:?}",
-        entry.bindings[21]
-    );
+    let kept = entry.bindings[21];
+    assert!(kept.clean && kept.value.is_some(), "{kept:?}");
     assert_eq!(verified(&graph, &allocation), Ok(()));
-    EVERY_VALUE_LIVE_AT_A_HEAD.set(true);
-    let refused = verified(&graph, &allocation);
-    EVERY_VALUE_LIVE_AT_A_HEAD.set(false);
-    assert!(
-        matches!(refused, Err(VerifyError::EdgeDisagrees { successor, .. }) if successor == head),
-        "{refused:?}"
+    let mut brought = Vec::new();
+    let checked = verify_head_entry_with(
+        &graph,
+        &allocation,
+        &metadata(&graph, &allocation),
+        |restores| brought.clone_from(restores),
     );
+    assert_eq!(checked, Ok(()));
+    assert!(!brought.is_empty());
+    assert!(
+        brought
+            .iter()
+            .all(|restore| Some(restore.value) != kept.value),
+        "{brought:?}"
+    );
+}
+
+/// What a loop head's entry brings is held to what the head takes: a value left
+/// out, one read from another's word and one brought to another place are each
+/// refused.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_loop_head_s_entry_that_brings_a_value_wrong_is_refused() {
+    use crate::jit::optimizing::metadata::{
+        HeadPlace, HeadRestore, HeadSource, verify_head_entry_with,
+    };
+
+    let snapshot = a_send_result_kept_in_a_dead_register();
+    let (graph, allocation) = allocated(&snapshot, Abi::Windows64);
+    let described = metadata(&graph, &allocation);
+    let refused = |change: fn(&mut Vec<HeadRestore>)| {
+        let checked = verify_head_entry_with(&graph, &allocation, &described, change);
+        assert!(
+            matches!(checked, Err(VerifyError::Misplaced { .. })),
+            "{checked:?}"
+        );
+    };
+    refused(|restores| {
+        restores.remove(0);
+    });
+    refused(|restores| {
+        let HeadSource::Frame(register) = &mut restores[0].source else {
+            panic!("a frame's word: {restores:?}");
+        };
+        *register += 1;
+    });
+    refused(|restores| restores[0].place = HeadPlace::Words);
 }
 
 /// An inlined scope's current class, which its frame node's template

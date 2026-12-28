@@ -440,31 +440,28 @@ fn compile_planned(
         &sites,
         &return_offsets,
     );
-    // What a frame that did not leave the code at a poll must hold to
-    // enter it there, read off the same graph, allocation and plan the
-    // code was emitted from.
+    // What a frame must hold to enter the code at a loop's head, read off
+    // the same graph, allocation and plan the code was emitted from.
     let known = |scope: graph::ScopeId| {
         let planned = &plan.scopes[scope.0 as usize];
         (planned.receiver, planned.entered)
     };
+    let mut facts_of: std::collections::HashMap<graph::BlockId, std::rc::Rc<metadata::EntryFacts>> =
+        std::collections::HashMap::new();
     let polls = polls
-        .iter()
+        .into_iter()
         .map(|poll| emit::PollEntry {
             exit: bound(poll.exit),
             entry: bound(poll.entry),
             point: poll.point,
-            facts: metadata::entry_facts(
-                &graph,
-                &allocation,
-                &metadata.points[poll.point as usize],
-                poll.position,
-                &known,
-            )
-            .into(),
+            facts: std::rc::Rc::clone(facts_of.entry(poll.head).or_insert_with(|| {
+                let described = &metadata.points[poll.point as usize];
+                metadata::entry_facts(&graph, &allocation, described, poll.head, &known).into()
+            })),
             #[cfg(test)]
             rewrites_lost_words: poll.rewrites_lost_words,
             #[cfg(test)]
-            machine_sources: poll.machine_sources.clone(),
+            machine_sources: poll.machine_sources,
         })
         .collect();
     Ok(emit::OptimizedBody {
@@ -1601,14 +1598,13 @@ mod tests {
     }
 
     /// A `Float64` that only registers two activations keep for a block of
-    /// their own each hold is in no word a frame going back in may take it
-    /// from: one of the activations may have dropped its word at the poll's
-    /// collection while the other keeps the `Float`. No frame goes back in
-    /// there.
-    // spec: vm.machine.back-into-optimized-code
+    /// their own each hold is in no word an entering frame may take it from:
+    /// one of the activations may have dropped its word at a collection
+    /// while the other keeps the `Float`. No frame enters there.
+    // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.float-shadow
     #[test]
-    fn no_frame_goes_back_in_where_two_scopes_retain_a_float() {
+    fn no_frame_enters_where_two_scopes_retain_a_float() {
         use crate::jit::macro_assembler::{Abi, Roles};
 
         let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");

@@ -5290,8 +5290,9 @@ ns-runtime jit::optimizing::allocate::tests::a_binding_a_merge_does_not_carry_is
 ns-runtime jit::optimizing::allocate::tests::a_binding_of_a_register_dead_at_a_merge_is_not_stored
 ns-runtime jit::optimizing::allocate::tests::a_frame_node_s_current_class_left_unwritten_is_refused
 ns-runtime jit::optimizing::allocate::tests::a_loop_counter_stays_in_a_register_across_the_loop
+ns-runtime jit::optimizing::allocate::tests::a_loop_head_s_entry_leaves_a_dead_register_as_it_stands
+ns-runtime jit::optimizing::allocate::tests::a_loop_head_s_entry_that_brings_a_value_wrong_is_refused
 ns-runtime jit::optimizing::allocate::tests::a_poll_into_an_unguarded_entry_names_its_sender_at_the_send
-ns-runtime jit::optimizing::allocate::tests::a_poll_s_re_entry_holds_a_dead_register_to_its_binding_only_while_its_value_is_read
 ns-runtime jit::optimizing::allocate::tests::a_register_bound_again_to_its_earlier_read_is_written_back
 ns-runtime jit::optimizing::allocate::tests::a_register_every_way_brings_as_its_frame_word_is_neither_reloaded_nor_stored
 ns-runtime jit::optimizing::allocate::tests::a_send_without_its_write_back_is_refused

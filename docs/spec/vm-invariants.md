@@ -2850,8 +2850,8 @@ Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.ex
 
 r[vm.machine.entered-only-at-entries]
 Optimized code is entered only at its prologue, just past it at a push,
-at the entry of the poll a frame left it at, at the entry of the poll
-at a loop's head that a frame switches into at a backward jump
+at the entry of a loop's head, by a frame that left it at a poll there or that
+switches into it at a backward jump
 (`vm.machine.switch-into-optimized-code`), or, by a stretch that stood through a
 collection, with every register as it left them, past the poll, at the
 allocation or at the prologue it stopped at, or, where the interpreter ran
@@ -2871,13 +2871,8 @@ its inlined scopes are still the stack's innermost chain and none is reified,
 the copy's own frame is not reified and marked to retain its registers unless
 the copy shares them with the frame's blocks and tests for an object at its
 returns, its code is the same copy by install serial, and both stacks and the
-depth limit leave room; the poll's entry restores every value the code past it
-reads from a frame word the frame kept or a constant -- a `Float64` decoded from
-the word its exit boxed it into, or from its constant's `SmallFloat64`, into its
-float register and its raw slot, never read from the raw area the frame left --
-and a poll that cannot restore one has no entry, nor has one where a value the
-code holds lies only in words two activations of the chain keep for blocks
-alone, one of which may have dropped it.
+depth limit leave room; it enters at the loop's head, as a switch does
+(`vm.machine.switch-into-optimized-code`).
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
@@ -2886,10 +2881,10 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 r[vm.machine.switch-into-optimized-code]
 A frame that did not leave an optimized copy at a poll -- interpreted at the
 backward jump to a loop's head, its own or that of a body the copy of a caller
-within ten frames inlined -- enters the copy at the poll of that head only if
-every fact the code past the poll assumes holds of it, read off the graph and
+within ten frames inlined -- enters the copy at that head only if
+every fact the code from the head on assumes holds of it, read off the graph and
 allocation the code was emitted from rather than listed by hand: each activation
-between is the scope the poll stops in -- its body, the copy's own being the one
+between is the scope the head stands in -- its body, the copy's own being the one
 the copy was found through, instruction, register position, feedback base and
 delivering continuation -- none of the activations inlined is reified, none, the
 copy's own frame among them, is marked to retain its registers where the scope's
@@ -2903,11 +2898,19 @@ one where the body has no customized copy installed for any key, every frame
 word bound to a value the copy took for a `SmallInteger`, a Boolean or a
 constant holds one, every frame word bound to a `Float64` holds a `Float` -- a
 `SmallFloat64` by its tag or a boxed `Float` by its class word, checked without
-running Newspeak -- which the poll's entry decodes into the value unchecked, and
+running Newspeak -- which the entry decodes into the value unchecked, and
 every two words bound to one value hold the same word -- a word only a block
 naming the frame's registers by reference reads held to this in a frame that
 made one, since in any other nothing reads it --, and the room the copy's frame
-needs is there; a poll whose scopes hold a block the compile eliminated, or run
+needs is there. What the code assumes is what every way into the head brings,
+never what a back edge knows of its own values: the entry brings each phi from
+its own register's frame word, in the kind the phi has, every other value live
+at the head from a frame word the frame kept or a constant -- a `Float64`
+decoded into its raw slot, never read from a raw area a frame left --, and goes
+to the head itself. A head where a value the code reads on lies in no such word
+has no entry, nor has one where a value the code holds lies only in words two
+activations of the chain keep for blocks alone, one of which may have dropped
+it; a head whose scopes hold a block the compile eliminated, or run
 one, takes no such frame; a poll at a loop's head describes the looping scope at
 the head's own instruction, its first included -- which neither lowering makes a
 loop's head, but a body an image carries may -- since a backward jump to a
@@ -3278,10 +3281,10 @@ written back -- the word a loop's entry decodes -- writes that word
 into the register's frame word first.
 A frame word of a register bound to a `Float64` holds the shadow, the
 shadow or the mark -- a word no value is, stored where ways with and
-without the shadow meet, on a back edge before its poll and before a
+without the shadow meet, on the way into the merge, and before a
 frame node that keeps the register -- or nothing of the value, and the
-description says which. A loop's head takes a frame entering at a poll's
-entry as a way in whose words hold the shadows, so that a frame
+description says which. A loop's head takes a frame entering there
+as a way in whose words hold the shadows, so that a frame
 switching in or going back in keeps the `Float`s it holds. An exit boxes
 a value only where no frame word described among its registers holds
 its shadow, once for every register its raw slot or float register
@@ -3292,17 +3295,18 @@ frame left in a dead register being dropped by the collector's pre-pass and by a
 divorce's copy. A register the frame needs no more, taken as one that made every
 block its body can make, holds nothing of its value from there on. One only such
 a block may still read keeps its shadow, which the collector's pre-pass drops in
-a frame that made none: there nobody reads it, and a poll's entry restores
-nothing from it that the code reads on. Where the code leaves such a register its
-frame word, it answers the shadow, or makes a `Float` of the value, only in a
-frame that made such a block, and leaves the register `nil` in any other. Every other register keeps its shadow:
-since the code reads a value only through a register bound to it, a `Float64`
-live past a frame node whose shadow a frame word held before the node keeps a
-frame word that holds it after. A debug build asserts that in the allocation and
-its replay (`metadata::verify_allocation`), which also refuses a tagging whose
-source does not hold the shadow or that keeps its word nowhere, a mark over a
-shadow, and an exit that would box a value a register described by its frame
-word holds the shadow of; and a debug build's divorce refuses to keep a mark.
+a frame that made none: there nobody reads it, and the entry at a loop's head
+reads nothing from it that the code reads on. Where the code leaves such a
+register its frame word, it answers the shadow, or makes a `Float` of the value,
+only in a frame that made such a block, and leaves the register `nil` in any
+other. Every other register keeps its shadow: since the code reads a value only
+through a register bound to it, a `Float64` live past a frame node whose shadow
+a frame word held before the node keeps a frame word that holds it after. A
+debug build asserts that in the allocation and its replay
+(`metadata::verify_allocation`), which also refuses a tagging whose source does
+not hold the shadow or that keeps its word nowhere, a mark over a shadow, and an
+exit that would box a value a register described by its frame word holds the
+shadow of; and a debug build's divorce refuses to keep a mark.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
@@ -4333,7 +4337,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | entry block check | debug | At every return of a stretch to the run loop, no record of a leaving frame is left, and at every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current`, `vm.machine.leaving-frames` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
 | frame extent check | debug | At every exit from machine code but a refused push's, on an architecture whose calls push, the stack pointer the code left with is compared with the extent its frame's layout gives. | `vm.machine.return-address-slot` |
-| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
+| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every loop head's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
 | held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a register no block shares, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused, and so is a site the graph builder sends at which the plan inlined a scope, and a graph whose reachable code makes other blocks of its own scope than it says. | `vm.machine.eliminated-block-made-once`, `vm.machine.reify-only-in-twin` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |

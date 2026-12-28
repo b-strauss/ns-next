@@ -1891,6 +1891,65 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `count:from:` counts the turns that begin with `state` holding the `mark`,
+/// which every turn from `at` on leaves in it, the first having run the method
+/// to the end with no such turn: the copy compiled meanwhile knows `found` as
+/// a send that never ran, and `ASSIGNED` as the one way `state` comes round.
+const A_VARIABLE_THAT_COMES_ROUND_ONE_WAY: &str = indoc! {"
+    class Subject = Object new (
+      | mark = Object new. |
+    ) (
+      found = (
+        ^mark.
+      )
+      count: turns from: at = (
+        |
+          state ::= mark.
+          index ::= 0.
+          seen ::= 0.
+        |
+        [index < turns] whileTrue: [
+          state == mark ifTrue: [seen:: seen + 1].
+          index < at
+            ifTrue: [state:: ASSIGNED]
+            ifFalse: [
+              index = at ifTrue: [self count: 100000 from: 100000].
+              state:: self found.
+            ].
+          index:: index + 1.
+        ].
+        ^seen.
+      )
+      public run = (
+        ^self count: 100000 from: 10.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// What a frame that switches at a loop's head must hold is read off what
+    /// the head takes, not off what the back edge brings it: a variable every
+    /// compiled way round leaves a constant, a number, a Boolean or another
+    /// variable's value in, but the way into the loop anything, holds an
+    /// object as the frame comes, and the frame enters, the object counted in
+    /// the turn it enters at.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_with_what_only_the_back_edge_never_brings(lowering) {
+        for assigned in ["3", "index", "index < turns", "seen"] {
+            let source = A_VARIABLE_THAT_COMES_ROUND_ONE_WAY.replace("ASSIGNED", assigned);
+            let (mut interpreter, class) = load_spending_with(&source, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            let (answer, statistics) = run_measured(&mut interpreter, &class);
+            assert_eq!(answer, 100_000 - 10, "{assigned}");
+            if pins_the_tiers(lowering) {
+                assert_eq!(statistics.optimized_switch_refusals, 0, "{assigned}: {statistics:?}");
+                assert!(statistics.optimized_switches >= 2, "{assigned}: {statistics:?}");
+            }
+        }
+    }
+}
+
 /// `run`, sent once, whose loop sends `count:` 4,000 times, each a loop
 /// of 100 turns: `count:`'s budget runs out first, inside one of its
 /// calls, and the walk up the stack asks for `run`'s copy, which inlines
@@ -2009,10 +2068,10 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `run` makes a block every turn, which reifies its frame, and hands
-/// `check:with:` another, which its copy eliminates and which the copy's
-/// poll at the loop's head holds: no poll of the copy takes a frame, so
-/// that the copy can never take `run`'s.
-const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
+/// `check:with:` another, `HANDED`, which its copy eliminates. Where that is
+/// `pass`, the copy holds it at the loop's head: it takes no frame there, so
+/// that it can never take `run`'s.
+const A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK: &str = indoc! {"
     class Subject = Object new () (
       check: value with: block = (
         block value: value.
@@ -2020,12 +2079,13 @@ const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
       public run = (
         |
           index ::= 0.
+          pass = [:value | value].
           kept
         |
         [index < 100000] whileTrue: [
           kept:: [index].
           index:: index + 1.
-          self check: index with: [:value | value].
+          self check: index with: HANDED.
         ].
         ^kept value.
       )
@@ -2033,19 +2093,38 @@ const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A reified frame whose own copy can never take it -- no poll of the
-    /// copy takes frames -- is not sent to the interpreter at every budget
+    /// A reified frame whose own copy can never take it -- the copy takes a
+    /// frame at none of its loops' heads -- is not sent to the interpreter at every budget
     /// to find no copy there: its run-outs wait the plain wait in its
     /// baseline twin.
     // spec: vm.machine.switch-into-optimized-code
     fn a_reified_frame_no_copy_takes_is_not_sent_to_switch(lowering) {
-        let (answers, statistics, _) = run_optimizing(A_REIFIED_FRAME_NO_POLL_TAKES, lowering, 1);
+        let source = A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK.replace("HANDED", "pass");
+        let (answers, statistics, _) = run_optimizing(&source, lowering, 1);
         assert_eq!(answers, vec![100_000]);
         if pins_the_tiers(lowering) {
             assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
             // The exits of the run-outs that asked for the copies, not
             // one at each of the hundreds of run-outs after them.
+            assert!(statistics.budget_exits < 10, "{statistics:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// An eliminated block that lives within a turn alone keeps no frame out:
+    /// the back edge leaves it in a register that nothing reads from the
+    /// loop's head on, and a frame, reified or not, enters there.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_past_an_eliminated_block_the_head_needs_no_more(lowering) {
+        let source =
+            A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK.replace("HANDED", "[:value | value]");
+        let (answers, statistics, _) = run_optimizing(&source, lowering, 1);
+        assert_eq!(answers, vec![100_000]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
             assert!(statistics.budget_exits < 10, "{statistics:?}");
         }
     }
