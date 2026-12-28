@@ -501,7 +501,7 @@ class Arithmetic(unittest.TestCase):
 
     def test_the_overall_curve_is_the_geometric_mean_of_each_view(self):
         runs = [self.run_of(1, Bounce=1.0, List=4.0), self.run_of(2, Bounce=4.0, List=16.0)]
-        [java, first] = self.answers(runs, "runs.map((run) => overallCurve.valueIn(run))")
+        [java, first] = self.answers(runs, "runs.map((run) => overallCurve.valueIn(run, measure.changing))")
         for actual, expected in zip(java + first, [0.2, 0.8, 1, 4], strict=True):
             self.assertAlmostEqual(actual, expected)
 
@@ -513,36 +513,41 @@ class Arithmetic(unittest.TestCase):
                 record["programs"][name]["python"] = python
         return record
 
-    def test_pythons_values_are_those_of_the_view(self):
-        runs = [self.with_python(1, Bounce=(8.0, 2.0)), self.with_python(2, Bounce=(5.0, 4.0))]
-        values = "[...programCurves, overallCurve].map((curve) => linesOf(curve)[1].values)"
-        [java, score] = self.answers(runs, values)
-        self.assertEqual(java[0], [0.2, 0.4])
-        self.assertEqual(score[0], [2, 4])
-        for actual, expected in zip(java[1] + score[1], [0.2, 0.4, 1, 2], strict=True):
+    def test_the_comparison_draws_ns_next_against_java_and_against_python(self):
+        runs = [self.with_python(1, Bounce=(8.0, 2.0), List=(2.0, 1.0), New=(9.0, None))]
+        runs.append(self.with_python(2, Bounce=(20.0, 2.0), List=(5.0, 0.5)))
+        lines = "[...programCurves, overallCurve].map((curve) => linesOf(curve).map((line) => line.values))"
+        bounce, listed, new, mean = self.answers(runs, lines)[0]
+        self.assertEqual(bounce, [[0.8, 2], [4, 10]])
+        self.assertEqual(listed, [[0.2, 0.5], [2, 10]])
+        self.assertEqual(new, [[0.9, None]])
+        for actual, expected in zip(mean[0] + mean[1], [0.144 ** (1 / 3), 1, 8**0.5, 10], strict=True):
             self.assertAlmostEqual(actual, expected)
 
-    def test_the_two_sides_are_compared_alike_in_both_views(self):
-        runs = [self.with_python(1, Bounce=(8.0, 2.0), List=(1.0, 2.0), New=(9.0, None))]
-        runs.append(self.with_python(2, Bounce=(8.0, 1.0), List=(4.0, 2.0)))
-        ratios = "runs.map((run) => curves.map((curve) => curve.againstPythonIn(run)))"
-        for [first, second] in self.answers(runs, ratios):
-            self.assertAlmostEqual(first[0], 2**0.5)
-            self.assertEqual(first[1:], [4, 0.5, None])
-            self.assertAlmostEqual(second[0], 4)
-            self.assertEqual(second[1:], [8, 2, None])
+    def test_the_scores_are_each_sides_own(self):
+        runs = [self.with_python(1, Bounce=(8.0, 2.0)), self.with_python(2, Bounce=(4.0, 6.0))]
+        runs[1]["programs"]["Bounce"]["java"] = 20.0
+        lines = "[...programCurves, overallCurve].map((curve) => linesOf(curve).map((line) => line.values))"
+        bounce, mean = self.answers(runs, lines)[1]
+        self.assertEqual(bounce, [[10, 20], [8, 4], [2, 6]])
+        for actual, expected in zip(sum(mean, []), [1, 2, 1, 0.5, 1, 3], strict=True):
+            self.assertAlmostEqual(actual, expected)
 
-    def test_a_curve_without_a_score_of_python_has_one_line(self):
+    def test_a_line_without_a_value_is_left_out(self):
         sets = {"lex": {"bytes": 1, "bytes_per_second": 1}}
-        runs = [self.with_python(1, Bounce=(1.0, None), List=(1.0, 1.0))]
+        runs = [self.with_python(1, Bounce=(1.0, None), List=(1.0, 1.0), Lone=(1.0, 1.0))]
         runs.append({**self.with_python(2, Bounce=(1.0, None)), "sets": sets})
-        names = "curves.map((curve) => linesOf(curve).map((line) => line.side.name))"
-        both, alone = ["ns-next", "CPython"], ["ns-next"]
-        self.assertEqual(self.answers(runs, names), [[both, alone, both, alone]] * 2)
+        runs[0]["programs"]["Lone"] = {"python": 1.0}
+        names = "curves.map((curve) => linesOf(curve).map((line) => line.name))"
+        comparison, score = self.answers(runs, names)
+        both = ["against Java", "against CPython"]
+        self.assertEqual(comparison, [both, both[:1], both, both[:1], ["ns-next"]])
+        three = ["Java", "ns-next", "CPython"]
+        self.assertEqual(score, [three, three[:2], three, three[2:], ["ns-next"]])
 
-    def test_a_run_only_python_scored_is_present(self):
-        runs = [self.run_of(1, Bounce=1.0), self.run_of(2), self.run_of(3)]
-        runs[2]["programs"] = {"Bounce": {"java": 10.0, "python": 1.0}}
+    def test_a_run_only_one_line_has_a_value_for_is_present(self):
+        runs = [self.with_python(1, Bounce=(1.0, 1.0)), self.run_of(2), self.with_python(3, Bounce=(1.0, 1.0))]
+        del runs[2]["programs"]["Bounce"]["java"]
         present = "presentIn(linesOf(programCurves[0]))"
         self.assertEqual(self.answers(runs, present), [[0, 2]] * 2)
 
@@ -563,6 +568,24 @@ class Arithmetic(unittest.TestCase):
                     for value in filter(None, values):
                         self.assertLessEqual(scale["first"] * scale["step"], value)
                         self.assertGreaterEqual(scale["last"] * scale["step"], value)
+
+    def test_the_axes_are_those_of_the_view(self):
+        runs = [self.with_python(1, Bounce=(3.0, 0.02)), self.with_python(2, Bounce=(6.0, 0.01))]
+        runs[1]["sets"] = {"lex": {"bytes": 1, "bytes_per_second": 1 << 20}}
+        types = "curves.map((curve) => axesOf({ ...curve, lines: linesOf(curve) }).map((axis) => axis.type))"
+        comparison, score = self.answers(runs, types)
+        self.assertEqual(comparison, [["value", "value"], ["value", "value"], ["value"]])
+        self.assertEqual(score, [["value"], ["log"], ["value"]])
+
+    def test_an_axis_whose_line_is_hidden_has_no_range(self):
+        runs = [self.with_python(1, Bounce=(5.0, 1.0))]
+        axis = "axesOf({ ...programCurves[0], lines: linesOf(programCurves[0]) })[0]"
+        # ECharts' extent of no value at all.
+        ranges = f"[[0.5, 0.5], [Infinity, -Infinity]].map(([min, max]) => [{axis}.min({{ min, max }}), "
+        ranges += f"{axis}.max({{ min, max }})].map(Number.isFinite))"
+        runs[0]["programs"]["Bounce"]["java"] = 10.0
+        script = f"measure === measures.comparison ? {ranges} : null"
+        self.assertEqual(self.answers(runs, script)[0], [[True, True], [False, False]])
 
     def test_a_missing_value_is_none(self):
         figures = {"lex": {"bytes": 1, "bytes_per_second": 1 << 21}}
