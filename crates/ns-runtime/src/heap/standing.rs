@@ -396,7 +396,85 @@ fn below_the_stretch(
     }
 }
 
+/// The frames of a held stretch whose headers are written where they stand
+/// (`jit::held::make_readable`): what a cursor needs to go from the
+/// interpreter's frame above into them. Each other step is a caller word of
+/// theirs.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadStretch {
+    /// The innermost scope of the topmost; `None` while the frames read begin
+    /// further down.
+    pub(crate) innermost: Option<PhysicalFrame>,
+    /// The outermost whose header is written, by its own body's scope.
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(dead_code, reason = "a debug build's check asks it")
+    )]
+    pub(crate) last: PhysicalFrame,
+    /// Whether that is the stretch's outermost.
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(dead_code, reason = "a debug build's check asks it")
+    )]
+    pub(crate) complete: bool,
+}
+
 impl Heap<'_> {
+    /// Has cursors cross the stretch below `above`, the interpreter's frame, as
+    /// `read` says, in place of what was said of it before.
+    pub(crate) fn cross_stretch(&mut self, above: PhysicalFrame, read: ReadStretch) {
+        self.stack.read_stretches.insert(above.into(), read);
+    }
+
+    /// Forgets that the stretch below `above` was read, if it was.
+    pub(crate) fn forget_crossing(&mut self, above: PhysicalFrame) {
+        self.stack.read_stretches.remove(&above.into());
+    }
+
+    /// The innermost scope of the compiled frame that called `activation`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn innermost_standing_below(
+        &self,
+        activation: ActivationReference,
+    ) -> ActivationReference {
+        let above = Heap::physical_frame_of(activation);
+        let read = self.stack.read_stretches.get(&above.into());
+        let Some(innermost) = read.and_then(|read| read.innermost) else {
+            unreachable!(
+                "internal: whoever walks into compiled frames that stand has them read first"
+            );
+        };
+        self.machine_activation_at(innermost)
+    }
+
+    /// A debug build's check that the frame below `activation`'s, one that
+    /// machine code called, was read where it stands.
+    #[inline(always)]
+    pub(super) fn check_frame_below_is_read(&self, activation: ActivationReference) {
+        #[cfg(debug_assertions)]
+        {
+            let frame = Heap::physical_frame_of(activation);
+            let mut above =
+                (self.stack.read_stretches).range(super::walk::FromOutermost::from(frame)..);
+            assert!(
+                !(above.next()).is_some_and(|(_, each)| !each.complete && each.last == frame),
+                "internal: whoever walks down compiled frames that stand has the next read first"
+            );
+        }
+        let _ = activation;
+    }
+
+    /// Where the header of `frame` holds the object of its scope.
+    pub(crate) fn object_word_of(frame: PhysicalFrame) -> StackPosition {
+        StackPosition::of_words(frame.offset() as usize + frame_header::REIFIED)
+    }
+
+    /// Where the header of `frame` names its current class.
+    pub(crate) fn class_word_of(frame: PhysicalFrame) -> StackPosition {
+        StackPosition::of_words(frame.offset() as usize + frame_header::CURRENT_CLASS)
+    }
+
     /// Has every trace of the stack find `frames` above the frames of the
     /// interpreter, until `take_standing`, the words none of them needs
     /// dropped (`StandingFrames::drop_unneeded`).
@@ -437,6 +515,13 @@ impl Heap<'_> {
             .frames
             .committed_word(frame.offset() as usize + frame_header::FLAGS);
         FrameFlags::of_word(Word::from_bits(word)).retains_registers
+    }
+
+    /// Whether `frame`, one of a block machine code runs, counts against the
+    /// depth limit, as its prologue noted.
+    pub(crate) fn walked_counts(&self, frame: PhysicalFrame) -> bool {
+        let place = frame.offset() as usize + frame_header::FLAGS;
+        FrameFlags::of_word(Word::from_bits(self.stack.frames.committed_word(place))).counted
     }
 
     /// Whether the word `bits` names an object of the nursery.

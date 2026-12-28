@@ -169,16 +169,20 @@ impl Interpreter {
         // last flush, before the collection could let one die
         // (`trace_events::profile::at_flush`).
         self.flush_trace();
-        // A debugger's stop reads and writes every frame as the interpreter's,
-        // the stress modes' stops and patches too. A collection and a
-        // compaction of the code zone find the compiled frames below standing.
+        // A debugger's stop reads and writes every variable of every frame,
+        // which it finds in the interpreter's layout, and has the frames go on
+        // interpreted; the stress modes' stops and patches too. It is made
+        // once however many commands it serves, and a frame is rebuilt at most
+        // once each time it was compiled code's. A collection and a compaction
+        // of the code zone find the compiled frames below standing, with a
+        // debugger attached too.
         #[cfg(debug_assertions)]
         let stops_for_stress = self.world.stress().stop_or_patch();
         #[cfg(not(debug_assertions))]
         let stops_for_stress = false;
         self.enter(|mutator| {
             let heap = &mutator.heap;
-            if stops_for_stress || heap.debugger_bits() != 0 || heap.keeps_every_variable() {
+            if stops_for_stress || heap.debugger_bits() != 0 {
                 crate::jit::held::settle(mutator);
             }
         });
@@ -537,6 +541,8 @@ impl Interpreter {
                 // baseline code, its blocks made while every frame is
                 // where the exit left it: no frame is after this.
                 self.enter(crate::jit::deoptimize_stopped_at_poll);
+                // A suspension copies every register of every frame into its
+                // object, from which a frame is resumed as the interpreter's.
                 self.enter(crate::jit::held::settle);
                 rebuilt |= self.enter(|mutator| {
                     let running = mutator.heap.top_activation();

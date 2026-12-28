@@ -1981,7 +1981,7 @@ fn rewound_into_factory(mutator: &mut Mutator<'_>, top: ActivationReference) -> 
     {
         return false;
     }
-    mutator.pop_for_unwind_as::<false>(top);
+    mutator.pop_for_unwind_as::<false>(top, crate::jit::Passes::None);
     true
 }
 

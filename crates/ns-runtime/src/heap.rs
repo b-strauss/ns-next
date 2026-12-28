@@ -28,6 +28,8 @@ use crate::interpreter::instantiate::InitializerBody;
 use crate::interpreter::{Arguments, FeedbackBase};
 use crate::mixin::{DispatchId, DispatchIds, Mixin, MixinApplication, MixinMethod};
 use crate::types::*;
+#[cfg(ns_jit)]
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
@@ -888,6 +890,11 @@ struct ActivationStack {
     /// the outermost first.
     #[cfg(ns_jit)]
     standing_below: Vec<standing::StandingFrames>,
+    /// The stretches of compiled frames below a frame of the interpreter some
+    /// of whose headers are written, so that a cursor crosses them
+    /// (`jit::held::make_readable`), by the interpreter's frame above.
+    #[cfg(ns_jit)]
+    read_stretches: BTreeMap<walk::FromOutermost, standing::ReadStretch>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -2262,6 +2269,8 @@ impl ActivationStack {
             standing: None,
             #[cfg(ns_jit)]
             standing_below: Vec::new(),
+            #[cfg(ns_jit)]
+            read_stretches: BTreeMap::new(),
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -11832,7 +11841,8 @@ impl<'gc> Heap<'gc> {
         self.check_activation(activation);
         matches!(
             self.activation_settled_continuation(activation),
-            Continuation::Deliver
+            // To a frame of machine code, whose call takes it as a send does.
+            Continuation::Deliver | Continuation::IntoStanding
         )
     }
 

@@ -523,7 +523,10 @@ crate::for_each_lowering! {
             let (before, after) = (ran.before, ran.after);
             assert_eq!(after.leaving_frames - before.leaving_frames, leaving, "{freed:?}");
             assert_eq!(after.exits_at_a_return - before.exits_at_a_return, exits, "{freed:?}");
-            assert!(after.frames_peeled - before.frames_peeled >= 4, "{freed:?}: {after:?}");
+            // The unwind takes those off that it only passes.
+            let taken = after.frames_peeled + after.frames_passed;
+            let taken = taken - before.frames_peeled - before.frames_passed;
+            assert!(taken >= 4, "{freed:?}: {after:?}");
         }
     }
 }
@@ -777,7 +780,7 @@ const FREED_ABOVE: &str = indoc! {"
 
 crate::for_each_lowering! {
     /// What frees the copies of frames that stand below it, an install or a
-    /// bulk forward, finds them the interpreter's: each goes on with its
+    /// bulk forward, leaves them standing: each leaves its code with its
     /// callee's value, whichever kind it is of, with what it held, and reads
     /// its receiver as it is by then.
     // spec: vm.machine.standing-frames
@@ -806,10 +809,619 @@ crate::for_each_lowering! {
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
                     continue;
                 }
-                let peeled = ran.after.frames_peeled - ran.before.frames_peeled;
-                assert!(peeled >= 3, "{how}, {kind}: {peeled}");
+                // Its first caller where the change had a safepoint asked
+                // for; the others leave at their callee's return.
+                let (before, after) = (ran.before, ran.after);
+                let peeled = after.frames_peeled - before.frames_peeled;
+                let left = after.exits_at_a_return - before.exits_at_a_return;
+                assert!(peeled <= 1, "{how}, {kind}: {peeled}");
+                assert!(peeled + left >= 3, "{how}, {kind}: {peeled} {left}");
             }
         }
+    }
+}
+
+/// `outer:on:` of an `Upper` inlines `middle:on:` and it the `inner:on:` of its
+/// superclass, by a `super` send, in whose scope `change`, which a test keeps
+/// from machine code, does what `how` says: 1 installs an edit that puts
+/// another class between the two, 2 forwards the receiver to an instance of a
+/// class of neither, and 0 nothing. The scope goes on with sends that start at
+/// the class it was entered at: a `super` send, which finds the root's method,
+/// and a private one, which finds its own class's beside those the receiver's
+/// class declares by the same name. Each frame of the recursion below holds a
+/// `Float` it made no object of.
+const CHANGED_ABOVE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        tiny = 1.0e-120.
+        mirror ::= nil.
+        how ::= 0.
+        upper ::= nil.
+        found ::= 0.
+      |
+    ) (
+      class Root = Object new () (
+        public named = (
+          ^1
+        )
+      )
+
+      class Lower = Root new () (
+        private own = (
+          ^10
+        )
+        public named = (
+          ^2
+        )
+        public inner: value on: subject = (
+          | before after |
+          before:: super named + self named + own.
+          subject change.
+          after:: super named + own.
+          ^before * 1000 + after + value
+        )
+      )
+
+      class Between = Lower new () (
+        private own = (
+          ^50
+        )
+        public named = (
+          ^5
+        )
+        public inner: value on: subject = (
+          ^super inner: value on: subject
+        )
+      )
+
+      class Upper = Lower new () (
+        private own = (
+          ^20
+        )
+        public named = (
+          ^3
+        )
+        public inner: value on: subject = (
+          ^0 - 1
+        )
+        public middle: value on: subject = (
+          | answer |
+          answer:: super inner: value on: subject.
+          ^answer * 100 + super named + own
+        )
+        public outer: value on: subject = (
+          ^(self middle: value on: subject) + 0
+        )
+      )
+
+      class Other = Object new () (
+        private own = (
+          ^90
+        )
+        public named = (
+          ^9
+        )
+      )
+
+      install = (
+        | builder |
+        builder:: (ClassMirror reflecting: Upper) mixin declaration asBuilder.
+        builder header source: 'class Upper = Between new ()'.
+        builder install.
+        ^0
+      )
+
+      forward = (
+        mirror
+          elementsOf: {upper}
+          forwardIdentityToElementsOf: {Other new}
+          ifFail: [found:: 0 - 100].
+        ^0
+      )
+
+      public change = (
+        how = 1 ifTrue: [self install].
+        how = 2 ifTrue: [self forward].
+        ^0
+      )
+
+      down: depth = (
+        | raw ::= 0.5. answer |
+        raw:: raw * tiny.
+        answer:: depth = 0
+          ifTrue: [upper outer: 0 on: self]
+          ifFalse: [self down: depth - 1].
+        (raw * 1.0e120) > 0.4 ifTrue: [found:: found + 1].
+        ^answer
+      )
+
+      public take: handed = (
+        mirror:: handed.
+        ^0
+      )
+
+      public run: what = (
+        | answer |
+        how:: what.
+        found:: 0.
+        upper:: Upper new.
+        answer:: self down: 3.
+        ^answer * 10 + found
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A scope of a frame that stands while its receiver's class or a
+    /// superclass is replaced above it goes on in the class it was entered at:
+    /// its private and `super` sends find what the interpreter's find, in the
+    /// scope whose code sent and in the one that inlined it.
+    // spec: vm.machine.exit-writes-every-scope
+    // spec: vm.machine.leaving-frames
+    // spec: runtime.forward-identity
+    fn a_scope_keeps_its_class_across_an_install_and_a_become(lowering) {
+        for how in [1, 2] {
+            let answers = [false, true].map(|jit| {
+                let mut subject = Subject::new(CHANGED_ABOVE, lowering, true);
+                subject.interpreter.set_jit_enabled(jit);
+                let mirror = subject.interpreter.enter(|mutator| {
+                    let mirror = mutator.vm_mirror();
+                    mutator.stash(mirror)
+                });
+                let instance = &subject.instance;
+                let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
+                expect_ok(handed, "take:");
+                body(&mut subject, "change").jit.refuse();
+                let plain = subject.send("run:", 0).answer;
+                subject.warm("run:", 0, plain);
+                (subject.send("run:", how), subject.send("run:", 0).answer)
+            });
+            let [(interpreted, afterwards), (ran, compiled_afterwards)] = answers;
+            assert_eq!(ran.answer, interpreted.answer, "{how}");
+            assert_eq!(compiled_afterwards, afterwards, "{how}");
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let (before, after) = (ran.before, ran.after);
+            // `inner:on:` returns to its caller in the same frame, those of
+            // `down:` to theirs; all but the one on top are entered again.
+            assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
+            // One where the change had a safepoint asked for, which the next
+            // return serves with every frame the interpreter's on top.
+            let peeled = after.frames_peeled - before.frames_peeled;
+            assert!(peeled <= 1, "{how}: {after:?}");
+            assert!(after.frames_read - before.frames_read >= 5, "{how}: {after:?}");
+        }
+    }
+}
+
+/// `outer:` inlines `middle:`, which inlines `inner:`, where `signalling:`,
+/// which a test keeps from machine code, signals twice an exception that a
+/// handler far below resumes. Each frame of the recursion below holds a
+/// `Float` it made no object of. `run:` answers what the handler resumed with
+/// in sum and one for each frame that found what it held.
+const SIGNALS_ABOVE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | tiny = 1.0e-120. found ::= 0. |
+    ) (
+      signalling: value = (
+        | first |
+        first:: Exception new signal.
+        ^first + Exception new signal + value
+      )
+
+      inner: value = (
+        ^(self signalling: value) + 1
+      )
+
+      middle: value = (
+        ^(self inner: value) + 1
+      )
+
+      outer: value = (
+        | raw ::= 0.5. answer |
+        raw:: raw * tiny.
+        answer:: self middle: value.
+        (raw * 1.0e120) > 0.4 ifTrue: [found:: found + 1].
+        ^answer + 1
+      )
+
+      down: depth = (
+        | raw ::= 0.5. answer |
+        raw:: raw * tiny.
+        answer:: depth = 0 ifTrue: [self outer: 0] ifFalse: [self down: depth - 1].
+        (raw * 1.0e120) > 0.4 ifTrue: [found:: found + 1].
+        ^answer
+      )
+
+      public run: depth = (
+        | answer |
+        found:: 0.
+        answer:: [self down: depth] on: Exception do: [:exception | exception resume: 7].
+        ^answer * 100 + found
+      )
+    ) : ()
+"};
+
+/// The object of a scope of each method, by its name.
+type NamedScopes = Vec<(String, crate::Root)>;
+
+thread_local! {
+    /// What `see_the_senders` saw at each search: the object of the scope of
+    /// each method, and how many frames were rebuilt until then.
+    static SENDERS: std::cell::RefCell<Vec<(NamedScopes, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Has the object made of the scopes of `inner:`, `middle:` and `outer:`, and
+/// of the first of `down:`, each asked for twice, as a mirror asks for a
+/// sender's.
+fn see_the_senders(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let mut seen = Vec::new();
+    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    while seen.len() < 4 {
+        let activation = scope.standing_activation();
+        let frame = crate::heap::Heap::physical_frame_of(activation);
+        super::held::make_readable(mutator, frame, true);
+        scope = scope
+            .below(&mutator.heap)
+            .expect("the recursion lies below");
+        let crate::types::ActivationKind::Method(selector) = scope.kind(&mutator.heap) else {
+            continue;
+        };
+        if !["inner:", "middle:", "outer:", "down:"].contains(&selector.to_string().as_str()) {
+            continue;
+        }
+        let first = super::held::reified(mutator, scope);
+        let object = mutator.new_activation_object(first);
+        let again = super::held::reified(mutator, scope);
+        assert!(first.same(again), "one object a scope");
+        let kept = mutator.stash(crate::Value::object(object));
+        seen.push((selector.to_string(), kept));
+    }
+    let peeled = mutator.jit.statistics.frames_peeled;
+    SENDERS.with_borrow_mut(|all| all.push((seen, peeled)));
+}
+
+crate::for_each_lowering! {
+    /// The search for a handler walks through compiled frames that stand and
+    /// rebuilds none, and a scope one of them inlined has one frame object,
+    /// however often it is asked for and whether its frame stands still or
+    /// was rebuilt meanwhile, which ends with the scope's return.
+    // spec: vm.machine.standing-frames
+    // spec: vm.activation.reify-once
+    fn the_handler_search_and_sender_name_an_inlined_scope(lowering) {
+        let mut subject = Subject::new(SIGNALS_ABOVE, lowering, true);
+        // The senders are looked for on the stack, which a suspension takes
+        // apart.
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+        body(&mut subject, "signalling:").jit.refuse();
+        subject.warm("run:", 6, 1_708);
+        SENDERS.take();
+        let rebuilt = subject.interpreter.jit_statistics().frames_peeled;
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
+        let ran = subject.send("run:", 6);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert_eq!(ran.answer, 1_708);
+        assert!(no_frame_leaves(&mut subject));
+        let seen = SENDERS.take();
+        assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
+        subject.interpreter.enter(|mutator| {
+            let pairs = (seen.windows(2)).flat_map(|pair| pair[0].0.iter().zip(&pair[1].0));
+            for ((selector, first), (again, second)) in pairs {
+                assert_eq!(selector, again);
+                let first = mutator.fetch(first).as_object().expect("an activation");
+                let second = mutator.fetch(second).as_object().expect("an activation");
+                assert!(first.same(second), "{selector}: one object while it runs");
+                let frame = mutator.heap.object_frame(first).expect("a frame object");
+                assert!(!mutator.heap.frame_is_running(frame), "{selector} returned");
+                assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+            }
+        });
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        // What a resumption takes off the stack in between is rebuilt.
+        assert_eq!([seen[0].1, seen[1].1], [rebuilt; 2], "a search rebuilds no frame");
+        assert_eq!(seen[2].1, seen[3].1, "nor the second");
+        let read = ran.after.frames_read - ran.before.frames_read;
+        assert!(read >= 8, "{read} frames were read where they stood");
+        assert!(ran.after.exits_at_a_return > ran.before.exits_at_a_return);
+    }
+}
+
+/// `holding:` keeps an array, an integer and a `Float` it makes no object of
+/// across a call that raises an error above it, whose handler is its own and
+/// whose `ensure:` block writes all three and then fills the old space, so that
+/// a collection runs before the frame reads them.
+const WRITTEN_BY_AN_UNWIND: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | tiny = 1.0e-200. raises ::= 0. |
+    ) (
+      raising: value = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        raises = 1 ifTrue: [Error new signal].
+        ^last
+      )
+
+      down: depth = (
+        depth = 0 ifTrue: [^self raising: 1].
+        ^(self down: depth - 1) + 0
+      )
+
+      collect = (
+        | index ::= 0. last |
+        2 timesRepeat: [
+          last:: (Array new: 400000) size.
+          index:: 0.
+          [index < 20] whileTrue: [
+            last:: {index. index. index. index}.
+            index:: index + 1.
+          ].
+        ].
+        ^last
+      )
+
+      holding: value = (
+        | held ::= {value}. number ::= value. raw ::= 0.5. |
+        raw:: raw * 2.0.
+        [
+          [self down: 3] ensure: [
+            raises = 1 ifTrue: [
+              held:: {number + 40}.
+              number:: 30.
+              raw:: tiny * 2.0.
+              self collect.
+            ]
+          ]
+        ] on: Error do: [:error | error return: 0].
+        raw = 1.0 ifTrue: [^(held at: 1) + number].
+        raw = (tiny * 2.0) ifTrue: [^(held at: 1) * 100 + number].
+        ^0 - 1
+      )
+
+      public run: how = (
+        raises:: how.
+        ^(self holding: 7) + 0
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// The block an unwind runs over a frame that stands writes the frame's own
+    /// variables: an object, a `SmallInteger` and a `Float`. Collections run
+    /// above it, and the frame goes on with what was written.
+    // spec: vm.machine.leaving-frames
+    // spec: runtime.unwind
+    fn a_block_made_over_a_standing_frame_shares_its_variables(lowering) {
+        let mut subject = Subject::new(WRITTEN_BY_AN_UNWIND, lowering, true);
+        subject.warm("run:", 0, 14);
+        let collections = subject.interpreter.collector_statistics().collections;
+        for _ in 0..2 {
+            let ran = subject.send("run:", 1);
+            assert_eq!(ran.answer, 4_730);
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert!(ran.after.stretches_held > ran.before.stretches_held);
+            assert!(ran.after.frames_read > ran.before.frames_read);
+        }
+        assert!(subject.interpreter.collector_statistics().collections > collections);
+    }
+}
+
+/// `run:` recurses fifteen deep through `step:how:`, which its copies inline,
+/// every frame holding an object, a `Float` it made no object of and a block,
+/// some under a handler that takes nothing and an `ensure:`, and at the top
+/// leaves, or does not, in the way its argument says: 0 returns, 1 is resumed,
+/// twice, 2 and 3 go on past a handler far below that answers or retries once,
+/// 4 returns past every frame, 5 passes to an outer handler, and 6 has an error
+/// taken by an `on:do:` halfway. The answer sums what every frame found that
+/// went on, in order.
+const EVERY_WAY_PAST: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | tiny = 1.0e-120. log ::= 0. tries ::= 0. |
+    ) (
+      class Resumable = Exception new () ()
+
+      note: value = (
+        log:: (log * 31 + value) \\\\ 1000003.
+        ^value
+      )
+
+      top: how over: leave = (
+        how = 1 ifTrue: [^Resumable new signal + Resumable new signal].
+        how = 2 ifTrue: [Error new signal].
+        how = 3 ifTrue: [
+          tries:: tries + 1.
+          tries = 1 ifTrue: [Error new signal].
+          ^tries
+        ].
+        how = 4 ifTrue: [leave value: 41].
+        how = 5 ifTrue: [Error new signal].
+        how = 6 ifTrue: [^{1. 2} at: 9].
+        ^5
+      )
+
+      step: depth how: how over: leave = (
+        depth \\\\ 5 = 2 ifTrue: [
+          ^[self down: depth - 1 how: how over: leave] on: Resumable do: [:signalled |
+            self note: depth.
+            signalled resume: depth
+          ]
+        ].
+        depth \\\\ 5 = 4 ifTrue: [
+          ^[self down: depth - 1 how: how over: leave] ensure: [self note: depth * 7]
+        ].
+        (depth = 6 and: [how = 6]) ifTrue: [
+          ^[self down: depth - 1 how: how over: leave] on: Error do: [:error | self note: 77. 13]
+        ].
+        ^(self down: depth - 1 how: how over: leave) + 1
+      )
+
+      down: depth how: how over: leave = (
+        | raw ::= 0.5. held = {depth}. answer add |
+        raw:: raw * tiny.
+        add:: [:value | value + (held at: 1)].
+        answer:: depth = 0
+          ifTrue: [self top: how over: leave]
+          ifFalse: [self step: depth how: how over: leave].
+        (raw * 1.0e120) > 0.4 ifTrue: [self note: (add value: 3)].
+        (raw * 1.0e120) < 0.6 ifTrue: [self note: (add value: 5)].
+        ^answer
+      )
+
+      leaving: how = (
+        ^self down: 15 how: how over: [:value | ^value]
+      )
+
+      inner: how = (
+        ^[self leaving: how] on: Error do: [:error |
+          how = 5 ifTrue: [error pass].
+          how = 3 ifTrue: [error retry].
+          self note: 99.
+          error return: 17
+        ]
+      )
+
+      public run: how = (
+        | answer |
+        log:: how.
+        tries:: 0.
+        answer:: [self inner: how] on: Error do: [:error | self note: 55. 19].
+        ^log * 1000 + answer
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// Whatever way control takes past frames that stand -- a resumption into
+    /// them, a handler's answer, a retry, a `^` out of a block, an unwind that
+    /// runs blocks on its way --, the frames that go on hold what they held,
+    /// and the ones passed run nothing more: as the interpreter has it, under
+    /// each mode that moves or frees what the frames name or run.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.leaving-frames
+    // spec: runtime.unwind
+    fn every_way_past_standing_frames_is_the_interpreters(lowering) {
+        let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+        let modes = [
+            None,
+            Some(StressMode::CollectNursery),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::MoveObjects),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::CompactCode),
+            Some(StressMode::DiscardOptimized),
+            Some(StressMode::ForceDeopts),
+        ];
+        for mode in modes {
+            for first in [0, 1] {
+                let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
+                subject.warm("run:", first, expected[usize::try_from(first).unwrap()]);
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                let before = subject.interpreter.jit_statistics();
+                for _ in 0..4 {
+                    for how in 0..7 {
+                        let answer = subject.send("run:", how).answer;
+                        let expected = expected[usize::try_from(how).unwrap()];
+                        assert_eq!(answer, expected, "{mode:?}, {how}");
+                    }
+                }
+                assert!(no_frame_leaves(&mut subject));
+                let after = subject.interpreter.jit_statistics();
+                if a_stress_mode_is_on() || lowering == Lowering::Reference || mode.is_some() {
+                    continue;
+                }
+                assert!(after.frames_read > before.frames_read, "{after:?}");
+                assert!(after.frames_passed > before.frames_passed, "{after:?}");
+            }
+        }
+    }
+}
+
+/// `many:` recurses as deep as its argument says and signals there a hundred
+/// times what a handler up there resumes, `far:` once what one at its foot
+/// does, and `past:` the same past a handler at every depth that takes none.
+const SEARCHES_AT_THE_TOP: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | signalled ::= 0. |
+    ) (
+      signal = (
+        ^Exception new signal
+      )
+
+      near = (
+        | index ::= 0. sum ::= 0. |
+        [index < 100] whileTrue: [
+          sum:: sum + ([self signal] on: Exception do: [:exception | exception resume: 1]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      down: depth near: isNear = (
+        depth = 0 ifTrue: [^isNear ifTrue: [self near] ifFalse: [self signal]].
+        ^(self down: depth - 1 near: isNear) + 1
+      )
+
+      public near: depth = (
+        ^self down: depth near: true
+      )
+
+      under: depth = (
+        depth = 0 ifTrue: [^self signal].
+        ^([self under: depth - 1] on: Error do: [:error | 0]) + 1
+      )
+
+      public past: depth = (
+        ^[self under: depth] on: Exception do: [:exception | exception resume: 100]
+      )
+
+      public far: depth = (
+        ^[self down: depth near: false] on: Exception do: [:exception | exception resume: 100]
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A search reads the frames it looks at and none below: a hundred whose
+    /// handler is near read as many at five thousand frames as at fifty, and
+    /// one that goes to the recursion's foot each frame at most twice, for the
+    /// two walks the kernel makes, although the search goes back into machine code
+    /// between any two handlers it meets.
+    // spec: vm.machine.standing-frames
+    fn a_search_reads_the_frames_it_looks_at_and_no_other(lowering) {
+        let mut subject = Subject::new(SEARCHES_AT_THE_TOP, lowering, true);
+        subject.warm("near:", 50, 150);
+        subject.warm("far:", 50, 150);
+        subject.warm("past:", 50, 150);
+        let mut read = |selector: &str, depth: i64| {
+            let ran = subject.send(selector, depth);
+            assert_eq!(ran.answer, depth + 100);
+            ran.after.frames_read - ran.before.frames_read
+        };
+        let near = (read("near:", 50), read("near:", 5_000));
+        let far = (read("far:", 50), read("far:", 5_000));
+        let past = (read("past:", 50), read("past:", 2_000));
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert_eq!(near.0, near.1);
+        assert!(far.0 > 0 && far.1 >= 1_000, "{far:?}");
+        assert!(far.1 <= 2 * 5_010, "{far:?}");
+        // A method, its `on:do:` and its block, which its caller may inline,
+        // and what is read again of each handler: where the search goes on
+        // from, its class, and to have it disabled and enabled.
+        assert!(past.1 >= 4_000 && past.1 <= 2_000 * 12, "{past:?}");
     }
 }
 
@@ -1000,8 +1612,8 @@ crate::for_each_lowering! {
     /// Frames an exit left standing count and take room as the interpreter's
     /// do, each scope they inlined one: a recursion that leaves some standing
     /// again and again meets the depth limit where the interpreter's does,
-    /// and the frames rebuilt at the limit, for the search of its handler,
-    /// have their room.
+    /// the search of its handler there needs no room to read them, and those
+    /// the unwind rebuilds have theirs.
     // spec: vm.machine.standing-frames
     // spec: runtime.depth-limit
     fn a_rebuilt_frame_fits_at_the_depth_limit(lowering) {
@@ -1020,10 +1632,14 @@ crate::for_each_lowering! {
             }
             let (before, after) = (ran.before, ran.after);
             assert!(after.stretches_held - before.stretches_held >= 40, "{after:?}");
+            // The search reads each once, and the unwind takes nearly all off
+            // the stack as they stand.
+            let read = after.frames_read - before.frames_read;
+            assert!(read >= 20_000, "{read}");
+            let passed = after.frames_passed - before.frames_passed;
+            assert!(passed >= 20_000, "{passed}");
             let peeled = after.frames_peeled - before.frames_peeled;
-            assert!(peeled >= 20_000, "{peeled}");
-            let inlined = after.inlined_frames_materialized - before.inlined_frames_materialized;
-            assert!(inlined >= 20_000, "{inlined}");
+            assert!((1..=1_000).contains(&peeled), "{peeled}");
         }
     }
 }

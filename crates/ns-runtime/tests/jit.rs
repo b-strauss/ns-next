@@ -201,6 +201,8 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         stretches_held: after.stretches_held - before.stretches_held,
         returns_into_standing: after.returns_into_standing - before.returns_into_standing,
         frames_peeled: after.frames_peeled - before.frames_peeled,
+        frames_read: after.frames_read - before.frames_read,
+        frames_passed: after.frames_passed - before.frames_passed,
         compactions_under_frames: after.compactions_under_frames - before.compactions_under_frames,
         copies_freed_under_frames: after.copies_freed_under_frames
             - before.copies_freed_under_frames,
@@ -5712,9 +5714,11 @@ ns_runtime::for_each_lowering! {
                 "{} frames of optimized code materialized",
                 last.optimized_frames_materialized
             );
+            // One that the exit left standing is returned into as it stands.
+            let returned_to = last.optimized_bodies_resumed + last.returns_into_standing;
             assert!(
-                last.optimized_bodies_resumed >= 10_000,
-                "{} frames of optimized bodies resumed in baseline code",
+                last.optimized_bodies_resumed >= 9_900 && returned_to >= 10_000,
+                "{} frames of optimized bodies resumed in baseline code of {returned_to}",
                 last.optimized_bodies_resumed
             );
         }
@@ -6031,9 +6035,8 @@ ns_runtime::for_each_lowering! {
                 "`run:`'s send called `first:with:`'s machine code"
             );
             assert!(
-                statistics.materialized_frames >= 2,
-                "`first:with:` and `second:with:` were compiled frames: {}",
-                statistics.materialized_frames
+                statistics.materialized_frames + statistics.frames_read >= 2,
+                "`first:with:` and `second:with:` were compiled frames: {statistics:?}"
             );
         }
     }
@@ -6195,9 +6198,9 @@ ns_runtime::for_each_lowering! {
         );
         if lowering == Lowering::Optimized {
             assert!(
-                statistics.materialized_frames >= 3,
-                "`first:with:`, `second:with:` and `third:with:` were compiled frames: {}",
-                statistics.materialized_frames
+                statistics.materialized_frames + statistics.frames_read >= 3,
+                "`first:with:`, `second:with:` and `third:with:` were compiled frames: \
+                 {statistics:?}"
             );
         }
     }

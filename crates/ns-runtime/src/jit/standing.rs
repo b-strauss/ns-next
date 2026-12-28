@@ -31,6 +31,7 @@ use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, CodeId, Heap, Word};
 use crate::interpreter::Mutator;
 
+use super::leaving::{LeavingFrame, LeavingRecords};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::{WalkCompiled, WalkedFrame, return_address_of};
 use super::optimizing::description::NotedWord;
@@ -97,21 +98,28 @@ pub(crate) struct NamedByFrames {
 }
 
 /// Whether what is asked of the safepoint, or a mode the run is in, needs
-/// every frame to be the interpreter's. These do: an optimizing compile,
-/// which reads the frames for its feedback and may switch one; every request
-/// of a debugger, and a run that keeps every variable for one, which the maps
-/// do not; and a stress mode that suspends or patches there, or the stress mode
-/// `FORCE_DEOPTS` where it forced this exit. A scavenge and a full collection,
-/// with the slide of the feedback sites, a compaction of the code zone, the
-/// freeing of copies, and the stress modes that make them or move every
-/// object, do not.
+/// every frame to be the interpreter's. These do:
+///
+/// - an optimizing compile, and one that waits for the frame it was asked in:
+///   it is planned from where that frame stands, which the run loop then has
+///   go on in the copy at a loop's head, as only a frame of the interpreter's
+///   does;
+/// - every request of a debugger, whose stop reads and writes the variables of
+///   every frame, runs evaluations above them and restarts them;
+/// - a stress mode that suspends, which takes every frame apart into its
+///   object, or patches there, and the stress mode `FORCE_DEOPTS` where it
+///   forced this exit, whose purpose that is.
+///
+/// A scavenge and a full collection, with the slide of the feedback sites, a
+/// compaction of the code zone, the freeing of copies, and the stress modes that
+/// make them or move every object, do not, whether a debugger is attached or
+/// not.
 fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
     let jit = &mutator.jit;
     jit.every_safepoint_exits
         || !jit.optimization_requests.is_empty()
         || !jit.parked_for_recompilees.is_empty()
         || mutator.heap.debugger_bits() != 0
-        || mutator.heap.keeps_every_variable()
         || mutator.stress.force_deopts.is_on() && countdown_is_spent(jit)
 }
 
@@ -534,6 +542,8 @@ impl Description {
                 // to run its send again, which is no less than what it needs
                 // past it.
                 let asked = match map.waits {
+                    // As the interpreter's frames are asked for a debugger.
+                    _ if mutator.heap.keeps_every_variable() => Asked::Tainted,
                     Awaits::Value => Asked::InSend { retaining },
                     Awaits::Nothing | Awaits::RefusedCallee => Asked::Before { retaining },
                 };
@@ -560,10 +570,10 @@ impl Description {
         let Some(tagged) = copy.descriptions.tagged_slots(offset) else {
             unreachable!("internal: every address optimized code is left at is described");
         };
-        map.needed = add_map_words(&mut self.words, tagged.always.words());
+        map.needed = add_map_words(&mut self.words, tagged.always.words(), map.callee_from);
         let first = self.noted.len();
         for (noted, slots) in tagged.retained() {
-            let words = add_map_words(&mut self.words, slots.words());
+            let words = add_map_words(&mut self.words, slots.words(), map.callee_from);
             self.noted.push((noted, words));
         }
         map.noted = first..self.noted.len();
@@ -652,10 +662,21 @@ impl Description {
     }
 }
 
-/// Adds the map `map` to `words`, and answers where it lies there.
-fn add_map_words(words: &mut Vec<u64>, map: &[u64]) -> Range<usize> {
+/// Adds the map `map` to `words`, but for the words from `callee_from` on,
+/// and answers where it lies there: a copy compiled while every variable is
+/// kept names a register a send of it may have left something in, though the
+/// frame's callee lies on it now.
+fn add_map_words(words: &mut Vec<u64>, map: &[u64], callee_from: Option<u32>) -> Range<usize> {
     let start = words.len();
     words.extend_from_slice(map);
+    if let Some(callee) = callee_from {
+        for (word, first) in words[start..].iter_mut().zip((0..).step_by(64)) {
+            let owned = callee.saturating_sub(first).min(u64::BITS);
+            *word &= u64::MAX
+                .checked_shl(owned)
+                .map_or(u64::MAX, |callees| !callees);
+        }
+    }
     start..words.len()
 }
 
@@ -793,6 +814,7 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
         &mut standing_frames,
         &mut names,
     );
+    mark_objects(&mut standing_frames, &mutator.jit.leaving);
     names.bodies = description.maps.iter().map(|map| map.body).collect();
     names.bodies.push(body);
     names.name_codes(mutator);
@@ -869,6 +891,8 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     if mutator.jit.held.is_empty() {
         return;
     }
+    // The headers written where the frames stand name objects no map lists.
+    super::held::forget_what_was_read(mutator);
     let held = std::mem::take(&mut mutator.jit.held);
     let mut description = std::mem::take(&mut mutator.jit.last_held);
     description.forget();
@@ -883,7 +907,7 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
             mutator,
             (callee.registers, callee.past_slots, callee.return_address),
             entry,
-            &mut mutator.jit.leaving_frames_of(stretch.leaving()),
+            &mut mutator.jit.leaving_frames_of(stretch.leaving(), None),
             &mut description,
         );
         ends.push(description.frames.len());
@@ -910,6 +934,7 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
             Some(above),
         );
         description.apply(mutator, frames, &mut standing, &mut names);
+        mark_objects(&mut standing, stretch.leaving());
         stretches.push(standing);
     }
     names.bodies = description.maps.iter().map(|map| map.body).collect();
@@ -918,6 +943,17 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     mutator.jit.held = held;
     mutator.jit.held_names = names;
     mutator.heap.stand_below(stretches);
+}
+
+/// Marks the words that name the objects `records` say were made of scopes of
+/// their frames, and the classes kept for them, which no map of the code lists.
+fn mark_objects(standing: &mut StandingFrames, records: &LeavingRecords) {
+    for word in records.iter().flat_map(|record| record.object_words()) {
+        standing.mark(word);
+    }
+    for word in records.iter().flat_map(|record| record.class_words()) {
+        standing.mark(word);
+    }
 }
 
 /// Forgets what `describe_held` read, the collection over.
@@ -1402,8 +1438,8 @@ fn return_into_at(
 /// `all` is set, every frame of optimized code --, but for those that are to
 /// leave already: the last thing the safepoint does, so that whatever gave a
 /// copy up there is met. One pass over the frames as they were read, outermost
-/// first, beside the records there are, which are in the same order, and none
-/// where no such copy is among the bodies. The innermost, which waits for no
+/// first, a look at the records for each, and none where no such copy is among
+/// the bodies. The innermost, which waits for no
 /// callee, leaves as it is to go on (`resumed`).
 pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
     let given_up = |body: &BodyIndex| mutator.jit.bodies[*body as usize].given_up;
@@ -1417,13 +1453,8 @@ pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
     let description = std::mem::take(&mut mutator.jit.last_stretch);
     let return_stub = mutator.jit.leaving_frames().return_stub();
     let zone = mutator.jit.zone_address();
-    let mut already = std::mem::take(&mut mutator.jit.leaving)
-        .into_iter()
-        .peekable();
-    let mut leaving = Vec::with_capacity(already.len());
     for (index, frame) in description.frames.iter().enumerate().rev() {
-        if let Some(record) = already.next_if(|record| record.registers == frame.registers) {
-            leaving.push(record);
+        if mutator.jit.leaving.get(frame.registers).is_some() {
             continue;
         }
         let body = &mutator.jit.bodies[description.maps[frame.map as usize].body as usize];
@@ -1436,18 +1467,11 @@ pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
         let Ok(original) = u32::try_from(address - zone) else {
             unreachable!("internal: a frame returns into the code zone");
         };
-        leaving.push(super::leaving::LeavingFrame {
-            registers: frame.registers,
-            original: CodeOffset(original),
-        });
+        let record = LeavingFrame::new(frame.registers, CodeOffset(original));
+        mutator.jit.leaving.insert(record);
         return_into_at(mutator, &description, index, return_stub);
         mutator.jit.statistics.leaving_frames += 1;
     }
-    debug_assert!(
-        already.next().is_none(),
-        "internal: a record names a frame that stands"
-    );
-    mutator.jit.leaving = leaving;
     mutator.jit.last_stretch = description;
 }
 
@@ -1469,15 +1493,13 @@ pub(super) fn code_moved(mutator: &mut Mutator<'_>, moved: &[Option<(BodyIndex, 
     };
     let mut description = std::mem::take(&mut mutator.jit.last_stretch);
     let return_stub = mutator.jit.leaving_frames().return_stub();
-    let mut records = std::mem::take(&mut mutator.jit.leaving);
-    let mut unmet = records.iter_mut().rev();
     for (index, frame) in description.frames.iter().enumerate() {
         let (_, delta) = new_place(description.maps[frame.map as usize].body);
         let address = returned_into_at(mutator, &description, standing.asked_by, index);
         match address {
             None => {}
             Some(address) if address == return_stub => {
-                let Some(record) = unmet.next() else {
+                let Some(record) = mutator.jit.leaving.get_mut(frame.registers) else {
                     unreachable!("internal: a frame that returns into the stub has a record");
                 };
                 record.original.0 -= delta;
@@ -1487,8 +1509,6 @@ pub(super) fn code_moved(mutator: &mut Mutator<'_>, moved: &[Option<(BodyIndex, 
             }
         }
     }
-    drop(unmet);
-    mutator.jit.leaving = records;
     for map in &mut description.maps {
         let (body, delta) = new_place(map.body);
         map.body = body;

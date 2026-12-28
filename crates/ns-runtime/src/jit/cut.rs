@@ -81,9 +81,9 @@ pub(crate) struct CutWalk {
     entry: PhysicalFrame,
     /// The value the `^` returns, as a frame register holds it.
     value: u64,
-    /// How many frames the walk stepped to that are to leave their code once
-    /// their callee returns, which their records name (`jit::leaving`).
-    leaving: usize,
+    /// The outermost frame the walk stepped to that is to leave its code once
+    /// its callee returns, which its record names (`jit::leaving`).
+    leaving: Option<StackPosition>,
     /// How often the return addresses' table had been asked before the
     /// walk (`JitState::return_lookups`).
     #[cfg(test)]
@@ -95,7 +95,7 @@ impl CutWalk {
     fn reset(&mut self) {
         self.current = None;
         self.passed.clear();
-        self.leaving = 0;
+        self.leaving = None;
     }
 }
 
@@ -217,10 +217,10 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     };
     let place = return_address_place(current_base, current.code.argument_count);
     let mut return_address = mutator.heap.walked_word(place);
-    let mut leaving = mutator.jit.leaving_frames_but(mutator.jit.cut.leaving);
-    if let Some((original, _)) = leaving.named_by(return_address) {
+    let mut leaving = mutator.jit.leaving_frames_below(mutator.jit.cut.leaving);
+    if let Some((original, registers)) = leaving.named_by(return_address) {
         return_address = original;
-        mutator.jit.cut.leaving += 1;
+        mutator.jit.cut.leaving = Some(registers);
     }
     let Some((address, call)) = usize::try_from(return_address)
         .ok()
@@ -271,6 +271,14 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
             caller.method.is_some() || caller.code.kind == CodeKind::SuperclassClause
         };
         if !catches {
+            mutator.jit.cut.reset();
+            return u64::from(EXIT);
+        }
+        // One that has an object made while it stood, which neither its code
+        // nor the cut ends, is the unwinder's to pop.
+        if let Some(outermost) = mutator.jit.cut.leaving
+            && (mutator.jit.leaving.from(outermost)).any(|record| !record.objects.is_empty())
+        {
             mutator.jit.cut.reset();
             return u64::from(EXIT);
         }
@@ -354,8 +362,9 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
     // The records of the popped frames go with them, the home's among them.
     // Its caller's stays: the home's own return address names it, by which
     // the walk took no step.
-    let left = mutator.jit.leaving.len() - mutator.jit.cut.leaving;
-    mutator.jit.leaving.truncate(left);
+    if let Some(outermost) = mutator.jit.cut.leaving {
+        mutator.jit.leaving.drop_from(outermost);
+    }
     let walk = &mut mutator.jit.cut;
     walk.passed = passed;
     let value = walk.value;

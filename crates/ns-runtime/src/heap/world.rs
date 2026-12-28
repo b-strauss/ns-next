@@ -117,9 +117,15 @@ pub(crate) fn forward_identity<'gc>(
     invalidation: Invalidation<'_>,
 ) -> Result<(), ForwardRefusal> {
     use crate::trace::Trace;
+    // The frames that stand hold objects to forward as every other does.
+    #[cfg(ns_jit)]
+    crate::jit::standing::describe_held(mutator);
     let (heap, mut roots) = split(mutator);
-    let mut forwarder = heap.forward_identity(old, new)?;
-    roots.trace(&mut forwarder);
+    let forwarded =
+        (heap.forward_identity(old, new)).map(|mut forwarder| roots.trace(&mut forwarder));
+    #[cfg(ns_jit)]
+    crate::jit::standing::forget_held(mutator);
+    forwarded?;
     mutator.rewrite_machine_classes();
     match invalidation {
         Invalidation::Everything(cause) => {

@@ -25,9 +25,10 @@
 //! its block written from its copies before any code runs. A block no word
 //! names is vacant: it is made so once its body is freed, its code dies or
 //! its code id is freed, which a debug build checks after every full
-//! collection (`JitState::verify_no_block_is_left_with_rows`). A block is written only from the copies of the body whose word
-//! names it (`JitState::write_dispatching_rows`), and afresh wherever a
-//! copy is installed, freed or moved.
+//! collection (`JitState::verify_no_block_is_left_with_rows`). A block is
+//! written only from the copies of the body whose word names it
+//! (`JitState::write_dispatching_rows`), and afresh wherever a copy is
+//! installed, freed or moved.
 //!
 //! Aliasing: machine code reaches the rows through the data word's
 //! address, which lies in the reservation, while Rust writes them through

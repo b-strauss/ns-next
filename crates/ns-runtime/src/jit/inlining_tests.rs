@@ -315,6 +315,29 @@ fn describe(heap: &Heap<'_>, activation: ActivationReference) -> RecordedFrame {
     }
 }
 
+thread_local! {
+    /// Whether `record_exit` has every compiled frame below rebuilt.
+    static EXITS_REBUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, each recorded exit of this thread rebuilds every frame below
+/// it, as a stop does: for the tests of the walk that does so and of what it
+/// writes, which a frame read where it stands never goes through.
+struct EveryFrameRebuilt;
+
+impl EveryFrameRebuilt {
+    fn at_each_exit() -> Self {
+        EXITS_REBUILD.set(true);
+        Self
+    }
+}
+
+impl Drop for EveryFrameRebuilt {
+    fn drop(&mut self) {
+        EXITS_REBUILD.set(false);
+    }
+}
+
 /// Records the stack an exit left, from `innermost` down to the bottom;
 /// `inlined` when it left an inlined scope, `trapped` when it is a trap.
 pub(crate) fn record_exit(
@@ -327,15 +350,18 @@ pub(crate) fn record_exit(
         return;
     }
     // The whole stack is recorded, those frames too that the exit left
-    // standing in machine code: each exit of a recorded run makes every one
-    // of them the interpreter's, so that no recorded run ever returns into a
-    // standing frame, and the tests that record say nothing of such a return.
-    crate::jit::held::settle(mutator);
+    // standing in machine code, each read where it stands, but in a test of
+    // the walk that rebuilds them.
+    if EXITS_REBUILD.get() {
+        crate::jit::held::settle(mutator);
+    } else {
+        crate::jit::held::read_all(mutator);
+    }
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();
     let mut placements = Vec::new();
     let innermost = ScopeCursor::standing(innermost);
-    for scope in crate::jit::held::scopes_until_held(mutator, innermost.standing_activation()) {
+    for scope in std::iter::successors(Some(innermost), |scope| scope.below(&mutator.heap)) {
         let activation = scope.standing_activation();
         frames.push(describe(&mutator.heap, activation));
         let code = mutator.heap.activation_code(activation);
@@ -3579,6 +3605,7 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn a_block_in_a_frame_below_an_exit_is_made_there() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     let Recording {
         answer,
         recorder,
@@ -8633,6 +8660,7 @@ fn check_walks(recorder: &Recorder) -> Met {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn the_walk_finds_every_frame_of_a_stretch() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     let recorder = every_call_recorded((true, false), |_| {});
     let met = check_walks(&recorder);
     assert!(met.of_every_kind > 0, "{met:?}");
@@ -8647,6 +8675,7 @@ fn the_walk_finds_every_frame_of_a_stretch() {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_ends_at_the_frame_its_stretch_began_at() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     let recorder = every_call_recorded((false, true), never_suspended);
     let met = check_walks(&recorder);
     let after_a_run = every_call_recorded((true, true), never_suspended);
@@ -8686,6 +8715,7 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_ends_at_its_stretch_s_start_under_suspensions() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     for warmed_and_deopt in [(true, true), (false, true)] {
         let recorder = every_call_recorded(warmed_and_deopt, |_| {});
         let met = check_walks(&recorder);
@@ -8714,6 +8744,7 @@ const BLOCKS_TO_THE_LIMIT: &str = indoc! {"
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_from_a_block_refused_at_the_limit_begins_past_the_slots() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     let Recording {
         answer, recorder, ..
     } = run_recording_after(BLOCKS_TO_THE_LIMIT, (true, false), &[]);
@@ -8762,6 +8793,7 @@ const TO_A_DEPTH: &str = indoc! {"
 // spec: vm.machine.cut-pops-as-returns-pop
 #[test]
 fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
+    let _rebuilt = EveryFrameRebuilt::at_each_exit();
     let longest = |depth: i64| {
         let source = TO_A_DEPTH.replace("depth ::= 0", &format!("depth ::= {depth}"));
         // In baseline code throughout: a scope inlined on the way would

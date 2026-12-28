@@ -19,6 +19,7 @@ use crate::Symbol;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS, Instruction, UnwindMarker};
 use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationHeader, ActivationReference, Heap};
+use crate::jit::Passes;
 use crate::types::*;
 
 use super::{DEPTH_RESERVE, EvaluationResult, Mutator, Signal, Step, StepArguments};
@@ -244,7 +245,9 @@ fn unwind_from<'gc, const FOLLOWED: bool>(
                 Err(outcome) => return outcome,
             };
         } else {
-            mutator.pop_for_unwind_as::<false>(top);
+            let target =
+                (pending.target).and_then(|frame| mutator.heap.physical_frame_of_frame(frame));
+            mutator.pop_for_unwind_as::<false>(top, Passes::DownTo(target));
         }
     }
 }
@@ -700,7 +703,7 @@ impl<'gc> Mutator<'gc> {
     /// base: an error the program was signalling below it when it stopped
     /// is not the evaluation's.
     pub(crate) fn overrun_of_the_reserve(
-        &self,
+        &mut self,
         header: &ActivationHeader<'gc>,
     ) -> NewspeakError<'gc> {
         // Only the outermost is reported, so a `doesNotUnderstand:`
@@ -749,8 +752,7 @@ impl<'gc> Mutator<'gc> {
             return true;
         };
         let exception_class = self.builtin_class(BuiltinClass::Exception);
-        let is_signal = matches!(signal.kind(&self.heap),
-            ActivationKind::Method(selector) if selector == Symbol::SIGNAL)
+        let is_signal = signal.sent_selector(&self.heap) == Some(Symbol::SIGNAL)
             && signal
                 .current_class(&self.heap)
                 .is_some_and(|class| class.same(exception_class));
@@ -761,10 +763,10 @@ impl<'gc> Mutator<'gc> {
     /// activation holds, when it is a Symbol (a method's registers start
     /// with its arguments).
     fn does_not_understand_selector(
-        &self,
+        &mut self,
         activation: ScopeCursor<'gc>,
     ) -> Option<ObjectReference<'gc>> {
-        let message = activation.register(&self.heap, 0).as_object()?;
+        let message = crate::jit::held::register(self, activation, 0).as_object()?;
         self.kernel_slot(message, BuiltinClass::Message, "selector")?
             .as_object()
             .filter(|selector| self.heap.is_symbol(*selector))
@@ -782,7 +784,7 @@ impl<'gc> Mutator<'gc> {
     /// interns a text a program chose, or a host that keeps one interpreter
     /// would grow the interner by one text per failed run.
     fn does_not_understand_error(
-        &self,
+        &mut self,
         activation: ScopeCursor<'gc>,
     ) -> Option<NewspeakError<'gc>> {
         let selector = self.does_not_understand_selector(activation)?;

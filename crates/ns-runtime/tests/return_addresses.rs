@@ -407,7 +407,13 @@ ns_runtime::for_each_lowering! {
         answers_as_the_interpreter(RETURNED, lowering, |setting, statistics| {
             let returned = statistics.entries_returned;
             assert!(returned.at_a_push > 0, "{setting:?}: {statistics:?}");
-            assert!(returned.at_a_loop_head > 0, "{setting:?}: {statistics:?}");
+            // A caller whose frame stands goes on in its loop at its callee's
+            // return, and needs no entry at the loop's head.
+            let in_a_loop = returned.at_a_loop_head + returned.after_standing;
+            assert!(in_a_loop > 0, "{setting:?}: {statistics:?}");
+            if matches!(setting, Setting::Baseline | Setting::Optimized) {
+                assert!(returned.at_a_loop_head > 0, "{setting:?}: {statistics:?}");
+            }
             assert!(returned.by_a_call > 0, "{setting:?}: {statistics:?}");
             assert!(returned.by_a_closure_call > 0, "{setting:?}: {statistics:?}");
             match setting {

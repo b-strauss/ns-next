@@ -83,6 +83,11 @@ pub(crate) fn reached(
         }
     }
     let standing = mutator.breakpoints.kinds_at(body, index);
+    // A stop reads and writes every frame as the interpreter's, and so does
+    // what is decided before it: a condition, a step's end.
+    if mutator.breakpoints.attached() {
+        crate::jit::held::settle(mutator);
+    }
     // Every patched slot is in the table, which restores a slot as it
     // forgets it.
     debug_assert!(

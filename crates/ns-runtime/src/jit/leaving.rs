@@ -10,9 +10,11 @@
 //! frame is written as the interpreter's (`materialize::walk_exit`), those
 //! below it stand on (`jit::held`), and the run loop hands its send the value.
 //!
-//! The records are in the order of their frames, the innermost last, so that
-//! whoever steps through the frames from the innermost down meets the records
-//! from the end (`LeavingFrames`) and searches none. They live exactly as long
+//! The records are kept by where their frames begin (`LeavingRecords`), so that
+//! whoever steps through the frames from the innermost down has the next one at
+//! hand (`LeavingFrames`), and a frame in their midst that a reader gives an
+//! object or writes a register of (`held::reified`, `held::set_register`) gets
+//! its own without a step over the others. They live exactly as long
 //! as their frames stand in machine code: the cut drops those of the frames it
 //! pops (`jit::cut`), an exit that writes a frame that frame's, and what it
 //! leaves standing takes the rest along (`HeldStretch::leaving`). An unwind, an
@@ -20,23 +22,112 @@
 
 use ns_memory::CodeOffset;
 
+use std::collections::BTreeMap;
+use std::ops::Bound;
 #[cfg(all(test, debug_assertions))]
 use std::rc::Weak;
 
 #[cfg(all(test, debug_assertions))]
 use crate::bytecode::CompiledCode;
-use crate::heap::walk::StackPosition;
+use crate::heap::walk::{FromOutermost, PhysicalFrame, StackPosition};
 #[cfg(all(test, debug_assertions))]
 use crate::interpreter::Mutator;
 
-/// A frame that leaves its code once its callee returns. It holds no word of
-/// the program's: the frame keeps its own, where its code's description says,
-/// and the collections find them there.
+/// A frame that leaves its code once its callee returns. It names no object: the
+/// frame keeps its own words, where its code's description says or this one
+/// does, and the collections find them there.
 pub(crate) struct LeavingFrame {
     /// Where its register 0 lies.
     pub(super) registers: StackPosition,
     /// Where its callee would have returned to, from the zone's start.
     pub(super) original: CodeOffset,
+    /// The registers of the frame whose words are its scopes' own objects,
+    /// made while it stood (`held::reified`): its code neither knows them nor
+    /// ends them at its return, which is why it leaves.
+    pub(super) objects: Vec<u16>,
+    /// The registers of the frame a reader wrote while it stood that its code
+    /// keeps nowhere it could be written to, with what each holds now: a word
+    /// that names no object (`held::set_register`).
+    pub(super) written: Vec<(u16, u64)>,
+    /// The registers of the frame whose words name the current classes of the
+    /// scopes it inlined, written before what the code finds them from, a
+    /// receiver's class or a superclass, was replaced
+    /// (`held::keep_classes`).
+    pub(super) classes: Vec<u16>,
+}
+
+impl LeavingFrame {
+    pub(super) fn new(registers: StackPosition, original: CodeOffset) -> LeavingFrame {
+        LeavingFrame {
+            registers,
+            original,
+            objects: Vec::new(),
+            written: Vec::new(),
+            classes: Vec::new(),
+        }
+    }
+
+    /// Where the words lie that name its scopes' objects.
+    pub(super) fn object_words(&self) -> impl Iterator<Item = StackPosition> + '_ {
+        (self.objects.iter()).map(|register| self.registers.register(u32::from(*register)))
+    }
+
+    /// Where the words lie that name its inlined scopes' current classes.
+    pub(super) fn class_words(&self) -> impl Iterator<Item = StackPosition> + '_ {
+        (self.classes.iter()).map(|register| self.registers.register(u32::from(*register)))
+    }
+}
+
+/// The records of the frames of a stretch that are to leave their code, by
+/// where each frame's register 0 lies: found, added and taken out in the
+/// logarithm of their number, wherever in the stretch the frame stands.
+#[derive(Default)]
+pub(crate) struct LeavingRecords(BTreeMap<FromOutermost, LeavingFrame>);
+
+impl LeavingRecords {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn insert(&mut self, record: LeavingFrame) {
+        self.0.insert(record.registers.into(), record);
+    }
+
+    pub(super) fn remove(&mut self, registers: StackPosition) -> Option<LeavingFrame> {
+        self.0.remove(&registers.into())
+    }
+
+    pub(super) fn get(&self, registers: StackPosition) -> Option<&LeavingFrame> {
+        self.0.get(&registers.into())
+    }
+
+    pub(super) fn get_mut(&mut self, registers: StackPosition) -> Option<&mut LeavingFrame> {
+        self.0.get_mut(&registers.into())
+    }
+
+    /// The record of the innermost frame there is one of that begins no
+    /// further from the outermost end than `frame`'s header.
+    pub(super) fn at_or_below(&self, frame: PhysicalFrame) -> Option<&LeavingFrame> {
+        let mut below = self.0.range(..=FromOutermost::from(frame));
+        below.next_back().map(|(_, record)| record)
+    }
+
+    /// The records, the outermost frame's first.
+    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &LeavingFrame> {
+        self.0.values()
+    }
+
+    /// The records from the frame's at `registers` inwards.
+    pub(super) fn from(&self, registers: StackPosition) -> impl Iterator<Item = &LeavingFrame> {
+        self.0
+            .range(FromOutermost::from(registers)..)
+            .map(|(_, record)| record)
+    }
+
+    /// Drops the records from the frame's at `registers` inwards.
+    pub(super) fn drop_from(&mut self, registers: StackPosition) {
+        self.0.split_off(&registers.into());
+    }
 }
 
 /// The records of the frames a walk from the innermost down has yet to meet.
@@ -44,7 +135,10 @@ pub(super) struct LeavingFrames<'records> {
     return_stub: u64,
     /// The address of the zone's start.
     zone: u64,
-    left: std::slice::Iter<'records, LeavingFrame>,
+    records: &'records LeavingRecords,
+    /// Where the last frame met with a record begins, or the frame the walk
+    /// starts below; `None` for a walk of all of them.
+    met: Option<StackPosition>,
 }
 
 impl LeavingFrames<'_> {
@@ -61,36 +155,49 @@ impl LeavingFrames<'_> {
         if return_address != self.return_stub {
             return None;
         }
-        let Some(record) = self.left.next_back() else {
+        let Some(record) = self.unmet().next_back() else {
             unreachable!("internal: a frame that returns into the return stub has a record");
         };
-        Some((self.zone + u64::from(record.original.0), record.registers))
+        let named = (self.zone + u64::from(record.original.0), record.registers);
+        self.met = Some(named.1);
+        Some(named)
+    }
+
+    fn unmet(&self) -> impl DoubleEndedIterator<Item = &LeavingFrame> {
+        let end = match self.met {
+            Some(met) => Bound::Excluded(FromOutermost::from(met)),
+            None => Bound::Unbounded,
+        };
+        (self.records.0)
+            .range((Bound::Unbounded, end))
+            .map(|(_, record)| record)
     }
 
     /// How many records no walk has met yet, which only the checks of a debug
     /// build ask.
     #[cfg(debug_assertions)]
     pub(super) fn len(&self) -> usize {
-        self.left.len()
+        self.unmet().count()
     }
 }
 
 impl super::JitState {
     /// The records, for a walk from the innermost frame down.
     pub(super) fn leaving_frames(&self) -> LeavingFrames<'_> {
-        self.leaving_frames_but(0)
+        self.leaving_frames_below(None)
     }
 
-    /// `leaving_frames` past the `met` innermost, for a walk that goes on a
-    /// step at a time.
-    pub(super) fn leaving_frames_but(&self, met: usize) -> LeavingFrames<'_> {
-        self.leaving_frames_of(&self.leaving[..self.leaving.len() - met])
+    /// `leaving_frames` past those down to the frame's at `met`, for a walk
+    /// that goes on a step at a time.
+    pub(super) fn leaving_frames_below(&self, met: Option<StackPosition>) -> LeavingFrames<'_> {
+        self.leaving_frames_of(&self.leaving, met)
     }
 
-    /// `leaving_frames` of the stretch whose records are `records`.
+    /// `leaving_frames_below` of the stretch whose records are `records`.
     pub(super) fn leaving_frames_of<'records>(
         &self,
-        records: &'records [LeavingFrame],
+        records: &'records LeavingRecords,
+        met: Option<StackPosition>,
     ) -> LeavingFrames<'records> {
         let return_stub = self.zone.as_ref().map_or(0, |zone| {
             zone.writer.zone().executable_address(zone.return_stub) as u64
@@ -98,8 +205,20 @@ impl super::JitState {
         LeavingFrames {
             return_stub,
             zone: self.zone_address(),
-            left: records.iter(),
+            records,
+            met,
         }
+    }
+
+    /// The record of the frame whose register 0 lies at `registers`, which an
+    /// exit or whoever rebuilds a held frame is about to write.
+    pub(super) fn record_of(&self, registers: StackPosition) -> Option<&LeavingFrame> {
+        if let Some(record) = &self.left_record
+            && record.registers == registers
+        {
+            return Some(record);
+        }
+        self.leaving.get(registers)
     }
 
     /// The address of the code zone's start; 0 without a zone.
@@ -113,7 +232,7 @@ impl super::JitState {
     #[inline(always)]
     pub(super) fn forget_leaving_frames(&mut self) {
         if !self.leaving.is_empty() {
-            self.leaving.clear();
+            self.leaving = LeavingRecords::default();
         }
     }
 }

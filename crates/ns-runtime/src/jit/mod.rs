@@ -39,14 +39,52 @@ pub(crate) mod inlining_tests;
 /// Without a JIT every frame is the interpreter's.
 #[cfg(not(ns_jit))]
 pub(crate) mod held {
-    use crate::heap::walk::PhysicalFrame;
+    use super::Passes;
+    use crate::heap::walk::{PhysicalFrame, ScopeCursor};
+    use crate::heap::{FrameReference, Value};
     use crate::interpreter::Mutator;
 
     pub(crate) fn settle(_mutator: &mut Mutator<'_>) {}
 
+    pub(crate) fn keep_classes(_mutator: &mut Mutator<'_>) {}
+
     pub(crate) fn make_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame, _sender: bool) {}
 
-    pub(crate) fn make_callee_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame) {}
+    pub(crate) fn read_all(_mutator: &mut Mutator<'_>) {}
+
+    pub(crate) fn uncover(_mutator: &mut Mutator<'_>, _passes: Passes) {}
+
+    pub(crate) fn scope_above<'gc>(
+        mutator: &mut Mutator<'gc>,
+        frame: FrameReference<'gc>,
+    ) -> Option<ScopeCursor<'gc>> {
+        let activation = mutator.heap.frame_activation(frame)?;
+        ScopeCursor::standing(activation).above(&mutator.heap)
+    }
+
+    pub(crate) fn reified<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+    ) -> FrameReference<'gc> {
+        scope.reified(&mut mutator.heap)
+    }
+
+    pub(crate) fn register<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+        register: u16,
+    ) -> Value<'gc> {
+        scope.register(&mutator.heap, register)
+    }
+
+    pub(crate) fn set_register<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+        register: u16,
+        value: Value<'gc>,
+    ) {
+        scope.set_register(&mut mutator.heap, register, value);
+    }
 
     pub(crate) fn leave_given_up(_mutator: &mut Mutator<'_>) {}
 }
@@ -560,6 +598,12 @@ pub struct JitStatistics {
     /// Such frames made the interpreter's after all, one physical frame at a
     /// time.
     pub frames_peeled: u64,
+    /// Compiled frames that stood below an interpreter's whose headers were
+    /// written where they stood, for whoever walks the frames
+    /// (`held::make_readable`).
+    pub frames_read: u64,
+    /// Those an unwind took off the stack unread (`held::uncover`).
+    pub frames_passed: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
     /// Copies retired or invalidated while a compiled frame stood in them.
@@ -1654,6 +1698,20 @@ pub(crate) struct ReturnCall {
     pub(crate) from_a_block: bool,
 }
 
+/// What an unwind that popped a frame above compiled ones that stand does with
+/// those (`held::uncover`).
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(ns_jit),
+    expect(dead_code, reason = "no compiled frame stands without a JIT")
+)]
+pub(crate) enum Passes {
+    /// It goes on in the topmost, which is made the interpreter's.
+    None,
+    /// It pops them down to this one, or to the end of the run.
+    DownTo(Option<crate::heap::walk::PhysicalFrame>),
+}
+
 /// What a call's return address says of its send (`JitState::returns`).
 #[derive(Clone, Copy)]
 struct ReturnSite {
@@ -2130,7 +2188,11 @@ pub(crate) struct JitState {
     /// The frames that leave their code once their callee returns, the
     /// innermost last (`leaving`).
     #[cfg(ns_jit)]
-    pub(crate) leaving: Vec<leaving::LeavingFrame>,
+    pub(crate) leaving: leaving::LeavingRecords,
+    /// The record of the one frame being written as the interpreter's, taken
+    /// from its stretch's (`JitState::record_of`).
+    #[cfg(ns_jit)]
+    pub(crate) left_record: Option<leaving::LeavingFrame>,
     /// The stretches of compiled frames that stand below frames the
     /// interpreter runs, the innermost last (`held`).
     #[cfg(ns_jit)]
@@ -2210,6 +2272,10 @@ pub(crate) struct JitState {
     /// its machine code, before its room is asked for (`resumed`).
     #[cfg(all(test, ns_jit))]
     before_resumption: Option<fn(&mut Mutator<'_>)>,
+    /// What a test runs before a search for a handler
+    /// (`builtins::activation`).
+    #[cfg(all(test, ns_jit))]
+    pub(crate) before_search: Option<fn(&mut Mutator<'_>)>,
     /// Whether optimized code compiled from now on gives no poll an entry,
     /// so that a test reaches the exit of a poll without one
     /// (`MacroAssembler::set_refuse_poll_entries`).
@@ -2480,7 +2546,9 @@ impl JitState {
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
-            leaving: Vec::new(),
+            leaving: leaving::LeavingRecords::default(),
+            #[cfg(ns_jit)]
+            left_record: None,
             #[cfg(ns_jit)]
             held: Vec::new(),
             #[cfg(ns_jit)]
@@ -2513,6 +2581,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             before_resumption: None,
+            #[cfg(all(test, ns_jit))]
+            before_search: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
@@ -3676,7 +3746,9 @@ impl JitState {
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
-            leaving: Vec::new(),
+            leaving: leaving::LeavingRecords::default(),
+            #[cfg(ns_jit)]
+            left_record: None,
             #[cfg(ns_jit)]
             held: Vec::new(),
             #[cfg(ns_jit)]
@@ -3709,6 +3781,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             before_resumption: None,
+            #[cfg(all(test, ns_jit))]
+            before_search: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
@@ -7121,10 +7195,11 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// there, which only the trace reads.
 ///
 /// Run by the run loop after the exit a run-out takes. The callers that
-/// exit left standing in baseline code are made the interpreter's first,
-/// down to the first in optimized code, where the walk ends
+/// exit left standing in baseline code are read first, down to the first in
+/// optimized code, where the walk ends
 /// (`held::make_baseline_callers_readable`), so every frame it reads is an
-/// activation the interpreter reads. It holds none of them past it: the request it leads to names a body and a key.
+/// activation the interpreter could read. It holds none of them past it: the
+/// request it leads to names a body and a key.
 #[cfg(ns_jit)]
 pub(crate) fn find_recompilee(
     mutator: &mut Mutator<'_>,
@@ -9211,6 +9286,20 @@ fn switched_into_optimized(
         reified,
         notes_object,
     } = switch;
+    // The copy's frame takes in callers that stood in baseline code, which
+    // are the interpreter's for it.
+    let (physical, innermost) = if mutator.jit.held.is_empty() {
+        (physical, innermost)
+    } else {
+        let frame = Heap::physical_frame_of(physical);
+        held::make_all_interpreted_down_to(mutator, frame);
+        let heap = &mutator.heap;
+        let innermost = Heap::physical_frame_of(innermost);
+        (
+            heap.machine_activation_at(frame),
+            heap.machine_activation_at(innermost),
+        )
+    };
     if mutator.jit.tracer.traces(TraceCategory::Osr) {
         let code = mutator.heap.activation_code(innermost);
         mutator.jit.tracer.record(Pending::about(
@@ -9413,9 +9502,6 @@ fn switch_refusal<'gc>(
         || (reified && !body.takes_reified(heap.retains_registers(physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
-    }
-    if !heap.inlined_scopes_stand(physical, inlined, true) {
-        return Some(OptimizedSwitchRefusal::ScopeChain);
     }
     if heap.activation_feedback_base(physical) != body.feedback_base {
         return Some(OptimizedSwitchRefusal::FeedbackBase);
@@ -11517,9 +11603,9 @@ fn carry_armings(armed: Vec<(Rc<CompiledCode>, i64)>, carried: &mut IdentityMap<
 /// install restamped or forwarded every instance; a full collection
 /// drops the rows once it reclaims the ids (`forget_freed_copies`).
 /// Freed at once, with their cells, dispatching rows and machine entry
-/// rows written afresh: an install runs after an exit and has every frame
-/// that exit left standing made the interpreter's first (`held::settle`),
-/// so that no compiled frame stands and every frame goes on in its baseline code
+/// rows written afresh. A frame an exit left standing in one leaves the copy
+/// as its callee returns, in the classes its scopes run in, which the install
+/// had kept first (`held::keep_classes`), and goes on in its baseline code
 /// (`docs/design/execution.md`, "Speculation", "Invalidation"). No
 /// version is raised (`invalidate_copy`).
 #[cfg(ns_jit)]
@@ -11632,9 +11718,8 @@ fn rearm_after_dropped_requests(
 /// reached through any of its slots; `DISCARD_OPTIMIZED`'s rounds
 /// free the same, but for the bodies backing off
 /// (`invalidate_optimized_for_stress`). Freed at once, as
-/// `invalidate_applications` frees: the forward is a mirror leaf run
-/// after an exit, once every frame still standing was made the
-/// interpreter's (`held::settle`). A breakpoint frees the same, for `cause`, when it
+/// `invalidate_applications` frees, under frames that stand. A breakpoint
+/// frees the same, for `cause`, when it
 /// switches a method's fast path or patches a lazy slot's getter
 /// (`free_for_patch`).
 /// No version is raised (`invalidate_copy`).

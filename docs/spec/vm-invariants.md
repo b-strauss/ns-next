@@ -2538,13 +2538,20 @@ machine code has exited to the run loop. From that exit on the topmost physical
 frame reads as interpreted frames word for word, one for each scope it stands
 for, its program counter written by the exit; the frames that called it stand
 below the interpreter ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
-and an observer that reads or changes one of them first has it, and each above
-it in its stretch, written as the interpreter's, stopped at its call. An
-install, a bulk forward, a suspension, a debugger's stop and the end of a run
-that overran the depth limit's reserve have every one written. An exit at a poll
-writes every frame of its stretch, and so does every exit while a debugger is
-attached or a run keeps every variable; a frame that left optimized code at a
-poll is sent on in baseline code, its eliminated blocks made, before anything
+and an observer reads one of them where it stands: the headers of its scopes,
+written into words its code uses for nothing, and a register where the
+description of its code says. Nothing it reads there is changed for the code,
+and a header is read only until the next collection, move of the objects,
+compaction or change of a word a frame returns by, before each of which what was
+read is forgotten. An observer that needs a frame in the interpreter's layout
+has it, and each above it in its stretch, written so, stopped at its call: one
+that asks for a block the code never made or for a `Float64` it holds raw, a
+switch into optimized code that takes the frame in, and a suspension, a
+debugger's stop and a breakpoint's decision, which have every one written. An
+install and a bulk forward leave them standing. An exit at a poll writes every
+frame of its stretch, and so does every exit while a step is in progress, an
+expression is evaluated or a method breakpoint is set; a frame that left
+optimized code at a poll is sent on in baseline code, its eliminated blocks made, before anything
 reads or rebuilds the stack, and an image carries no machine state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
@@ -2678,15 +2685,17 @@ r[vm.machine.exit-writes-every-scope]
 A frame of optimized code is rebuilt from the description of the address it
 stopped at, or that its callee returns to, kept by offset within the body so a
 compaction moves it with the code: the topmost by the exit that leaves it, with
-every scope it inlined, and each one below it when an observer or its callee's
-return asks for it, always the topmost of those that stand
+every scope it inlined, and each one below it where its callee's return or an observer needs it so, always the topmost of those that stand
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)). What lies above
 it keeps its words, since a frame that waits for its callee is written nowhere
 past the slots of its call. Every place the
 description names -- a frame word, a raw slot, or in the innermost frame
 a machine register, which the exit stub saves every one of before
 anything else runs -- is read before any word of the frame is written,
-since a value may lie in the word another belongs in. Then every inlined
+since a value may lie in the word another belongs in; a register, an object and
+a class the frame's record holds
+([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)) stand in their
+place. Then every inlined
 scope's header is written in place, outermost first -- its code, program
 counter, caller and top, flags, feedback base, continuation, guard and
 entered level, register count and an empty reified word -- and every
@@ -2704,7 +2713,9 @@ r[vm.machine.eliminated-block-made-once]
 An optimized body may eliminate a block whose only escape is a trap or
 an exit: the block is held, on every way, by registers that hold nothing
 else, is read by no frame node, return, operand or type-case, and is
-made by the exit that finds it live -- one closure per block per exit,
+made by whatever writes the frame as the interpreter's while it is live, the
+exit that finds it or an observer that asks for it in a frame below -- one
+closure per block, the frame's from then on,
 its home reified and married in place, every register that holds it in
 every scope given the same object; a closure creation of an inlined scope
 exits, and one of the body's own scope, made while an eliminated block is
@@ -3008,7 +3019,9 @@ from a snapshot that holds none.
 r[vm.machine.reify-only-in-twin]
 Whether a frame reifies is decided by the code it runs, and only code that tests
 for the object ends a frame that may have one, or the run loop, past the return
-of the frame it entered. A lean body's frame is never reified while its baseline
+of the frame it entered. A frame that stands below the interpreter may be given
+an object there, and leaves its code when its callee returns
+([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). A lean body's frame is never reified while its baseline
 code runs: its closure creation transfers the frame into the body's reifying
 twin. An optimized copy whose code reaches a closure creation of the body's own
 scope makes the closure over its frame itself, the first one the frame's object,
@@ -3532,8 +3545,7 @@ exit is counted, and it goes on where it stopped in the same machine code,
 wherever that lies then, but for a frame whose copy was given up
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). It takes the exit
 instead, its frames materialized before anything else happens, where an
-optimizing compile or anything of a debugger's is asked for, while every
-variable is kept for one, under a stress mode that suspends or patches or,
+optimizing compile or anything of a debugger's is asked for, under a stress mode that suspends or patches or,
 `DISCARD_OPTIMIZED`'s apart, that forced the stop, where a stub refused the
 push or the prologue of the body the run loop called, and where eden is empty
 and still too small. Whether it stands is decided once before anything is
@@ -3546,7 +3558,8 @@ optimized code names, a register only a block reads by reference where the frame
 made such a block, and in baseline code every register the frame needs at its
 program counter, its receiver, its class and the object and closure its code
 reads, and at the stop itself every other word that holds a tagged value live
-past it. A word no frame of the stretch needs names no object that anything
+past it; while every variable is kept for a debugger, in baseline code every
+register but one a callee left something in. A word no frame of the stretch needs names no object that anything
 reads afterwards: a build with debug assertions writes a word there that names
 none, but where the register stands for a block the code never made. The word of
 such a register holds `nil`, except at an allocation that finds eden full where
@@ -3561,6 +3574,10 @@ code ids, bases of feedback, guards and levels -- is not reclaimed. Below the
 stretch's entry frame the trace goes on with the interpreter's frames, and where
 others stand below one of those, with them.
 
+Where a frame has a record ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)),
+the words that name its scopes' objects and the classes kept for them are the
+collection's too. A bulk forward rewrites the same words.
+
 An exit but one at a poll leaves the frames that called its topmost one
 standing in the same way, a stretch of its own, while the interpreter runs above
 them. The rebuilt frame's continuation says so, and its return enters the frame
@@ -3570,7 +3587,9 @@ stack has no room for the entry, that frame is made the interpreter's instead,
 whose send takes the value. Such stretches lie above one another, and every
 collection, move and compaction reads each as it does the one that stopped, but
 that all their frames wait for a callee, the interpreter's frame above lying on
-the slots of the topmost. A frame of one is made the interpreter's only as the
+the slots of the topmost. An unwind takes a frame of one off the stack as its
+return would have, unless it is the unwind's target, carries a marker, has an
+object, or is the one the run loop pushed. A frame of one is made the interpreter's only as the
 topmost of its stretch. It counts in the depth as before, its inlined scopes
 too, and what an exit costs does not grow with the frames it leaves standing.
 
@@ -3589,8 +3608,19 @@ together at the safepoint; the frame, its code and its description stay as they
 are until then. A return into the stub, the callee's result in the result
 register, makes an exit that writes the frame as the interpreter's, read by the
 description at its recorded address, and leaves those below it standing, and the
-run loop hands the frame's send the result. The records lie in
-the order of their frames, the innermost last, and every walk of a stretch
+run loop hands the frame's send the result.
+
+A frame that stands leaves its code in the same way where an observer changed
+what the code knows nothing of, and its record says what: an object made of one
+of its scopes, which the scope's header names; a register written, whose value
+the record holds where it names no object, since the code may keep no word for
+it; and, before an install or a bulk forward gives an object another class or a
+class another superclass, the current class of each scope it inlined, which the
+scope's header names, since the code would find another from its receiver
+afterwards. Whoever writes the frame as the interpreter's writes those in place
+of what the description says.
+
+The records are kept by where their frames begin, and every walk of a stretch
 reads the recorded address in place of the stub's: the exit's, the collection's,
 the compaction's and the cut's. A record lives exactly as long as its word: the
 cut drops those of the frames it pops, whoever has a frame made the

@@ -873,8 +873,11 @@ check").
   walk meets such a stretch at the frame above it (`trace_standing_below`),
   whose arguments are the slots of the stretch's topmost frame: one is traced
   where either needs it and dropped where neither does. Then it goes on with the
-  interpreter's frame below. A collection takes one step for each frame on the
-  stack, whichever stands.
+  interpreter's frame below. The words that a frame's record lists, which name its
+  scopes' objects and the classes kept for them, are marked with its own. A
+  collection takes one step for each frame on the
+  stack, whichever stands. While a debugger keeps every variable, a frame of
+  baseline code is asked as `Tainted` below too.
 
   Every trace of the stack -- the scavenge, marking, and every forward
   (`forward_everything`: a compaction's, a stress move's, the bulk

@@ -42,6 +42,7 @@ use crate::heap::walk::ScopeCursor;
 use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
+use crate::jit::Passes;
 use crate::shipped_code::ShippedCodePath;
 use crate::trace_events::SendOutcome;
 use crate::types::*;
@@ -2292,7 +2293,7 @@ impl<'gc> Mutator<'gc> {
     #[inline(never)]
     fn refuse_exhausted_push(&mut self, header: Box<ActivationHeader<'gc>>) -> Signal<'gc> {
         if self.depth_reserve_held() {
-            crate::jit::held::settle(self);
+            crate::jit::held::read_all(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         } else {
             recursion_too_deep(&header)
@@ -2336,7 +2337,7 @@ impl<'gc> Mutator<'gc> {
                     self.push_into_the_stack_reserve(exhausted.header, arguments, temporaries)
                 });
         } else {
-            crate::jit::held::settle(self);
+            crate::jit::held::read_all(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         };
         // A refused activation never runs, and no continuation begins
@@ -2364,13 +2365,6 @@ impl<'gc> Mutator<'gc> {
         let Some(frame) = self.depth_reserve else {
             return false;
         };
-        match self.heap.physical_frame_of_frame(frame) {
-            Some(physical) => {
-                crate::jit::held::make_readable(self, physical, false);
-                crate::jit::held::make_callee_readable(self, physical);
-            }
-            None => crate::jit::held::settle(self),
-        }
         let held = self.heap.frame_is_running(frame)
             && (self.taking_depth_reserve
                 || self
@@ -2386,10 +2380,11 @@ impl<'gc> Mutator<'gc> {
     /// the one it sent to: the next stack frame while the frame is married;
     /// while it is suspended, the one a walk from the top of the stack meets
     /// just before it (`ScopeCursor::sender`), which reifies nothing.
-    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
-        if let Some(activation) = self.heap.frame_activation(frame) {
-            return ScopeCursor::standing(activation).above(&self.heap);
+    fn activation_above_frame(&mut self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
+        if self.heap.physical_frame_of_frame(frame).is_some() {
+            return crate::jit::held::scope_above(self, frame);
         }
+        crate::jit::held::read_all(self);
         let mut above = None;
         let mut current = ScopeCursor::innermost(&self.heap);
         while let Some(walked) = current {
@@ -2415,15 +2410,10 @@ impl<'gc> Mutator<'gc> {
     /// class is `Object` itself.
     pub(crate) fn is_kernel_does_not_understand(&self, activation: ScopeCursor<'gc>) -> bool {
         let object = self.builtin_class(BuiltinClass::Object);
-        match activation.kind(&self.heap) {
-            ActivationKind::Method(selector) => {
-                selector == Symbol::DOES_NOT_UNDERSTAND
-                    && activation
-                        .current_class(&self.heap)
-                        .is_some_and(|class| class.same(object))
-            }
-            _ => false,
-        }
+        activation.sent_selector(&self.heap) == Some(Symbol::DOES_NOT_UNDERSTAND)
+            && activation
+                .current_class(&self.heap)
+                .is_some_and(|class| class.same(object))
     }
 
     /// Whether `header` is the kernel's `Object>>doesNotUnderstand:`, about
@@ -3344,13 +3334,6 @@ impl<'gc> Mutator<'gc> {
             // The sender stays suspended: whoever throws this activation
             // away decides whether it resumes it.
             Continuation::ReturnToSuspended(suspended) => self.abandon(suspended.then),
-            // The frames it would have returned into would stay behind,
-            // above the one the unwind goes on with.
-            Continuation::IntoStanding => {
-                unreachable!(
-                    "internal: the frames below are the interpreter's before an unwind's pop"
-                )
-            }
             _ => {}
         }
     }
@@ -3367,17 +3350,21 @@ impl<'gc> Mutator<'gc> {
     /// the unwind stops popping (`breakpoint::unwind_stopped`), so that no
     /// frame it passes is flooded.
     pub(crate) fn pop_for_unwind(&mut self, top: ActivationReference) {
-        self.pop_for_unwind_as::<true>(top);
+        self.pop_for_unwind_as::<true>(top, Passes::None);
     }
 
     /// `pop_for_unwind`, a step in progress told of the pop only when
     /// `FOLLOWED`: an unwind that began with no step in progress and no
     /// method breakpoint set, which nothing it pops can start, leaves the
-    /// test out of every pop (`unwind::unwind`).
-    pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(&mut self, top: ActivationReference) {
-        // The unwind goes on in the frame it returns to, so one that stands
-        // in machine code is made the interpreter's.
-        crate::jit::held::make_readable(self, Heap::physical_frame_of(top), true);
+    /// test out of every pop (`unwind::unwind`). Of compiled frames that stand
+    /// below `top` it takes off those `passes` says the unwind only passes, and
+    /// makes the next, in which it goes on, the interpreter's.
+    pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(
+        &mut self,
+        top: ActivationReference,
+        passes: Passes,
+    ) {
+        let into_standing = self.heap.returns_into_standing(top);
         let popped = self.heap.pop_activation(top);
         let stepping = FOLLOWED && self.stepping.is_some();
         if stepping {
@@ -3390,6 +3377,9 @@ impl<'gc> Mutator<'gc> {
                 self.abandon(then);
             }
             then => self.abandon(then),
+        }
+        if into_standing {
+            crate::jit::held::uncover(self, passes);
         }
         self.release_depth_reserve_if_ended();
     }

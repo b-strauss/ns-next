@@ -14748,6 +14748,163 @@ mod evaluation {
         }
     }
 
+    /// `descend:stopping:` recurses four deep, across a call too heavy to
+    /// inline, each frame holding an integer, a `Float` no object is made of,
+    /// an array, a variable read for the last time before the call and a block
+    /// nothing lets escape. `run` warms it, then has the innermost stop twice
+    /// and fill eden before and after. Its answer sums what each frame held as it went on.
+    const DESCENDING: &str = indoc! {"
+        class Descending = Object new (
+          | tiny = 1.0e-200. handed ::= nil. stops ::= 0. |
+        ) (
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          pause = (
+            stops:: stops + 1
+          )
+          top: stopping = (
+            stopping ifFalse: [^0].
+            self fill.
+            self pause.
+            self pause.
+            self fill.
+            ^0
+          )
+          fill = (
+            | index ::= 0. last |
+            [index < 4000] whileTrue: [
+              last:: (Array new: 2000) size.
+              index:: index + 1
+            ]
+          )
+          descend: depth stopping: stopping = (
+            |
+              number ::= depth.
+              raw ::= 0.5.
+              held ::= {depth}.
+              spent ::= depth * 3.
+              block = [:add | depth + add].
+              answer
+            |
+            raw:: raw * 2.0.
+            self weigh: spent.
+            answer:: depth = 0
+              ifTrue: [self top: stopping]
+              ifFalse: [self descend: depth - 1 stopping: stopping].
+            raw = 1.0 ifTrue: [answer:: answer + 1000].
+            raw = tiny ifTrue: [answer:: answer + 5000].
+            ^answer + number + (block value: 1) + (held at: 1)
+          )
+          public run = (
+            30 timesRepeat: [self descend: 3 stopping: false].
+            ^self descend: 3 stopping: true
+          )
+        ) : ()
+    "};
+
+    /// Runs `DESCENDING`, with copies compiled as soon as they may be where it
+    /// `optimizes` and in baseline code alone otherwise, its
+    /// callers standing in machine code as each of the two stops in `pause` is
+    /// made: `agent` serves both, given which and the index of the frame three
+    /// below the innermost. Answers what `run` answered.
+    fn descending(
+        (lowering, optimizes): (Lowering, bool),
+        agent: impl Fn(&DebugRemote, usize, usize) + Send + 'static,
+    ) -> i64 {
+        let (mut interpreter, instance, _) = compiled(DESCENDING, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let before = interpreter.jit_statistics();
+        let scavenges = interpreter.collector_statistics().scavenges;
+        let offset = line_start(DESCENDING, "stops:: stops + 1");
+        let ((), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Descending", vec![offset]),
+            move |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Descending"));
+                for stop in 0..2 {
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let frame = stack_trace(remote)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, frame)| frame.kind == method("descend:stopping:"))
+                        .nth(1)
+                        .expect("four frames descend")
+                        .0;
+                    assert!(frame >= 3);
+                    agent(remote, stop, frame);
+                    continue_stopped(remote);
+                }
+            },
+        );
+        let after = interpreter.jit_statistics();
+        assert!(interpreter.collector_statistics().scavenges > scavenges);
+        if runs_in_machine_code(lowering) {
+            let compiled = after.optimized_bodies > before.optimized_bodies;
+            assert_eq!(compiled, optimizes, "{after:?}");
+            assert!(after.stretches_held > before.stretches_held, "{after:?}");
+            assert!(after.frames_peeled >= before.frames_peeled + 2, "{after:?}");
+        }
+        answered(&mut interpreter, result)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A variable set at a stop three frames down, in a frame that stood
+        /// in machine code, is what the frame goes on with, the last of two
+        /// writes; one past its last read shows what it held, though collections
+        /// ran while the frame stood; and a block optimized code never made is one object from the first stop that showed it.
+        // spec: vm.machine.written-frame-goes-on-interpreted
+        // spec: vm.machine.eliminated-block-made-once
+        // spec: vm.activation.debugger-reads-no-dead-register
+        fn a_variable_set_three_frames_down_is_the_frame_s_when_it_goes_on(lowering) {
+            for optimizes in [true, false] {
+            assert_eq!(descending((lowering, optimizes), |_, _, _| ()), 4022);
+            let answer = descending((lowering, optimizes), |remote, stop, frame| {
+                assert_eq!(value_label(remote, frame, "spent"), "3");
+                assert_eq!(value_label(remote, frame, "raw"), "1.0");
+                if stop == 0 {
+                    assert_eq!(value_label(remote, frame, "number"), "1");
+                    value_label(remote, frame, "handed:: block");
+                    assert_eq!(value_label(remote, frame, "number:: 40"), "40");
+                } else {
+                    assert_eq!(value_label(remote, frame, "handed == block"), "true");
+                    assert_eq!(value_label(remote, frame, "handed value: 2"), "3");
+                    assert_eq!(value_label(remote, frame, "number:: 50"), "50");
+                }
+            });
+            assert_eq!(answer, 4022 + 49);
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A block an evaluation makes in a frame that stood in optimized code
+        /// writes the frame's own variables, an object, a `SmallInteger` and a
+        /// `Float` that is an object, which the frame goes on with once
+        /// collections ran.
+        // spec: vm.machine.written-frame-goes-on-interpreted
+        // spec: vm.activation.marriage
+        fn a_block_an_evaluation_makes_over_a_standing_frame_shares_its_variables(lowering) {
+            let answer = descending((lowering, true), |remote, stop, frame| {
+                if stop == 0 {
+                    let block = "handed:: [:add | number:: number + add. raw:: tiny. held:: {7}. add]";
+                    value_label(remote, frame, block);
+                    assert_eq!(value_label(remote, 0, "handed value: 38"), "38");
+                } else {
+                    assert_eq!(value_label(remote, 0, "handed value: 1"), "1");
+                }
+            });
+            // 40 for 1, 5000 for 1000 and 7 for 1.
+            assert_eq!(answer, 4022 + 39 + 4000 + 6);
+        }
+    }
+
     /// A block, a real closure, that writes its home method's local.
     const BLOCKING: &str = indoc! {"
         class Blocking = Object new () (

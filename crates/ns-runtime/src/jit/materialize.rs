@@ -250,6 +250,8 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
 /// dead register ends the run; and where the topmost frame is the stretch's
 /// outermost, none stands.
 fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawWalk) -> bool {
+    // The last exit's is done with.
+    mutator.jit.left_record = None;
     let block = &mutator.jit.block;
     let kind = block.get(BlockWord::ExitKind.index());
     if kind == ExitKind::Safepoint as u64 || kind == ExitKind::DeadRegister as u64 {
@@ -298,7 +300,7 @@ fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawW
     let registers = topmost.registers;
     super::held::stand_below(mutator, entry, topmost);
     if leaves {
-        mutator.jit.leaving.pop();
+        mutator.jit.left_record = mutator.jit.leaving.remove(registers);
     }
     let Some(below) = mutator.heap.top_activation() else {
         unreachable!("internal: machine code runs above a frame of the interpreter's");
@@ -698,12 +700,15 @@ pub(crate) fn rebuild<'gc>(
 
     // Every place is read: from here on words are written.
     let boxes = places.doubles.boxed(mutator);
+    let kept = Kept::by_record_of(mutator, register_base);
     let found = |held: Held| match held {
         Held::Word(bits) => Found::Word(bits),
         Held::Double(number) => Found::Word(boxes[number]),
         Held::Block(number) => Found::Block(number),
     };
-    let innermost = write_headers(mutator, left, &scopes, found);
+    let innermost = write_headers(mutator, left, &scopes, &kept.classes, found);
+    // Before a block is made, whose home's object may be one of them.
+    kept.give_objects_back(mutator);
     let mut unmade = Unmade::of_point(point);
     let word_of = |held: Held, unmade: &mut Unmade, slot: StackPosition| match found(held) {
         Found::Word(bits) => bits,
@@ -731,6 +736,7 @@ pub(crate) fn rebuild<'gc>(
             unmade.run_by(number, frame);
         }
     }
+    written.extend(kept.write_registers(mutator, register_base));
     written.sort_unstable();
     let innermost_scope = &scopes[0];
     let waits = point.result != ResultKind::None && result.is_none();
@@ -785,16 +791,307 @@ pub(crate) fn rebuild<'gc>(
     }
 }
 
+/// What the record of a frame that is to leave its code says of it that the
+/// code does not (`LeavingFrame`), read before the frame is written.
+struct Kept {
+    /// The words that name its scopes' objects, with what each holds.
+    objects: Vec<(StackPosition, u64)>,
+    written: Vec<(u16, u64)>,
+    /// The words that name the current classes of its inlined scopes, where
+    /// the code finds others by now.
+    classes: Vec<StackPosition>,
+}
+
+impl Kept {
+    fn by_record_of(mutator: &Mutator<'_>, registers: StackPosition) -> Kept {
+        let Some(record) = mutator.jit.record_of(registers) else {
+            return Kept {
+                objects: Vec::new(),
+                written: Vec::new(),
+                classes: Vec::new(),
+            };
+        };
+        Kept {
+            objects: (record.object_words())
+                .map(|word| (word, mutator.heap.walked_word(word)))
+                .collect(),
+            written: record.written.clone(),
+            classes: record.class_words().collect(),
+        }
+    }
+
+    /// Names each scope's object in its header again, which was written as one
+    /// of a frame that has none.
+    fn give_objects_back(&self, mutator: &mut Mutator<'_>) {
+        for (word, object) in &self.objects {
+            mutator.heap.set_walked_word(*word, *object);
+        }
+    }
+
+    /// Writes the registers a reader wrote while the frame stood over what
+    /// the code's description said of them, and answers which.
+    fn write_registers(
+        self,
+        mutator: &mut Mutator<'_>,
+        registers: StackPosition,
+    ) -> impl Iterator<Item = u16> {
+        for (register, bits) in &self.written {
+            let slot = registers.register(u32::from(*register));
+            mutator.heap.set_walked_word(slot, *bits);
+        }
+        self.written.into_iter().map(|(register, _)| register)
+    }
+}
+
+/// What the code a frame waits in says of it at its return address.
+pub(super) struct Described {
+    pub(super) installed: Installed,
+    /// The copy's metadata and what it says of the address, of optimized code;
+    /// `None` for baseline code, whose frame is the interpreter's but for its
+    /// header.
+    pub(super) optimized: Option<(Rc<OptimizedMetadata>, Point)>,
+}
+
+impl Described {
+    pub(super) fn frame_of(mutator: &Mutator<'_>, walked: &WalkedFrame) -> Described {
+        let Some(installed) = mutator.jit.returned_into(&walked.call) else {
+            unreachable!("internal: a compiled frame's return address lies in an installed body");
+        };
+        let address = return_address_of(walked.return_address);
+        let optimized = installed
+            .optimized
+            .then(|| description_at(mutator, &installed, address, false));
+        Described {
+            installed,
+            optimized,
+        }
+    }
+
+    /// How many activations the frame stands for.
+    pub(super) fn activations(&self) -> i64 {
+        1 + (self.optimized.as_ref()).map_or(0, |(_, point)| inlined_depth(point))
+    }
+
+    /// Where the register `register` lies of the scope whose header is
+    /// `scope`, of a frame of optimized code whose register 0 lies at
+    /// `registers`: its number in the frame, and its place, `None` for one the
+    /// scope needs no more.
+    pub(super) fn place_of(
+        &self,
+        registers: StackPosition,
+        scope: PhysicalFrame,
+        register: u16,
+    ) -> Option<(u16, Option<DescribedPlace>)> {
+        let (copy, point) = self.optimized.as_ref()?;
+        let (offset, described) = point.scopes.iter().find_map(|each| {
+            let inlined = copy.inlined_scope(each.scope);
+            let offset = inlined.map_or(0, |inlined| inlined.offset);
+            let code = inlined.map_or(&self.installed.code, |inlined| &inlined.code);
+            let header = registers
+                .register(u32::from(offset))
+                .header(code.argument_count);
+            (header == scope).then_some((offset, each))
+        })?;
+        let place = (described.registers.iter())
+            .find_map(|(number, place)| (*number == register).then_some(*place));
+        Some((offset + register, place))
+    }
+
+    /// Whether the frame, whose register 0 lies at `registers`, has a scope
+    /// whose header is `scope`: the arguments its code takes.
+    pub(super) fn arguments_of(
+        &self,
+        registers: StackPosition,
+        scope: PhysicalFrame,
+    ) -> Option<u16> {
+        let own = self.installed.code.argument_count;
+        if registers.header(own) == scope {
+            return Some(own);
+        }
+        let (copy, point) = self.optimized.as_ref()?;
+        point.scopes.iter().find_map(|each| {
+            let inlined = copy.inlined_scope(each.scope)?;
+            let base = registers.register(u32::from(inlined.offset));
+            let count = inlined.code.argument_count;
+            (base.header(count) == scope).then_some(count)
+        })
+    }
+
+    /// The headers of the scopes the frame inlined, each with whether its code
+    /// addresses its own slots; its register 0 lies at `registers`.
+    pub(super) fn inlined_headers(
+        &self,
+        registers: StackPosition,
+    ) -> impl Iterator<Item = (PhysicalFrame, bool)> {
+        let scopes = self.optimized.iter().flat_map(|(copy, point)| {
+            (point.scopes.iter()).filter_map(|scope| copy.inlined_scope(scope.scope))
+        });
+        scopes.map(move |inlined| {
+            let base = registers.register(u32::from(inlined.offset));
+            let header = base.header(inlined.code.argument_count);
+            (header, inlined.code.addresses_own_slots)
+        })
+    }
+
+    /// Whether what the scope whose header is `scope` runs on, its receiver and
+    /// the block it runs, are objects: one that its code keeps as a raw
+    /// `Float64`, or never made, is not.
+    pub(super) fn runs_on_objects(&self, registers: StackPosition, scope: PhysicalFrame) -> bool {
+        let Some((copy, point)) = &self.optimized else {
+            return true;
+        };
+        let is_object = |place| {
+            matches!(
+                place,
+                DescribedPlace::Tagged(_) | DescribedPlace::Constant(_)
+            )
+        };
+        point.scopes.iter().any(|each| {
+            let inlined = copy.inlined_scope(each.scope);
+            let offset = inlined.map_or(0, |inlined| inlined.offset);
+            let code = inlined.map_or(&self.installed.code, |inlined| &inlined.code);
+            let base = registers.register(u32::from(offset));
+            base.header(code.argument_count) == scope
+                && is_object(each.receiver)
+                && each.runs.is_none_or(is_object)
+        })
+    }
+}
+
+/// Writes the header of every scope of `walked`, a frame that stands and waits
+/// for its callee, as the interpreter's would be, in the frame's own words, and
+/// answers the innermost: what a cursor reads of it. `pushed` is the frame's
+/// activation where the run loop pushed it, whose header is written but for
+/// where it stopped, `objects` where its scopes' objects are named, which
+/// stay, and `kept_classes` where those current classes are that stay.
+///
+/// The code goes on past its return as if nothing had been written. The words
+/// of a header are its scope's alone, a value lying in a register's word or in
+/// the raw area; of them the code reads the receiver, the current class, the
+/// object and the noted bit, which are written as they are, and the return
+/// address, which is left be. A word that names an object is current until the
+/// next collection alone, no map of the code's listing it.
+pub(super) fn write_headers_in_place(
+    mutator: &mut Mutator<'_>,
+    walked: &WalkedFrame,
+    described: &Described,
+    pushed: Option<ActivationReference>,
+    (objects, kept_classes): (&[StackPosition], &[StackPosition]),
+) -> PhysicalFrame {
+    let installed = &described.installed;
+    let registers = walked.registers;
+    let frame = registers.header(installed.code.argument_count);
+    let objects: Vec<(StackPosition, u64)> = (objects.iter())
+        .map(|word| (*word, mutator.heap.walked_word(*word)))
+        .collect();
+    let own_program_counter = match &described.optimized {
+        None => walked.call.program_counter,
+        Some((_, point)) => {
+            let own = point.scopes.last();
+            own.expect("internal: a point has the frame's own scope")
+                .program_counter
+        }
+    };
+    match pushed {
+        Some(activation) => {
+            mutator.heap.restore_class_operand(activation);
+            (mutator.heap).mark_stopped_in_machine_code(activation, own_program_counter);
+        }
+        None => {
+            let heap = &mut mutator.heap;
+            let header = machine_frame(heap, frame, installed, own_program_counter, None);
+            heap.write_machine_frame(&header);
+        }
+    }
+    let mut innermost = frame;
+    if let Some((copy, point)) = &described.optimized {
+        let own = (frame, registers, installed.code.argument_count);
+        innermost = write_scopes_in_place(mutator, own, (copy, point), kept_classes);
+    }
+    for (word, object) in objects {
+        mutator.heap.set_walked_word(word, object);
+    }
+    innermost
+}
+
+/// `write_headers_in_place` of the scopes of `point` past the frame's own, and
+/// of that one's receiver.
+fn write_scopes_in_place(
+    mutator: &mut Mutator<'_>,
+    (frame, registers, own_arguments): (PhysicalFrame, StackPosition, u16),
+    (copy, point): (&OptimizedMetadata, &Point),
+    kept_classes: &[StackPosition],
+) -> PhysicalFrame {
+    let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
+    let mut caller = frame;
+    for scope in point.scopes.iter().rev() {
+        let inlined = copy.inlined_scope(scope.scope);
+        let base = registers.register(u32::from(inlined.map_or(0, |inlined| inlined.offset)));
+        // Its bit is read before the flags are written.
+        let retains = scope.retained.as_ref().is_some_and(|retained| {
+            let slot = registers.register(u32::from(retained.noted.slot.0));
+            mutator.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
+        });
+        // What is no object yet reads as `nil`, and whoever needs it has it made
+        // (`held::reified`).
+        let write = |mutator: &mut Mutator<'_>, register: u16, place: DescribedPlace| {
+            let bits = match classed_receiver(mutator, registers, place) {
+                ClassedReceiver::Word(bits) => bits,
+                ClassedReceiver::Instance(_) => Immediate::NIL.bits(),
+            };
+            let slot = base.register(u32::from(register));
+            mutator.heap.set_walked_word(slot, bits);
+        };
+        let Some(inlined) = inlined else {
+            let count = own_arguments;
+            write(mutator, Heap::receiver_register(count), scope.receiver);
+            if let Some(runs) = scope.runs {
+                write(mutator, Heap::operand_register(count), runs);
+            }
+            if let Some(class) = mutator.heap.walked_current_class(frame) {
+                classes.push((scope.scope, class));
+            }
+            continue;
+        };
+        let count = inlined.code.argument_count;
+        let header = base.header(count);
+        let receiver = classed_receiver(mutator, registers, scope.receiver);
+        let class = kept_class(mutator, header, kept_classes)
+            .unwrap_or_else(|| scope_class(mutator, receiver, inlined.class, &classes));
+        classes.push((scope.scope, class));
+        write(mutator, Heap::receiver_register(count), scope.receiver);
+        mutator.heap.set_walked_current_class(header, class);
+        let mut written = scope_frame(
+            &mut mutator.heap,
+            header,
+            inlined,
+            scope.program_counter,
+            caller,
+        );
+        written.caller = Some((caller, base));
+        let activation = mutator.heap.write_machine_frame(&written);
+        if let Some(runs) = scope.runs {
+            write(mutator, Heap::operand_register(count), runs);
+        }
+        if retains {
+            mutator.heap.retain_registers(activation);
+        }
+        caller = header;
+    }
+    caller
+}
+
 /// Writes the header of each of `scopes`, outermost first, above that of
 /// the frame `left` itself, each at the program counter it stopped at and
 /// with its receiver and the closure it runs as `found` says, an inlined
 /// one's current class found, which optimized code computes only before a
-/// frame node of the scope; and makes each the stack's. Answers the
-/// innermost.
+/// frame node of the scope, but for one whose word is among `kept_classes`; and
+/// makes each the stack's. Answers the innermost.
 fn write_headers(
     mutator: &mut Mutator<'_>,
     left: &LeftFrame<'_>,
     scopes: &[ScopeRead<'_>],
+    kept_classes: &[StackPosition],
     found: impl Fn(Held) -> Found,
 ) -> ActivationReference {
     // A block's word holds `nil` until it is made.
@@ -845,7 +1142,8 @@ fn write_headers(
             Found::Word(bits) => ClassedReceiver::Word(bits),
             Found::Block(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
         };
-        let class = scope_class(mutator, classed, inlined.class, &classes);
+        let class = kept_class(mutator, frame, kept_classes)
+            .unwrap_or_else(|| scope_class(mutator, classed, inlined.class, &classes));
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
         let header = scope_frame(
@@ -1431,6 +1729,21 @@ fn classed_receiver(
     }
 }
 
+/// The class the header `frame` of an inlined scope names, where its word is
+/// among `kept`.
+fn kept_class<'gc>(
+    mutator: &Mutator<'gc>,
+    frame: PhysicalFrame,
+    kept: &[StackPosition],
+) -> Option<ClassReference<'gc>> {
+    if !kept.contains(&Heap::class_word_of(frame)) {
+        return None;
+    }
+    let class = mutator.heap.walked_current_class(frame);
+    debug_assert!(class.is_some(), "internal: a kept class is one");
+    class
+}
+
 /// The current class of an inlined scope whose receiver is `receiver`, as
 /// `recipe` finds it -- as optimized code computes it before the scope's
 /// frame nodes -- from its receiver or from the current class of a scope
@@ -1668,6 +1981,7 @@ fn write_baseline_frame(
         stop_the_entry(mutator, program_counter);
         return;
     };
+    let kept = Kept::by_record_of(mutator, callee.registers);
     let header = machine_frame(
         &mut mutator.heap,
         callee.registers.header(installed.code.argument_count),
@@ -1676,6 +1990,8 @@ fn write_baseline_frame(
         Some(callee.caller),
     );
     write_and_adopt(mutator, &header);
+    kept.give_objects_back(mutator);
+    let _ = kept.write_registers(mutator, callee.registers);
 }
 
 /// What a frame of optimized code is rebuilt for.

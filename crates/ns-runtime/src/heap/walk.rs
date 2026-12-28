@@ -121,6 +121,26 @@ impl StackPosition {
     }
 }
 
+/// A position as a key: a map of what is known of frames has them in the
+/// stack's order, the outermost first.
+#[cfg(ns_jit)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct FromOutermost(u32);
+
+#[cfg(ns_jit)]
+impl From<StackPosition> for FromOutermost {
+    fn from(position: StackPosition) -> FromOutermost {
+        FromOutermost(position.0)
+    }
+}
+
+#[cfg(ns_jit)]
+impl From<PhysicalFrame> for FromOutermost {
+    fn from(frame: PhysicalFrame) -> FromOutermost {
+        FromOutermost(frame.0.0)
+    }
+}
+
 /// A frame on the stack, named by where its header lies: one or more
 /// scopes. Unlike an `ActivationReference` it says nothing of the header's
 /// words, so that it can name a frame machine code is still pushing, and
@@ -325,10 +345,16 @@ impl<'gc> ScopeCursor<'gc> {
             Scope::Suspended(_) => return None,
         };
         heap.check_activation(activation);
-        debug_assert!(
-            !heap.returns_into_standing(activation),
-            "internal: a walk passes compiled frames that stand"
-        );
+        #[cfg(ns_jit)]
+        if heap.returns_into_standing(activation) {
+            return Some(ScopeCursor {
+                scope: Scope::Standing(heap.innermost_standing_below(activation)),
+                // Nothing but a send's value comes back to compiled code.
+                callee_delivers: true,
+            });
+        }
+        #[cfg(ns_jit)]
+        heap.check_frame_below_is_read(activation);
         let below = heap.stack.caller(activation.offset)?;
         Some(ScopeCursor {
             scope: Scope::Standing(heap.activation_handle(below)),
@@ -347,8 +373,7 @@ impl<'gc> ScopeCursor<'gc> {
         // above is not where the window ends. Only the depth limit's
         // reserve and the debugger ask.
         // Past frames that stand in machine code, which the depth limit's
-        // reserve has made the interpreter's where one is the answer
-        // (`Mutator::depth_reserve_held`).
+        // reserve asks for itself (`jit::held::scope_above`).
         let mut above = None;
         for offset in heap.stack.offsets() {
             let scope = ScopeCursor::standing(heap.activation_handle(offset));
@@ -475,6 +500,28 @@ impl<'gc> ScopeCursor<'gc> {
         match self.scope {
             Scope::Standing(activation) => heap.activation_kind(activation),
             Scope::Suspended(frame) => heap.frame_kind(frame).activation_kind(),
+        }
+    }
+
+    /// What the scope's method was sent as, of one that runs a method.
+    ///
+    /// Unlike `kind`, it may be asked of a scope whose block its compiled
+    /// code never made (`jit::held::make_readable`).
+    pub(crate) fn sent_selector(self, heap: &Heap<'gc>) -> Option<Symbol> {
+        if self.runs_a_block(heap) {
+            return None;
+        }
+        match self.kind(heap) {
+            ActivationKind::Method(selector) => Some(selector),
+            _ => None,
+        }
+    }
+
+    /// Whether the scope runs a block, whether or not that one is an object.
+    pub(crate) fn runs_a_block(self, heap: &Heap<'gc>) -> bool {
+        match self.scope {
+            Scope::Standing(activation) => heap.activation_runs_a_block(activation),
+            Scope::Suspended(_) => matches!(self.kind(heap), ActivationKind::Closure(_)),
         }
     }
 
@@ -653,6 +700,22 @@ impl<'gc> ScopeCursor<'gc> {
 }
 
 impl<'gc> Heap<'gc> {
+    /// Writes the caller word of `callee`, a compiled frame that stands, whose
+    /// arguments begin at `start`: the scope that called it. Nothing takes the
+    /// stack's top from the word, since a frame is written again before it is
+    /// popped.
+    #[cfg(ns_jit)]
+    pub(crate) fn link_standing(
+        &mut self,
+        callee: PhysicalFrame,
+        start: StackPosition,
+        caller: PhysicalFrame,
+    ) {
+        let link = super::frames::caller_link_word(caller.offset(), start.words(), start.words());
+        let place = callee.offset() as usize + super::frame_header::CALLER;
+        self.stack.frames.set_committed_word(place, link.bits());
+    }
+
     /// Every scope on the stack, innermost first, whatever run it belongs
     /// to and whether or not the one above returns to it
     /// (`ScopeCursor::below`; `ScopeCursor::sender` follows whom a scope
@@ -724,6 +787,9 @@ impl<'gc> Heap<'gc> {
         self.standing_scopes()
             .map(|scope| {
                 let program_counter = scope.program_counter(self);
+                if scope.runs_a_block(self) {
+                    return format!("block at {program_counter}");
+                }
                 let what = match scope.kind(self) {
                     ActivationKind::Method(sent) => selector_of(scope, sent).to_string(),
                     ActivationKind::Closure(_) => "block".to_owned(),
