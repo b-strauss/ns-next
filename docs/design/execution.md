@@ -1898,22 +1898,20 @@ expired. So the first publication holds every run whose artifact still
 stood, a file GitHub's cache served late is healed, and a lost website is
 made again from the newest artifact, for 90 days after the last timed run.
 The benchmark run gathers the same union into its own artifact; where that
-fails, the step is marked, the scores are uploaded all the same, and a note,
-`history-failed.txt`, takes the history's place.
+fails, the step is marked and the scores are uploaded all the same.
 
 A website's file that cannot be read or is malformed stops the publication,
 the book's too, and the website stays as it was. An artifact that cannot be
 read or is malformed is left out with a warning naming it: a run the website
 has stays there through the union. After a 404 the artifacts are the only
-source, so a broken one stops the publication, and so does a note where no
-artifact holds a whole history; artifacts without either are from before the
-script, and the publication is the first.
+source, so a broken one stops the publication, and so do artifacts that hold
+no run. With no artifact either, the book is published alone, with a
+warning, and the page comes with the next benchmark run.
 
-What stopped is set going by hand: after a 404 with no artifact left, by
-starting the benchmarks; after a 404 with an artifact the error names, by
-deleting that artifact, which loses its run, and with a note named the runs
-older than the artifacts too, if the website ever had them; with a malformed
-file on the website only by a change of the script.
+What stopped is set going by hand: after a 404 by deleting the artifact the
+error names, which loses its run, or, where none holds a run, by starting
+the benchmarks; with a malformed file on the website only by a change of the
+script.
 
 A deployment to GitHub Pages replaces the whole website, so one workflow
 deploys, `.github/workflows/spec.yml`: the book and the history together, at

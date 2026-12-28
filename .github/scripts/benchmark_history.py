@@ -14,7 +14,8 @@ that cannot be read or is malformed is left out with a warning.
 
 The site answering 404 is the first publication, or a lost site, and the
 artifacts are then the only source: each has to be sound, and one has to
-hold a whole history, unless none was left by this script yet.
+hold a run. Where there is no artifact either, there is no history:
+`gather` warns, writes nothing and ends with exit status 0.
 
 `page` writes the page: one HTML file, `benchmark_history.html` with the
 history put into it.
@@ -45,7 +46,6 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-import zlib
 
 FORMAT = 1
 BRANCH = "master"
@@ -54,8 +54,6 @@ ARTIFACT_PREFIX = "are-we-fast-yet-"
 SCORES_FILE = "scores.csv"
 FIGURES_FILE = "bench-parse.json"
 HISTORY_FILE = "history.json"
-# In the artifact of a run whose `gather` failed, in the history's place.
-FAILED_FILE = "history-failed.txt"
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
@@ -291,11 +289,13 @@ def files_of(artifact, repository, ask):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             return {
                 name: archive.read(name)
-                for name in (SCORES_FILE, FIGURES_FILE, HISTORY_FILE, FAILED_FILE)
+                for name in (SCORES_FILE, FIGURES_FILE, HISTORY_FILE)
                 if name in archive.namelist()
             }
-    except (zipfile.BadZipFile, zlib.error, EOFError) as error:
-        raise Refusal(f"artifact {artifact['id']} is no sound archive: {error}") from error
+    # A damaged archive raises whatever the byte it breaks on leads to: a
+    # `zlib.error`, an `EOFError`, a `RuntimeError` and more.
+    except Exception as error:
+        raise Refusal(f"artifact {artifact['id']} is no sound archive: {error!r}") from error
 
 
 def run_of(artifact, files, source):
@@ -311,7 +311,8 @@ def run_of(artifact, files, source):
 
 
 def gathered(repository, own=None, fetch=download, ask=ask_github):
-    """The union of every source, by run; `own` is the calling run's record."""
+    """The union of every source, by run, empty where there is none at all;
+    `own` is the calling run's record."""
     address = site_address(repository)
     published = fetch(address)
     on_site = {} if published is None else parse_history(published, address)
@@ -323,8 +324,8 @@ def gathered(repository, own=None, fetch=download, ask=ask_github):
 
     from_artifacts = {}
     whole = None
-    failed = []
-    for artifact in benchmark_artifacts(repository, ask):
+    artifacts = benchmark_artifacts(repository, ask)
+    for artifact in artifacts:
         source = f"artifact {artifact['id']} ({artifact['name']})"
         try:
             files = files_of(artifact, repository, ask)
@@ -338,8 +339,6 @@ def gathered(repository, own=None, fetch=download, ask=ask_github):
             from_artifacts[run["run"]] = run
         if HISTORY_FILE in files:
             whole = (files[HISTORY_FILE], source)
-        if FAILED_FILE in files:
-            failed.append(source)
 
     # The newest one alone: it holds what the older ones hold.
     kept = {}
@@ -349,15 +348,14 @@ def gathered(repository, own=None, fetch=download, ask=ask_github):
         except Refusal as refusal:
             leave_out(refusal)
 
-    if published is None and whole is None and failed:
-        raise Refusal(
-            f"{address} answers 404 and no artifact holds a whole history, "
-            f"which failed in {', '.join(failed)}"
-        )
     # The site's runs are all in it, whatever the other sources lack.
     union = {**kept, **on_site, **from_artifacts}
     if own is not None:
         union[own["run"]] = own
+    if not union and published is None and not artifacts:
+        reason = f"{address} answers 404 and there is no artifact: no history"
+        print(log_command("warning", reason), file=sys.stderr)
+        return {}
     if not union:
         raise Refusal(f"neither {address} nor an artifact holds a run")
     print(
@@ -418,7 +416,9 @@ def main(arguments):
     options = parse_options(arguments)
     try:
         if options.command == "gather":
-            write(options.output, written_history(gathered(options.repository, own_run(options))))
+            runs = gathered(options.repository, own_run(options))
+            if runs:
+                write(options.output, written_history(runs))
         else:
             data = pathlib.Path(options.history).read_bytes()
             history = written_history(parse_history(data, options.history))

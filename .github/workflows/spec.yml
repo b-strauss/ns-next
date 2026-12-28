@@ -14,7 +14,8 @@
 # made again at every publication from that file and the benchmark runs'
 # artifacts (`.github/scripts/benchmark_history.py`; `docs/design/
 # execution.md`, "The history on the website"). When it cannot be, nothing
-# is published and the website stays as it was.
+# is published and the website stays as it was; where neither holds any, the
+# book is published alone.
 
 name: Website
 
@@ -109,8 +110,10 @@ jobs:
           mkdir -p "$PAGES"
           python3 -E -S -B .github/scripts/benchmark_history.py gather \
             --repository "$GITHUB_REPOSITORY" --output "$PAGES/history.json"
-          python3 -E -S -B .github/scripts/benchmark_history.py page \
-            --history "$PAGES/history.json" --output "$PAGES/index.html"
+          if [ -f "$PAGES/history.json" ]; then
+            python3 -E -S -B .github/scripts/benchmark_history.py page \
+              --history "$PAGES/history.json" --output "$PAGES/index.html"
+          fi
 
       # rust-toolchain.toml pins the toolchain; rustup installs it here.
       - name: Install the pinned toolchain
@@ -135,7 +138,9 @@ jobs:
           PAGES: ${{ runner.temp }}/benchmarks
         run: |
           test ! -e target/spec/html/benchmarks
-          cp -R "$PAGES" target/spec/html/benchmarks
+          if [ -f "$PAGES/index.html" ]; then
+            cp -R "$PAGES" target/spec/html/benchmarks
+          fi
 
       - uses: actions/configure-pages@v6
 

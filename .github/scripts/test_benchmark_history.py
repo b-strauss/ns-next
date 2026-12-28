@@ -140,27 +140,22 @@ class Gathering(unittest.TestCase):
         self.github.add(3, {"scores.csv": scores_of(), "history.json": history_of(record(1))})
         self.assertEqual(sorted(self.gathered(None)), [2, 3, 4])
 
-    def test_a_404_is_filled_from_the_artifacts_and_refused_without_any(self):
-        self.refused(None, "neither .* nor an artifact holds a run")
+    def test_a_404_is_filled_from_the_artifacts(self):
         self.github.add(1, {"scores.csv": scores_of()})
         self.assertEqual(sorted(self.gathered(None)), [1])
+        self.github.add(4, {"scores.csv": scores_of(), "history.json": history_of(record(3))})
+        self.assertEqual(sorted(self.gathered(None)), [1, 3, 4])
+
+    def test_a_404_without_an_artifact_is_no_history(self):
+        self.assertEqual(self.gathered(None), {})
+        self.assertIn("there is no artifact", self.warnings()[0])
+
+    def test_a_404_is_refused_where_the_artifacts_hold_no_run(self):
+        self.github.add(1, {})
+        self.refused(None, "neither .* nor an artifact holds a run")
 
     def test_a_history_without_a_run_is_refused(self):
         self.refused(b'{"format":1,"runs":[]}', "neither .* nor an artifact holds a run")
-
-    def test_a_404_needs_a_whole_history_once_this_script_left_an_artifact(self):
-        self.github.add(1, {"scores.csv": scores_of()})
-        self.github.add(2, {"scores.csv": scores_of(), "history-failed.txt": b""})
-        self.refused(None, "404 and no artifact holds a whole history.*artifact 101 ")
-        self.assertEqual(sorted(self.gathered(history_of(record(3)))), [1, 2, 3])
-        self.github.add(4, {"scores.csv": scores_of(), "history.json": history_of(record(3))})
-        self.assertEqual(sorted(self.gathered(None)), [1, 2, 3, 4])
-
-    def test_the_benchmark_run_leaves_the_note_that_its_history_failed(self):
-        workflow = history.TEMPLATE.parents[1] / "workflows" / "benchmarks.yml"
-        text = workflow.read_text(encoding="utf-8")
-        self.assertIn(f'> "$SCRATCH/{history.FAILED_FILE}"; exit 1;', text)
-        self.assertIn(f"${{{{ runner.temp }}}}/{history.FAILED_FILE}\n", text)
 
     def test_the_sites_record_of_a_run_wins_over_the_kept_one(self):
         self.github.add(4, {"scores.csv": scores_of(), "history.json": history_of(record(1, 9.0))})
@@ -251,6 +246,29 @@ class Gathering(unittest.TestCase):
         self.github.archives[address] = b"no archive"
         self.assertEqual(sorted(self.gathered(site)), [1, 2])
         self.assertIn(f"artifact {number} is no sound archive", self.warnings()[0])
+
+    def test_a_damaged_archive_is_left_out_whatever_it_raises(self):
+        site = history_of(record(1))
+        number = self.github.add(2, {})
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("scores.csv", scores_of())
+        damaged = bytearray(packed.getvalue())
+        # The first byte of the data, behind the header and the name.
+        damaged[30 + len("scores.csv")] = 0
+        address = f"repos/{REPOSITORY}/actions/artifacts/{number}/zip"
+        self.github.archives[address] = bytes(damaged)
+        self.assertEqual(sorted(self.gathered(site)), [1])
+        self.assertIn("while decompressing", self.warnings()[0])
+
+        self.github.archives[address] = packed.getvalue()
+        for error in (EOFError(), RuntimeError("encrypted"), ValueError("negative seek")):
+            with (
+                self.subTest(error=error),
+                mock.patch.object(zipfile.ZipFile, "read", side_effect=error),
+            ):
+                self.assertEqual(sorted(self.gathered(site)), [1])
+                self.assertIn(type(error).__name__, self.warnings()[0])
 
     def test_an_artifact_that_cannot_be_downloaded_is_left_out(self):
         self.github.add(2, {"scores.csv": scores_of()})
@@ -400,6 +418,10 @@ class Calling(unittest.TestCase):
     def test_a_refusal_fails_and_writes_nothing(self):
         with self.assertRaisesRegex(SystemExit, "^::error::"):
             self.gather(b"broken")
+        self.assertFalse(self.output.exists())
+
+    def test_no_history_writes_nothing_and_succeeds(self):
+        self.gather(None, "feature/faster")
         self.assertFalse(self.output.exists())
 
 

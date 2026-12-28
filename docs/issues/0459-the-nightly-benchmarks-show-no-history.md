@@ -68,8 +68,8 @@ ns-next against Java from the same run and runs per second.
   and the scores of every artifact of a run on `master` that has not expired.
   When the website's file cannot be read or is malformed, nothing is
   published. A broken artifact is left out with a warning, but after a 404,
-  where the artifacts are the only source, it ends the publication, as does a
-  404 without a whole history in any artifact once this script has left one.
+  where the artifacts are the only source, it ends the publication. After a
+  404 without any artifact the book is published alone.
 - `benchmark_history.py page` puts the history into
   `.github/scripts/benchmark_history.html`, one file with its styles and
   script inline, which imports Apache ECharts 6.1.0 from jsDelivr, held to its
