@@ -69,7 +69,11 @@ Linux jobs, compared on 2026-12-28. Seconds of tests, summed:
 - **The runner.** The nights of 2026-12-16 and 2026-12-18 ran the same tests of
   the same commit, and each test took 1.4 times as long in the second. The 6,723
   tests that ran on 2026-12-22 took 1.94 times as long as the same tests the
-  night after, by about the same factor each.
+  night after, by about the same factor each. On 2026-12-10 the tests took twice
+  as long as on 2026-12-16, the compiler's and the optimizer's analyses, which
+  run no program, 1.3 to 1.6 times. No commit between the two touched the
+  collector, and the other jobs of that night were not slow, so it was most
+  likely that job's machine, whose hardware its log does not name.
 - **Tests added.** The converted goldens, added between 2026-12-18 and
   2026-12-22, took 3,534 s of the 12,431 on 2026-12-23. What was added between
   2026-12-07 and 2026-12-16 took 2,061 s, the generated number arithmetic a

@@ -123,9 +123,9 @@ The names and the runs are the proposal's, on the branch
 
 A pull request's stress jobs take 68 to 85 minutes together, both lowerings, the
 longest 24, on three runs of 2026-12-28. A job a mode took 212 minutes, the
-longest 27, the optimized lowering alone. A night's jobs on Linux x64 take 138
-instead of 313 minutes, the longest 38 instead of 66. All seven at once take 376
-s on the development machine, against 561.
+longest 27, the optimized lowering alone. A night's seven on Linux x64 take 129
+instead of 314 minutes, the archive's job not counted, the longest 38 instead of
+66. All seven at once take 376 s on the development machine, against 561.
 
 Five defects put back one at a time are each found by the run meant for them,
 thin from seed 7. [README.md](../design/README.md), "Gates", has the table, and
@@ -139,7 +139,7 @@ gate's time on the development machine.
 - Several modes in one run cost little more than one, since most of a run's time
   is the suite's own, and what goes wrong between two of them shows: a stale
   code address after a compaction failed 56 tests under `moving-code` and none
-  under any mode alone.
+  of the goldens under `COMPACT_CODE` or `DISCARD_OPTIMIZED` alone.
 - Thin pacing and a constant seed on a pull request (decided with the user on
   2026-12-27): a check that fails there was broken by the change it runs over. A
   fresh seed at night looks at other safepoints every time.

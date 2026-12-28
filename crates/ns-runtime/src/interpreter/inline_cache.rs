@@ -731,6 +731,11 @@ impl InlineCaches {
         self.truncate_initializer_records(self.sites.len());
         let mut starts: Vec<FeedbackBase> = freed.into_iter().map(|(base, _)| base).collect();
         starts.sort_unstable_by_key(|base| base.raw());
+        // Whoever asks for a base among them searches by halves.
+        debug_assert!(
+            starts.is_sorted_by(|before, after| before.raw() < after.raw()),
+            "internal: a range of sites was freed twice"
+        );
         starts
     }
 

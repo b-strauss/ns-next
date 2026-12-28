@@ -651,17 +651,20 @@ of `moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the
 728 golden programs, thin and optimized, and no defect needed the two together
 (2026-12-28).
 
-**What the runs find.** Five defects were put back one at a time, four the
-branch of standing optimized frames had and one made for the purpose, and the
-suite run over each, thin from seed 7 (2026-12-28; a `-` was not run):
+**What the runs find.** Five defects were put into the runtime one at a time and
+the suite run over each, thin from seed 7 (2026-12-28). The branch of standing
+optimized frames had had the first three, the second of them put back in another
+form, since its old one changes nothing any more. The last two were made for the
+purpose. A mode alone ran over the goldens only, but for the third defect, which
+no golden shows:
 
-| Defect | The run that finds it, its failed tests | No mode | One mode alone, over goldens |
+| Defect | The run that finds it, its failed tests | No mode | One mode alone |
 |---|---|---|---|
-| an exit's address left stale by a compaction | `moving-code`, 56 | 1 | none; `COMPACT_CODE` with `DISCARD_OPTIMIZED` 18 |
-| what a standing frame keeps, misread in the wide form | `moving-code`, 21; `suspended-frames`, 13 | 7 | - |
-| a breakpoint's hit counted twice at a stop not made | `suspended-frames`, 1 | 0 | - |
-| a divorced frame's copy not remembered | `suspended-frames`, 857 | 3 | `COLLECT_NURSERY` 314 |
-| a freed code id's machine entry row left standing | `moving-code`, 178 | 29 | `COLLECT_HEAP` 80 |
+| an exit's address left stale by a compaction | `moving-code`, 56 | 1 | `COMPACT_CODE` 0, `DISCARD_OPTIMIZED` 0; the two together 18 |
+| a word of a standing frame that the collector may drop, counted as kept: the registers asked for were the dead ones, not those the collector nils | `moving-code`, 21; `suspended-frames`, 13 | 7 | `OPTIMIZE_EARLY` 2; `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY` 0 |
+| a breakpoint's hit counted twice at a stop not made | `suspended-frames`, 1 | 0 | `SUSPEND_FRAMES`, by the same test |
+| a divorced frame's copy not remembered | `suspended-frames`, 857 | 3 | `COLLECT_NURSERY` 314; `SUSPEND_FRAMES`, `COLLECT_HEAP`, `MOVE_OBJECTS` 0 |
+| a freed code id's machine entry row left standing | `moving-code`, 178 | 29 | `COLLECT_HEAP` 80; `MOVE_OBJECTS`, `COLLECT_NURSERY` 5, which fail with no mode too |
 
 The breakpoint's depended on when a debugger's command arrived, so that one
 night could miss it; a test that decides the moment now finds it at every run,
@@ -898,8 +901,9 @@ A night's plan takes 1 minute, its archives 8, 4 and 9, `release-checks` on
 AArch64 21. No run takes an hour, so none is split. The seven jobs of a pull
 request take 68 to 85 minutes together, both lowerings; a job a mode took 212 in
 20 jobs on the same branch the day before, the optimized lowering alone, the
-longest 27. A night's jobs on Linux x64 take 138 minutes together, against 313
-with a job a mode on 2026-12-27, the longest 66.
+longest 27. A night's seven on Linux x64 take 129 minutes together, against 314
+in 18 on 2026-12-27, one a mode and one without the JIT, the longest 66; neither
+figure has the archive's job.
 
 Most of `release-checks` is its suite, 864 s for 2,385 s of tests on four cores.
 One test, the editor's work over every damaged text, takes 469 s of them and ran

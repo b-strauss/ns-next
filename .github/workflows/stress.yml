@@ -14,8 +14,6 @@
 # runs each run from it, a job each: the suite under it, then run-corpus
 # under its modes. The release checks run here on AArch64 too, where a size
 # a type takes under its JIT shows.
-#
-# The timeout of a run's job is generous until its length is measured.
 
 name: Stress
 

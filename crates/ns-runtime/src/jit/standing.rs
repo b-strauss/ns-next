@@ -1303,7 +1303,7 @@ fn names_into(mutator: &Mutator<'_>, names: &NamedByFrames, roots: &mut StackRoo
 /// named, that every number the frames that stand name still names what it
 /// did when they were described (`roots_into`): each body's code its id, the
 /// feedback bases of the body and of the scopes it inlined none of
-/// `freed_ranges`, each guard and each level an application.
+/// `freed_ranges`, which ascend, each guard and each level an application.
 #[cfg(debug_assertions)]
 pub(crate) fn verify_named_ids(
     mutator: &Mutator<'_>,
@@ -1324,10 +1324,9 @@ pub(crate) fn verify_named_ids(
         let mut roots = StackRoots::default();
         names_into(mutator, names, &mut roots);
         assert!(
-            roots
-                .feedback_bases
-                .iter()
-                .all(|base| !freed_ranges.contains(base)),
+            roots.feedback_bases.iter().all(|base| freed_ranges
+                .binary_search_by_key(&base.raw(), |freed| freed.raw())
+                .is_err()),
             "internal: a feedback base a standing frame names was reclaimed"
         );
         assert!(
