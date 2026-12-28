@@ -433,6 +433,95 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `count` variables declared as one value and turned together, by a send the
+/// site records nothing of, since a slot named `doesNotUnderstand` answers it:
+/// nothing but the refused frame says that they turned. Two classes run the
+/// loop, each in a copy of its own.
+fn a_loop_of_shared_variables(count: usize) -> String {
+    let names: Vec<String> = (0..count).map(|index| format!("shared{index}")).collect();
+    let pairs = || names.iter().zip(&names[1..]);
+    let declared: String = pairs()
+        .map(|(source, name)| format!("{name} ::= {source}. "))
+        .collect();
+    let turned: String = pairs()
+        .map(|(source, name)| format!("{name}:: {source}. "))
+        .collect();
+    let (first, answered) = (&names[0], names.join(". "));
+    formatdoc! {"
+        class Subject = Object new () (
+          class Base = (
+            |
+              doesNotUnderstand ::= nil.
+            |
+          ) ()
+          class Counter = Base () (
+            public loop: limit = (
+              |
+                {first} ::= 1 = 2.
+                {declared}
+                sum ::= 0.
+                index ::= 1.
+              |
+              [index <= limit] whileTrue: [
+                index = 2 ifTrue: [ {first}:: super zork. {turned} ].
+                sum:: sum + 1.
+                index:: index + 1.
+              ].
+              ^{{{answered}. sum}}
+            )
+          )
+          class First = Counter () () : ()
+          class Second = Counter () () : ()
+          public first = (
+            ^First new loop: 200000
+          )
+          public second = (
+            ^Second new loop: 200000
+          )
+        ) : ()
+    "}
+}
+
+ns_runtime::for_each_lowering! {
+    /// Every register that turned is recorded at one refusal, those the copy
+    /// holds to the first one's word among them, whose word still is that one's:
+    /// however many share the value, one compile takes the frame.
+    // spec: vm.machine.refusal-is-feedback
+    fn registers_that_share_a_value_and_turn_together_cost_one_compile(lowering) {
+        for count in [1, 3, 6] {
+            let mut subject = Subject::new(&a_loop_of_shared_variables(count), lowering);
+            let mut expected = vec!["an instance of First"; count];
+            expected.push("200000");
+            assert_eq!(subject.send("first", &[]), expected);
+            if pins_the_tiers(lowering) {
+                let statistics = subject.statistics();
+                assert_eq!(statistics.optimized_switch_refusals, 1, "{count} {statistics:?}");
+                assert_eq!(statistics.replaced_copies, 1, "{count} {statistics:?}");
+                assert_eq!(statistics.optimized_switches, 1, "{count} {statistics:?}");
+            }
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// What one class's copy refused is no feedback for another's: where the
+    /// sites say nothing of the turn, the second copy is compiled as the first
+    /// was, and refuses its own frame.
+    // spec: vm.machine.refusal-is-feedback
+    fn another_key_s_copy_is_compiled_as_if_nothing_was_refused(lowering) {
+        let mut subject = Subject::new(&a_loop_of_shared_variables(1), lowering);
+        let mut done = Vec::new();
+        for (selector, turned) in [("first", "an instance of First"), ("second", "an instance of Second")] {
+            assert_eq!(subject.send(selector, &[]), [turned, "200000"]);
+            let statistics = subject.statistics();
+            done.push((statistics.optimized_switch_refusals, statistics.replaced_copies));
+        }
+        if pins_the_tiers(lowering) {
+            assert_eq!(done, [(1, 1), (2, 2)]);
+        }
+    }
+}
+
 /// `turning:deep:to:` calls itself in its loop, so that frames of one copy stand
 /// one below another, and the innermost turns its variable; each goes on in its
 /// loop once the one below has returned.

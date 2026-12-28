@@ -15711,8 +15711,11 @@ end.
 **The refusal is feedback, as a trap is.** `note_refused_switch` records it with
 the body (`JitSlot::arrivals`, `jit/arrivals.rs`), by the key of the copy that
 refused and the program counter of the loop's head: every register that fails a
-fact at once (`failed_words`), so that a loop whose variables turned together
-costs one compile, and what the frame holds in it. Two refusals join. A
+fact at once (`failed_words`), and what the frame holds in it. Of the registers
+that share a value only the first has the fact of its kind or constant, the
+others only that their word is that one's, which still holds where all turned to
+one new value; so where the first fails, they fail with it. A loop whose
+variables turned together thus costs one compile. Two refusals join. A
 register's `Arrived` is nothing, then a `SmallInteger`, a Boolean or a `Float`,
 then any value, and the join of two that differ is any value; a head's registers
 grow by one; `reached`, set by a refusal for want of a poll, stays set. So a
@@ -15793,11 +15796,12 @@ and a debug build refuses to reclaim a body where nobody has. The replaced copy
 is an `invalidated` event with the cause `replaced` and counted in
 `JitStatistics::replaced_copies`, apart from the invalidated ones.
 
-**What it costs.** A refusal looks at each fact of the head once and at the
-body's records once, one a loop's head and key. A compile looks at each recorded
-register once a block of its loop, finds a head's record by a binary search, and
-walks the body twice for the reached heads. A body that refused no frame has an
-empty record, and its compile does none of it.
+**What it costs.** A refusal looks at each fact of the head once, finds its
+record among the body's, one a loop's head and key, and joins the two in one
+walk over the registers of both, those of the refusal sorted first. A compile
+looks at each recorded register once a block of its loop, finds a head's record
+by a binary search, and walks the body twice for the reached heads. A body that
+refused no frame has an empty record, and its compile does none of it.
 
 Rejected: raising the version at a refusal, which would move a copy that did
 nothing wrong towards the one that speculates nothing; compiling a copy beside

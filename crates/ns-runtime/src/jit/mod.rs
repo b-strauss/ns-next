@@ -7056,11 +7056,14 @@ fn own_copy_refuses(
         Some(poll) => match switch_refusal(mutator, copy, poll, &chain)? {
             OptimizedSwitchRefusal::ValueKind
             | OptimizedSwitchRefusal::Constant
-            | OptimizedSwitchRefusal::SharedValue => RefusedAt::Values(
-                failed_words(mutator, &poll.facts, &chain)
+            | OptimizedSwitchRefusal::SharedValue => {
+                let mut failed: Vec<(u16, Arrived)> = failed_words(mutator, &poll.facts, &chain)
                     .map(|failed| (failed.register.register, failed.arrived))
-                    .collect(),
-            ),
+                    .collect();
+                // The facts come by value; a record is joined by register.
+                failed.sort_unstable_by_key(|(register, _)| *register);
+                RefusedAt::Values(failed)
+            }
             _ => return None,
         },
     };
@@ -9610,6 +9613,13 @@ struct FailedWord {
 
 /// The words of the frames of `chain` that fail one of `facts`, which name the
 /// chain's scopes. One look at each fact.
+///
+/// A register held to the word of another that failed fails with it, though the
+/// two words may still be one: of the registers bound to a value only the first
+/// has the fact of its kind or its constant (`metadata::entry_facts`), so that
+/// registers that turned together would else be named one a refusal. It comes
+/// after that one, so that the first word that fails, and whether one does, is
+/// what the facts say.
 #[cfg(ns_jit)]
 fn failed_words<'mutator>(
     mutator: &'mutator Mutator<'_>,
@@ -9643,6 +9653,10 @@ fn failed_words<'mutator>(
             .iter()
             .any(|activation| heap.retains_registers(*activation))
     };
+    let key = |register: optimizing::metadata::ScopeRegister| {
+        u32::from(register.scope) << 16 | u32::from(register.register)
+    };
+    let mut failed: HashSet<u32, IdentityBuildHasher> = HashSet::default();
     facts.words.iter().filter_map(move |fact| {
         if !fact.retained_by.is_none_or(made_a_block) {
             return None;
@@ -9656,9 +9670,16 @@ fn failed_words<'mutator>(
             Holds::Boolean => (is_boolean(bits), OptimizedSwitchRefusal::ValueKind),
             Holds::Float => (is_float(fact.register), OptimizedSwitchRefusal::ValueKind),
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
-            Holds::SameAs(other) => (bits == word(other), OptimizedSwitchRefusal::SharedValue),
+            Holds::SameAs(other) => (
+                !failed.contains(&key(other)) && bits == word(other),
+                OptimizedSwitchRefusal::SharedValue,
+            ),
         };
-        (!holds).then(|| FailedWord {
+        if holds {
+            return None;
+        }
+        failed.insert(key(fact.register));
+        Some(FailedWord {
             register: fact.register,
             reason,
             arrived: if Immediate::is_small_integer_word(bits) {

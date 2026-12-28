@@ -52,7 +52,8 @@ pub(crate) struct LoopArrivals {
     /// code before the loop ran, whatever its sites say
     /// (`Snapshot::run_to_reached_loops`).
     pub(crate) reached: bool,
-    /// The registers a frame failed a fact of, each once, and what came in it.
+    /// The registers a frame failed a fact of, each once and ascending, and what
+    /// came in it.
     pub(crate) registers: Vec<(u16, Arrived)>,
 }
 
@@ -66,11 +67,28 @@ impl LoopArrivals {
             }
             RefusedAt::Values(failed) => failed,
         };
-        for (register, arrived) in failed {
-            match self.registers.iter_mut().find(|(each, _)| each == register) {
-                Some((_, known)) => *known = known.joined(*arrived),
-                None => self.registers.push((*register, *arrived)),
-            }
+        debug_assert!(
+            failed.is_sorted_by(|(first, _), (second, _)| first < second),
+            "internal: a refusal names each register once, ascending"
+        );
+        // One walk over both, since a frame refused at every run-out joins again
+        // each time.
+        let mut known = std::mem::take(&mut self.registers).into_iter().peekable();
+        let mut failed = failed.iter().copied().peekable();
+        loop {
+            #[cfg(test)]
+            tests::count_a_step();
+            let next = match (known.peek(), failed.peek()) {
+                (Some((first, _)), Some((second, _))) if first == second => known
+                    .next()
+                    .zip(failed.next())
+                    .map(|((register, known), (_, arrived))| (register, known.joined(arrived))),
+                (Some((first, _)), Some((second, _))) if second < first => failed.next(),
+                (Some(_), _) => known.next(),
+                (None, _) => failed.next(),
+            };
+            let Some(joined) = next else { break };
+            self.registers.push(joined);
         }
     }
 }
@@ -82,7 +100,8 @@ impl LoopArrivals {
 pub(crate) enum RefusedAt {
     /// The copy lays out no way around the loop.
     NoPoll,
-    /// Every register that failed a fact, and what it held.
+    /// Every register that failed a fact, each once and ascending, and what it
+    /// held.
     Values(Vec<(u16, Arrived)>),
 }
 
@@ -228,6 +247,8 @@ pub(crate) enum Asks {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::{Arrived, LoopArrivals, RefusedAt};
 
     const ALL: [Arrived; 4] = [
@@ -249,6 +270,52 @@ mod tests {
                 assert!(joined == first || joined == Arrived::Any);
             }
         }
+    }
+
+    thread_local! {
+        /// The steps joins have taken, each past a register of one side or both.
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count_a_step() {
+        STEPS.set(STEPS.get() + 1);
+    }
+
+    /// A refusal repeated at every run-out looks at each register of the record
+    /// and of the refusal once, however many there are.
+    // spec: vm.machine.refusal-is-feedback
+    #[test]
+    fn a_join_looks_at_each_register_once() {
+        let every = |step: usize, kind| -> Vec<(u16, Arrived)> {
+            (0..2_000)
+                .step_by(step)
+                .map(|register| (register, kind))
+                .collect()
+        };
+        let mut arrivals = LoopArrivals {
+            head: 5,
+            reached: false,
+            registers: Vec::new(),
+        };
+        let mut joined = |refused: Vec<(u16, Arrived)>| {
+            // One more finds both at their end.
+            let most = arrivals.registers.len() + refused.len() + 1;
+            STEPS.set(0);
+            arrivals.join(&RefusedAt::Values(refused));
+            assert!(STEPS.get() <= most, "{} steps for {most}", STEPS.get());
+            arrivals.registers.clone()
+        };
+        joined(every(2, Arrived::Float));
+        joined(every(3, Arrived::SmallInteger));
+        let first = joined(every(1, Arrived::Float));
+        assert_eq!(joined(every(1, Arrived::Float)), first);
+        let expected: Vec<(u16, Arrived)> = (0..2_000)
+            .map(|register| {
+                let turned = register % 3 == 0;
+                (register, if turned { Arrived::Any } else { Arrived::Float })
+            })
+            .collect();
+        assert_eq!(first, expected);
     }
 
     // spec: vm.machine.refusal-is-feedback

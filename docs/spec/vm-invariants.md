@@ -2965,23 +2965,24 @@ r[vm.machine.refusal-is-feedback]
 A frame its body's own copy refuses at a loop's head because a register does not
 hold the kind, the constant or the other register's value the code takes it for,
 or because the copy has no poll at the head, is recorded for the copy's key and
-the head: each register that failed with what it held, and that the head was
-reached. A record only climbs: from nothing to a `SmallInteger`, a Boolean or a
-`Float`, where every refused frame brought one, and from there to any value. The
-compiles for that key read it, and no other compile, and read it as layout
-alone: at the head and at every loop around it each recorded register is a value
-of its own, of the kind recorded at most, or is read from the frame's word, and
-no site on the way to a head that was reached is taken for one that never ran.
-The compile that reads it takes the place of the copy that refused, once the
-body has run four times as long as the copy waited for, and a loop's head asks
-for at most two a key, the second after four times the first one's wait; a head
-no compile has helped, or whose compile was refused, asks for none. None raises
-the copy's version, and a key that refused no frame is compiled as if nothing
-were recorded. The old copy serves every frame until the new one is installed,
-and every way into it then enters the new one; a frame that stands in the old
-copy goes on there, and its code is kept as long as one does. A refusal by the
-copy of a caller that inlines the loop is not recorded and compiles that caller
-no second time: the frame's body gets a copy of its own.
+the head: each register that failed with what it held, one the code holds to the
+word of another that failed among them, and that the head was reached. A record
+only climbs: from nothing to a `SmallInteger`, a Boolean or a `Float`, where
+every refused frame brought one, and from there to any value. The compiles for
+that key read it, and no other compile, and read it as layout alone: at the head
+and at every loop around it each recorded register is a value of its own, of the
+kind recorded at most, or is read from the frame's word, and no site on the way
+to a head that was reached is taken for one that never ran. The compile that
+reads it takes the place of the copy that refused, once the body has run four
+times as long as the copy waited for, and a loop's head asks for at most two a
+key, the second after four times the first one's wait; a head no compile has
+helped, or whose compile was refused, asks for none. None raises the copy's
+version, and a key that refused no frame is compiled as if nothing were
+recorded. The old copy serves every frame until the new one is installed, and
+every way into it then enters the new one; a frame that stands in the old copy
+goes on there, and its code is kept as long as one does. A refusal by the copy
+of a caller that inlines the loop is not recorded and compiles that caller no
+second time: the frame's body gets a copy of its own.
 
 Protects:
 [`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
