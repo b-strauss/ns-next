@@ -3101,12 +3101,45 @@ jobs:
         jobs
     }
 
+    /// The steps of `job`, each by its text.
+    fn steps_of(job: &str) -> Vec<&str> {
+        let starts: Vec<usize> = job
+            .match_indices("\n      - ")
+            .map(|(index, _)| index + 1)
+            .chain([job.len()])
+            .collect();
+        starts
+            .windows(2)
+            .map(|bounds| &job[bounds[0]..bounds[1]])
+            .collect()
+    }
+
+    /// What `step` says at `key`, `run: ` for one.
+    fn value_of<'text>(step: &'text str, key: &str) -> Option<&'text str> {
+        step.lines()
+            .find_map(|line| line.trim_start_matches([' ', '-']).strip_prefix(key))
+    }
+
+    /// Whether `step` runs in a job with `values`, once every step of `before`,
+    /// those before it, that runs there passed.
+    fn step_runs(step: &str, before: &[&str], values: &JobValues) -> bool {
+        value_of(step, "if: ").is_none_or(|condition| {
+            let condition = condition
+                .strip_prefix("${{ ")
+                .and_then(|condition| condition.strip_suffix(" }}"))
+                .unwrap_or_else(|| panic!("`{condition}` is no expression"));
+            condition_holds(condition, before, values)
+        })
+    }
+
     /// Whether a step's `condition` holds in a job with `values`, once every
-    /// step before it, `before`, passed. It is read as what may stand there:
-    /// that the run goes on, that an earlier step of the job passed, and that a
-    /// value of the job is, or is not, a text. Anything else is refused, so that
-    /// no condition passes unread.
-    fn condition_holds(condition: &str, before: &str, values: &JobValues) -> bool {
+    /// step of `before`, those before it, that runs there passed. It is read as
+    /// what may stand there: that the run goes on, that an earlier step of the
+    /// job passed, which one that the job skips did not, and that a value of the
+    /// job is, or is not, a text. Anything else is refused, so that no condition
+    /// passes unread, a text that holds a quote among them, which would be two
+    /// texts and what stands between them.
+    fn condition_holds(condition: &str, before: &[&str], values: &JobValues) -> bool {
         condition.split(" && ").all(|term| {
             if term == "!cancelled()" {
                 return true;
@@ -3115,13 +3148,11 @@ jobs:
                 .strip_prefix("steps.")
                 .and_then(|rest| rest.strip_suffix(".outcome == 'success'"))
             {
-                assert!(
-                    before
-                        .lines()
-                        .any(|line| line.trim() == format!("id: {id}")),
-                    "`{condition}`: no step before it has the id {id}"
-                );
-                return true;
+                let named = before
+                    .iter()
+                    .position(|step| value_of(step, "id: ") == Some(id))
+                    .unwrap_or_else(|| panic!("`{condition}`: no step before it has the id {id}"));
+                return step_runs(before[named], &before[..named], values);
             }
             let compared =
                 [(" == ", true), (" != ", false)]
@@ -3129,6 +3160,9 @@ jobs:
                     .find_map(|(sign, is_equal)| {
                         let (name, text) = term.split_once(sign)?;
                         let text = text.strip_prefix('\'')?.strip_suffix('\'')?;
+                        if text.contains('\'') {
+                            return None;
+                        }
                         Some((values.get(name)? == text) == is_equal)
                     });
             compared.unwrap_or_else(|| panic!("`{condition}`: `{term}` is not known here"))
@@ -3140,30 +3174,15 @@ jobs:
     fn gate_steps(job: &str, values: &JobValues) -> Vec<(String, String)> {
         let mut run = Vec::new();
         let mut calls = 0;
-        let starts: Vec<usize> = job
-            .match_indices("\n      - ")
-            .map(|(index, _)| index + 1)
-            .chain([job.len()])
-            .collect();
-        for bounds in starts.windows(2) {
-            let value_of = |key: &str| {
-                job[bounds[0]..bounds[1]]
-                    .lines()
-                    .find_map(|line| line.trim_start_matches([' ', '-']).strip_prefix(key))
-            };
-            let Some((_, call)) = value_of("run: ").and_then(|run| run.split_once("xtask gates "))
+        let steps = steps_of(job);
+        for (index, step) in steps.iter().enumerate() {
+            let Some((_, call)) =
+                value_of(step, "run: ").and_then(|run| run.split_once("xtask gates "))
             else {
                 continue;
             };
             calls += 1;
-            let is_run = value_of("if: ").is_none_or(|condition| {
-                let condition = condition
-                    .strip_prefix("${{ ")
-                    .and_then(|condition| condition.strip_suffix(" }}"))
-                    .unwrap_or_else(|| panic!("`{condition}` is no expression"));
-                condition_holds(condition, &job[..bounds[0]], values)
-            });
-            if !is_run {
+            if !step_runs(step, &steps[..index], values) {
                 continue;
             }
             let call = values.iter().fold(call.to_string(), |call, (name, value)| {
