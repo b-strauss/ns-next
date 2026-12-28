@@ -965,12 +965,18 @@ impl Described {
 /// where it stopped, `objects` where its scopes' objects are named, which
 /// stay, and `kept_classes` where those current classes are that stay.
 ///
-/// The code goes on past its return as if nothing had been written. The words
-/// of a header are its scope's alone, a value lying in a register's word or in
-/// the raw area; of them the code reads the receiver, the current class, the
-/// object and the noted bit, which are written as they are, and the return
-/// address, which is left be. A word that names an object is current until the
-/// next collection alone, no map of the code's listing it.
+/// The code goes on past its return as if nothing had been written. The
+/// receiver, and the block a scope runs, are values of the code's like those of
+/// its registers, whose words they lie in: each is written as it is where it is
+/// an object, and left alone where it is none, since the receiver's word then
+/// says whether the double beside it was made a `Float`
+/// (`DescribedPlace::ShadowOrRaw`), and whoever reads one asks
+/// `Described::runs_on_objects` first. Of the other words the code reads the
+/// current class, the object and the noted bit, which are written as they are,
+/// and the return address, which is left be. A word that names an object is
+/// current until the next collection alone, unless a map of the code's lists
+/// it. A debug build holds every word the description names to what it held
+/// before.
 pub(super) fn write_headers_in_place(
     mutator: &mut Mutator<'_>,
     walked: &WalkedFrame,
@@ -1005,13 +1011,41 @@ pub(super) fn write_headers_in_place(
     }
     let mut innermost = frame;
     if let Some((copy, point)) = &described.optimized {
+        #[cfg(debug_assertions)]
+        let before = described_words(mutator, registers, point);
         let own = (frame, registers, installed.code.argument_count);
         innermost = write_scopes_in_place(mutator, own, (copy, point), kept_classes);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            described_words(mutator, registers, point),
+            before,
+            "internal: a frame read where it stands keeps every value of its code's"
+        );
     }
     for (word, object) in objects {
         mutator.heap.set_walked_word(word, object);
     }
     innermost
+}
+
+/// Every tagged word of the frame at `registers` that `point` names, and what it
+/// holds.
+#[cfg(debug_assertions)]
+fn described_words(
+    mutator: &Mutator<'_>,
+    registers: StackPosition,
+    point: &Point,
+) -> Vec<(FrameSlot, u64)> {
+    let word = |slot: FrameSlot| {
+        let place = registers.register(u32::from(slot.0));
+        mutator.heap.walked_word(place)
+    };
+    let mut words = Vec::new();
+    point.each_tagged_word(
+        |noted| word(noted.slot) >> noted.bit & 1 == 1,
+        |slot| words.push((slot, word(slot))),
+    );
+    words
 }
 
 /// `write_headers_in_place` of the scopes of `point` past the frame's own, and
@@ -1032,15 +1066,20 @@ fn write_scopes_in_place(
             let slot = registers.register(u32::from(retained.noted.slot.0));
             mutator.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
         });
-        // What is no object yet reads as `nil`, and whoever needs it has it made
-        // (`held::reified`).
+        // What is no object yet is not written, and whoever needs it has it made
+        // (`held::receiver`, `held::reified`).
         let write = |mutator: &mut Mutator<'_>, register: u16, place: DescribedPlace| {
-            let bits = match classed_receiver(mutator, registers, place) {
-                ClassedReceiver::Word(bits) => bits,
-                ClassedReceiver::Instance(_) => Immediate::NIL.bits(),
-            };
-            let slot = base.register(u32::from(register));
-            mutator.heap.set_walked_word(slot, bits);
+            match classed_receiver(mutator, registers, place) {
+                ClassedReceiver::Word(bits) => {
+                    let slot = base.register(u32::from(register));
+                    mutator.heap.set_walked_word(slot, bits);
+                }
+                ClassedReceiver::Instance(_) => {
+                    let count =
+                        inlined.map_or(own_arguments, |inlined| inlined.code.argument_count);
+                    mutator.heap.note_runs_on_no_object(base.header(count));
+                }
+            }
         };
         let Some(inlined) = inlined else {
             let count = own_arguments;
@@ -1069,6 +1108,8 @@ fn write_scopes_in_place(
             caller,
         );
         written.caller = Some((caller, base));
+        // The guard is recorded from the receiver, which has to be there.
+        written.addresses_own_slots &= matches!(receiver, ClassedReceiver::Word(_));
         let activation = mutator.heap.write_machine_frame(&written);
         if let Some(runs) = scope.runs {
             write(mutator, Heap::operand_register(count), runs);

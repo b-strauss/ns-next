@@ -428,7 +428,26 @@ impl Heap<'_> {
 
     /// Forgets that the stretch below `above` was read, if it was.
     pub(crate) fn forget_crossing(&mut self, above: PhysicalFrame) {
-        self.stack.read_stretches.remove(&above.into());
+        let read = self.stack.read_stretches.remove(&above.into());
+        #[cfg(any(test, debug_assertions))]
+        if let Some(read) = read {
+            let its_frames = super::walk::FromOutermost::from(read.last)..above.into();
+            let scopes: Vec<_> = (self.stack.on_no_object.range(its_frames))
+                .copied()
+                .collect();
+            for scope in scopes {
+                self.stack.on_no_object.remove(&scope);
+            }
+        }
+        let _ = read;
+    }
+
+    /// Notes that the header of `scope`, one of a stretch that is read, names no
+    /// receiver or no block it runs, for `check_runs_on_objects`.
+    pub(crate) fn note_runs_on_no_object(&mut self, scope: PhysicalFrame) {
+        #[cfg(any(test, debug_assertions))]
+        self.stack.on_no_object.insert(scope.into());
+        let _ = scope;
     }
 
     /// The innermost scope of the compiled frame that called `activation`.

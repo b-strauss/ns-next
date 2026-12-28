@@ -16906,16 +16906,22 @@ the entry, the frame is rebuilt instead and its send takes the value.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
 place that names the readers. A frame of machine code uses few of the fourteen
-words the interpreter keeps its header in, and so does each scope it inlined: the
-receiver, the current class, the object of code that reifies, the noted bit and
-the return address. `held::read_next` writes the others there from what the
+words the interpreter keeps its header in, and so does each scope it inlined:
+the receiver, the current class, the object of code that reifies, the noted bit
+and the return address. `held::read_next` writes the others there from what the
 code's description says, one physical frame a step, the topmost first
 (`materialize::write_headers_in_place`), and a cursor walks through the stretch
-from then on (`Heap::cross_stretch`, `ScopeCursor::below`). The registers are not
-moved: `held::register` reads one where the description says it lies. The code
-goes on past its return as if nothing had been written. What the headers name is
-no root, so that whoever collects, moves objects or code, or swaps a word a frame
-returns by has what was read forgotten first (`held::forget_what_was_read`).
+from then on (`Heap::cross_stretch`, `ScopeCursor::below`). The receiver, and
+the block a scope runs, are values of the code's, which the allocation may keep
+raw or unmade: the receiver's word then holds the mark that says so to the code
+(`r[vm.machine.float-shadow]`). So it is written only where there is an object,
+and who needs one asks first (`Described::runs_on_objects`), which has the frame
+rebuilt otherwise (`held::receiver`, `held::reified`); a debug build refuses a
+read of the header without it. The registers are not moved: `held::register`
+reads one where the description says it lies. The code goes on past its return
+as if nothing had been written. What the headers name is no root, so that
+whoever collects, moves objects or code, or swaps a word a frame returns by has
+what was read forgotten first (`held::forget_what_was_read`).
 
 | Reader | What it reads |
 |---|---|

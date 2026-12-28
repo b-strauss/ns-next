@@ -795,7 +795,7 @@ impl<'gc> Mutator<'gc> {
             .unwrap_or(Symbol::DOES_NOT_UNDERSTAND);
         Some(NewspeakError::error(
             selector,
-            activation.receiver(&self.heap),
+            crate::jit::held::receiver(self, activation),
             format!("an object does not understand #{text}"),
         ))
     }

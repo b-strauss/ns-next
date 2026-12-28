@@ -69,6 +69,10 @@ pub(crate) mod held {
         scope.reified(&mut mutator.heap)
     }
 
+    pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
+        scope.receiver(&mutator.heap)
+    }
+
     pub(crate) fn register<'gc>(
         mutator: &mut Mutator<'gc>,
         scope: ScopeCursor<'gc>,

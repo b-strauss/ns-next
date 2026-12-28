@@ -295,7 +295,7 @@ struct RecordedFrame {
     program_counter: usize,
     compiled: bool,
     /// Whether its current class is its receiver's class; `None` for a
-    /// receiver that is no object.
+    /// receiver that is no object, or none yet.
     class_is_the_receiver_s: Option<bool>,
 }
 
@@ -303,15 +303,19 @@ fn describe(heap: &Heap<'_>, activation: ActivationReference) -> RecordedFrame {
     // An inlined block's activation names no closure until its exit made it:
     // its kind is read only of a method's.
     let selector = heap.activation_method_selector(activation);
-    let (receiver, current_class) = heap.activation_receiver_and_current_class(activation);
+    let class_is_the_receiver_s = if heap.runs_on_no_object(activation) {
+        None
+    } else {
+        let (receiver, class) = heap.activation_receiver_and_current_class(activation);
+        let object = receiver.as_object();
+        object.map(|object| class.is_some_and(|class| class.same(heap.object_class(object))))
+    };
     RecordedFrame {
         selector,
         code: heap.activation_code_id(activation),
         program_counter: heap.activation_program_counter(activation),
         compiled: heap.activation_is_compiled(activation),
-        class_is_the_receiver_s: receiver
-            .as_object()
-            .map(|object| current_class.is_some_and(|class| class.same(heap.object_class(object)))),
+        class_is_the_receiver_s,
     }
 }
 

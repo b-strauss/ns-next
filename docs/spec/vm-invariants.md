@@ -2537,16 +2537,19 @@ callee, the debugger, an optimizing compile, an image writer -- runs only after
 machine code has exited to the run loop. From that exit on the topmost physical
 frame reads as interpreted frames word for word, one for each scope it stands
 for, its program counter written by the exit; the frames that called it stand
-below the interpreter ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
-and an observer reads one of them where it stands: the headers of its scopes,
-written into words its code uses for nothing, and a register where the
-description of its code says. Nothing it reads there is changed for the code,
-and a header is read only until the next collection, move of the objects,
-compaction or change of a word a frame returns by, before each of which what was
-read is forgotten. An observer that needs a frame in the interpreter's layout
-has it, and each above it in its stretch, written so, stopped at its call: one
-that asks for a block the code never made or for a `Float64` it holds raw, a
-switch into optimized code that takes the frame in, and a suspension, a
+below the interpreter
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and an observer
+reads one of them where it stands: the headers of its scopes, written in place,
+and a register where the description of its code says. No word the code goes on
+to read is changed: where a scope's receiver, or the block it runs, is no object
+yet -- a `Float64` held raw, whose word says so to the code, or a block that was
+not made -- its word is left as it is, and an observer asks whether there is one
+before it reads it. A header is read only until the next collection, move of the
+objects, compaction or change of a word a frame returns by, before each of which
+what was read is forgotten. An observer that needs a frame in the interpreter's
+layout has it, and each above it in its stretch, written so, stopped at its
+call: one that asks for a block the code never made or for a `Float64` it holds
+raw, a switch into optimized code that takes the frame in, and a suspension, a
 debugger's stop and a breakpoint's decision, which have every one written. An
 install and a bulk forward leave them standing. An exit at a poll writes every
 frame of its stretch, and so does every exit while a step is in progress, an

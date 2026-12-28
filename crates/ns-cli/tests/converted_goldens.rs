@@ -141,7 +141,7 @@ const TO_NEWSPEAK3_SOURCE_AS_DATA: [&str; 1] =
 /// prints is Newspeak3's however its own module is written: converted,
 /// each runs otherwise than recorded, which `source_as_data_runs_otherwise`
 /// holds it to, so that the list stays exact.
-const SOURCE_AS_DATA: [&str; 85] = [
+const SOURCE_AS_DATA: [&str; 86] = [
     "library/mirror-builder/a_body_less_class_made_a_value_checks_its_instances",
     "library/mirror-builder/a_builder_of_a_removed_class_is_refused",
     "library/mirror-builder/a_changed_clause_list_pairs_levels_by_the_classes_its_clauses_name",
@@ -227,6 +227,7 @@ const SOURCE_AS_DATA: [&str; 85] = [
     "runtime/jit/own_slots",
     "runtime/optimizer/an_edit_below_an_inlined_frame",
     "runtime/optimizer/an_edit_while_an_optimized_frame_is_below",
+    "runtime/optimizer/reading_a_frame_leaves_its_raw_receiver",
 ];
 
 fn main() {

@@ -858,6 +858,24 @@ pub(crate) fn reified<'gc>(
     object
 }
 
+/// The receiver of `scope`: of a frame of optimized code that stands, which may
+/// hold a double it made no object of, from its header only where it is one, and
+/// from the interpreter's frame made of it otherwise.
+pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
+    let standing = scope.activation().map(Heap::physical_frame_of);
+    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
+    let Some((frame, (index, number))) = found else {
+        return scope.receiver(&mutator.heap);
+    };
+    let read = &mutator.jit.held[index].read.frames[number];
+    if read.described.runs_on_objects(read.registers, frame) {
+        return scope.receiver(&mutator.heap);
+    }
+    make_interpreted(mutator, frame);
+    let activation = mutator.heap.machine_activation_at(frame);
+    mutator.heap.activation_receiver(activation)
+}
+
 /// The number in its frame of the register `register` of the scope whose header
 /// is `frame`, the frame `number` of those read of the stretch at `index`, and
 /// where it lies; `None` for one of baseline code, whose registers are the

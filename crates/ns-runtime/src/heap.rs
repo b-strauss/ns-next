@@ -895,6 +895,10 @@ struct ActivationStack {
     /// (`jit::held::make_readable`), by the interpreter's frame above.
     #[cfg(ns_jit)]
     read_stretches: BTreeMap<walk::FromOutermost, standing::ReadStretch>,
+    /// The scopes of those frames whose header names no receiver, or no block,
+    /// since their code made no object of it: a debug build's check asks.
+    #[cfg(all(ns_jit, any(test, debug_assertions)))]
+    on_no_object: std::collections::BTreeSet<walk::FromOutermost>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -2271,6 +2275,8 @@ impl ActivationStack {
             standing_below: Vec::new(),
             #[cfg(ns_jit)]
             read_stretches: BTreeMap::new(),
+            #[cfg(all(ns_jit, any(test, debug_assertions)))]
+            on_no_object: std::collections::BTreeSet::new(),
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -11889,10 +11895,32 @@ impl<'gc> Heap<'gc> {
 
     pub fn activation_receiver(&self, activation: ActivationReference) -> Value<'gc> {
         self.check_activation(activation);
+        self.check_runs_on_objects(activation);
         self.load(
             self.stack
                 .header_word(activation.offset, frame_header::RECEIVER),
         )
+    }
+
+    /// A debug build's check that the header of `activation` names what it runs
+    /// on: one of compiled code that stands may not
+    /// (`jit::materialize::Described::runs_on_objects`).
+    #[inline(always)]
+    fn check_runs_on_objects(&self, activation: ActivationReference) {
+        #[cfg(all(ns_jit, debug_assertions))]
+        assert!(
+            !self.runs_on_no_object(activation),
+            "internal: whoever asks what a frame that stands runs on asks first whether it is made"
+        );
+        let _ = activation;
+    }
+
+    /// Whether the header of `activation` was read and names no object it runs
+    /// on (`note_runs_on_no_object`).
+    #[cfg(all(ns_jit, any(test, debug_assertions)))]
+    pub(crate) fn runs_on_no_object(&self, activation: ActivationReference) -> bool {
+        let noted = &self.stack.on_no_object;
+        !noted.is_empty() && noted.contains(&Heap::physical_frame_of(activation).into())
     }
 
     /// The receiver and `current_class` together. `decide_lexical_send`'s
@@ -11905,6 +11933,7 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, Option<ClassReference<'gc>>) {
         self.check_activation(activation);
+        self.check_runs_on_objects(activation);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let current_class = header.word(frame_header::CURRENT_CLASS);
@@ -11936,6 +11965,7 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, DispatchId) {
         self.check_activation(activation);
+        self.check_runs_on_objects(activation);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let guard = frames::number_as_u32(header.word(frame_header::GUARD));
@@ -13610,6 +13640,7 @@ impl<'gc> Heap<'gc> {
         if self.stack.flags(offset).kind_tag != kind_tag::CLOSURE {
             return None;
         }
+        self.check_runs_on_objects(activation);
         self.stack
             .header_word(offset, frame_header::OPERAND)
             .object_offset()

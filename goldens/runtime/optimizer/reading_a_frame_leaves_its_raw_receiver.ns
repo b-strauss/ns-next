@@ -1,0 +1,77 @@
+/// A frame whose code keeps a value as a raw `Float64` waits below a handler
+/// search and an install, which read it where it stands.
+///
+/// `scaled:by:` computes `total` in optimized code and sends it `to:by:do:`,
+/// which is inlined, so that the receiver of an inlined scope is a double no
+/// `Float` was made of. The first comparison of the loop signals in some
+/// passes: the search for the handler reads the frame, the handler resumes the
+/// signal, and the loop goes on with the double. In the last pass the handler
+/// installs a further slot of `Step` before it resumes, which has every frame
+/// keep its classes and leave its code at its callee's return. Each pass
+/// answers what the first did.
+class ReadingAFrameLeavesItsRawReceiver = Object new () (
+  class Step new = (
+    |
+      public loud ::= 0.
+      public pending ::= nil.
+    |
+  ) (
+    public < other = (
+      loud > 0 ifTrue: [(Exception signal: 'x') + 1].
+      ^false.
+    )
+
+    public extra = (
+      ^1.
+    )
+  )
+
+  scaled: start by: step = (
+    |
+      total ::= start.
+      turn ::= 0.
+    |
+    [turn < 6] whileTrue: [
+      total:: total * 1.5.
+      turn:: turn + 1.
+    ].
+    total to: 1000 by: step do: [:each | ^each].
+    ^0.
+  )
+
+  guarded: start by: step = (
+    ^[self scaled: start by: step] on: Exception do: [:e |
+      step loud = 2 ifTrue: [step pending install].
+      e isResumable ifTrue: [e resume: 7] ifFalse: [e return: e messageText].
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      step = Step new.
+      last ::= nil.
+      builder = (platform mirrors ClassMirror reflecting: Step) mixin declaration asBuilder.
+    |
+    builder
+        header source: 'class Step new = (| public loud ::= 0. public pending ::= nil. public more ::= 3. |)'.
+    step pending: builder.
+    1 to: 97 * 30 do: [:index |
+      |
+        answer
+      |
+      step loud: (index = (97 * 30) ifTrue: [
+        2.
+      ] ifFalse: [
+        index \\ 97 = 0 ifTrue: [1] ifFalse: [0].
+      ]).
+      answer:: (self guarded: 1.1e-3 by: step) printString.
+      answer = last ifFalse: [
+        transcript
+            show: index printString , ' ' , answer;
+            newLine.
+        last:: answer.
+      ].
+    ].
+  )
+)
