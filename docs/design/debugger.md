@@ -5495,6 +5495,10 @@ refused leaves the program stopped where it was, nothing begun.
   sender would hand the program, is refused with "the value is withheld"
   (`a_withheld_value_is_not_forced_as_a_return`).
 
+Open: [issue 460](../issues/0460-a-debugger-that-goes-right-after-a-restart-panics-the-vm.md),
+a debugger that goes right after a restart or a forced return panics the
+VM.
+
 ### Hot swap and edit-and-continue
 
 Open: [issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
