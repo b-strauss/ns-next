@@ -3363,11 +3363,13 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard)
 
 r[vm.machine.switch-is-safepoint]
-A push or a return the run loop switches into machine code at first
-takes a real safepoint request made meanwhile, as the interpreter would
-before its next instruction, since machine code polls only at its loops
-and pushes; a mirror row whose effect relies on its return being a
-safepoint stays an exit.
+A push or a return the run loop switches into machine code at first takes a real
+safepoint request made meanwhile, as the interpreter would before its next
+instruction, since machine code polls only at its loops and pushes; and so does
+the frame that machine code the run loop came into returns to, wherever the loop
+came in: at a push, a return, a backward jump or past a safepoint the frames
+stood through. A mirror row whose effect relies on its return being a safepoint
+stays an exit.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron)

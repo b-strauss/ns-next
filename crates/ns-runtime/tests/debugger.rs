@@ -13712,6 +13712,72 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A method that sends nothing after its one statement with a breakpoint, so
+/// that no poll of its own follows.
+const NOTHING_FOLLOWS: &str = indoc! {"
+    class NothingFollows = Object new (
+      | count ::= 0. |
+    ) (
+      public run = (
+        count:: 0.
+        ^count
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An evaluation whose loop went on in machine code, at a backward jump
+    /// long after it began, ends there as anywhere: its answer is given at the
+    /// stop it was asked at, before the stopped frame runs another instruction.
+    // spec: vm.machine.switch-is-safepoint
+    fn an_evaluation_that_ends_in_machine_code_answers_at_its_stop(lowering) {
+        let (mut interpreter, class) = interpreted(NOTHING_FOLLOWS, lowering);
+        interpreter.set_jit_enabled(true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let ((evaluated, stood), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| {
+                let returned = line_start(NOTHING_FOLLOWS, "^count");
+                set_breakpoints(remote, "NothingFollows", vec![returned]);
+            },
+            |remote| {
+                expect_breakpoints(remote, "NothingFollows");
+                expect_breakpoint_stop(remote);
+                // Nothing at the slot has the frame stop there once more.
+                set_breakpoints(remote, "NothingFollows", Vec::new());
+                expect_breakpoints(remote, "NothingFollows");
+                let evaluated = request(
+                    remote,
+                    Command::Evaluate {
+                        frame: 0,
+                        expression: String::from(
+                            "[count < 10000] whileTrue: [count:: count + 1]",
+                        ),
+                        checked: false,
+                    },
+                );
+                let stood = standing(remote, NOTHING_FOLLOWS);
+                continue_stopped(remote);
+                (evaluated, stood)
+            },
+        );
+        assert!(
+            matches!(
+                evaluated,
+                Event::Evaluated(ns_runtime::debugger::Evaluation::Value(_))
+            ),
+            "{evaluated:?}"
+        );
+        assert_eq!(
+            stood,
+            (String::from("NothingFollows>>run"), String::from("^count"))
+        );
+        let count = expect_ok(result, "run");
+        assert_eq!(small_integer(&mut interpreter, &count), 10_000);
+    }
+}
+
 /// Every stop's reason, the run continued after each, until the run of
 /// `source`'s `run` ends, with one method breakpoint on `selector` of the
 /// module's root class whose hit condition is `condition`; and the

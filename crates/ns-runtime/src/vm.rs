@@ -714,6 +714,17 @@ fn run_stretch<'gc, Mode: RunMode>(
             way,
         );
         let running = match switched {
+            // Taken before the frame returned to runs its next instruction, as
+            // the loop below takes it at its own switches. An evaluation's
+            // return above all asks for the stop it was made at, which the
+            // stopped frame would run away from.
+            Switched::SafepointAtSwitch(running) => {
+                mutator
+                    .heap
+                    .activation_set_program_counter(running.activation, running.program_counter);
+                *frame = running;
+                return Leave::Safepoint;
+            }
             Switched::Run(running) => running,
             // The machine code left at a poll that found a safepoint
             // requested: it is taken before the first instruction runs, as
@@ -1934,7 +1945,10 @@ fn run_stretch<'gc, Mode: RunMode>(
                             },
                         );
                         let (running, safepoint) = match switched {
-                            Switched::Run(running) => (running, false),
+                            // Whose safepoint is taken just below.
+                            Switched::Run(running) | Switched::SafepointAtSwitch(running) => {
+                                (running, false)
+                            }
                             Switched::Safepoint(running) => (running, true),
                             Switched::Exited => {
                                 return Leave::Exit(
@@ -3428,6 +3442,9 @@ fn resume_caller<'gc>(
 /// run being over.
 enum Switched {
     Run(FrameRegisters),
+    /// `Run`, a frame returned to while a safepoint is requested, which is
+    /// taken before the frame runs on: a switch is a safepoint.
+    SafepointAtSwitch(FrameRegisters),
     Safepoint(FrameRegisters),
     Exited,
 }
@@ -3561,13 +3578,18 @@ fn machine_code_switch<'gc>(
                         );
                         mutator.heap.clear_compiled(activation);
                     }
-                    return Switched::Run(FrameRegisters {
+                    let running = FrameRegisters {
                         activation,
                         code,
                         program_counter,
                         feedback_base: handoff.feedback_base,
                         register_base: mutator.heap.activation_register_base(activation),
-                    });
+                    };
+                    return if mutator.heap.real_safepoint_requested() {
+                        Switched::SafepointAtSwitch(running)
+                    } else {
+                        Switched::Run(running)
+                    };
                 }
             }
             Transfer::Exited => return Switched::Exited,
