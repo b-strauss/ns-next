@@ -78,7 +78,19 @@ said. Each case has its short form, without the steps taken:
 | Merged, closed | ✔️ PR #31 ist gemergt. / PR #31 ist geschlossen. |
 
 A push notification is German, one line under 200 characters, what to act
-on first. Never merge, and never act on a review comment, without the
+on first, without formatting, which it does not show (the forms decided with
+the user 2026-12-28):
+
+| Case | The push |
+|---|---|
+| A job failed | ❌ PR #31: 17 von 22 Jobs durch. Fehler in stress moving-code, wird untersucht. |
+| Its fix is pushed | PR #31: Fehler in stress moving-code behoben: <the cause in a few words>. Checks laufen neu. |
+| Every job passed | ✅ PR #31: 22 von 22 Jobs durch, alles grün. |
+| A comment or review | PR #31: Neuer Kommentar: <what it is about>. Soll ich darauf eingehen? |
+| A conflict | PR #31: Konflikt mit master in <file>. Soll ich ihn auflösen? |
+| Merged, closed | ✔️ PR #31 ist gemergt. / PR #31 ist geschlossen. |
+
+None while jobs only run, and none for a job run again for want of a runner. Never merge, and never act on a review comment, without the
 user's word.
 
 ## Pushing beside local stress runs
