@@ -1877,25 +1877,32 @@ hover and by the arrow keys. A night that timed nothing is no point, and a
 program without a score is a gap, never a zero. The page compares and
 nothing else does: no run turns red for a slower program.
 
-The programs' charts and the mean's hold a second line, CPython's (the user,
-2026-12-28), against a scale of its own on the right, ns-next's being on the
-left. Two scales make the lines' heights and crossings say nothing, so the
-page says that, each axis wears its line's colour, and each point says how
-many times as fast one side was as the other, for the mean over the programs
-both scored. Both axes have the same number of steps, so that one grid serves
-both. The change since the run before is ns-next's alone.
+A switch chooses between two views (both the user's, 2026-12-28).
+"Comparison", which the page opens with, draws how many times as fast as
+Java and as CPython ns-next was in the same run, two factors that are above 1
+where ns-next is faster. "Runs per second" draws Java, ns-next and CPython,
+each its own. GitHub hands out machines of unlike speed: over the eleven runs
+from 2026-12-01 to 2026-12-23 the geometric mean of Java's own scores moved
+between 0.98 and 1.85 times the first run's, so runs per second show the
+machine as much as ns-next, and the factors take most of that out. The front
+end has no counterpart in Java or CPython, so its sets show mebibytes per
+second under both views.
 
-A switch chooses between "Comparison", which the page opens with, ns-next and
-CPython each as a share of Java's speed in the same run, and "Runs per
-second", their own. GitHub hands out machines of
-unlike speed: over the eleven runs from 2026-12-01 to 2026-12-23 the
-geometric mean of Java's own scores moved between 0.98 and 1.85 times the
-first run's, so runs per second show the machine as much as ns-next, and the
-ratio takes most of that out. Under runs per second the overall curve is the
-geometric mean of each program's speed over the same side's in the first run,
-since a mean of the runs per second themselves says nothing; the front end
-has no counterpart in Java or CPython, so its sets show mebibytes per second
-under both. A change beyond 10%, the summary's band for a draw, is marked.
+The two factors lie far apart, so the second has a scale of its own on the
+right. Two scales make the lines' heights and crossings say nothing, which the
+page says; each axis wears its line's colour, and both have the same number of
+steps, so that one grid serves both. A click in a chart's legend, ECharts'
+own, hides a line and with it its axis, until the next click.
+
+The three sides' runs per second share one logarithmic axis, a power of ten a
+grid line, on which their heights may be compared. The overall curve is there
+the geometric mean of each program's speed over the same side's in the first
+run, since a mean of the runs per second themselves says nothing, on one
+linear axis.
+
+The change since the run before is ns-next's, against Java or in its own runs
+per second, by the view; beyond 10%, the summary's band for a draw, it is
+marked.
 
 The scores are kept on the website alone, `benchmarks/history.json` beside
 the page (decided with the user 2026-12-28), and
@@ -1938,7 +1945,7 @@ map's `integrity`, which Chrome and Edge check from 127, Firefox from 138
 and Safari from 18, an older browser loading it unchecked. An update changes
 the version and the hash in that file.
 
-History and page grow linearly with the runs: 13 KB and 41 KB with eleven,
+History and page grow linearly with the runs: 13 KB and 44 KB with eleven,
 1.3 MB each with a thousand, 0.3 MB compressed. A publication reads the
 website's file and the artifacts of the last 90 days, each with a whole
 history in it.
