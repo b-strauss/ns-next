@@ -23,7 +23,8 @@ Create a todo for each item.
 1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
    "The gates" against `git diff --stat master...HEAD` (or the batch's
    commits): every pull request that changes more than Markdown the whole
-   commit gate (`commit-full`) on Linux on x64 and AArch64 and on Windows,
+   commit gate (`commit-full`) on Linux on x64, and what can differ there
+   (`commit-platform`) on Linux on AArch64 and on Windows,
    and one that changes the JIT, the memory layer or the assembler once by hand on macOS before the
    merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites

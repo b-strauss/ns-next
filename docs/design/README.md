@@ -504,9 +504,10 @@ part, a pull request that changes the runtime or the plugin, every night
 development machine runs the commit gate and the small targeted groups,
 the CI everything else (below, "The gates in the CI").
 
-The commit gate is two groups. `commit-full` is the whole of it, which the
-CI runs. `commit`, the development machine's, has its steps and leaves out
-what a commit cannot break or the user left to GitHub (decided with the
+The commit gate is three groups. `commit-full` is the whole of it, which the
+CI runs on Linux x64, and `commit-platform` what can differ on another
+platform, which it runs there (below, "The gates in the CI"). `commit`, the
+development machine's, has the steps of `commit-full` and leaves out what a commit cannot break or the user left to GitHub (decided with the
 user on 2026-12-27, since the whole gate cost each commit minutes that
 said nothing about it). `xtask/src/commit_choice.rs` chooses from the files
 git says changed against `HEAD`, untracked ones included and a renamed one
@@ -733,12 +734,20 @@ batch can be skipped by hand -- `release-checks`, run only locally, was
 once, and a broken build reached `master`.
 
 - **Every push and pull request** (`.github/workflows/tests.yml`): the
-  whole commit gate (`commit-full`) on Linux x64, Linux on AArch64
-  (`ubuntu-24.04-arm`), where the AArch64 JIT runs natively, and Windows
-  x64, a step of the job's log for each xtask step (`--only`); formatting, the
-  specification's book and the corpus's parse ask the platform nothing
-  and run on Linux x64 alone, while the lint, the suite, the doctests and the
-  plugin's tests compile or run code a platform decides and run on each.
+  whole commit gate (`commit-full`) on Linux x64, and what can differ there
+  (`commit-platform`) on Linux on AArch64 (`ubuntu-24.04-arm`), where the
+  AArch64 JIT runs natively, and Windows x64, a step of the job's log for each
+  xtask step (`--only`; decided with the user on 2026-12-27). What a platform
+  leaves out `xtask/src/main.rs` names, never the workflow, and each step left
+  out says so in its log:
+
+  | Step | Beside Linux x64 |
+  |---|---|
+  | formatting, the specification's book, the issue files, the corpus parse | left out: each reads files and asks the platform nothing |
+  | the lint, the type check without debug assertions | whole: only this platform compiles its own `cfg` code, in either profile |
+  | the suite | without the tests `xtask/unreached-tests.txt` lists as reaching neither the runtime nor platform-dependent code (the generated profile `platform-ci`), but with the few beside code that asks for the system unmarked, `RUN_ON_EVERY_PLATFORM` ("The tests a gate leaves out") |
+  | the doctests | whole: `Interpreter::enter`'s boot an interpreter, seconds in all |
+  | the plugin's tests | Windows and macOS all six tasks: the ones that start no binary read the system's paths and the line ends of its checkout, the others start `ns-next` or the analyzer. Linux on AArch64 `debugProcessTest` and `traceFileTest`, which read its machine code: a stopped frame's and the trace's listings. The lexers, the protocol and the breakpoints of the other four do not depend on the processor |
 - **By hand, macOS on Apple silicon**: `gh workflow run tests.yml --ref
   <branch> -f os=macos-latest`, or "Run workflow" on the workflow's page,
   and `stress.yml` alike, whose input `os` names the runner. No run starts
@@ -913,7 +922,8 @@ other test runs. `cargo xtask nextest-config` appends generated profiles to
 would pass Windows' 32 KiB command line -- each inheriting its parent's
 overrides and narrowing its filter: `platform` (`default` without the listed
 tests that reach neither the runtime nor platform-dependent code, for `linux`
-and `aarch64`, which write it in the container), and one a stress run,
+and `aarch64`, which write it in the container), `platform-ci`, the same with
+the settings of `ci`, for `commit-platform`, and one a stress run,
 `stress-<run>`, and `stress-modes` for modes set by hand, all of `stress`.
 
 What the stress runs leave out (decided with the user on 2026-12-27), a pull
@@ -947,24 +957,33 @@ A rule by name that no test answers to, and a call no test is left for, fail the
 run before it starts. Modes set by hand run over every test some run keeps,
 `debug_metadata` where `WIDEN_INSTRUCTIONS` is among them.
 
-The commit gate runs its suite
-with the record on and fails, naming them, when a listed test now reaches more
-than the list says or is not there any more (a renamed or removed
-test's entry, told on Windows from the names of every test, whatever the
-local gate runs), and
-when a golden trial of a program that runs to status 0 recorded no
-`program` -- the sentinel that the record still sees the child `ns-next`;
-it names, without failing, the tests that run no program but are not
-listed. A test the list does not name, a new one, runs everywhere.
+`commit-full` and the local `commit` run the suite with the record on and fail,
+naming them, when a listed test now reaches more than the list says or is not
+there any more (a renamed or removed test's entry, told from the names of every
+test, whatever the local gate runs), and when a golden trial of a program that
+runs to status 0 recorded no `program` -- the sentinel that the record still
+sees the child `ns-next`; they name, without failing, the tests that run no
+program but are not listed. A test the list does not name, a new one, runs everywhere.
 
-The list is measured on the development machine, Windows on x64, and the
-check runs there too. A test that exists only on another platform
-(`#[cfg(unix)]`, say) is in no list and runs everywhere, but a test whose
-reach differs by platform -- one that makes an interpreter or reaches
-platform-dependent code only on Linux or AArch64 -- is judged by its
-reach on Windows, and the Docker groups leave it out if that reach was
-none. The platform sites above are named, not proven complete: code that
-differs by platform only inside the standard library is not marked.
+The list is measured on the development machine, Windows on x64, and held to the
+suite there and on Linux on x64, where the CI runs it whole. A test that reaches
+more on Linux than on Windows fails there, until a reach mark that Windows
+reaches too takes it off the list. The names are the
+same on both: a check cut into windows of a file's bytes names them by the text
+with its line ends counted as one character (`crates/ns-analyzer/tests/corpus.rs`),
+since a checkout on Windows has them as two, and the few listed tests only
+Windows builds stand in `ONLY_ON_WINDOWS` (`xtask/src/unreached.rs`). A test that
+exists only on another platform (`#[cfg(unix)]`, say) is in no list and runs
+everywhere. What nothing measures is a test that reaches platform-dependent code
+on AArch64 or macOS alone: their gates, and the Docker groups, leave it out if it
+reached none on x64. The platform sites above are the runtime's, named, not
+proven complete. Code outside it that asks for the system -- a project's paths,
+a source's, a file's URI -- is not marked, nor is what differs only inside the
+standard library, so a platform's commit gate runs the unit tests of
+`ns-analyzer`, `ns-next`, `ns-tooling` and xtask, the stress modes' and
+`shipped_source_files` whatever the list says (`RUN_ON_EVERY_PLATFORM` in
+`xtask/src/unreached.rs`, which a test holds to every such choice in the
+sources). The Docker groups go by the list alone.
 
 A check that runs over many inputs is split into trials that nextest runs
 in parallel, not kept as one test that runs alone at the end of the suite

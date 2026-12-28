@@ -6,17 +6,18 @@
 //! answers the same under every stress mode but the wide encoding's, and
 //! the same under that one too unless it compiles a body; a test that
 //! reaches no platform-dependent code answers the same in the Docker
-//! containers as on the host. A test that reaches the runtime and runs no
-//! Newspeak program runs no Newspeak code but the core library's boot, which
-//! every other test runs too; it is listed under `[runtime]`, and no profile
-//! leaves it out. Which tests these are is
-//! measured: the default profile's suite run with the reach record on
-//! (`ns_runtime::reach`), every test that recorded no `program` listed in
-//! `LIST` with what it did record, by `cargo xtask unreached-tests`. The
-//! commit gate runs its suite with the record on too and fails when a
-//! listed test now reaches more than the list says, so the list never
-//! leaves out a test that a change made reachable, and when a listed test is
-//! gone. A test the list does not name runs everywhere.
+//! containers as on the host, and on every platform a commit gate runs on.
+//! A test that reaches the runtime and runs no Newspeak program runs no
+//! Newspeak code but the core library's boot, which every other test runs too;
+//! it is listed under `[runtime]`, and no profile but a stress run's leaves it
+//! out. Which tests these are is measured: the default profile's suite run with
+//! the reach record on (`ns_runtime::reach`), every test that recorded no
+//! `program` listed in `LIST` with what it did record, by `cargo xtask
+//! unreached-tests`. The commit gate, `commit` and `commit-full`, runs its suite
+//! with the record on too and fails when a listed test now reaches more than the
+//! list says, so the list never leaves out a test that a change made reachable,
+//! and when a listed test is gone. A test the list does not name runs
+//! everywhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -46,6 +47,47 @@ const CONFIG: &str = ".config/nextest.toml";
 /// The profile the Docker groups run: `default` without the listed tests
 /// that reach no platform-dependent code.
 pub(crate) const PLATFORM_PROFILE: &str = "platform";
+
+/// The same for a platform's commit gate on GitHub, with the settings of the
+/// profile `ci`.
+pub(crate) const PLATFORM_CI_PROFILE: &str = "platform-ci";
+
+/// The listed tests only Windows builds, `#[cfg(windows)]` on each: the list is
+/// measured there, and Linux, which holds it to the tests there are too, knows
+/// them by this. Each is a test of `ns-next`'s binary.
+const ONLY_ON_WINDOWS: [&str; 5] = [
+    "debug::sources::tests::a_canonical_and_a_spelled_path_of_one_file_agree",
+    "debug::sources::tests::a_module_whose_file_is_gone_is_still_named_by_its_path",
+    "program::tests::a_module_on_another_drive_has_no_path_in_the_project",
+    "program::tests::a_verbatim_path_lies_on_the_drive_its_plain_form_names",
+    "project::tests::a_unc_path_is_absolute_with_either_separator",
+];
+
+/// The listed tests a platform's commit gate runs all the same, by binary and
+/// the start of the name: the record marks the runtime's sites, and these stand
+/// beside code that asks for the system without one -- a project's and a
+/// source's paths, a file's URI, the case of a variable's letters, the paths
+/// the gates themselves read -- or that Windows alone builds
+/// (`ONLY_ON_WINDOWS`). They take seconds in all.
+const RUN_ON_EVERY_PLATFORM: [(&str, &str); 6] = [
+    ("ns-analyzer", ""),
+    ("ns-cli::bin/ns-next", ""),
+    ("ns-runtime", "stress::"),
+    ("ns-runtime::shipped_source_files", ""),
+    ("ns-tooling", ""),
+    ("xtask::bin/xtask", ""),
+];
+
+/// Whether a platform's commit gate runs the listed test `test` whatever it
+/// reaches.
+fn runs_on_every_platform(test: &TestId) -> bool {
+    RUN_ON_EVERY_PLATFORM
+        .iter()
+        .any(|(binary, start)| test.binary == *binary && test.name.starts_with(start))
+}
+
+/// The binary of `ONLY_ON_WINDOWS`' tests.
+const ONLY_ON_WINDOWS_BINARY: &str = "ns-cli::bin/ns-next";
 
 /// The binaries never listed: the memory layer's, which is the platform
 /// layer itself.
@@ -261,13 +303,20 @@ pub(crate) fn stale(unreached: &Reaches, record: &Reaches) -> Vec<String> {
         .collect()
 }
 
-/// The listed tests that did not run among `tests`: a renamed or removed
-/// test's entry, which leaves its name in every generated filter.
-pub(crate) fn dead(unreached: &Reaches, tests: &[TestId]) -> Vec<String> {
-    let ran: BTreeSet<&TestId> = tests.iter().collect();
+/// The listed tests that are not there among `tests`, those of a platform that
+/// is Windows or not: a renamed or removed test's entry, which leaves its name
+/// in every generated filter. A test only Windows builds is gone where Windows
+/// lacks it, and one another platform has is none of them any more.
+pub(crate) fn dead(unreached: &Reaches, tests: &[TestId], on_windows: bool) -> Vec<String> {
+    let there: BTreeSet<&TestId> = tests.iter().collect();
     unreached
         .keys()
-        .filter(|test| !ran.contains(test))
+        .filter(|test| {
+            let is_expected = on_windows
+                || test.binary != ONLY_ON_WINDOWS_BINARY
+                || !ONLY_ON_WINDOWS.contains(&test.name.as_str());
+            there.contains(test) != is_expected
+        })
         .map(|test| format!("{} {}", test.binary, test.name))
         .collect()
 }
@@ -419,17 +468,31 @@ pub(crate) struct Profile {
     pub(crate) also: Vec<String>,
 }
 
-/// The generated profiles: the Docker groups' and the stress runs'.
+/// The generated profiles: the Docker groups', the platforms' commit gates' and
+/// the stress runs'.
 fn profiles() -> Vec<Profile> {
-    let mut profiles = vec![Profile {
-        name: PLATFORM_PROFILE.to_string(),
-        inherits: "default",
+    fn reaches_no_platform(reaches: &BTreeSet<Reach>) -> bool {
+        !reaches.contains(&Reach::Runtime) && !reaches.contains(&Reach::Platform)
+    }
+    let platform = |name: &str, inherits, leaves_out: LeavesOut| Profile {
+        name: name.to_string(),
+        inherits,
         narrows: "default",
-        leaves_out: Box::new(|_, reaches| {
-            !reaches.contains(&Reach::Runtime) && !reaches.contains(&Reach::Platform)
-        }),
+        leaves_out,
         also: Vec::new(),
-    }];
+    };
+    let mut profiles = vec![
+        platform(
+            PLATFORM_PROFILE,
+            "default",
+            Box::new(|_, reaches| reaches_no_platform(reaches)),
+        ),
+        platform(
+            PLATFORM_CI_PROFILE,
+            "ci",
+            Box::new(|test, reaches| reaches_no_platform(reaches) && !runs_on_every_platform(test)),
+        ),
+    ];
     profiles.extend(stress::profiles());
     profiles
 }
@@ -632,13 +695,28 @@ mod tests {
     #[test]
     fn the_platform_profile_leaves_out_what_no_platform_reaches() {
         let unreached = example();
-        let platform = profiles().remove(0);
-        assert_eq!(platform.name, PLATFORM_PROFILE);
-        assert_eq!(
-            exclusion(&unreached, &platform.leaves_out).expect("some"),
-            "(binary_id(=ns-cli::debug_metadata) & (test(=metadata::Kernel.ns))) \
-             | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
-        );
+        let profiles = profiles();
+        // nextest refuses a config that names a profile twice.
+        let names: BTreeSet<&str> = profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names.len(), profiles.len());
+        for (platform, name, inherits) in [
+            (&profiles[0], PLATFORM_PROFILE, "default"),
+            (&profiles[1], PLATFORM_CI_PROFILE, "ci"),
+        ] {
+            assert_eq!(
+                (platform.name.as_str(), platform.inherits),
+                (name, inherits)
+            );
+            assert_eq!(platform.narrows, "default");
+            assert_eq!(
+                exclusion(&unreached, &platform.leaves_out).expect("some"),
+                "(binary_id(=ns-cli::debug_metadata) & (test(=metadata::Kernel.ns))) \
+                 | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
+            );
+        }
         assert_eq!(exclusion(&Reaches::new(), |_, _| true), None);
     }
 
@@ -710,11 +788,117 @@ mod tests {
         let ran: Vec<TestId> = unreached.keys().skip(1).cloned().collect();
         let first = unreached.keys().next().expect("a test");
         assert_eq!(
-            dead(&unreached, &ran),
+            dead(&unreached, &ran, true),
             [format!("{} {}", first.binary, first.name)]
         );
         let all: Vec<TestId> = unreached.keys().cloned().collect();
-        assert!(dead(&unreached, &all).is_empty());
+        assert!(dead(&unreached, &all, true).is_empty());
+    }
+
+    /// A test only Windows builds is gone where Windows lacks it, and named
+    /// wrongly where Linux has it.
+    #[test]
+    fn a_test_only_windows_builds_is_missing_nowhere_else() {
+        let windows = TestId::new(ONLY_ON_WINDOWS_BINARY, ONLY_ON_WINDOWS[0]);
+        let unreached = Reaches::from([(windows.clone(), BTreeSet::new())]);
+        let named = [format!("{} {}", windows.binary, windows.name)];
+        assert_eq!(dead(&unreached, &[], false), Vec::<String>::new());
+        assert_eq!(dead(&unreached, &[], true), named);
+        let there = [windows];
+        assert_eq!(dead(&unreached, &there, true), Vec::<String>::new());
+        assert_eq!(dead(&unreached, &there, false), named);
+    }
+
+    /// The commit gate of a platform keeps the tests beside code that asks for
+    /// the system unmarked: each file outside the memory layer and the JIT that
+    /// does has its unit tests in `RUN_ON_EVERY_PLATFORM`, and each entry there
+    /// names a listed test.
+    #[test]
+    fn code_that_asks_for_the_system_keeps_its_tests_on_every_platform() {
+        fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).expect("a directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let asks = |line: &str| {
+            !line.trim_start().starts_with("//")
+                && line.contains("cfg")
+                && ["windows", "unix", "target_os"]
+                    .iter()
+                    .any(|system| line.contains(system))
+        };
+        let root = crate::repository_root();
+        let mut asking = BTreeSet::new();
+        for (package, binary) in [
+            ("ns-analyzer", "ns-analyzer"),
+            ("ns-assembler", "ns-assembler"),
+            ("ns-cli", "ns-cli::bin/ns-next"),
+            ("ns-runtime", "ns-runtime"),
+            ("ns-syntax", "ns-syntax"),
+            ("ns-tooling", "ns-tooling"),
+        ] {
+            let directory = root.join("crates").join(package).join("src");
+            let mut files = Vec::new();
+            sources(&directory, &mut files);
+            assert!(!files.is_empty(), "{package}");
+            for file in files {
+                let module = file
+                    .strip_prefix(&directory)
+                    .expect("a file of the directory")
+                    .with_extension("")
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                // The JIT marks its choices by platform.
+                if (package, module.starts_with("jit::")) == ("ns-runtime", true) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).expect("a source");
+                if text.lines().any(asks) {
+                    asking.insert(file.clone());
+                    let test = TestId::new(binary, &format!("{module}::tests::any"));
+                    assert!(runs_on_every_platform(&test), "{}", file.display());
+                }
+            }
+        }
+        assert!(asking.len() >= 5, "the scan finds the choices: {asking:?}");
+
+        let text = std::fs::read_to_string(root.join(LIST)).expect("the list");
+        let listed = parse_list(&text).expect("a list");
+        for (binary, start) in RUN_ON_EVERY_PLATFORM {
+            assert!(
+                listed
+                    .keys()
+                    .any(|test| test.binary == binary && test.name.starts_with(start)),
+                "{binary} {start}"
+            );
+        }
+        for name in ONLY_ON_WINDOWS {
+            assert!(runs_on_every_platform(&TestId::new(
+                ONLY_ON_WINDOWS_BINARY,
+                name
+            )));
+        }
+    }
+
+    /// Each name of `ONLY_ON_WINDOWS` is a listed test, or it stands there for
+    /// nothing.
+    #[test]
+    fn every_test_only_windows_builds_is_listed() {
+        let text = std::fs::read_to_string(crate::repository_root().join(LIST)).expect("the list");
+        let listed = parse_list(&text).expect("a list");
+        for name in ONLY_ON_WINDOWS {
+            assert!(
+                listed.contains_key(&TestId::new(ONLY_ON_WINDOWS_BINARY, name)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -124,7 +124,7 @@ For every other failure:
    `superpowers:systematic-debugging` for anything not obvious; the
    gates `CLAUDE.md`'s table names for what the fix changes, the `commit`
    group at least, and the failed step itself, by its name (`cargo xtask
-   gates commit-full --only <step>`), since the local group may leave it
+   gates commit-full --only <step>`, or `commit-platform` as the job ran it), since the local group may leave it
    out; a commit of its own, conventional (`fix:`, `test:`,
    `chore:`), with the attribution trailer. A failure only the CI's
    platform shows (Linux on x64 or AArch64, macOS) and the local machine

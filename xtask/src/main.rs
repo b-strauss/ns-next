@@ -64,7 +64,8 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
-  commit-full          the commit group with nothing left out, as the CI runs it
+  commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
+  commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the listed tests that reach neither the runtime nor platform-dependent code, and on Linux on AArch64 the plugin's tests that read no machine code
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -405,6 +406,12 @@ enum Part {
     /// The same without the tests the changed files choose to leave out
     /// and the costly ones (`commit_choice.rs`).
     ChosenSuite,
+    /// The suite without the listed tests no platform reaches, in the profile
+    /// `platform-ci` (`unreached.rs`).
+    PlatformSuite,
+    /// A step of another group's label that this one leaves out, and why it
+    /// says nothing here.
+    LeftOut(String, &'static str),
     /// A step that runs where a changed file reaches its part of the gate
     /// (`commit_choice.rs`), or where `--only` names it.
     Chosen(GatePart, Step),
@@ -535,6 +542,73 @@ fn commit_gate(suite: Part, corpus_parse: Part, plugin: Part) -> Vec<Part> {
     ]
 }
 
+/// The steps of `commit-full` whose result no platform changes, each with why:
+/// the workflow's runner that runs the whole gate, Linux on x64, runs them for
+/// every one.
+const ALIKE_EVERYWHERE: [(&str, &str); 4] = [
+    (
+        "format",
+        "rustfmt reads the sources and nothing of the platform",
+    ),
+    (
+        "spec book",
+        "it reads the book and the tests' references to it",
+    ),
+    ("issues", "it reads the issue files and the links to them"),
+    ("corpus parse", "the parser asks the platform nothing"),
+];
+
+/// A platform's commit gate beside the whole one on Linux x64: the steps of
+/// `commit-full` under the same labels, without what cannot differ there. The
+/// lint, the type check without debug assertions and the doctests stay whole:
+/// the first two read code only this platform compiles, in either profile, and
+/// `Interpreter::enter`'s doctests boot an interpreter.
+fn platform_commit_gate(plugin: Part) -> Vec<Part> {
+    commit_gate(
+        Part::PlatformSuite,
+        Part::Steps(vec![corpus_parse_step()]),
+        plugin,
+    )
+    .into_iter()
+    .map(|part| {
+        let labels = part_labels(&part);
+        ALIKE_EVERYWHERE
+            .iter()
+            .find(|(label, _)| labels == [*label])
+            .map_or(part, |(label, reason)| {
+                Part::LeftOut((*label).to_string(), reason)
+            })
+    })
+    .collect()
+}
+
+/// The plugin's test tasks that can differ on the platform `system` on
+/// `architecture`, as `std::env::consts` names them.
+///
+/// Windows runs them all: the ones that start no binary read its paths and the
+/// line ends a checkout has there, and the others start `ns-next` or the
+/// analyzer over its pipes and sockets; so does macOS. Linux on AArch64 differs
+/// from Linux on x64, which runs them all, by the processor alone. What reads
+/// its machine code stays: the trace file with its listings, and a stopped
+/// frame's code. The lexers, the protocol's messages and the breakpoints of the
+/// other tasks do not depend on it, and the program they debug is the Rust
+/// suite's to check there.
+fn plugin_platform_step(system: &str, architecture: &str) -> Step {
+    if (system, architecture) == ("linux", "aarch64") {
+        Step::gradle(
+            "plugin",
+            &[
+                "-p",
+                "editors/jetbrains",
+                "debugProcessTest",
+                "traceFileTest",
+            ],
+        )
+    } else {
+        plugin_step()
+    }
+}
+
 /// Every module of `corpus/modules` parsed.
 fn corpus_parse_step() -> Step {
     Step::cargo(
@@ -569,6 +643,10 @@ fn group(name: &str) -> Option<Vec<Part>> {
             Part::Steps(vec![corpus_parse_step()]),
             Part::Steps(vec![plugin_step()]),
         ),
+        "commit-platform" => platform_commit_gate(Part::Steps(vec![plugin_platform_step(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )])),
         "analyzer" => steps(vec![Step::cargo(
             "hints oracle and incremental shapes",
             &["nextest", "run", "-p", "ns-analyzer", "--profile", "hints"],
@@ -942,6 +1020,11 @@ fn main() -> ExitCode {
                 let choice = chosen(&mut choice, &root);
                 run_recorded_suite(&root, Some(choice), &mut times)
             }
+            Part::PlatformSuite => run_platform_suite(&root, &mut times),
+            Part::LeftOut(label, reason) => {
+                println!("\n==> {label}: left out here, {reason}; `commit-full` runs it");
+                Ok(())
+            }
             Part::Chosen(gate_part, step) => {
                 if chosen(&mut choice, &root).runs(*gate_part) {
                     run(step, &root, &mut times)
@@ -1124,13 +1207,8 @@ fn run_recorded_suite(
         }
     }
     let stale = unreached::stale(&listed, &record);
-    // The list is measured on Windows, and another platform builds other
-    // tests -- Windows' paths, x64's CPUID -- and names the corpus tests'
-    // byte ranges by files whose line ends Windows checks out as CRLF: there
-    // a listed test that is not there may never have existed, so only
-    // Windows tells it from one renamed or removed.
     let mut dead = Vec::new();
-    if cfg!(windows) {
+    if TELLS_DEAD_ENTRIES {
         let every_test = match filter {
             Some(_) => default_tests(root, None)?,
             None => tests,
@@ -1143,7 +1221,7 @@ fn run_recorded_suite(
                 missing.join("\n  ")
             ));
         }
-        dead = unreached::dead(&listed, &every_test);
+        dead = unreached::dead(&listed, &every_test, cfg!(windows));
     }
     if stale.is_empty() && dead.is_empty() {
         return Ok(());
@@ -1168,6 +1246,37 @@ fn run_recorded_suite(
         failures.join("\nand ")
     ))
 }
+
+/// The suite a platform's commit gate runs beside the whole one on Linux x64:
+/// without the listed tests that reach neither the runtime nor code a platform
+/// decides, but for `unreached::RUN_ON_EVERY_PLATFORM`'s, and without the record, which the whole suite holds to the list.
+fn run_platform_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    let config = unreached::write_generated_config(root)?;
+    let step = Step::cargo(
+        "suite",
+        &[
+            "nextest",
+            "run",
+            "--workspace",
+            "--config-file",
+            &config.display().to_string(),
+            "--profile",
+            unreached::PLATFORM_CI_PROFILE,
+        ],
+    );
+    println!(
+        "\nwithout the tests {} lists as reaching neither the runtime nor \
+         platform-dependent code; `commit-full` runs them",
+        unreached::LIST
+    );
+    run(&step, root, times)
+}
+
+/// Whether this platform's whole suite tells which listed tests are gone:
+/// Windows, where the list is measured, and Linux on x64, which runs the whole
+/// commit gate on GitHub (`unreached::ONLY_ON_WINDOWS`).
+const TELLS_DEAD_ENTRIES: bool =
+    cfg!(windows) || cfg!(all(target_os = "linux", target_arch = "x86_64"));
 
 /// `cargo xtask unreached-tests`: the default profile's suite run with
 /// the reach record on, after the shipped code it tests against, and the
@@ -1233,7 +1342,10 @@ fn place_shipped_code(parts: &mut Vec<Part>) {
 fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
-        Part::RecordedSuite | Part::ChosenSuite => vec!["suite".to_string()],
+        Part::RecordedSuite | Part::ChosenSuite | Part::PlatformSuite => {
+            vec!["suite".to_string()]
+        }
+        Part::LeftOut(label, _) => vec![label.clone()],
         Part::Chosen(_, step) => vec![step.label.clone()],
         Part::StressSuites(suites, _) => std::iter::once("stress suites".to_string())
             .chain(
@@ -1462,6 +1574,8 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
             | Part::Issues => converted.push(part),
             Part::RecordedSuite
             | Part::ChosenSuite
+            | Part::PlatformSuite
+            | Part::LeftOut(..)
             | Part::Chosen(..)
             | Part::Codegen
             | Part::Spec
@@ -2378,7 +2492,10 @@ mod tests {
             if words.any(|word| word == "commit") {
                 gate.local.push(line.to_string());
             }
-            if let Some((start, step)) = line.split_once(" gates commit-full --only ")
+            // The test workflow names the group by the platform.
+            if let Some((start, step)) = line
+                .split_once(" gates commit-full --only ")
+                .or_else(|| line.split_once(" gates ${{ env.GATE }} --only "))
                 && start.contains("xtask")
             {
                 gate.steps.push(step.trim().trim_matches('"').to_string());
@@ -2468,6 +2585,85 @@ mod tests {
         for label in labels_of(&group("commit-full").expect("a group")) {
             assert!(run.contains(&label), "{label}: {run:?}");
         }
+    }
+
+    /// Every platform's gate has every step of the whole one, by its label, and
+    /// what it leaves out is named here, never in the workflow, which only says
+    /// which platform runs the whole.
+    #[test]
+    fn each_platform_leaves_out_what_cannot_differ_there() {
+        let whole = group("commit-full").expect("a group");
+        let platform = group("commit-platform").expect("a group");
+        assert_eq!(labels_of(&platform), labels_of(&whole));
+        let left_out: Vec<&str> = platform
+            .iter()
+            .filter_map(|part| match part {
+                Part::LeftOut(label, _) => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left_out, ["format", "spec book", "issues", "corpus parse"]);
+        assert!(platform.contains(&Part::PlatformSuite));
+        assert!(!platform.contains(&Part::RecordedSuite));
+        for part in &whole {
+            let labels = part_labels(part);
+            if ["lint", "release type check", "doctests"].contains(&labels[0].as_str()) {
+                assert!(platform.contains(part), "{labels:?}");
+            }
+        }
+
+        // The plugin's tasks: all but on Linux on AArch64.
+        for (system, architecture) in [
+            ("windows", "x86_64"),
+            ("macos", "aarch64"),
+            ("linux", "x86_64"),
+        ] {
+            assert_eq!(plugin_platform_step(system, architecture), plugin_step());
+        }
+        let on_arm = plugin_platform_step("linux", "aarch64");
+        let build =
+            std::fs::read_to_string(repository_root().join("editors/jetbrains/build.gradle.kts"))
+                .expect("the plugin's build");
+        let tasks: Vec<&String> = on_arm
+            .arguments
+            .iter()
+            .filter(|argument| argument.ends_with("Test"))
+            .collect();
+        assert_eq!(tasks, ["debugProcessTest", "traceFileTest"]);
+        for task in tasks {
+            assert!(
+                build.contains(&format!("register<Test>(\"{task}\")")),
+                "{task}"
+            );
+        }
+
+        let workflow =
+            std::fs::read_to_string(repository_root().join(".github/workflows/tests.yml"))
+                .expect("the workflow");
+        let job = workflow
+            .split_once("\n  commit-gate:\n")
+            .and_then(|(_, rest)| rest.split_once("\n  changes:\n"))
+            .expect("the commit gate's job")
+            .0;
+        assert!(job.contains(
+            "      GATE: ${{ matrix.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}\n"
+        ));
+        let by_platform = job
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && line.contains("matrix.os"))
+            .count();
+        // The job's name, its runner and the group.
+        assert_eq!(
+            by_platform, 3,
+            "a step chosen by its platform in the workflow"
+        );
+        // What needs the whole gate's tool or its rewritten sources.
+        assert_eq!(job.matches("env.GATE == 'commit-full'").count(), 2);
+        assert_eq!(
+            job.matches("cargo xtask gates ${{ env.GATE }} --only ")
+                .count(),
+            labels_of(&whole).len()
+        );
     }
 
     /// The commit group runs the suite with the reach record checked, in

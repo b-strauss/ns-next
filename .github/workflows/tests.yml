@@ -1,7 +1,8 @@
-# Runs the whole commit gate (`cargo xtask gates commit-full`; CLAUDE.md,
-# "The gates"), of which the development machine runs what a commit can
-# break, on Linux x64, Linux on AArch64, where the AArch64 JIT runs
-# natively, and Windows x64 at every push to master and every pull request
+# Runs the commit gate, of which the development machine runs what a commit
+# can break (CLAUDE.md, "The gates"): the whole on Linux x64 (`cargo xtask
+# gates commit-full`), and what can differ there (`commit-platform`) on Linux
+# on AArch64, where the AArch64 JIT runs natively, and Windows x64, at every
+# push to master and every pull request
 # -- on macOS on Apple silicon only by hand, since GitHub's macOS runners
 # were too often not to be had (decided with the user on 2026-12-26) --
 # and, on a pull request that changes the runtime or the plugin, the
@@ -82,6 +83,11 @@ jobs:
         os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"]' || inputs.os == 'all' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Linux x64 runs the whole gate, every other platform what can differ
+    # there. What that is xtask says (`commit-platform`), never a condition
+    # here: a step a platform leaves out says so in its log.
+    env:
+      GATE: ${{ matrix.os == 'ubuntu-latest' && 'commit-full' || 'commit-platform' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -102,12 +108,12 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Only Linux x64 renders the specification's book (the step
+      # Only the whole gate renders the specification's book (the step
       # "Specification" below), so only it installs mdBook: on Windows its
       # archive is a zip, which the action unpacks with an `unzip` the
       # runner image no longer carries (2026-12-09).
       - uses: taiki-e/install-action@v2
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: ${{ env.GATE == 'commit-full' }}
         with:
           tool: mdbook@0.5.4
 
@@ -154,28 +160,23 @@ jobs:
 
       # The commit group one step at a time (`--only`), each a check of its
       # own on the pull request; the group stays defined once, in xtask.
-      # Formatting, the specification's book, the issues and the corpus's parse ask
-      # the platform nothing, so they run on Linux x64 alone; the lint, the
-      # suite, the doctests and the plugin's tests run on every one, since
-      # each compiles or runs code a platform decides (the memory layer,
-      # the JIT, starting a process).
       # Every call but formatting runs the shipped-code step first, at once
       # when current.
       # Each step runs however the ones before it ended, once the tasks are
       # built, so that a run reports every check, not only the first failure.
       - name: Format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit-full --only format
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ env.GATE }} --only format
 
       # Formatting rewrites the sources in place; a diff means a commit
       # that was not formatted.
       - name: Sources are formatted
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.GATE == 'commit-full' }}
         run: git diff --exit-code
 
       - name: Shipped code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit-full --only "shipped code"
+        run: cargo xtask gates ${{ env.GATE }} --only "shipped code"
 
       - name: Save the shipped code
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
@@ -186,41 +187,42 @@ jobs:
 
       - name: Lint
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit-full --only lint
+        run: cargo xtask gates ${{ env.GATE }} --only lint
 
       # The workspace type-checked without debug assertions, where code
       # under `cfg(not(debug_assertions))` compiles, on every platform as
       # the lint, since what compiles differs by platform.
       - name: Release type check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit-full --only "release type check"
+        run: cargo xtask gates ${{ env.GATE }} --only "release type check"
 
       - name: Suite
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # The default profile, run past a failure (`.config/nextest.toml`).
+        # The whole gate's in the default profile, run past a failure
+        # (`.config/nextest.toml`); a platform's names its own.
         env:
           NEXTEST_PROFILE: ci
-        run: cargo xtask gates commit-full --only suite
+        run: cargo xtask gates ${{ env.GATE }} --only suite
 
       - name: Doctests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit-full --only doctests
+        run: cargo xtask gates ${{ env.GATE }} --only doctests
 
       - name: Specification
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit-full --only "spec book"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ env.GATE }} --only "spec book"
 
       - name: Issues
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit-full --only issues
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ env.GATE }} --only issues
 
       - name: Corpus parse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit-full --only "corpus parse"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ env.GATE }} --only "corpus parse"
 
       - name: Plugin
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit-full --only plugin
+        run: cargo xtask gates ${{ env.GATE }} --only plugin
 
   # What a pull request changed: the runtime -- a path under one of
   # `.github/runtime-paths.txt`'s prefixes -- or the plugin. It fails
