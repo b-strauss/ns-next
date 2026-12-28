@@ -4639,6 +4639,67 @@ mod polls {
         );
     }
 
+    /// The register of `kept` in `A_STEP_TWO_VARIABLES_HOLD`, as the machine
+    /// code counts them: past `limit`, the header and `step`.
+    const KEPT: u16 = 2 + crate::bytecode::HEADER_REGISTERS;
+
+    thread_local! {
+        /// What `kept`'s word held as the frame was about to enter at the
+        /// loop's head, and at the first safepoint it stood through after.
+        static KEPT_WORDS: std::cell::RefCell<Vec<u64>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The word itself: where the collector's pre-pass dropped the `Float`
+    /// the frame's `kept` held, the head's entry writes it again, since the
+    /// code takes the word to hold it, and the frame that stands at its next
+    /// safepoint holds there what `step` names.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn the_word_a_loop_head_s_entry_wrote_is_in_the_frame() {
+        KEPT_WORDS.take();
+        let entering: Hook = |mutator, stopped| {
+            let base = mutator.heap.activation_register_base(stopped.physical());
+            let word = mutator.heap.frame_word_bits(base, KEPT);
+            KEPT_WORDS.with_borrow_mut(|words| words.push(word));
+            // From here on the frame stands, and the next safepoint finds its
+            // words as the code left them.
+            mutator.jit.every_safepoint_exits = false;
+            mutator.jit.at_standing_safepoints =
+                [crate::jit::leaving::AtSafepoint::Look(|mutator| {
+                    let registers = crate::jit::standing::innermost_registers(&mutator.jit)
+                        .expect("the frame stands");
+                    let words = [KEPT, KEPT - 1].map(|register| {
+                        mutator
+                            .heap
+                            .walked_word(registers.register(u32::from(register)))
+                    });
+                    KEPT_WORDS.with_borrow_mut(|kept| kept.extend(words));
+                })]
+                .into();
+        };
+        let Polled { answer, .. } = run_polling_with(
+            (A_STEP_TWO_VARIABLES_HOLD, 199),
+            2_000,
+            Some(entering),
+            (
+                |_| {},
+                |interpreter| interpreter.set_stress(StressMode::CollectNursery, true),
+            ),
+        );
+        assert_eq!(answer, 3_999);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        let words = KEPT_WORDS.take();
+        let [before, after, step] = words[..] else {
+            panic!("the frame entered once and stood once: {words:x?}");
+        };
+        assert_eq!(before, crate::heap::Word::DEAD_REGISTER_BITS);
+        assert_eq!(after, step, "{words:x?}");
+        assert_ne!(after, crate::heap::Word::DEAD_REGISTER_BITS);
+    }
+
     /// `materialize::rebuild` on a frame a poll left, from a point a test
     /// made of the poll's own: a frame that stands is rebuilt, looked at
     /// and put back word for word, so that the run goes on as if nothing had

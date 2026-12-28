@@ -16259,8 +16259,8 @@ ns_runtime::for_each_lowering! {
     /// stress mode the frame goes back in at every poll -- the load of the
     /// slot `index` the loop stores, which crosses the back edge bound to
     /// a scratch register alone, whose frame word the collector's pre-pass
-    /// drops, is read past the poll by no code but its own stores, and is
-    /// `nil` at the poll's entry -- and under the stress mode `FORCE_DEOPTS`
+    /// drops, is read past the head by no code but its own stores, so that no
+    /// entry brings it -- and under the stress mode `FORCE_DEOPTS`
     /// its forced exits at the polls go on in baseline code. Both answer the
     /// interpreter's. Debug builds only, where a test sets the scavenge
     /// threshold.

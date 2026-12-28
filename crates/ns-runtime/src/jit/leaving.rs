@@ -252,6 +252,9 @@ pub(crate) enum AtSafepoint {
     /// Every frame of optimized code that stands below the interpreter is told
     /// to leave it.
     LeaveHeld,
+    /// A look at the frames as they stopped, before they are read, which drops
+    /// the words they have no use for (`look_for_a_test`).
+    Look(fn(&mut Mutator<'_>)),
     /// Each of these, in their order, at the one safepoint.
     All(Vec<AtSafepoint>),
 }
@@ -276,6 +279,19 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Has a test look at the frames as they stopped, where it asked to at this
+/// safepoint.
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn look_for_a_test(mutator: &mut Mutator<'_>) {
+    let asked = match mutator.jit.at_standing_safepoints.front() {
+        Some(AtSafepoint::Look(look)) => Some(*look),
+        _ => None,
+    };
+    if let Some(look) = asked {
+        look(mutator);
+    }
+}
+
 /// Does what a test asked of this safepoint, and notes what it found then.
 #[cfg(all(test, debug_assertions))]
 pub(crate) fn act_for_a_test(mutator: &mut Mutator<'_>) {
@@ -294,6 +310,7 @@ pub(super) fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
                 act(mutator, action);
             }
         }
+        AtSafepoint::Look(_) => {}
         AtSafepoint::LeaveHeld => super::held::leave_all(mutator),
         AtSafepoint::Invalidate(codes) => {
             let mut entries = Vec::new();

@@ -70,8 +70,9 @@
 //! of it, holds the shadow or the mark (`Word::NO_SHADOW_BITS`, stored by
 //! `Move::Mark`), which a tagging and an exit test; a `Copy` copies the
 //! word (`Move::CopyWord`). A loop's head counts a frame that enters there
-//! as a way in whose words hold the shadows. So a value the program has seen as a `Float` stays that `Float`: no
-//! tagging and no exit boxes it a second time.
+//! as a way in whose words hold the shadows. So a value the program has seen
+//! as a `Float` stays that `Float`: no tagging and no exit boxes it a second
+//! time.
 //!
 //! Nothing here emits code, and no move takes a temporary but the idioms'
 //! scratch register (`Spot::Scratch`) and the float scratch registers

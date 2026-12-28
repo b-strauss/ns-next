@@ -2894,12 +2894,13 @@ names holds a block the compile eliminated or a value one copies, so that a
 block made elsewhere writes none of what the copy holds in no word, each scope's
 receiver, entered application and current class are those the copy was compiled
 for, the copy is the one the outermost frame's key names, or the uncustomized
-one where the body has no customized copy installed for any key, every frame
-word bound to a value the copy took for a `SmallInteger`, a Boolean or a
-constant holds one, every frame word bound to a `Float64` holds a `Float` -- a
-`SmallFloat64` by its tag or a boxed `Float` by its class word, checked without
-running Newspeak -- which the entry decodes into the value unchecked, and
-every two words bound to one value hold the same word -- a word only a block
+one where the body has no customized copy installed for any key, of the frame
+words bound to a value live at the head every one bound to a value the copy took
+for a `SmallInteger`, a Boolean or a constant holds one, every one bound to a
+`Float64` holds a `Float` -- a `SmallFloat64` by its tag or a boxed `Float` by
+its class word, checked without running Newspeak -- which the entry decodes into
+the value unchecked, and every two bound to one value hold the same word -- a
+word only a block
 naming the frame's registers by reference reads held to this in a frame that
 made one, since in any other nothing reads it --, and the room the copy's frame
 needs is there. What the code assumes is what every way into the head brings,

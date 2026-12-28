@@ -1668,11 +1668,14 @@ fn values_at_head(graph: &Graph, allocation: &Allocation, head: BlockId) -> Opti
         "internal: every Float64 enters a merge in its raw slot"
     );
     let positions = &allocation.positions;
-    let phis = &graph.block(head).phis;
+    // A set, since every value of the entry is looked up in it.
+    let phis: HashSet<ValueId> = (graph.block(head).phis.iter())
+        .map(|phi| phi.value)
+        .collect();
     let live = |value: ValueId| {
         // A phi is live from its definition on; one no code reads is not past
         // it.
-        let position = if phis.iter().any(|phi| phi.value == value) {
+        let position = if phis.contains(&value) {
             positions.phi_definition(head) + 1
         } else {
             positions.entry(head)
@@ -2286,8 +2289,8 @@ fn apply_move(
             replay.floats.insert(into, value);
         }
         // A mark goes only where the word holds nothing of the value: over
-        // its shadow it would lose the `Float` the frame holds -- as a mark
-        // past a poll would over the word a frame entering there brings.
+        // its shadow it would lose the `Float` the frame holds. A frame that
+        // enters at a loop's head comes in past the marks its way in stores.
         Move::Mark { register } => {
             let index = usize::from(register);
             if let Some(value) = replay.interpreter[index]

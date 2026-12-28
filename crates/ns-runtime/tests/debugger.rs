@@ -3609,6 +3609,7 @@ ns_runtime::for_each_lowering! {
 /// `work` sends `change`, which installs a longer `aside` into the class
 /// before it: a breakpoint set by its offset in the method `later`, which
 /// never runs, then lies in `work`, at the statement after the send.
+#[cfg(debug_assertions)]
 const MOVES_A_BREAKPOINT_INTO_ITS_CALLER: &str = indoc! {"
     class Editing usingPlatform: platform = Object new (
       |

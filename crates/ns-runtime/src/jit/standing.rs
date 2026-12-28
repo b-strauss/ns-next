@@ -230,6 +230,13 @@ fn goes_on_at(
     Some((index, stands[place].resume))
 }
 
+/// Where the registers begin of the innermost frame that stands, for a test
+/// that looks at its words.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn innermost_registers(jit: &super::JitState) -> Option<StackPosition> {
+    (jit.standing.as_ref()).map(|standing| standing.innermost)
+}
+
 /// Notes how the stretch that stands was entered, and answers where the run
 /// loop takes its safepoint: at the frame below it that the interpreter
 /// knows, where that frame stands.

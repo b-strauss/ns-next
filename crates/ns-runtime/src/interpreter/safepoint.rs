@@ -232,6 +232,8 @@ impl Interpreter {
         if self.enter(|mutator| mutator.jit.standing.is_none()) {
             return false;
         }
+        #[cfg(all(test, debug_assertions))]
+        self.enter(crate::jit::leaving::look_for_a_test);
         self.flush_trace();
         #[cfg(debug_assertions)]
         let turns = self.stress_turns_under_frames();

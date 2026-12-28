@@ -407,8 +407,8 @@ pub(crate) struct ReadStretch {
     pub(crate) innermost: Option<PhysicalFrame>,
     /// The outermost whose header is written, by its own body's scope.
     #[cfg_attr(
-        not(debug_assertions),
-        expect(dead_code, reason = "a debug build's check asks it")
+        not(any(test, debug_assertions)),
+        expect(dead_code, reason = "a debug build's check and the tests' ask it")
     )]
     pub(crate) last: PhysicalFrame,
     /// Whether that is the stretch's outermost.
