@@ -1927,6 +1927,12 @@ fn run_stretch<'gc, Mode: RunMode>(
                         // is taken before the interpreter's next instruction.
                         if mutator.heap.real_safepoint_requested() {
                             if resume {
+                                #[cfg(all(test, ns_jit))]
+                                crate::jit::inlining_tests::record_left_interpreted(
+                                    mutator,
+                                    activation,
+                                    program_counter,
+                                );
                                 mutator.heap.clear_compiled(activation);
                             }
                             break 'run Leave::Safepoint;
@@ -3569,6 +3575,12 @@ fn machine_code_switch<'gc>(
                     // Interpreted from here, even the frame that stopped
                     // in machine code: its bit goes.
                     if resume {
+                        #[cfg(all(test, ns_jit))]
+                        crate::jit::inlining_tests::record_left_interpreted(
+                            mutator,
+                            activation,
+                            program_counter,
+                        );
                         mutator.heap.clear_compiled(activation);
                     }
                     return Switched::Run(FrameRegisters {

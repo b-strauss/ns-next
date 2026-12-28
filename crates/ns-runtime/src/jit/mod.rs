@@ -35,7 +35,7 @@ pub(crate) mod floats;
 #[cfg(ns_jit)]
 pub(crate) mod held;
 #[cfg(all(test, ns_jit))]
-mod inlining_tests;
+pub(crate) mod inlining_tests;
 /// Without a JIT every frame is the interpreter's.
 #[cfg(not(ns_jit))]
 pub(crate) mod held {

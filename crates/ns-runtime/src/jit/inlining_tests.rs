@@ -34,6 +34,13 @@ pub(crate) struct Recorder {
     /// the program counter it went on at and whether the code it entered
     /// is its body's twin, which a reified frame goes on in.
     resumptions: Vec<(usize, CodeId, u32, bool)>,
+    /// Each frame that stopped in machine code and was returned to with a
+    /// safepoint requested, so that it goes on interpreted instead -- by a real
+    /// request where the run loop switches, by a stress mode's hold too where
+    /// machine code hands on (`vm::machine_code_switch`): how many exits and
+    /// how many resumptions were recorded before it, its body and the program
+    /// counter it goes on at.
+    left_interpreted: Vec<(usize, usize, CodeId, u32)>,
     /// Each block an exit made (`materialize::make_blocks`), with
     /// how many resumptions were recorded before it.
     blocks: Vec<(usize, RecordedBlock)>,
@@ -192,6 +199,9 @@ struct RecordedBlock {
     home_married: bool,
     /// The body of its home's activation.
     home: CodeId,
+    /// Where its home's activation stands: at the send it waits for, or at the
+    /// instruction the exit left it at.
+    home_program_counter: usize,
     /// Whether a scope of the chain runs the block, its activation's
     /// closure the one made.
     run_by_a_scope: bool,
@@ -242,6 +252,7 @@ pub(crate) fn record_block<'gc>(
                 heap.frame_object(married).same(heap.frame_object(captured))
             }),
         home: heap.activation_code_id(home),
+        home_program_counter: heap.activation_program_counter(home),
         run_by_a_scope: runs.iter().any(|frame| {
             heap.activation_closure(heap.machine_activation_at(*frame))
                 .is_some_and(|running| running.same(closure))
@@ -383,6 +394,24 @@ pub(crate) fn record_resumption(
         recorder
             .resumptions
             .push((exits, code, program_counter, twin));
+    }
+}
+
+/// Records the frame `activation`, which stopped in machine code, going on
+/// interpreted at `program_counter` for the safepoint requested by the time it
+/// was returned to.
+pub(crate) fn record_left_interpreted(
+    mutator: &mut Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: usize,
+) {
+    let program_counter = u32::try_from(program_counter).expect("a small body");
+    let code = mutator.heap.activation_code_id(activation);
+    if let Some(recorder) = mutator.jit.recorder.as_mut() {
+        let before = (recorder.exits.len(), recorder.resumptions.len());
+        recorder
+            .left_interpreted
+            .push((before.0, before.1, code, program_counter));
     }
 }
 
@@ -964,9 +993,11 @@ fn the_exit_writes_the_current_class_of_a_scope_without_a_frame_node() {
 /// activation of its own going on in its own body's code: `middle:`, the
 /// innermost, interpreted from the exit at its `probe:` send; `outer:`,
 /// the scope it was inlined into, stopped at its `middle:` send and
-/// resumed, once `middle:` returns and no safepoint is requested, in
-/// `outer:`'s own baseline code right past that send, as any frame an exit
-/// left below the innermost. The answer is the interpreter's.
+/// resumed, once `middle:` returns, in `outer:`'s own baseline code right
+/// past that send, as any frame an exit left below the innermost, but where a
+/// real safepoint request, no stress mode's hold, stands by then: it is taken
+/// first, and `outer:` goes on interpreted at the same place. The answer is the
+/// interpreter's.
 // spec: vm.machine.exit-writes-every-scope
 #[test]
 fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
@@ -1016,20 +1047,33 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
             .all(|(_, _, program_counter, _)| *program_counter == after_send),
         "`outer:` goes on nowhere but past its send"
     );
-    // An exit's own resumption comes before the next such exit, which a later
-    // activation of `outer:` makes. Not every exit has one: a safepoint
-    // requested by the time `middle:` returns is taken first, and `outer:`
-    // goes on interpreted.
+    // What becomes of an exit's `outer:` comes before the next such exit, which
+    // a later activation of `outer:` makes: every exit's goes on in its code or
+    // was left interpreted for a request, and one at least in its code.
     let nexts = inside[1..].iter().copied().chain([recorder.exits.len()]);
-    assert!(
-        inside.iter().zip(nexts).any(|(index, next)| {
+    let mut resumed = 0;
+    for (index, next) in inside.iter().zip(nexts) {
+        let own = index + 1..=next;
+        if recorder
+            .resumptions
+            .iter()
+            .any(|(exits, code, _, _)| own.contains(exits) && *code == outer)
+        {
+            resumed += 1;
+            continue;
+        }
+        assert!(
             recorder
-                .resumptions
+                .left_interpreted
                 .iter()
-                .any(|(exits, code, _, _)| (index + 1..=next).contains(exits) && *code == outer)
-        }),
-        "`outer:` goes on in its own baseline code past its send"
-    );
+                .any(|(exits, _, code, program_counter)| {
+                    own.contains(exits) && (*code, *program_counter) == (outer, after_send)
+                }),
+            "after exit {index} `outer:` goes on in its own baseline code past its send, \
+             or no request kept it from there"
+        );
+    }
+    assert!(resumed > 0, "no `outer:` went on in its baseline code");
 }
 
 /// A leaf that decides a send inside an inlined scope decides that scope's
@@ -3476,28 +3520,45 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
     let after_send = u32::try_from(check_send + 1).expect("a small body");
     // Past the send, where the frame is returned to: its loop's backward jump
     // takes it into the twin too, had it gone on interpreted until then. And
-    // before the next activation's block, whose resumption is another frame's.
-    let made: Vec<usize> = recorder
+    // before the next block of `step:with:`, which may be another activation's.
+    // A block made where the frame stands elsewhere, at its loop's poll under a
+    // stress mode, says nothing of that return.
+    let made: Vec<(usize, usize)> = recorder
         .blocks
         .iter()
         .filter(|(_, block)| block.home == step)
-        .map(|(resumed_before, _)| *resumed_before)
+        .map(|(resumed_before, block)| (*resumed_before, block.home_program_counter))
         .collect();
-    assert!(
-        made.iter().enumerate().any(|(position, resumed_before)| {
-            let next = made
-                .get(position + 1)
-                .map_or(recorder.resumptions.len(), |next| *next);
-            recorder.resumptions[*resumed_before..next].iter().any(
-                |(_, resumed, program_counter, twin)| {
-                    (*resumed, *program_counter, *twin) == (step, after_send, true)
-                },
-            )
-        }),
-        "`step:with:` goes on in its twin after an exit made its block: {:?} {:?}",
-        recorder.blocks,
-        recorder.resumptions
-    );
+    let mut in_the_twin = 0;
+    for (position, (resumed_before, stands_at)) in made.iter().enumerate() {
+        if *stands_at != check_send {
+            continue;
+        }
+        let next = made
+            .get(position + 1)
+            .map_or(recorder.resumptions.len(), |(next, _)| *next);
+        if recorder.resumptions[*resumed_before..next].iter().any(
+            |(_, resumed, program_counter, twin)| {
+                (*resumed, *program_counter, *twin) == (step, after_send, true)
+            },
+        ) {
+            in_the_twin += 1;
+            continue;
+        }
+        assert!(
+            recorder
+                .left_interpreted
+                .iter()
+                .any(|(_, resumptions, code, program_counter)| {
+                    (*resumed_before..=next).contains(resumptions)
+                        && (*code, *program_counter) == (step, after_send)
+                }),
+            "after its block {position} of {} `step:with:` goes on in its twin, or no \
+             request kept it from there",
+            made.len()
+        );
+    }
+    assert!(in_the_twin > 0, "no `step:with:` went on in its twin");
 }
 
 /// An exit deeper than a frame of optimized code makes the blocks that
@@ -8606,17 +8667,21 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     assert!(begin_in_an_inlined_scope(&recorder) + begin_in_an_inlined_scope(&after_a_run) > 0);
 }
 
-/// Every walk ends at the frame its stretch began at where the stress mode
-/// `SUSPEND_FRAMES`, if the process has it on, rebuilds the frames below an exit
-/// that `FORCE_DEOPTS` forced: what `a_walk_ends_at_the_frame_its_stretch_began_at`
-/// holds with the mode off (`never_suspended`), but for the kinds of stretch,
-/// which the suspensions decide.
+/// Every walk ends at the frame its stretch began at, in the warmed run and
+/// the one `FORCE_DEOPTS` makes exit, also where the process has the stress mode
+/// `SUSPEND_FRAMES` on, which rebuilds the stack at the safepoints of its
+/// schedule. `a_walk_ends_at_the_frame_its_stretch_began_at` switches the mode off
+/// (`never_suspended`) and holds which kinds of stretch the runs meet too, which
+/// under the mode its schedule decides; with the mode off this test holds
+/// nothing beyond that one.
 // spec: vm.machine.observers-after-exit
 #[test]
-fn a_walk_ends_right_above_a_suspended_frame() {
-    let recorder = every_call_recorded((false, true), |_| {});
-    let met = check_walks(&recorder);
-    assert!(met.walks > 0, "{met:?}");
+fn a_walk_ends_at_its_stretch_s_start_under_suspensions() {
+    for warmed_and_deopt in [(true, true), (false, true)] {
+        let recorder = every_call_recorded(warmed_and_deopt, |_| {});
+        let met = check_walks(&recorder);
+        assert!(met.walks > 0, "{warmed_and_deopt:?}: {met:?}");
+    }
 }
 
 /// Blocks of two arguments that call themselves until the depth limit
