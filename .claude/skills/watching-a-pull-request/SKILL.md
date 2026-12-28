@@ -63,9 +63,10 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
 Every status of the pull request the user gets, a tick's, an answer to a
 question or a mention beside other work, says how many of how many jobs
 passed, "13 von 22 Jobs durch", from a look made then (decided with the
-user 2026-12-28). Skipped jobs do not count. The total grows while a run
-is young, since jobs that wait for another, the stress runs for their
-archive, are listed only once it has ended: say so where the total grew.
+user 2026-12-28). Skipped jobs do not count. It stays that short: a
+failure adds the job's name, "17 von 22 Jobs durch, fehlgeschlagen: stress
+moving-code.", and neither what is done about it, which is always the same,
+nor that the total grew is said.
 
 A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
