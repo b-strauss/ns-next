@@ -35,7 +35,8 @@
     --grid: #e7e7e7;
     --axis: #c2c2c2;
     --border: rgba(11, 11, 11, 0.1);
-    --series: #257de0;
+    --ns-next: #1b6ac4;
+    --cpython: #b84a00;
     --faster: #006c10;
     --slower: #c42b2c;
 
@@ -47,7 +48,8 @@
       --grid: #303030;
       --axis: #474747;
       --border: rgba(255, 255, 255, 0.1);
-      --series: #338ced;
+      --ns-next: #338ced;
+      --cpython: #e06a2c;
       --faster: #53c556;
       --slower: #eb6263;
     }
@@ -100,7 +102,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--series);
+    outline: 2px solid var(--ns-next);
     outline-offset: 2px;
   }
 
@@ -138,7 +140,7 @@
       }
 
       &:has(:focus-visible) {
-        outline: 2px solid var(--series);
+        outline: 2px solid var(--ns-next);
         outline-offset: 2px;
       }
     }
@@ -224,12 +226,38 @@
     gap: 12px;
     margin-top: 12px;
 
-    .title {
+    /* Each line's name and latest value, on the side of its axis. */
+    .legend {
       display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
       justify-content: space-between;
-      gap: 0 12px;
+      gap: 12px;
+      margin: 4px 0 0;
+      padding: 0;
+      font-size: 13px;
+      line-height: 1.4;
+      list-style: none;
+    }
+
+    .side::before {
+      display: inline-block;
+      width: 22px;
+      margin-right: 6px;
+      border-top: 2px solid var(--ns-next);
+      vertical-align: 0.25em;
+      content: "";
+    }
+
+    .python {
+      text-align: right;
+
+      .side::before {
+        border-top: 2px dashed var(--cpython);
+      }
+    }
+
+    .value {
+      display: block;
+      font-variant-numeric: tabular-nums;
     }
 
     .plot {
@@ -269,7 +297,7 @@
     <legend class="spoken">What is shown</legend>
     <label>
       <input type="radio" name="measure" value="java" checked>
-      Against Java
+      Comparison
     </label>
     <label>
       <input type="radio" name="measure" value="score">
@@ -283,7 +311,7 @@
     <p class="secondary" id="compared"></p>
     <p class="headline change" id="headline"></p>
     <p class="secondary">
-      All programs both runs timed, together. Beyond 10% a change is marked ▲ faster or ▼ slower; below that it may
+      ns-next alone: all programs both runs timed, together. Beyond 10% a change is marked ▲ faster or ▼ slower; below that it may
       be the shared runner's noise.
     </p>
     <ul id="changes"></ul>
@@ -291,6 +319,11 @@
 
   <h2>Overall</h2>
   <p class="secondary" id="overall-note"></p>
+  <p class="secondary">
+    Here and for each program ns-next has the left axis and CPython the right one, each with a scale of its own, so
+    the heights of the two lines are not to be compared, nor where they cross; pointing at a run says how many times
+    as fast one was as the other.
+  </p>
   <div class="charts" id="overall"></div>
 
   <h2>Each program</h2>
@@ -303,8 +336,8 @@
   <p class="secondary">
     Mebibytes of source per second in <code>ns-next-analyzer bench-parse</code>: the lexer (<code>lex</code>), the
     parser over Newspeak3 (<code>parse</code>) and NewspeakNext (<code>parse-next</code>), and the editor's parse of
-    sources without errors (<code>editor-clean</code>). It has no counterpart in Java, so both views show the same
-    figures. Runs before 2026-12-22 did not time it.
+    sources without errors (<code>editor-clean</code>). It has no counterpart in Java or CPython, so both views show the same
+    figures. Higher is faster. Runs before 2026-12-22 did not time it.
   </p>
   <div class="charts" id="sets"></div>
 
@@ -319,14 +352,19 @@
      names it by its accessibility option. -->
 <template id="curve">
   <section class="card">
-    <div class="title">
-      <h3></h3>
-      <span class="value secondary"></span>
-    </div>
+    <h3></h3>
+    <ul class="legend"></ul>
     <div class="reader" tabindex="0" role="group">
       <div class="plot"></div>
     </div>
   </section>
+</template>
+
+<template id="legend">
+  <li>
+    <span class="side"></span>
+    <span class="value secondary"></span>
+  </li>
 </template>
 
 <template id="change">
@@ -350,6 +388,25 @@ const quietBand = 0.1;
 const mostMarkers = 40;
 
 const missing = "—";
+
+// The sides a chart draws: `key` is the side's name in the history, `color`
+// the property its colour stands in. The first has the left axis.
+const sides = [
+  {
+    key: "ns-next",
+    name: "ns-next",
+    color: "--ns-next",
+    stroke: "solid",
+    symbol: "circle",
+  },
+  {
+    key: "python",
+    name: "CPython",
+    color: "--cpython",
+    stroke: "dashed",
+    symbol: "diamond",
+  },
+];
 
 const runs = JSON.parse(document.getElementById("scores").textContent).runs;
 const latest = runs.at(-1);
@@ -395,12 +452,16 @@ function ratioOf(value, base) {
   return value / base;
 }
 
-function againstJava(run, program) {
-  return ratioOf(scoreOf(run, program), scoreOf(run, program, "java"));
+function againstJava(run, program, side) {
+  return ratioOf(scoreOf(run, program, side), scoreOf(run, program, "java"));
 }
 
-function againstFirst(run, program) {
-  return ratioOf(scoreOf(run, program), scoreOf(runs[0], program));
+function againstFirst(run, program, side) {
+  return ratioOf(scoreOf(run, program, side), scoreOf(runs[0], program, side));
+}
+
+function againstPython(run, program) {
+  return ratioOf(scoreOf(run, program), scoreOf(run, program, "python"));
 }
 
 function geometricMean(ratios) {
@@ -423,9 +484,9 @@ function geometricMean(ratios) {
 const measures = {
   java: {
     explanation:
-      "ns-next's runs per second over Java's (Amazon Corretto) from the same run: at 0.1 × Java, Java does ten " +
-      "runs while ns-next does one. Both sides ran on the same machine, so this view takes most of the " +
-      "machine's part out.",
+      "ns-next and CPython, each as a share of Java's speed (Amazon Corretto) in the same run, Java being 1: at " +
+      "0.1 × Java, Java does ten runs while the other does one. All three ran on the same machine, so this " +
+      "view takes most of the machine's part out.",
     overallNote: "The geometric mean of the programs' ratios to Java. Higher is faster.",
     program: againstJava,
     programUnit: "× Java",
@@ -435,11 +496,12 @@ const measures = {
 
   score: {
     explanation:
-      "ns-next's own runs per second. GitHub gives each night another machine, some nearly twice as fast as " +
+      "The runs per second of ns-next and of CPython. GitHub gives each night another machine, some nearly twice as fast as " +
       "others: a jump all programs share is the machine, not ns-next.",
     overallNote:
       "Runs per second of different programs have no mean that says anything, so this is the geometric mean of " +
-      `each program's speed against the first run, ${dayOf(runs[0])}. Higher is faster.`,
+      `each program's speed against the first run, ${dayOf(runs[0])}, ns-next's and CPython's each against ` +
+      "its own. Higher is faster.",
     program: scoreOf,
     programUnit: "runs/s",
     ratio: againstFirst,
@@ -450,15 +512,21 @@ const measures = {
 let measure = measures.java;
 
 
-// The curves: each one's name, the element its card goes into, its value in
-// a run and its unit, both by the view chosen.
+// The curves: each one's name, the element its card goes into, a side's value
+// in a run and its unit, both by the view chosen, and how many times as fast as
+// CPython ns-next was in a run, whatever the view.
 
 const overallCurve = {
   name: "All programs",
   place: "overall",
 
-  valueIn(run) {
-    const ratios = programNames.map((program) => measure.ratio(run, program));
+  valueIn(run, side) {
+    const ratios = programNames.map((program) => measure.ratio(run, program, side));
+    return geometricMean(ratios);
+  },
+
+  againstPythonIn(run) {
+    const ratios = programNames.map((program) => againstPython(run, program));
     return geometricMean(ratios);
   },
 
@@ -467,8 +535,8 @@ const overallCurve = {
   },
 
   // Said where the mean leaves a program out, which moves it.
-  noteOn(run) {
-    const present = programNames.filter((program) => measure.ratio(run, program) != null);
+  noteOn(run, side) {
+    const present = programNames.filter((program) => measure.ratio(run, program, side) != null);
     if (present.length === programNames.length) {
       return null;
     }
@@ -480,8 +548,12 @@ const programCurves = programNames.map((program) => ({
   name: program,
   place: "programs",
 
-  valueIn(run) {
-    return measure.program(run, program);
+  valueIn(run, side) {
+    return measure.program(run, program, side);
+  },
+
+  againstPythonIn(run) {
+    return againstPython(run, program);
   },
 
   unit() {
@@ -493,8 +565,12 @@ const setCurves = setNames.map((set) => ({
   name: set,
   place: "sets",
 
-  valueIn(run) {
-    return throughputOf(run, set);
+  valueIn(run, side) {
+    return side === "python" ? null : throughputOf(run, set);
+  },
+
+  againstPythonIn() {
+    return null;
   },
 
   unit() {
@@ -504,14 +580,23 @@ const setCurves = setNames.map((set) => ({
 
 const curves = [overallCurve, ...programCurves, ...setCurves];
 
-// The runs a curve has a value for, by their index.
-function presentIn(curve) {
+// A curve's lines, ns-next's and, where a run has a value of it, CPython's.
+function linesOf(curve) {
+  const lines = sides.map((side) => ({
+    side,
+    values: runs.map((run) => curve.valueIn(run, side.key)),
+  }));
+  return lines.filter((line) => line.side === sides[0] || presentIn([line]).length > 0);
+}
+
+// The runs one of the lines has a value for, by their index.
+function presentIn(lines) {
   const present = [];
-  curve.values.forEach((value, index) => {
-    if (value != null) {
+  for (let index = 0; index < runs.length; index += 1) {
+    if (lines.some((line) => line.values[index] != null)) {
       present.push(index);
     }
-  });
+  }
   return present;
 }
 
@@ -530,6 +615,62 @@ function changeRatio(curve) {
     return ratioOf(measure.program(latest, program), measure.program(previous, program));
   });
   return geometricMean(ratios);
+}
+
+
+// The value axes.
+
+// Round steps around the values, and never less than thirty percent of them,
+// so that a quiet line looks quiet; `first` and `last` count the steps from
+// zero.
+function scaleOf(values) {
+  const present = values.filter((value) => value != null);
+  if (present.length === 0) {
+    return {
+      step: 1,
+      first: 0,
+      last: 1,
+    };
+  }
+
+  const lowest = Math.min(...present);
+  const highest = Math.max(...present);
+  const middle = (lowest + highest) / 2;
+  const half = Math.max((highest - lowest) * 0.55, middle * 0.15);
+  const from = Math.max(0, middle - half);
+  const to = middle + half;
+
+  const roughStep = (to - from) / 3;
+  const power = 10 ** Math.floor(Math.log10(roughStep));
+  const roundSteps = [power, 2 * power, 5 * power, 10 * power];
+  const step = roundSteps.find((candidate) => candidate >= roughStep);
+
+  return {
+    step,
+    first: Math.floor(from / step),
+    last: Math.ceil(to / step),
+  };
+}
+
+// One scale a line, all with the same number of steps, so that one grid
+// serves both axes: one with fewer gets steps above and below in turn, none
+// below zero.
+function scalesOf(lines) {
+  const scales = lines.map((line) => scaleOf(line.values));
+  const most = Math.max(...scales.map((scale) => scale.last - scale.first));
+
+  for (const scale of scales) {
+    let above = true;
+    while (scale.last - scale.first < most) {
+      if (above || scale.first === 0) {
+        scale.last += 1;
+      } else {
+        scale.first -= 1;
+      }
+      above = !above;
+    }
+  }
+  return scales;
 }
 
 
@@ -559,6 +700,26 @@ function valueText(curve, value) {
     return missing;
   }
   return `${numberText(value)} ${curve.unit()}`;
+}
+
+// What a run's point says: each line's value and how the two compare.
+function pointTexts(curve, index) {
+  const { lines } = curve;
+  if (lines.length === 1) {
+    return [valueText(curve, lines[0].values[index])];
+  }
+
+  const texts = lines.map((line) => `${line.side.name} ${valueText(curve, line.values[index])}`);
+  const ratio = curve.againstPythonIn(runs[index]);
+  if (ratio == null) {
+    return texts;
+  }
+  if (ratio >= 1) {
+    texts.push(`ns-next is ${numberText(ratio)} times as fast as CPython`);
+  } else {
+    texts.push(`CPython is ${numberText(1 / ratio)} times as fast as ns-next`);
+  }
+  return texts;
 }
 
 function tickText(value) {
@@ -629,36 +790,6 @@ function showComparedRuns() {
 
 // The charts.
 
-// The value axis: round steps around the values, and never less than thirty
-// percent of them, so that a quiet curve looks quiet.
-function valueRange(values) {
-  const present = values.filter((value) => value != null);
-  if (present.length === 0) {
-    return {
-      min: 0,
-      max: 1,
-    };
-  }
-
-  const lowest = Math.min(...present);
-  const highest = Math.max(...present);
-  const middle = (lowest + highest) / 2;
-  const half = Math.max((highest - lowest) * 0.55, middle * 0.15);
-  const from = Math.max(0, middle - half);
-  const to = middle + half;
-
-  const roughStep = (to - from) / 3;
-  const power = 10 ** Math.floor(Math.log10(roughStep));
-  const roundSteps = [power, 2 * power, 5 * power, 10 * power];
-  const interval = roundSteps.find((step) => step >= roughStep);
-
-  return {
-    min: Math.floor(from / interval) * interval,
-    max: Math.ceil(to / interval) * interval,
-    interval,
-  };
-}
-
 // The runs whose dates the axis writes: the first, the last and some evenly
 // between them.
 function datedRuns(width) {
@@ -672,9 +803,9 @@ function datedRuns(width) {
 
 // With many runs only the last point has a marker, and one between two gaps,
 // which has no line to be seen by.
-function markerSizes(curve) {
-  const { values } = curve;
-  const last = presentIn(curve).at(-1);
+function markerSizes(line) {
+  const { values } = line;
+  const last = presentIn([line]).at(-1);
 
   return values.map((_value, index) => {
     const before = values[index - 1];
@@ -689,31 +820,33 @@ function markerSizes(curve) {
 
 function tooltipOf(curve, index) {
   const run = runs[index];
-  const lines = [momentOf(run), shortCommit(run)];
-  const note = curve.noteOn?.(run);
-  if (note) {
-    lines.push(note);
+  const texts = [momentOf(run), shortCommit(run)];
+  for (const { side } of curve.lines) {
+    const note = curve.noteOn?.(run, side.key);
+    if (note != null) {
+      texts.push(`${side.name} ${note}`);
+    }
   }
 
-  const value = document.createElement("strong");
-  value.textContent = valueText(curve, curve.values[index]);
+  const values = document.createElement("strong");
+  values.textContent = pointTexts(curve, index).join("\n");
 
   const content = document.createElement("div");
   content.className = "tip";
-  content.append(value, "\n", lines.join("\n"));
+  content.append(values, "\n", texts.join("\n"));
   return content;
 }
 
 function descriptionOf(curve) {
-  const present = presentIn(curve);
+  const present = presentIn(curve.lines);
   const start = `Line chart of ${curve.name}, ${present.length} runs`;
   if (present.length === 0) {
     return `${start}.`;
   }
 
   const last = present.at(-1);
-  const value = valueText(curve, curve.values[last]);
-  return `${start}, the last ${value} on ${dayOf(runs[last])}.`;
+  const values = pointTexts(curve, last).join(", ");
+  return `${start}, the last on ${dayOf(runs[last])}: ${values}.`;
 }
 
 function optionOf(curve) {
@@ -723,10 +856,9 @@ function optionOf(curve) {
   const surface = style.getPropertyValue("--surface");
   const grid = style.getPropertyValue("--grid");
   const axis = style.getPropertyValue("--axis");
-  const series = style.getPropertyValue("--series");
 
   const dated = datedRuns(curve.plot.clientWidth);
-  const sizes = markerSizes(curve);
+  const scales = scalesOf(curve.lines);
   const labelStyle = {
     color: inkSecondary,
     fontFamily: style.fontFamily,
@@ -745,7 +877,7 @@ function optionOf(curve) {
 
     grid: {
       left: 4,
-      right: 14,
+      right: curve.lines.length > 1 ? 4 : 14,
       top: 14,
       bottom: 4,
       outerBoundsMode: "same",
@@ -773,23 +905,33 @@ function optionOf(curve) {
       },
     },
 
-    yAxis: {
+    // The second one stands on the right. Each wears its line's colour, but
+    // for a line alone.
+    yAxis: curve.lines.map((line, index) => ({
       type: "value",
-      ...valueRange(curve.values),
+      min: scales[index].first * scales[index].step,
+      max: scales[index].last * scales[index].step,
+      interval: scales[index].step,
       splitLine: {
+        show: index === 0,
         lineStyle: {
           color: grid,
         },
       },
       axisLabel: {
         ...labelStyle,
+        color: curve.lines.length > 1 ? style.getPropertyValue(line.side.color) : inkSecondary,
         formatter: tickText,
       },
-    },
+    })),
 
     tooltip: {
       trigger: "axis",
-      confine: true,
+      // Above the plot, whose lines it would cover, and no wider than it.
+      position: ([pointer], _points, _content, _plot, { contentSize, viewSize }) => {
+        const left = Math.min(pointer + 12, viewSize[0] - contentSize[0]);
+        return [Math.max(left, 0), -contentSize[1]];
+      },
       transitionDuration: 0,
       backgroundColor: surface,
       borderColor: axis,
@@ -811,26 +953,33 @@ function optionOf(curve) {
       formatter: (points) => tooltipOf(curve, points[0].dataIndex),
     },
 
-    series: [
-      {
+    series: curve.lines.map((line, index) => {
+      const color = style.getPropertyValue(line.side.color);
+      const sizes = markerSizes(line);
+
+      return {
         type: "line",
-        name: curve.name,
+        name: line.side.name,
+        yAxisIndex: index,
+        // ns-next's line over CPython's.
+        z: 3 - index,
         // ECharts' own sign for a value that is not there.
-        data: curve.values.map((value) => value ?? "-"),
-        symbol: "circle",
+        data: line.values.map((value) => value ?? "-"),
+        symbol: line.side.symbol,
         symbolSize: (_value, point) => sizes[point.dataIndex],
         showAllSymbol: true,
         lineStyle: {
           width: 2,
-          color: series,
+          type: line.side.stroke,
+          color,
         },
         itemStyle: {
-          color: series,
+          color,
           borderColor: surface,
           borderWidth: 1,
         },
-      },
-    ],
+      };
+    }),
   };
 }
 
@@ -852,21 +1001,22 @@ function readByKeyboard(curve, reader) {
 
   function goTo(index) {
     const run = runs[index];
-    const value = valueText(curve, curve.values[index]);
+    const values = pointTexts(curve, index).join(", ");
     const announcement = document.getElementById("announcement");
-    announcement.textContent = `${value}, ${momentOf(run)}, commit ${shortCommit(run)}`;
+    announcement.textContent = `${values}, ${momentOf(run)}, commit ${shortCommit(run)}`;
 
     current = index;
     curve.chart.dispatchAction({
       type: "showTip",
-      seriesIndex: 0,
+      // One that has a value there, since the others have no place.
+      seriesIndex: curve.lines.findIndex((line) => line.values[index] != null),
       dataIndex: index,
     });
   }
 
   // The run a key leads to; from none, an arrow leads to the last.
   function targetOf(key) {
-    const present = presentIn(curve);
+    const present = presentIn(curve.lines);
     const last = present.at(-1);
     const position = present.indexOf(current);
 
@@ -911,7 +1061,7 @@ function addCard(curve, id) {
   const card = template.content.cloneNode(true).firstElementChild;
   card.id = id;
   card.querySelector("h3").textContent = curve.name;
-  curve.valueElement = card.querySelector(".value");
+  curve.legend = card.querySelector(".legend");
   curve.plot = card.querySelector(".plot");
 
   const reader = card.querySelector(".reader");
@@ -936,6 +1086,18 @@ function addChange(curve, id) {
   document.getElementById("changes").append(item);
 }
 
+function showLegend(curve) {
+  const template = document.getElementById("legend");
+  const items = curve.lines.map((line) => {
+    const item = template.content.cloneNode(true).firstElementChild;
+    item.className = line.side.key;
+    item.querySelector(".side").textContent = line.side.name;
+    item.querySelector(".value").textContent = valueText(curve, line.values.at(-1));
+    return item;
+  });
+  curve.legend.replaceChildren(...items);
+}
+
 function show() {
   const chosen = document.querySelector("input[name=measure]:checked");
   measure = measures[chosen.value];
@@ -943,8 +1105,8 @@ function show() {
   document.getElementById("overall-note").textContent = measure.overallNote;
 
   for (const curve of curves) {
-    curve.values = runs.map((run) => curve.valueIn(run));
-    curve.valueElement.textContent = valueText(curve, curve.values.at(-1));
+    curve.lines = linesOf(curve);
+    showLegend(curve);
     showChange(curve);
     redraw(curve);
   }
