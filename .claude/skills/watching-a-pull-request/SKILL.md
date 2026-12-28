@@ -71,7 +71,7 @@ said. Each case has its short form, without the steps taken:
 | Jobs still run | 18 von 22 Jobs durch. |
 | A job failed | ❌ 17 von 22 Jobs durch. Fehler in `stress moving-code`, wird untersucht. |
 | Its fix is pushed | Fehler in `stress moving-code` behoben: <the cause in a few words>. Checks laufen neu, 0 von 22 Jobs durch. |
-| No runner was free | 21 von 22 Jobs durch. Kein Runner für `codegen`, wird neu gestartet. |
+| No runner was free | ⚠️ 21 von 22 Jobs durch. Kein Runner für `codegen`, wird neu gestartet. |
 | Every job passed | ✅ 22 von 22 Jobs durch, alles grün. |
 | A comment or review | 18 von 22 Jobs durch. Neuer Kommentar: <what it is about>. Soll ich darauf eingehen? |
 | A conflict | 18 von 22 Jobs durch. Konflikt mit `master` in <file>. Soll ich ihn auflösen? |
