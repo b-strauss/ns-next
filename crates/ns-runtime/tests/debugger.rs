@@ -13669,7 +13669,9 @@ ns_runtime::for_each_lowering! {
     /// The reach of a slot whose stop was not made follows its frame through an
     /// evaluation at the stop made instead, under which the stress mode
     /// `SUSPEND_FRAMES` takes the frame apart and resumes it as another
-    /// activation: going on, the frame counts the method breakpoint there no
+    /// activation, at each of the evaluation's safepoints anew -- there the
+    /// activation of a block with one argument, resumed where the frame of the
+    /// method with one stood --: going on, the frame counts the method breakpoint there no
     /// more, whose third hit is the next call's entry.
     #[cfg(debug_assertions)]
     // spec: vm.handle.activation-never-stored
@@ -13685,7 +13687,9 @@ ns_runtime::for_each_lowering! {
                     remote,
                     Command::Evaluate {
                         frame: 0,
-                        expression: String::from("[:each | each + value] value: 1"),
+                        expression: String::from(
+                            "[:last | | index ::= 0. | [index < last] whileTrue: [index:: index + value]. index] value: 20",
+                        ),
                         checked: false,
                     },
                 );
@@ -13693,9 +13697,9 @@ ns_runtime::for_each_lowering! {
                     matches!(
                         &evaluated,
                         Event::Evaluated(ns_runtime::debugger::Evaluation::Value(value))
-                            if value.label == "2"
+                            if value.label == "20"
                     ),
-                    "the evaluation answers 2, not {evaluated:?}"
+                    "the evaluation answers 20, not {evaluated:?}"
                 );
                 continue_stopped(remote);
                 let reason = expect_stop(remote);

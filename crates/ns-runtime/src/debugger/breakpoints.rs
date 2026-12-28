@@ -836,7 +836,7 @@ impl Breakpoints {
     /// The token and the reach whose stop was not made name `top`, the
     /// frame the stop stands in, on top again after an evaluation: the
     /// stress mode `SUSPEND_FRAMES` may have resumed it elsewhere under it,
-    /// where `move_past_once`, told of the evaluation's frame, did not follow.
+    /// where `move_past_once` does not follow.
     pub(crate) fn stopped_frame_is(&mut self, top: ActivationReference) {
         if let Some(past) = &mut self.past_once {
             past.activation = top;
@@ -859,9 +859,15 @@ impl Breakpoints {
     /// made moved from `from` to `onto`: the stress mode `SUSPEND_FRAMES`
     /// suspended the stack and resumed its top elsewhere. Both follow the
     /// frame, or its fetch of the slot again would go past no token, or count
-    /// the reach's breakpoints twice.
+    /// the reach's breakpoints twice. Not while an evaluation runs, whose
+    /// frames are the ones moved: the first suspension under it takes the
+    /// frame both name off the stack, whose handle no later one may be compared
+    /// with, and `stopped_frame_is` has them name it again once it is on top.
     #[cfg(debug_assertions)]
     pub(crate) fn move_past_once(&mut self, from: ActivationReference, onto: ActivationReference) {
+        if self.evaluation.is_some() {
+            return;
+        }
         if let Some(past) = &mut self.past_once
             && past.activation.same(from)
         {

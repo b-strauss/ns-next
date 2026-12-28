@@ -370,6 +370,16 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// Whether compiled frames of the evaluation stood through a safepoint.
+    static STOOD: Cell<bool> = const { Cell::new(false) };
+}
+
+fn note_that_frames_stood(mutator: &mut Mutator<'_>) {
+    assert!(mutator.breakpoints.evaluating(), "the evaluation's frames");
+    STOOD.set(true);
+}
+
 fn abort_the_evaluation(mutator: &mut Mutator<'_>) {
     assert!(mutator.breakpoints.evaluating(), "the evaluation's frames");
     CONTROL.with_borrow(|control| {
@@ -473,7 +483,11 @@ crate::for_each_lowering! {
     /// made before the stopped frame, which has no poll left, runs on.
     // spec: vm.machine.switch-is-safepoint
     fn an_evaluation_whose_frames_stood_answers_at_its_stop(lowering) {
-        let (heard, turns) = evaluated(lowering, |_| {});
+        STOOD.set(false);
+        let (heard, turns) = evaluated(lowering, note_that_frames_stood);
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(STOOD.get(), "no frame of the evaluation stood");
+        }
         assert!(
             matches!(heard[..], [Event::Evaluated(Evaluation::Value(_))]),
             "{heard:?}"
