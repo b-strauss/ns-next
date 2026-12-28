@@ -2541,10 +2541,11 @@ below the interpreter
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and an observer
 reads one of them where it stands: the headers of its scopes, written in place,
 and a register where the description of its code says. No word the code goes on
-to read is changed: where a scope's receiver, or the block it runs, is no object
-yet -- a `Float64` held raw, whose word says so to the code, or a block that was
-not made -- its word is left as it is, and an observer asks whether there is one
-before it reads it. A header is read only until the next collection, move of the
+to read is changed: where a scope's receiver is no object yet -- a `Float64` held
+raw, whose word says so to the code, or a block that was not made -- its word is
+left as it is, and where the block a scope runs was not made, its word is written
+`nil`, which the code reads nowhere; an observer asks whether there is an object
+before it reads either. A header is read only until the next collection, move of the
 objects, compaction or change of a word a frame returns by, before each of which
 what was read is forgotten. An observer that needs a frame in the interpreter's
 layout has it, and each above it in its stretch, written so, stopped at its
@@ -3619,7 +3620,10 @@ return into the stub, the callee's result in the result register, makes an exit
 that writes the frame as the interpreter's, read by the description at its
 recorded address, and leaves those below it standing, and the run loop hands the
 frame's send the result. A frame of baseline code given up goes on interpreted
-from there, never in the machine code its body was compiled to since.
+from there, and enters the machine code its body has by then only by the switch at
+a loop's head
+([`vm.machine.on-stack-replacement-at-loops`](#r-vm.machine.on-stack-replacement-at-loops)),
+which has the patch as an exit.
 
 A frame that stands leaves its code in the same way where an observer changed
 what the code knows nothing of, and its record says what: an object made of one

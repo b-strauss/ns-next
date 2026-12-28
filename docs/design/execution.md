@@ -16827,8 +16827,9 @@ frame, since no code address says where it stands. That frame is written as the
 interpreter's, and the run loop hands the send the value, as it does where a
 frame an interpreter ran returns (`Resumption::ReturnedToSend`). A frame of
 baseline code given up goes on interpreted, its compiled mark cleared as it is
-written, and one of optimized code in the baseline code its scopes' bodies have
-by then, which has the patch as an exit. The value lies in a Rust local from the
+written, until a loop's head switches it into the code its body has by then, and
+one of optimized code in the baseline code its scopes' bodies have
+by then; either code has the patch as an exit. The value lies in a Rust local from the
 stub to its register, and nothing in between allocates or polls.
 
 The rest of the stretch stands on ("The interpreter runs above standing

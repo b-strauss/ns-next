@@ -12401,8 +12401,9 @@ pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>)
 /// unlinked that was compiled from one, or inlined one, counts as given up, the
 /// baseline code and its twin included, so that a frame standing in it leaves
 /// it as its callee returns (`held::place_mark`) and goes on interpreted
-/// (`materialize::write_baseline_frame`) or, out of optimized code, in what the
-/// body is compiled to with the patch. Unlinked just now (`free_for_patch`) or
+/// (`materialize::write_baseline_frame`), until a loop's head switches it into
+/// what the body is compiled to with the patch, or, out of optimized code, in
+/// that at once. Unlinked just now (`free_for_patch`) or
 /// long before, by an abandonment or a compaction. One pass over the unlinked
 /// bodies, however many slots changed.
 #[cfg(ns_jit)]

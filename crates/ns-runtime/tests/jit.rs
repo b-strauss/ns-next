@@ -5722,6 +5722,11 @@ ns_runtime::for_each_lowering! {
                 "{} frames of optimized bodies resumed in baseline code",
                 last.optimized_bodies_resumed
             );
+            assert!(
+                last.returns_into_standing >= 29_990,
+                "{} returns into frames that stand",
+                last.returns_into_standing
+            );
         }
     }
 }

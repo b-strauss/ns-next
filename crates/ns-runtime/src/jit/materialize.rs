@@ -968,12 +968,15 @@ impl Described {
 /// The code goes on past its return as if nothing had been written. The
 /// receiver, and the block a scope runs, are values of the code's like those of
 /// its registers, whose words they lie in: each is written as it is where it is
-/// an object, and left alone where it is none, since the receiver's word then
+/// an object. Where it is none, the receiver's word is left alone, since it then
 /// says whether the double beside it was made a `Float`
-/// (`DescribedPlace::ShadowOrRaw`), and whoever reads one asks
-/// `Described::runs_on_objects` first. Of the other words the code reads the
-/// current class, the object and the noted bit, which are written as they are,
-/// and the return address, which is left be. A word that names an object is
+/// (`DescribedPlace::ShadowOrRaw`), and the word of a block that was not made
+/// becomes `nil`, which the code reads nowhere, its description calling the
+/// block `Virtual`; whoever reads either asks `Described::runs_on_objects`
+/// first. Of the other words the code reads the current class, the object and
+/// the noted bit, in a frame that addresses its own slots the guard and the
+/// entered level, and in code that reifies the program counter, which are
+/// written as they are, and the return address, which is left be. A word that names an object is
 /// current until the next collection alone, unless a map of the code's lists
 /// it. A debug build holds every word the description names to what it held
 /// before.
