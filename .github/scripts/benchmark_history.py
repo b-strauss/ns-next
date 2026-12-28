@@ -7,11 +7,14 @@ website"). `gather` makes the history afresh each time, as a union by run
 and never by appending: the site's file, the whole history in the newest
 artifact that holds one, and the scores of every artifact
 `are-we-fast-yet-<commit>` that has not expired and came from a run on
-`master`. A file GitHub's cache serves late is healed by that. The site
-answering 404 is the first publication, or a lost site, and is accepted
-only when the artifacts supply runs; every other failure, a malformed file
-and a union that lacks a run of the site's file end with exit status 1
-and write nothing, so that the caller publishes nothing.
+`master`. A file GitHub's cache serves late is healed by that. When the
+site's file cannot be read or is malformed, `gather` ends with exit status
+1 and writes nothing, so that the caller publishes nothing. An artifact
+that cannot be read or is malformed is left out with a warning.
+
+The site answering 404 is the first publication, or a lost site, and the
+artifacts are then the only source: each has to be sound, and one has to
+hold a whole history, unless none was left by this script yet.
 
 `page` writes the page: one HTML file, `benchmark_history.html` with the
 history put into it.
@@ -30,6 +33,7 @@ whose artifact is not uploaded yet, unless its branch is not `master`.
 import argparse
 import csv
 import datetime
+import http.client
 import io
 import json
 import math
@@ -41,6 +45,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 FORMAT = 1
 BRANCH = "master"
@@ -49,6 +54,8 @@ ARTIFACT_PREFIX = "are-we-fast-yet-"
 SCORES_FILE = "scores.csv"
 FIGURES_FILE = "bench-parse.json"
 HISTORY_FILE = "history.json"
+# In the artifact of a run whose `gather` failed, in the history's place.
+FAILED_FILE = "history-failed.txt"
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
@@ -63,7 +70,14 @@ TEMPLATE = pathlib.Path(__file__).with_name("benchmark_history.html")
 
 
 class Refusal(Exception):
-    """Why nothing may be published."""
+    """Why a source cannot be used, or nothing may be published."""
+
+
+def log_command(command, message):
+    """A line GitHub's log reads as a command, whatever the message quotes:
+    a line break in it would let the next line be a command of its own."""
+    escaped = str(message).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::{command}::{escaped}"
 
 
 # The history: `{"format": 1, "runs": [run, …]}`, the runs by date. A run
@@ -206,7 +220,7 @@ def attempted(action, what):
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return action()
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, http.client.HTTPException, subprocess.SubprocessError) as error:
             if attempt == ATTEMPTS:
                 detail = getattr(error, "stderr", None)
                 detail = detail.decode("utf-8", "replace").strip() if detail else error
@@ -251,7 +265,7 @@ def benchmark_artifacts(repository, ask):
     listed = ask(
         "--paginate",
         "--jq",
-        f'.artifacts[] | select(.name | startswith("{ARTIFACT_PREFIX}")) | tojson',
+        ".artifacts[] | tojson",
         f"repos/{repository}/actions/artifacts?per_page=100",
     )
     artifacts = []
@@ -261,7 +275,8 @@ def benchmark_artifacts(repository, ask):
         # A deleted run leaves none; a fork's branch may be called
         # `master` as well.
         if (
-            not artifact["expired"]
+            artifact["name"].startswith(ARTIFACT_PREFIX)
+            and not artifact["expired"]
             and origin
             and origin["head_branch"] == BRANCH
             and origin["head_repository_id"] == origin["repository_id"]
@@ -276,11 +291,23 @@ def files_of(artifact, repository, ask):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             return {
                 name: archive.read(name)
-                for name in (SCORES_FILE, FIGURES_FILE, HISTORY_FILE)
+                for name in (SCORES_FILE, FIGURES_FILE, HISTORY_FILE, FAILED_FILE)
                 if name in archive.namelist()
             }
-    except zipfile.BadZipFile as error:
-        raise Refusal(f"artifact {artifact['id']} is no archive: {error}") from error
+    except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+        raise Refusal(f"artifact {artifact['id']} is no sound archive: {error}") from error
+
+
+def run_of(artifact, files, source):
+    origin = artifact["workflow_run"]
+    return measured(
+        origin["id"],
+        origin["head_sha"],
+        artifact["created_at"],
+        files.get(SCORES_FILE),
+        files.get(FIGURES_FILE),
+        source,
+    )
 
 
 def gathered(repository, own=None, fetch=download, ask=ask_github):
@@ -289,36 +316,50 @@ def gathered(repository, own=None, fetch=download, ask=ask_github):
     published = fetch(address)
     on_site = {} if published is None else parse_history(published, address)
 
-    kept = {}
+    def leave_out(refusal):
+        if published is None:
+            raise refusal
+        print(log_command("warning", f"left out: {refusal}"), file=sys.stderr)
+
     from_artifacts = {}
+    whole = None
+    failed = []
     for artifact in benchmark_artifacts(repository, ask):
         source = f"artifact {artifact['id']} ({artifact['name']})"
-        files = files_of(artifact, repository, ask)
-        if HISTORY_FILE in files:
-            # The newest one's is the last to stand.
-            kept = parse_history(files[HISTORY_FILE], source)
-        origin = artifact["workflow_run"]
+        try:
+            files = files_of(artifact, repository, ask)
+            run = run_of(artifact, files, source)
+        except Refusal as refusal:
+            leave_out(refusal)
+            continue
         # A run attempted again left an artifact an attempt; the newest
         # one that timed something counts.
-        run = measured(
-            origin["id"],
-            origin["head_sha"],
-            artifact["created_at"],
-            files.get(SCORES_FILE),
-            files.get(FIGURES_FILE),
-            source,
-        )
         if run is not None:
             from_artifacts[run["run"]] = run
+        if HISTORY_FILE in files:
+            whole = (files[HISTORY_FILE], source)
+        if FAILED_FILE in files:
+            failed.append(source)
 
-    if published is None and not kept and not from_artifacts:
-        raise Refusal(f"{address} answers 404 and no artifact supplies a history")
+    # The newest one alone: it holds what the older ones hold.
+    kept = {}
+    if whole is not None:
+        try:
+            kept = parse_history(*whole)
+        except Refusal as refusal:
+            leave_out(refusal)
+
+    if published is None and whole is None and failed:
+        raise Refusal(
+            f"{address} answers 404 and no artifact holds a whole history, "
+            f"which failed in {', '.join(failed)}"
+        )
+    # The site's runs are all in it, whatever the other sources lack.
     union = {**kept, **on_site, **from_artifacts}
     if own is not None:
         union[own["run"]] = own
     if not union:
-        raise Refusal("no source holds a run")
-    check_nothing_lost(on_site, union)
+        raise Refusal(f"neither {address} nor an artifact holds a run")
     print(
         f"{len(union)} runs: {len(on_site)} on the site"
         f"{' (404)' if published is None else ''}, {len(kept)} in the newest whole "
@@ -326,12 +367,6 @@ def gathered(repository, own=None, fetch=download, ask=ask_github):
         file=sys.stderr,
     )
     return union
-
-
-def check_nothing_lost(on_site, union):
-    lost = sorted(set(on_site) - set(union))
-    if lost:
-        raise Refusal(f"the union lacks runs the site has: {lost}")
 
 
 def written_page(template, history):
@@ -389,7 +424,7 @@ def main(arguments):
             history = written_history(parse_history(data, options.history))
             write(options.output, written_page(TEMPLATE.read_text(encoding="utf-8"), history))
     except Refusal as refusal:
-        sys.exit(f"::error::{refusal}")
+        sys.exit(log_command("error", refusal))
 
 
 if __name__ == "__main__":

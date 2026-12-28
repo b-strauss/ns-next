@@ -186,8 +186,9 @@ jobs:
 
       # The website's history with this run in it, on a branch without it.
       # One that cannot be read fails neither the run nor the scores'
-      # upload: the step is marked, no history goes into the artifact, and
-      # the publication meets the same failure and publishes nothing.
+      # upload: the step is marked and a note takes the history's place in
+      # the artifact, by which a publication that finds no history on the
+      # website knows that there was one.
       - name: Keep the whole history
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
@@ -198,7 +199,8 @@ jobs:
           python -E -S -B .github/scripts/benchmark_history.py gather \
             --repository "$GITHUB_REPOSITORY" --output "$SCRATCH/history.json" \
             --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" \
-            --scores "$SCRATCH/scores.csv" --figures "$SCRATCH/bench-parse.json"
+            --scores "$SCRATCH/scores.csv" --figures "$SCRATCH/bench-parse.json" \
+            || { echo "see run $GITHUB_RUN_ID" > "$SCRATCH/history-failed.txt"; exit 1; }
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -208,4 +210,5 @@ jobs:
             ${{ runner.temp }}/scores.csv
             ${{ runner.temp }}/bench-parse.json
             ${{ runner.temp }}/history.json
+            ${{ runner.temp }}/history-failed.txt
           retention-days: 90

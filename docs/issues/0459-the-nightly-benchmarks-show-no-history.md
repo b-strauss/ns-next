@@ -59,16 +59,17 @@ page alone.
 
 <https://b-strauss.github.io/ns-next/benchmarks/> draws every timed run of
 `master`: the change since the run before, a curve for the geometric mean, for
-each of the sixteen programs and for each set of `bench-parse`, commit, date
-and value on hover and by the arrow keys, and a table. A switch chooses
-between ns-next against Java from the same run and runs per second.
+each of the sixteen programs and for each set of `bench-parse`, with commit,
+date and value on hover and by the arrow keys. A switch chooses between
+ns-next against Java from the same run and runs per second.
 
 - `.github/scripts/benchmark_history.py gather` makes `history.json` as a
   union by run: the website's file, the newest whole history in an artifact,
   and the scores of every artifact of a run on `master` that has not expired.
-  A 404 is accepted only when the artifacts supply runs. Any other failure, a
-  malformed file and a union that lacks a run of the website's file end it,
-  and nothing is published.
+  When the website's file cannot be read or is malformed, nothing is
+  published. A broken artifact is left out with a warning, but after a 404,
+  where the artifacts are the only source, it ends the publication, as does a
+  404 without a whole history in any artifact once this script has left one.
 - `benchmark_history.py page` puts the history into
   `.github/scripts/benchmark_history.html`, one file with its styles and
   script inline, which imports Apache ECharts 6.1.0 from jsDelivr, held to its
@@ -79,8 +80,8 @@ between ns-next against Java from the same run and runs per second.
   `.github/workflows/benchmarks.yml` puts the whole history into its artifact.
 
 `.github/scripts/test_benchmark_history.py` pins the union, a commit timed
-twice, a run attempted again, the 404, broken files, the smaller union, missing
-scores and hostile text; the suite runs it through
+twice, a run attempted again, the 404, broken files, missing scores, hostile
+text and the page's arithmetic; the suite runs it through
 `xtask/src/benchmark_history.rs`. The page was looked at in Chrome with the
 eleven runs since 2026-12-01, in both colour schemes and at phone width, and
 with a thousand made-up runs, which weigh 1.3 MB, 0.3 MB compressed.
@@ -99,6 +100,9 @@ specification changed, and nothing is left open.
 - **A union, never an append**: the first publication needs no seed, a file
   GitHub's cache serves late loses no run, and a publication repeated changes
   nothing.
+- **A broken artifact stops nothing while the website answers**: stopping
+  would hold back the book and every later point for up to 90 days, leaving it
+  out costs at most that one run's point.
 - **One workflow deploys**, since two would each have to publish the other's
   pages anyway. The job that asks whether a night timed anything stands
   outside the concurrency group, where it could push out a queued publication

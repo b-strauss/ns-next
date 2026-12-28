@@ -252,47 +252,6 @@
       font-weight: 600;
     }
   }
-
-  #table {
-    margin-top: 20px;
-
-    summary {
-      cursor: pointer;
-    }
-
-    .scroll {
-      max-height: 70vh;
-      margin-top: 8px;
-      overflow: auto;
-      border: 1px solid var(--border);
-      background: var(--surface);
-    }
-
-    table {
-      border-collapse: collapse;
-      font-size: 13px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    th,
-    td {
-      padding: 4px 10px;
-      border-bottom: 1px solid var(--grid);
-      text-align: right;
-      white-space: nowrap;
-
-      /* The run and its commit. */
-      &:nth-child(-n + 2) {
-        text-align: left;
-      }
-    }
-
-    thead th {
-      position: sticky;
-      top: 0;
-      background: var(--surface);
-    }
-  }
 </style>
 </head>
 
@@ -348,11 +307,6 @@
     figures. Runs before 2026-12-22 did not time it.
   </p>
   <div class="charts" id="sets"></div>
-
-  <details id="table">
-    <summary>All runs as a table</summary>
-    <div class="scroll" tabindex="0" role="region" aria-label="All runs as a table"></div>
-  </details>
 
   <div class="spoken" aria-live="polite" id="announcement"></div>
 </main>
@@ -415,6 +369,11 @@ function namesIn(field) {
 }
 
 
+function dayOf(run) {
+  return run.date.slice(0, 10);
+}
+
+
 // The values. One that a run does not have is null or undefined, a gap in its
 // curve.
 
@@ -423,11 +382,10 @@ function scoreOf(run, program, side = "ns-next") {
 }
 
 function throughputOf(run, set) {
-  const figures = run.sets[set];
-  if (figures == null) {
+  if (!Object.hasOwn(run.sets, set)) {
     return null;
   }
-  return figures.bytes_per_second / (1024 * 1024);
+  return run.sets[set].bytes_per_second / (1024 * 1024);
 }
 
 function ratioOf(value, base) {
@@ -557,12 +515,25 @@ function presentIn(curve) {
   return present;
 }
 
+// The latest run's value over the one before, null where one is missing.
+function changeRatio(curve) {
+  if (previous == null) {
+    return null;
+  }
+  if (curve !== overallCurve) {
+    return ratioOf(curve.valueIn(latest), curve.valueIn(previous));
+  }
 
-// What is written.
-
-function dayOf(run) {
-  return run.date.slice(0, 10);
+  // Only the programs both runs timed, so that one that fell out or came in
+  // is no change of speed.
+  const ratios = programNames.map((program) => {
+    return ratioOf(measure.program(latest, program), measure.program(previous, program));
+  });
+  return geometricMean(ratios);
 }
+
+
+// What is written. The tests run the script up to this line.
 
 function momentOf(run) {
   const time = run.date.slice(11, 16);
@@ -574,9 +545,6 @@ function shortCommit(run) {
 }
 
 function numberText(value) {
-  if (value == null) {
-    return missing;
-  }
   if (value >= 1000) {
     return Math.round(value).toLocaleString("en");
   }
@@ -623,23 +591,6 @@ function commitLink(run) {
 
 
 // The change since the run before.
-
-// The latest run's value over the one before, null where one is missing.
-function changeRatio(curve) {
-  if (previous == null) {
-    return null;
-  }
-  if (curve !== overallCurve) {
-    return ratioOf(curve.valueIn(latest), curve.valueIn(previous));
-  }
-
-  // Only the programs both runs timed, so that one that fell out or came in
-  // is no change of speed.
-  const ratios = programNames.map((program) => {
-    return ratioOf(measure.ratio(latest, program), measure.ratio(previous, program));
-  });
-  return geometricMean(ratios);
-}
 
 function showChange(curve) {
   const target = curve.changeElement;
@@ -883,40 +834,9 @@ function optionOf(curve) {
   };
 }
 
-// A chart not yet made is drawn when it is.
 function redraw(curve) {
-  curve.chart?.setOption(optionOf(curve), true);
+  curve.chart.setOption(optionOf(curve), true);
 }
-
-const curveOfPlot = new WeakMap();
-
-const resizing = new ResizeObserver((entries) => {
-  for (const entry of entries) {
-    curveOfPlot.get(entry.target).chart.resize();
-  }
-});
-
-// A chart is made when it comes near the window, so that a long page draws
-// what is seen.
-const approaching = new IntersectionObserver(
-  (entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) {
-        continue;
-      }
-
-      const plot = entry.target;
-      const curve = curveOfPlot.get(plot);
-      approaching.unobserve(plot);
-      curve.chart = echarts.init(plot);
-      redraw(curve);
-      resizing.observe(plot);
-    }
-  },
-  {
-    rootMargin: "300px",
-  },
-);
 
 // The arrow keys, Home and End go from run to run, each shown as under the
 // pointer and read out; Escape hides it.
@@ -925,7 +845,7 @@ function readByKeyboard(curve, reader) {
 
   function leave() {
     current = null;
-    curve.chart?.dispatchAction({
+    curve.chart.dispatchAction({
       type: "hideTip",
     });
   }
@@ -937,7 +857,7 @@ function readByKeyboard(curve, reader) {
     announcement.textContent = `${value}, ${momentOf(run)}, commit ${shortCommit(run)}`;
 
     current = index;
-    curve.chart?.dispatchAction({
+    curve.chart.dispatchAction({
       type: "showTip",
       seriesIndex: 0,
       dataIndex: index,
@@ -999,8 +919,6 @@ function addCard(curve, id) {
   readByKeyboard(curve, reader);
 
   document.getElementById(curve.place).append(card);
-  curveOfPlot.set(curve.plot, curve);
-  approaching.observe(curve.plot);
 }
 
 function addChange(curve, id) {
@@ -1018,38 +936,6 @@ function addChange(curve, id) {
   document.getElementById("changes").append(item);
 }
 
-function fillTable() {
-  const table = document.createElement("table");
-
-  const heads = table.createTHead().insertRow();
-  const columns = curves.map((curve) => `${curve.name}, ${curve.unit()}`);
-  for (const column of ["Run", "Commit", ...columns]) {
-    const head = document.createElement("th");
-    head.scope = "col";
-    head.textContent = column;
-    heads.append(head);
-  }
-
-  // The newest run first.
-  const body = table.createTBody();
-  for (let index = runs.length - 1; index >= 0; index -= 1) {
-    const run = runs[index];
-    const row = body.insertRow();
-
-    const head = document.createElement("th");
-    head.scope = "row";
-    head.textContent = momentOf(run);
-    row.append(head);
-
-    row.insertCell().append(commitLink(run));
-    for (const curve of curves) {
-      row.insertCell().textContent = numberText(curve.values[index]);
-    }
-  }
-
-  document.querySelector("#table .scroll").replaceChildren(table);
-}
-
 function show() {
   const chosen = document.querySelector("input[name=measure]:checked");
   measure = measures[chosen.value];
@@ -1062,10 +948,6 @@ function show() {
     showChange(curve);
     redraw(curve);
   }
-
-  if (document.getElementById("table").open) {
-    fillTable();
-  }
 }
 
 curves.forEach((curve, index) => {
@@ -1074,14 +956,19 @@ curves.forEach((curve, index) => {
   addChange(curve, id);
 });
 
+// Once every card is there, since a chart takes its card's width.
+for (const curve of curves) {
+  curve.chart = echarts.init(curve.plot);
+}
+
 showComparedRuns();
 show();
 
 document.querySelector(".switch").addEventListener("change", show);
 
-document.getElementById("table").addEventListener("toggle", (event) => {
-  if (event.target.open) {
-    fillTable();
+window.addEventListener("resize", () => {
+  for (const curve of curves) {
+    curve.chart.resize();
   }
 });
 

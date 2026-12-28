@@ -3,14 +3,19 @@
 
   python -E -S -B .github/scripts/test_benchmark_history.py
 
-Nothing is downloaded: the site and GitHub's answers are stood in for.
+Nothing is downloaded: the site and GitHub's answers are stood in for. The
+page's arithmetic runs under Node where there is one, which GitHub's runners
+have.
 """
 
 import contextlib
+import http.client
 import io
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -58,12 +63,21 @@ class GitHub:
         self.listed = []
         self.archives = {}
 
-    def add(self, run, files, created=None, expired=False, branch="master", home=1):
+    def add(
+        self,
+        run,
+        files,
+        created=None,
+        expired=False,
+        branch="master",
+        home=1,
+        name="are-we-fast-yet-",
+    ):
         number = 100 + len(self.listed)
         self.listed.append(
             {
                 "id": number,
-                "name": f"are-we-fast-yet-{commit_of(run)}",
+                "name": f"{name}{commit_of(run)}",
                 "expired": expired,
                 "created_at": created or date_of(run),
                 "workflow_run": {
@@ -97,8 +111,12 @@ class Gathering(unittest.TestCase):
             self.assertEqual(address, SITE)
             return site
 
-        with contextlib.redirect_stderr(io.StringIO()):
+        self.log = io.StringIO()
+        with contextlib.redirect_stderr(self.log):
             return history.gathered(REPOSITORY, own, fetch, self.github.ask)
+
+    def warnings(self):
+        return [line for line in self.log.getvalue().splitlines() if line.startswith("::warning::")]
 
     def refused(self, site, reason):
         with self.assertRaisesRegex(history.Refusal, reason):
@@ -123,12 +141,31 @@ class Gathering(unittest.TestCase):
         self.assertEqual(sorted(self.gathered(None)), [2, 3, 4])
 
     def test_a_404_is_filled_from_the_artifacts_and_refused_without_any(self):
-        self.refused(None, "404 and no artifact")
+        self.refused(None, "neither .* nor an artifact holds a run")
         self.github.add(1, {"scores.csv": scores_of()})
         self.assertEqual(sorted(self.gathered(None)), [1])
 
     def test_a_history_without_a_run_is_refused(self):
-        self.refused(b'{"format":1,"runs":[]}', "no source holds a run")
+        self.refused(b'{"format":1,"runs":[]}', "neither .* nor an artifact holds a run")
+
+    def test_a_404_needs_a_whole_history_once_this_script_left_an_artifact(self):
+        self.github.add(1, {"scores.csv": scores_of()})
+        self.github.add(2, {"scores.csv": scores_of(), "history-failed.txt": b""})
+        self.refused(None, "404 and no artifact holds a whole history.*artifact 101 ")
+        self.assertEqual(sorted(self.gathered(history_of(record(3)))), [1, 2, 3])
+        self.github.add(4, {"scores.csv": scores_of(), "history.json": history_of(record(3))})
+        self.assertEqual(sorted(self.gathered(None)), [1, 2, 3, 4])
+
+    def test_the_benchmark_run_leaves_the_note_that_its_history_failed(self):
+        workflow = history.TEMPLATE.parents[1] / "workflows" / "benchmarks.yml"
+        text = workflow.read_text(encoding="utf-8")
+        self.assertIn(f'> "$SCRATCH/{history.FAILED_FILE}"; exit 1;', text)
+        self.assertIn(f"${{{{ runner.temp }}}}/{history.FAILED_FILE}\n", text)
+
+    def test_the_sites_record_of_a_run_wins_over_the_kept_one(self):
+        self.github.add(4, {"scores.csv": scores_of(), "history.json": history_of(record(1, 9.0))})
+        union = self.gathered(history_of(record(1, 2.0)))
+        self.assertEqual(union[1]["programs"]["Bounce"]["ns-next"], 2.0)
 
     def test_a_second_run_of_a_commit_is_a_point_of_its_own(self):
         first, second = record(1), record(2)
@@ -151,7 +188,8 @@ class Gathering(unittest.TestCase):
         self.github.add(2, {"scores.csv": scores_of()}, branch="feature/faster")
         self.github.add(3, {"scores.csv": scores_of()}, home=2)
         self.github.add(4, {"scores.csv": scores_of()})
-        self.github.listed.append({**self.github.listed[-1], "id": 9, "workflow_run": None})
+        self.github.add(5, {"scores.csv": scores_of()}, name="archive-")
+        self.github.listed.append({**self.github.listed[3], "id": 9, "workflow_run": None})
         self.assertEqual(sorted(self.gathered(None)), [4])
 
     def test_a_broken_file_is_refused(self):
@@ -201,15 +239,60 @@ class Gathering(unittest.TestCase):
         twice = json.dumps({"format": 1, "runs": [record(1), record(1)]}).encode()
         self.refused(twice, "twice")
 
-    def test_a_broken_artifact_is_refused_and_named(self):
-        number = self.github.add(1, {"scores.csv": scores_of("fast")})
-        self.refused(history_of(record(1)), f"artifact {number} .*malformed scores")
-        self.github.archives = dict.fromkeys(self.github.archives, b"no archive")
-        self.refused(history_of(record(1)), f"artifact {number} is no archive")
+    def test_a_broken_artifact_is_left_out_and_named(self):
+        site = history_of(record(1))
+        self.github.add(2, {"scores.csv": scores_of()})
+        number = self.github.add(3, {"scores.csv": scores_of("fast")})
+        self.assertEqual(sorted(self.gathered(site)), [1, 2])
+        self.assertEqual(len(self.warnings()), 1)
+        self.assertIn(f"artifact {number} ", self.warnings()[0])
 
-    def test_a_smaller_union_is_refused(self):
-        with self.assertRaisesRegex(history.Refusal, r"lacks runs the site has: \[2\]"):
-            history.check_nothing_lost({1: record(1), 2: record(2)}, {1: record(1), 3: record(3)})
+        address = f"repos/{REPOSITORY}/actions/artifacts/{number}/zip"
+        self.github.archives[address] = b"no archive"
+        self.assertEqual(sorted(self.gathered(site)), [1, 2])
+        self.assertIn(f"artifact {number} is no sound archive", self.warnings()[0])
+
+    def test_an_artifact_that_cannot_be_downloaded_is_left_out(self):
+        self.github.add(2, {"scores.csv": scores_of()})
+        self.github.add(3, {"scores.csv": scores_of()})
+        ask = self.github.ask
+
+        def failing(*arguments):
+            if arguments[-1].endswith("/101/zip"):
+                raise history.Refusal("HTTP 502")
+            return ask(*arguments)
+
+        self.github.ask = failing
+        self.assertEqual(sorted(self.gathered(history_of(record(1)))), [1, 2])
+        self.assertIn("HTTP 502", self.warnings()[0])
+
+    def test_a_broken_artifact_after_a_404_is_refused(self):
+        self.github.add(1, {"scores.csv": scores_of()})
+        self.github.add(2, {"scores.csv": scores_of("fast")})
+        self.refused(None, "malformed scores")
+
+    def test_the_newest_whole_history_is_left_out_where_it_is_broken(self):
+        self.github.add(2, {"scores.csv": scores_of(), "history.json": b"{"})
+        self.assertEqual(sorted(self.gathered(history_of(record(1)))), [1, 2])
+        self.assertEqual(len(self.warnings()), 1)
+        self.refused(None, "no JSON")
+
+    def test_an_older_whole_history_is_not_read(self):
+        self.github.add(2, {"scores.csv": scores_of(), "history.json": b"{"})
+        self.github.add(3, {"scores.csv": scores_of(), "history.json": history_of(record(1))})
+        self.assertEqual(sorted(self.gathered(None)), [1, 2, 3])
+        self.assertEqual(self.warnings(), [])
+
+    def test_a_text_from_an_artifact_is_no_command_of_the_log(self):
+        self.github.add(2, {"scores.csv": scores_of("fast")}, name="are-we-fast-yet-\r\n::error::%0A")
+        self.gathered(history_of(record(1)))
+        [line] = self.warnings()
+        self.assertIn("are-we-fast-yet-%0D%0A::error::%250A", line)
+        self.assertNotRegex(self.log.getvalue(), r"(?m)^::error::")
+        self.assertEqual(
+            history.log_command("error", "one%\r\n::warning::two"),
+            "::error::one%25%0D%0A::warning::two",
+        )
 
 
 class Measuring(unittest.TestCase):
@@ -237,7 +320,8 @@ class Measuring(unittest.TestCase):
         self.assertEqual(run["sets"], {"lex": {"bytes": 10, "bytes_per_second": 20}})
 
     def test_malformed_figures_are_refused(self):
-        for text in ("[]", "{}", '{"sets":[{}]}', '{"sets":[{"name":"lex","bytes":1,"bytes_per_second":-1}]}'):
+        unnamed = '{"sets":[{"name":7,"bytes":1,"bytes_per_second":1}]}'
+        for text in (unnamed, "[]", "{}", '{"sets":[{}]}', '{"sets":[{"name":"lex","bytes":1,"bytes_per_second":-1}]}'):
             with self.subTest(text=text), self.assertRaises(history.Refusal):
                 self.measured(None, text.encode())
 
@@ -263,7 +347,13 @@ class Reading(unittest.TestCase):
             with self.subTest(code=code), answering(code) as asked:
                 with self.assertRaisesRegex(history.Refusal, "cannot be read"):
                     history.download(SITE)
-                self.assertEqual(asked.call_count, history.ATTEMPTS)
+                self.assertEqual(asked.call_count, 3)
+
+    def test_a_download_cut_short_is_tried_again(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = [http.client.IncompleteRead(b"{"), b"{}"]
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            self.assertEqual(history.download(SITE), b"{}")
 
     def test_a_failure_of_gh_is_refused_with_what_it_said(self):
         failure = subprocess.CalledProcessError(1, "gh", stderr=b"HTTP 502")
@@ -341,6 +431,65 @@ class Page(unittest.TestCase):
         self.assertRegex(modules["integrity"][address], r"^sha384-[A-Za-z0-9+/]{64}$")
         self.assertRegex(address, r"^https://cdn\.jsdelivr\.net/npm/echarts@\d+\.\d+\.\d+/")
         self.assertNotRegex(page, r"<script[^>]*\ssrc|<link[^>]*stylesheet|@import|innerHTML|float:")
+
+
+NODE = shutil.which("node")
+
+
+@unittest.skipIf(NODE is None and "CI" not in os.environ, "no Node on PATH")
+class Arithmetic(unittest.TestCase):
+    """The page's script up to where it writes, run on a history of its own."""
+
+    def answers(self, runs, expression):
+        template = history.TEMPLATE.read_text(encoding="utf-8")
+        script = template.split('<script type="module">')[1].split("// What is written.")[0]
+        script = script.replace('import * as echarts from "echarts";', "")
+        scores = json.dumps(json.dumps({"runs": runs}))
+        source = (
+            f"const document = {{ getElementById: () => ({{ textContent: {scores} }}) }};\n"
+            f"{script}\n"
+            "function inBothViews(answer) {\n"
+            "  return Object.values(measures).map((view) => {\n"
+            "    measure = view;\n"
+            "    return answer();\n"
+            "  });\n"
+            "}\n"
+            f"console.log(JSON.stringify(inBothViews(() => {expression})));\n"
+        )
+        done = subprocess.run(
+            [NODE, "--input-type=module"], input=source.encode(), capture_output=True, check=False
+        )
+        self.assertEqual(done.returncode, 0, done.stderr.decode())
+        return json.loads(done.stdout)
+
+    def run_of(self, run, sets=None, **scores):
+        programs = {name: {"java": 10.0, "ns-next": score} for name, score in scores.items()}
+        return {**record(run), "programs": programs, "sets": sets or {}}
+
+    def test_the_change_counts_a_program_the_first_run_lacks(self):
+        runs = [self.run_of(1, Bounce=5.0), self.run_of(2, Bounce=5.0, New=1.0)]
+        runs.append(self.run_of(3, Bounce=5.0, New=4.0))
+        self.assertEqual(self.answers(runs, "changeRatio(overallCurve)"), [2, 2])
+
+    def test_the_change_leaves_out_a_program_one_of_the_two_runs_lacks(self):
+        runs = [self.run_of(1, Bounce=2.0, Gone=9.0), self.run_of(2, Bounce=4.0, New=1.0)]
+        self.assertEqual(self.answers(runs, "changeRatio(overallCurve)"), [2, 2])
+        changes = "programCurves.map((curve) => changeRatio(curve))"
+        self.assertEqual(self.answers(runs, changes), [[2, None, None]] * 2)
+
+    def test_the_overall_curve_is_the_geometric_mean_of_each_view(self):
+        runs = [self.run_of(1, Bounce=1.0, List=4.0), self.run_of(2, Bounce=4.0, List=16.0)]
+        [java, first] = self.answers(runs, "runs.map((run) => overallCurve.valueIn(run))")
+        for actual, expected in zip(java + first, [0.2, 0.8, 1, 4], strict=True):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_a_missing_value_is_none(self):
+        figures = {"lex": {"bytes": 1, "bytes_per_second": 1 << 21}}
+        runs = [self.run_of(1, Bounce=1.0), self.run_of(2, {**figures, "constructor": figures["lex"]})]
+        values = "setCurves.map((curve) => runs.map((run) => String(curve.valueIn(run))))"
+        self.assertEqual(self.answers(runs, values)[0], [["null", "2"], ["null", "2"]])
+        self.assertEqual(self.answers(runs, "changeRatio(overallCurve)"), [None, None])
+        self.assertEqual(self.answers(runs[:1], "changeRatio(overallCurve)"), [None, None])
 
 
 if __name__ == "__main__":

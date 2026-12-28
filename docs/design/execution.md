@@ -1873,10 +1873,9 @@ development machine decides.
 `master` (asked for by the user on 2026-12-28): the change since the run
 before, then a curve for the geometric mean, for each program and for each
 set of `bench-parse`, a point a run, with its commit, date and value on
-hover and by the arrow keys, and all of it as a table. A night that timed
-nothing is no point, and a program without a score is a gap, never a zero.
-The page compares and nothing else does: no run turns red for a slower
-program.
+hover and by the arrow keys. A night that timed nothing is no point, and a
+program without a score is a gap, never a zero. The page compares and
+nothing else does: no run turns red for a slower program.
 
 A switch chooses between ns-next against Java from the same run, which the
 page opens with, and ns-next's runs per second. GitHub hands out machines of
@@ -1897,12 +1896,24 @@ the whole history in the newest artifact that holds one, and the scores in
 every artifact `are-we-fast-yet-<commit>` of a run on `master` that has not
 expired. So the first publication holds every run whose artifact still
 stood, a file GitHub's cache served late is healed, and a lost website is
-made again from the newest artifact. A 404 counts as a website without a
-history only when the artifacts supply one; any other failure to read a
-source, a malformed file and a union that lacks a run of the website's file
-stop the publication, and the website stays as it was. The benchmark run
-gathers the same union into its own artifact, where a failure marks the step
-and leaves the scores' upload alone.
+made again from the newest artifact, for 90 days after the last timed run.
+The benchmark run gathers the same union into its own artifact; where that
+fails, the step is marked, the scores are uploaded all the same, and a note,
+`history-failed.txt`, takes the history's place.
+
+A website's file that cannot be read or is malformed stops the publication,
+the book's too, and the website stays as it was. An artifact that cannot be
+read or is malformed is left out with a warning naming it: a run the website
+has stays there through the union. After a 404 the artifacts are the only
+source, so a broken one stops the publication, and so does a note where no
+artifact holds a whole history; artifacts without either are from before the
+script, and the publication is the first.
+
+What stopped is set going by hand: after a 404 with no artifact left, by
+starting the benchmarks; after a 404 with an artifact the error names, by
+deleting that artifact, which loses its run, and with a note named the runs
+older than the artifacts too, if the website ever had them; with a malformed
+file on the website only by a change of the script.
 
 A deployment to GitHub Pages replaces the whole website, so one workflow
 deploys, `.github/workflows/spec.yml`: the book and the history together, at
@@ -1920,13 +1931,15 @@ map's `integrity`, which Chrome and Edge check from 127, Firefox from 138
 and Safari from 18, an older browser loading it unchecked. An update changes
 the version and the hash in that file.
 
-History and page grow linearly with the runs: 13 KB and 39 KB with eleven,
+History and page grow linearly with the runs: 13 KB and 36 KB with eleven,
 1.3 MB each with a thousand, 0.3 MB compressed. A publication reads the
 website's file and the artifacts of the last 90 days, each with a whole
 history in it.
 
 The script's tests, `.github/scripts/test_benchmark_history.py`, run in the
-suite through `xtask/src/benchmark_history.rs`.
+suite through `xtask/src/benchmark_history.rs`. Those of the page's
+arithmetic run its script under Node, and are skipped on a machine without
+one, but never in the CI.
 
 ### What the eight-byte value moved
 
