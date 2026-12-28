@@ -64,9 +64,9 @@ Every status of the pull request the user gets, a tick's, an answer to a
 question or a mention beside other work, says how many of how many jobs
 passed, "13 von 22 Jobs durch", from a look made then (decided with the
 user 2026-12-28). Skipped jobs do not count. It stays that short: a
-failure adds the job's name, "17 von 22 Jobs durch, fehlgeschlagen: stress
-moving-code.", and neither what is done about it, which is always the same,
-nor that the total grew is said.
+failure adds the job's name and that it is looked into, "17 von 22 Jobs
+durch, stress moving-code fehlgeschlagen, ich gehe dem nach.", without the
+steps; that the total grew is not said.
 
 A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
