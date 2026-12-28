@@ -38,7 +38,7 @@ pub(crate) struct Recorder {
     /// safepoint requested, so that it goes on interpreted instead -- by a real
     /// request where the run loop switches, by a stress mode's hold too where
     /// machine code hands on (`vm::machine_code_switch`): how many exits and
-    /// how many resumptions were recorded before it, its body and the program
+    /// how many blocks were recorded before it, its body and the program
     /// counter it goes on at.
     left_interpreted: Vec<(usize, usize, CodeId, u32)>,
     /// Each block an exit made (`materialize::make_blocks`), with
@@ -408,7 +408,7 @@ pub(crate) fn record_left_interpreted(
     let program_counter = u32::try_from(program_counter).expect("a small body");
     let code = mutator.heap.activation_code_id(activation);
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
-        let before = (recorder.exits.len(), recorder.resumptions.len());
+        let before = (recorder.exits.len(), recorder.blocks.len());
         recorder
             .left_interpreted
             .push((before.0, before.1, code, program_counter));
@@ -995,9 +995,10 @@ fn the_exit_writes_the_current_class_of_a_scope_without_a_frame_node() {
 /// the scope it was inlined into, stopped at its `middle:` send and
 /// resumed, once `middle:` returns, in `outer:`'s own baseline code right
 /// past that send, as any frame an exit left below the innermost, but where a
-/// real safepoint request, no stress mode's hold, stands by then: it is taken
-/// first, and `outer:` goes on interpreted at the same place. The answer is the
-/// interpreter's.
+/// safepoint is requested by then -- by a real request where the run loop
+/// switches, by a stress mode's hold too where machine code hands on: it is
+/// taken first, and `outer:` goes on interpreted at the same place. The answer
+/// is the interpreter's.
 // spec: vm.machine.exit-writes-every-scope
 #[test]
 fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
@@ -3523,25 +3524,33 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
     // before the next block of `step:with:`, which may be another activation's.
     // A block made where the frame stands elsewhere, at its loop's poll under a
     // stress mode, says nothing of that return.
-    let made: Vec<(usize, usize)> = recorder
+    let made: Vec<(usize, usize, usize)> = recorder
         .blocks
         .iter()
-        .filter(|(_, block)| block.home == step)
-        .map(|(resumed_before, block)| (*resumed_before, block.home_program_counter))
+        .enumerate()
+        .filter(|(_, (_, block))| block.home == step)
+        .map(|(index, (resumed_before, block))| {
+            (index, *resumed_before, block.home_program_counter)
+        })
         .collect();
     let mut in_the_twin = 0;
-    for (position, (resumed_before, stands_at)) in made.iter().enumerate() {
+    for (position, (index, resumed_before, stands_at)) in made.iter().enumerate() {
         if *stands_at != check_send {
             continue;
         }
-        let next = made
-            .get(position + 1)
-            .map_or(recorder.resumptions.len(), |(next, _)| *next);
-        if recorder.resumptions[*resumed_before..next].iter().any(
-            |(_, resumed, program_counter, twin)| {
+        // What was recorded after this block and before the next: by the count
+        // of blocks for a request's record, since the count of resumptions
+        // stands still where a frame was not resumed.
+        let (next, resumed_by_next) = made.get(position + 1).map_or(
+            (recorder.blocks.len(), recorder.resumptions.len()),
+            |(next, resumed_before, _)| (*next, *resumed_before),
+        );
+        if recorder.resumptions[*resumed_before..resumed_by_next]
+            .iter()
+            .any(|(_, resumed, program_counter, twin)| {
                 (*resumed, *program_counter, *twin) == (step, after_send, true)
-            },
-        ) {
+            })
+        {
             in_the_twin += 1;
             continue;
         }
@@ -3549,8 +3558,8 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
             recorder
                 .left_interpreted
                 .iter()
-                .any(|(_, resumptions, code, program_counter)| {
-                    (*resumed_before..=next).contains(resumptions)
+                .any(|(_, blocks, code, program_counter)| {
+                    (index + 1..=next).contains(blocks)
                         && (*code, *program_counter) == (step, after_send)
                 }),
             "after its block {position} of {} `step:with:` goes on in its twin, or no \
