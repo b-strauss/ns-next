@@ -16199,8 +16199,23 @@ solves for every node after such a merge (below, and
    raw, and its header holds the tagged receiver as the interpreter's
    would (`represent::keeps`) -- it replaces the frame
    reads of that register after the node with the value, placing phis
-   where ways meet, Braun et al.'s construction, and chooses again until
-   nothing changes. Such a value is the one kind that lives across a
+   where ways meet, and chooses again until nothing changes. A merge
+   gets a phi only where two different `Float64`s reach it
+   (`represent::needed_references`;
+   `r[vm.machine.repaired-float-has-one-name]`). The walks that find what
+   each register holds take a merge for one too often: an outer loop's
+   phi reaches an inner loop's head from before the loop a round earlier
+   than by the back edge, which still brings the value it replaced. What
+   the walks took is therefore looked at once more when they are done, as
+   the dominator tree of a graph from each `Float64` to the phis that join
+   it: a phi right below the root joins two, every other is the `Float64`
+   at the top of its branch, also where phis join each other in a cycle.
+   A phi of one `Float64` would be a second name for it, the register
+   bound to one and the uses naming the other, whose shadow is then lost
+   at the next way into a merge. A phi a fold or this repair relied on
+   stays a `Float64` in every later choice, though a fold that drops a way
+   back takes what grounded it, and a conversion whose input became one is
+   removed (`r[vm.machine.relied-on-float-stays]`). Such a value is the one kind that lives across a
    frame node, in its raw slot; at a merge its place is its raw slot,
    never its frame word.
 

@@ -3329,6 +3329,30 @@ shadow of; and a debug build's divorce refuses to keep a mark.
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
 
+r[vm.machine.repaired-float-has-one-name]
+Where optimized code reads a register past a frame node as the `Float64` the
+node keeps in it (`vm.machine.registers-held-between-frame-nodes`), a merge
+gets a phi for that register only where two different `Float64`s reach it,
+through no matter how many other such phis, those of loops that join each other
+among them. Where one reaches it, the register holds that one past the merge
+too, under the one value the graph has for it: a second name would have the
+register bound to one and the code past it use the other, so that a way into a
+merge brings a value no register is bound to, whose shadow is not found and
+whose next `Float` is a second one.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
+r[vm.machine.relied-on-float-stays]
+A phi of optimized code's graph that is a `Float64` stays one once a type-case
+on one was folded to its `Float` arm without a test, or a read past a frame node
+replaced by one, whatever a later fold takes away of what brought it its value:
+neither is undone, and only a `Float64` lives across a frame node. A conversion
+into a `Float64` whose input a later choice made one is removed.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`semantics.object`](language/semantics.md#r-semantics.object)
+
 r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the
 one its frame recorded, calls the cold check otherwise, whose guard it
@@ -4365,7 +4389,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
 | frame extent check | debug | At every exit from machine code but a refused push's, on an architecture whose calls push, the stack pointer the code left with is compared with the extent its frame's layout gives. | `vm.machine.return-address-slot` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every loop head's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
-| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a register no block shares, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
+| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a register no block shares, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph`, `vm.machine.relied-on-float-stays` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused, and so is a site the graph builder sends at which the plan inlined a scope, and a graph whose reachable code makes other blocks of its own scope than it says. | `vm.machine.eliminated-block-made-once`, `vm.machine.reify-only-in-twin` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |
 | zone entry check | debug | A compaction of the code zone asserts that no entry into machine code is in progress, and, where a stretch stands, that each of its return addresses and records names a call of a body of the zone. | `vm.machine.zone-compacted-at-safepoint` |

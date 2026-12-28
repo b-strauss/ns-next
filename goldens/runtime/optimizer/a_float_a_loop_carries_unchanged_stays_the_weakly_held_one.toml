@@ -1,0 +1,7 @@
+rules = ["runtime.memory.weak", "vm.machine.float-shadow", "vm.machine.repaired-float-has-one-name"]
+stress_modes = ["OPTIMIZE_EARLY", "REENTER_LOOPS"]
+stdout = '''
+1.0010499999998053e+300 1.0010499999998053e+300 8 cleared 0
+1.0010499999998053e+300 1.0010499999998053e+300 8 cleared 0
+1.0010499999998053e+300 1.0010499999998053e+300 8 cleared 0
+'''

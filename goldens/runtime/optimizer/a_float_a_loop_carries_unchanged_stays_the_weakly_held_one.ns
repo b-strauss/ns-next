@@ -1,0 +1,71 @@
+/// `kept` takes `turning`'s `Float` before a loop that assigns neither, a
+/// `WeakArray` holds that very `Float`, and `turning` turns: `kept` alone
+/// keeps it from then on, through every loop's way back, so that a
+/// collection leaves the element there.
+class AFloatALoopCarriesUnchangedStaysTheWeaklyHeldOne = Object new () (
+  run: rounds weak: weak kernel: kernel = (
+    |
+      turning ::= 1.0e300.
+      other ::= 2.0e300.
+      kept ::= 'x'.
+      box = Array new: 2.
+      same ::= 0.
+      cleared ::= 0.
+      round ::= 1.
+      turn ::= 1.
+      middle ::= 1.
+      inner ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      turn:: 1.
+      [turn <= 7] whileTrue: [
+        turning:: (turning + 1.0e294) - 0.5e294.
+        middle:: 1.
+        [middle <= 4] whileTrue: [
+          [inner <= 8] whileTrue: [
+            (weak at: 1) isNil ifTrue: [same:: same + 1].
+            (box at: 1) == other ifTrue: [same:: same + 1].
+            inner:: inner + 1.
+          ].
+          turning:: (turning + 1.0e294) - 0.5e294.
+          weak at: 1 put: turning.
+          (box at: 2) == round ifTrue: [same:: same + 1].
+          middle:: middle + 1.
+        ].
+        middle:: 1.
+        [middle <= 3] whileTrue: [
+          middle = 2 ifTrue: [kept:: kept].
+          kept:: turning.
+          inner:: 1.
+          [inner <= 8] whileTrue: [inner:: inner + 1].
+          middle:: middle + 1.
+        ].
+        turn:: turn + 1.
+      ].
+      weak at: 2 put: kept.
+      kept:: turning.
+      kernel garbageCollect.
+      1 to: 2 do: [:index | (weak at: index) isNil ifTrue: [cleared:: cleared + 1]].
+      round:: round + 1.
+    ].
+    ^turning printString
+        , ' '
+        , kept printString
+        , ' '
+        , same printString
+        , ' cleared '
+        , cleared printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+    |
+    1 to: 3 do: [:each |
+      transcript
+          show: (self run: 60 weak: (kernel WeakArray new: 2) kernel: kernel);
+          newLine.
+    ].
+  )
+)

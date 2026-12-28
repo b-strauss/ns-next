@@ -84,15 +84,19 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
     // The leftover analysis at each block's top, read once for every
     // fixed point of the bindings the steps below ask for.
     let tops = TopsCache::default();
+    // Whether a pass has made of a phi's being a `Float64` what holds for
+    // no other value.
+    let mut relied_on = false;
     loop {
         loop {
-            choose_phi_representations(graph, speculation);
+            choose_phi_representations(graph, speculation, relied_on);
             verified(graph, Stage::PhisChosen, "choosing the phis");
             // A fold drops the ways into the arms it leaves, whose inputs may
             // have kept a phi tagged.
             if !fold_float_type_cases(graph, &tops) {
                 break;
             }
+            relied_on = true;
             verified(graph, Stage::PhisPending, "folding the type-cases");
         }
         // A read replaced by a `Float64` may make a phi one, or a
@@ -100,6 +104,7 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         if !repair_across_frames(graph, &tops) {
             break;
         }
+        relied_on = true;
         verified(graph, Stage::PhisPending, "the repair across frame nodes");
     }
     convert_loop_entries(graph);
@@ -147,7 +152,7 @@ enum Held {
 /// A `Float64` a register holds: a value, or the phi the repair makes at
 /// the top of a block for a register its ways in bring different
 /// `Float64`s in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Reference {
     Value(ValueId),
     Phi(usize, u16),
@@ -272,41 +277,55 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
             spent.rounds += 1;
         }
     }
-    // The phis the merges need, each made once, and added to their
-    // blocks by block and register, so that a compile makes the same
-    // graph every time.
-    let mut phis: std::collections::BTreeMap<(usize, u16), ValueId> =
+    // What each phi the walks took a merge for would join, by block and
+    // register, so that a compile makes the same graph every time.
+    let mut joined: std::collections::BTreeMap<(usize, u16), Vec<Reference>> =
         std::collections::BTreeMap::new();
-    for (index, entry) in entries.iter().enumerate() {
+    for (block, entry) in entries.iter().enumerate() {
         for (slot, held) in entry.iter().flatten().enumerate() {
             let register = tracked.registers[slot];
-            if *held == Held::Float(Reference::Phi(index, register)) {
-                let value = new_value(graph, Representation::Float64);
-                phis.insert((index, register), value);
+            if *held != Held::Float(Reference::Phi(block, register)) {
+                continue;
             }
+            let inputs = graph.blocks[block]
+                .predecessors
+                .iter()
+                .map(|predecessor| {
+                    let brought = exit_of(&exits, predecessor.index(), block)
+                        .expect("internal: every way into a reached block is walked");
+                    match brought[slot] {
+                        Held::Float(reference) => reference,
+                        held => unreachable!(
+                            "internal: a repair phi's input is a Float64, not {held:?}"
+                        ),
+                    }
+                })
+                .collect();
+            joined.insert((block, register), inputs);
         }
     }
-    let resolve = |reference: Reference| match reference {
-        Reference::Value(value) => value,
-        Reference::Phi(block, register) => phis[&(block, register)],
+    // The phis the merges need, each made once.
+    let needed = needed_references(&joined);
+    let mut phis: std::collections::BTreeMap<(usize, u16), ValueId> =
+        std::collections::BTreeMap::new();
+    for &(block, register) in joined.keys() {
+        let phi = Reference::Phi(block, register);
+        if needed[&phi] == phi {
+            phis.insert((block, register), new_value(graph, Representation::Float64));
+        }
+    }
+    let resolve = |reference: Reference| match needed.get(&reference).copied() {
+        Some(Reference::Phi(block, register)) => phis[&(block, register)],
+        Some(Reference::Value(value)) => value,
+        None => match reference {
+            Reference::Value(value) => value,
+            Reference::Phi(..) => unreachable!("internal: a repair phi joins what its ways bring"),
+        },
     };
     for (&(block, register), &value) in &phis {
-        let inputs = graph.blocks[block]
-            .predecessors
+        let inputs = joined[&(block, register)]
             .iter()
-            .map(|predecessor| {
-                let brought = exit_of(&exits, predecessor.index(), block)
-                    .expect("internal: every way into a reached block is walked");
-                match brought[tracked
-                    .slot(register)
-                    .expect("internal: a repair phi's register is tracked")]
-                {
-                    Held::Float(reference) => resolve(reference),
-                    held => {
-                        unreachable!("internal: a repair phi's input is a Float64, not {held:?}")
-                    }
-                }
-            })
+            .map(|input| resolve(*input))
             .collect();
         graph.blocks[block].phis.push(super::graph::Phi {
             register,
@@ -357,6 +376,89 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
     remove_replaced_reads(graph, &replaced);
     place_values(graph);
     (true, spent)
+}
+
+/// The `Float64` each reference is, of the phis the repair's walks took
+/// merges for, by block and register with what their ways bring (`joined`),
+/// and of what those bring: itself, or, for a phi every way into which brings
+/// one `Float64` in the end, that one.
+///
+/// The walks take a phi for good where two ways bring different `Float64`s,
+/// also where they do so only until the change of one has come round a loop: a
+/// loop's head an enclosing loop's phi reaches is brought that phi from before
+/// the loop while its back edge still brings what the head held a round ago.
+/// Such a phi is one `Float64` under a second name, which the graph must not
+/// give it: a use the repair replaces takes the name its read's register held,
+/// and the register goes on under the other, so that a way into a merge would
+/// bring the phi there a value no register is bound to, whose shadow
+/// (`r[vm.machine.float-shadow]`) nobody finds.
+///
+/// A phi is needed where two different `Float64`s reach it, through no matter
+/// how many other phis: where, in the graph whose edges lead from what a phi
+/// joins to the phi, from a root above every `Float64` that is no such phi,
+/// the root is its immediate dominator. Every other is the `Float64` right
+/// below the root on its way up the dominators, which every way to it passes.
+/// That answers for phis that join each other in a cycle at once, whatever the
+/// loops they stand at, where dropping one phi after another whose inputs are
+/// one value and itself -- Braun et al.'s `tryRemoveTrivialPhi` -- would find
+/// only those of loops entered at their heads.
+fn needed_references(
+    joined: &std::collections::BTreeMap<(usize, u16), Vec<Reference>>,
+) -> HashMap<Reference, Reference> {
+    if joined.is_empty() {
+        return HashMap::new();
+    }
+    // The root is 0.
+    let mut numbers: HashMap<Reference, usize> = HashMap::new();
+    let mut references: Vec<Option<Reference>> = vec![None];
+    let mut reached: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut number_of = |reference: Reference, reached: &mut Vec<Vec<usize>>| {
+        *numbers.entry(reference).or_insert_with(|| {
+            let number = references.len();
+            references.push(Some(reference));
+            reached.push(Vec::new());
+            if matches!(reference, Reference::Value(_)) {
+                reached[0].push(number);
+            }
+            number
+        })
+    };
+    for (&(block, register), inputs) in joined {
+        let phi = number_of(Reference::Phi(block, register), &mut reached);
+        for input in inputs {
+            let input = number_of(*input, &mut reached);
+            if input != phi && reached[input].last() != Some(&phi) {
+                reached[input].push(phi);
+            }
+        }
+    }
+    let dominators = super::verify::immediate_dominators(&reached);
+    // The number each is, found once: the way up is kept for all on it.
+    let mut found: Vec<Option<usize>> = vec![None; references.len()];
+    let mut way = Vec::new();
+    for number in 1..references.len() {
+        let mut above = number;
+        let top = loop {
+            if let Some(top) = found[above] {
+                break top;
+            }
+            way.push(above);
+            match dominators[above].expect("internal: a Float64 reaches every repair phi") {
+                0 => break above,
+                dominator => above = dominator,
+            }
+        };
+        for passed in way.drain(..) {
+            found[passed] = Some(top);
+        }
+    }
+    let named = |number: usize| references[number].expect("internal: the root is no Float64");
+    (1..references.len())
+        .map(|number| {
+            let top = found[number].expect("internal: every Float64 was found");
+            (named(number), named(top))
+        })
+        .collect()
 }
 
 /// What each block's ways out leave their successors with, by the
@@ -913,7 +1015,21 @@ fn converted_at_entry(
 /// float operation, constant or conversion reaches it through `Float64`
 /// inputs, so that a loop phi whose back edge brings only the phi itself
 /// converts nothing on speculation alone.
-fn choose_phi_representations(graph: &mut Graph, speculation: Speculation) {
+///
+/// Once a fold or a repair has `relied_on` the choice, a phi that is a
+/// `Float64` stays one, reached by such a node or not. A fold took a type-case
+/// on it for a `Float`'s without a test, and the repair replaced a frame read
+/// past a frame node by it, which only a `Float64` lives across; neither is
+/// undone. The next fold may drop the way back that brought the phi its one
+/// `Float64` -- behind a type-case whose `Float` arm no execution took, folded
+/// to its trap -- and the phi made tagged then would be no `Float` for certain,
+/// and hold nothing past the node. No input makes such a phi tagged either: a
+/// repair makes more of them `Float64`s, and a fold leaves fewer.
+///
+/// A conversion into a `Float64` whose input a phi's choice made one -- a loop
+/// a fold took the way back of converts its entry in place, and an enclosing
+/// loop's phi joins the result -- is removed, its uses given its input.
+fn choose_phi_representations(graph: &mut Graph, speculation: Speculation, relied_on: bool) {
     let reachable = reachable_blocks(graph);
     let mut phis = Vec::new();
     for (index, block) in graph.blocks.iter().enumerate() {
@@ -927,7 +1043,9 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation) {
         .enumerate()
         .flat_map(|(index, block)| block.phis.iter().map(move |phi| (index, phi.value)))
         .collect();
+    let mut stays = vec![false; graph.values.len()];
     for (index, value) in phi_values {
+        stays[value.index()] = relied_on && reachable[index] && graph.is_float(value);
         graph.values[value.index()].representation = if reachable[index] {
             Representation::Float64
         } else {
@@ -970,8 +1088,8 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation) {
             }
         }
         // Grounded: reached from a node's `Float64` through `Float64`
-        // inputs.
-        let mut grounded = vec![false; graph.values.len()];
+        // inputs, or relied on already.
+        let mut grounded = stays.clone();
         let mut changed = true;
         while changed {
             changed = false;
@@ -997,11 +1115,24 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation) {
             .filter(|value| graph.is_float(*value) && !grounded[value.index()])
             .collect();
         if ungrounded.is_empty() {
-            return;
+            break;
         }
         for value in ungrounded {
             graph.values[value.index()].representation = Representation::Tagged;
         }
+    }
+    let decodes_a_float =
+        |node: &Node| matches!(node, Node::TaggedToFloat { input, .. } if graph.is_float(*input));
+    // Only a fold makes a conversion this early.
+    if relied_on
+        && graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.nodes)
+            .any(decodes_a_float)
+    {
+        remove_replaced_reads(graph, &HashMap::new());
+        place_values(graph);
     }
 }
 
@@ -3207,17 +3338,59 @@ mod tests {
                     }
                 }
             }
-            // The phis the merges need, each made once.
-            let mut phis: HashMap<(usize, u16), ValueId> = HashMap::new();
+            // The phis the merges need, each made once: of those the walks
+            // took merges for, one whose ways bring one value, or itself, is
+            // that value, until every phi left joins two (Braun et al.'s
+            // `tryRemoveTrivialPhi`).
+            let mut joined: Vec<(usize, u16)> = Vec::new();
             for (index, entry) in entries.iter().enumerate() {
                 for (register, held) in entry.iter().flatten().enumerate() {
                     if *held == Held::Float(Reference::Phi(index, register_number(register))) {
-                        let value = new_value(graph, Representation::Float64);
-                        phis.insert((index, register_number(register)), value);
+                        joined.push((index, register_number(register)));
                     }
                 }
             }
-            let resolve = |reference: Reference| match reference {
+            let mut dropped: HashMap<Reference, Reference> = HashMap::new();
+            let followed = |mut reference: Reference, dropped: &HashMap<Reference, Reference>| {
+                while let Some(next) = dropped.get(&reference) {
+                    reference = *next;
+                }
+                reference
+            };
+            let mut dropped_one = true;
+            while dropped_one {
+                dropped_one = false;
+                for &(block, register) in &joined {
+                    let phi = Reference::Phi(block, register);
+                    if dropped.contains_key(&phi) {
+                        continue;
+                    }
+                    let mut brought: Vec<Reference> = graph.blocks[block]
+                        .predecessors
+                        .iter()
+                        .filter_map(|predecessor| {
+                            match exits[&(predecessor.index(), block)][usize::from(register)] {
+                                Held::Float(reference) => Some(followed(reference, &dropped)),
+                                _ => None,
+                            }
+                        })
+                        .filter(|reference| *reference != phi)
+                        .collect();
+                    brought.dedup();
+                    if let [only] = brought[..] {
+                        dropped.insert(phi, only);
+                        dropped_one = true;
+                    }
+                }
+            }
+            let mut phis: HashMap<(usize, u16), ValueId> = HashMap::new();
+            for (block, register) in joined {
+                if !dropped.contains_key(&Reference::Phi(block, register)) {
+                    let value = new_value(graph, Representation::Float64);
+                    phis.insert((block, register), value);
+                }
+            }
+            let resolve = |reference: Reference| match followed(reference, &dropped) {
                 Reference::Value(value) => value,
                 Reference::Phi(block, register) => phis[&(block, register)],
             };
@@ -4289,9 +4462,10 @@ mod tests {
                 }
                 graph.place_step_starts();
                 let tops = TopsCache::default();
+                let mut relied_on = false;
                 loop {
                     loop {
-                        super::choose_phi_representations(&mut graph, speculation);
+                        super::choose_phi_representations(&mut graph, speculation, relied_on);
                         let mut expected = graph.clone();
                         let expected_folded = reference::fold_float_type_cases(&mut expected);
                         let folded = super::fold_float_type_cases(&mut graph, &tops);
@@ -4300,6 +4474,7 @@ mod tests {
                         if !folded {
                             break;
                         }
+                        relied_on = true;
                         changed[0] += 1;
                     }
                     let mut expected = graph.clone();
@@ -4310,6 +4485,7 @@ mod tests {
                     if !repaired {
                         break;
                     }
+                    relied_on = true;
                     changed[1] += 1;
                 }
                 super::convert_loop_entries(&mut graph);
@@ -4362,7 +4538,7 @@ mod tests {
         if !graph.holds_float64() {
             return None;
         }
-        super::choose_phi_representations(&mut graph, Speculation::Traps);
+        super::choose_phi_representations(&mut graph, Speculation::Traps, false);
         let blocks = super::block_order(&graph).len();
         let depth = loop_nesting_depth(&graph);
         let (_, spent) = super::repair_walking(&mut graph, &TopsCache::default());
@@ -5779,5 +5955,166 @@ mod tests {
         assert!(graph.shared.is_empty());
         assert_eq!(closures_and_reuse(&graph), (vec![true], true), "{graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
+    }
+
+    /// Of the phis the repair's walks took merges for, one `Float64` reaches
+    /// some and two reach the others: a phi that joins one with itself, phis
+    /// that join it with each other, and one behind them are that one; a phi
+    /// that joins two is needed, as are phis in a cycle two come into, and
+    /// what joins only a needed phi is that phi.
+    // spec: vm.machine.repaired-float-has-one-name
+    #[test]
+    fn a_repair_phi_is_needed_where_two_floats_reach_it() {
+        use super::{Reference, needed_references};
+        let value = |index| Reference::Value(ValueId(index));
+        let phi = |block| Reference::Phi(block, 7);
+        let joined = std::collections::BTreeMap::from([
+            // One `Float64` around a loop.
+            ((1, 7), vec![value(0), phi(1)]),
+            // Two phis that join each other, each entered with it.
+            ((2, 7), vec![phi(1), phi(3)]),
+            ((3, 7), vec![value(0), phi(2)]),
+            ((4, 7), vec![phi(3), phi(2), phi(4)]),
+            // Two in a cycle, one `Float64` coming into each.
+            ((5, 7), vec![value(0), phi(6)]),
+            ((6, 7), vec![value(1), phi(5)]),
+            // Behind a needed one.
+            ((8, 7), vec![phi(6), phi(9)]),
+            ((9, 7), vec![phi(8), phi(9)]),
+            ((10, 7), vec![phi(6), phi(5)]),
+        ]);
+        let needed = needed_references(&joined);
+        for (block, expected) in [
+            (1, value(0)),
+            (2, value(0)),
+            (3, value(0)),
+            (4, value(0)),
+            (5, phi(5)),
+            (6, phi(6)),
+            (8, phi(6)),
+            (9, phi(6)),
+            (10, phi(10)),
+        ] {
+            assert_eq!(needed[&phi(block)], expected, "the phi of block {block}");
+        }
+    }
+
+    /// Two variables share a `Float64` over a loop that assigns neither, and
+    /// one of them turns in a later one: past the repair, no phi of the graph
+    /// brings one `Float64` around under a second name.
+    // spec: vm.machine.repaired-float-has-one-name
+    #[test]
+    fn the_repair_leaves_no_phi_of_one_float() {
+        let tree = tree_of_run(
+            indoc! {"
+                class Shared = () (
+                  public run = (
+                    ^self share: 30
+                  )
+                  public share: rounds = (
+                    | turning ::= 0.5. held ::= 'x'. digits ::= 0.
+                      round ::= 1. column ::= 1. inner ::= 1. |
+                    [round <= rounds] whileTrue: [
+                      column:: 1.
+                      inner:: 1.
+                      [column <= 12] whileTrue: [
+                        held:: turning.
+                        [inner <= 7] whileTrue: [inner:: inner + 1].
+                        column:: column + 1].
+                      [column <= 18] whileTrue: [
+                        turning:: (turning + 0.5) - 0.25.
+                        digits:: digits + column printString size.
+                        column:: column + 1].
+                      round:: round + 1].
+                    ^held
+                  )
+                )
+            "},
+            "share:",
+        );
+        let graph = represented(&tree);
+        let mut floats = 0;
+        for block in &graph.blocks {
+            for phi in block.phis.iter().filter(|phi| graph.is_float(phi.value)) {
+                floats += 1;
+                let mut brought: Vec<ValueId> = (phi.inputs.iter().copied())
+                    .filter(|input| *input != phi.value)
+                    .collect();
+                brought.dedup();
+                assert!(brought.len() > 1, "{phi:?} is {brought:?}: {graph:#?}");
+            }
+        }
+        assert!(floats > 0, "{graph:#?}");
+    }
+
+    /// A loop's phi whose one way back brings it itself is a `Float64` for
+    /// nothing but speculation, and tagged, until a pass has relied on its
+    /// being one: from then on it stays one.
+    // spec: vm.machine.relied-on-float-stays
+    #[test]
+    fn a_phi_a_pass_relied_on_stays_a_float() {
+        use crate::jit::optimizing::graph::Phi;
+        let entry = stepped(
+            vec![Node::FrameRead {
+                register: 3,
+                value: ValueId(0),
+            }],
+            End::Jump(BlockId(1)),
+            vec![],
+            vec![(0, 0)],
+        );
+        let mut head = stepped(vec![], End::Jump(BlockId(1)), vec![0, 1], vec![(0, 1)]);
+        head.loop_head = true;
+        head.phis.push(Phi {
+            register: 3,
+            value: ValueId(1),
+            inputs: vec![ValueId(0), ValueId(1)],
+            arrives: None,
+        });
+        let mut graph = Graph::from_blocks(vec![entry, head]);
+        super::choose_phi_representations(&mut graph, Speculation::Traps, false);
+        assert!(!graph.is_float(ValueId(1)), "{graph:#?}");
+        graph.values[1].representation = Representation::Float64;
+        super::choose_phi_representations(&mut graph, Speculation::Traps, true);
+        assert!(graph.is_float(ValueId(1)), "{graph:#?}");
+    }
+
+    /// A conversion a fold placed whose input a later choice made a `Float64`
+    /// goes, its uses reading the input.
+    // spec: vm.machine.relied-on-float-stays
+    #[test]
+    fn a_conversion_of_a_float_goes() {
+        let mut graph = Graph::from_blocks(vec![stepped(
+            vec![
+                Node::FloatConstant {
+                    value: ValueId(0),
+                    bits: 0.5_f64.to_bits(),
+                },
+                Node::TaggedToFloat {
+                    program_counter: 0,
+                    value: ValueId(1),
+                    input: ValueId(0),
+                },
+                Node::Copy {
+                    destination_register: 4,
+                    source: ValueId(1),
+                },
+            ],
+            End::Return {
+                value: ValueId(1),
+                register: 4,
+            },
+            vec![],
+            vec![(0, 0), (3, 1)],
+        )]);
+        for value in &mut graph.values {
+            value.representation = Representation::Float64;
+        }
+        super::choose_phi_representations(&mut graph, Speculation::Traps, true);
+        assert!(tagged_to_float(&graph).is_empty(), "{graph:#?}");
+        let End::Return { value, .. } = graph.blocks[0].end else {
+            panic!("a return: {graph:#?}");
+        };
+        assert_eq!(value, ValueId(0), "{graph:#?}");
     }
 }

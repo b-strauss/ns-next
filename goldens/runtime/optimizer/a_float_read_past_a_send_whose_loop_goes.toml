@@ -1,0 +1,10 @@
+rules = ["runtime.send", "vm.machine.relied-on-float-stays"]
+stress_modes = ["OPTIMIZE_EARLY", "REENTER_LOOPS"]
+stdout = '''
+2.0000005000000002e+300 2.0000005000000002e+300 0
+nil 2.5 nil 1
+2.0000005000000002e+300 2.0000005000000002e+300 0
+nil 2.5 nil 1
+2.0000005000000002e+300 2.0000005000000002e+300 0
+nil 2.5 nil 1
+'''

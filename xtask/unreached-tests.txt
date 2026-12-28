@@ -1364,6 +1364,9 @@ ns-runtime jit::optimizing::graph::tests::a_callee_s_dead_arguments_are_joined_w
 ns-runtime jit::optimizing::graph::tests::a_node_stays_the_size_the_optimizer_was_measured_at
 ns-runtime jit::optimizing::internal_failures::tests::a_failed_check_of_a_guarded_compile_is_a_refusal_naming_it
 ns-runtime jit::optimizing::plan::tests::every_leaf_the_plan_inlines_the_graph_expresses
+ns-runtime jit::optimizing::represent::tests::a_conversion_of_a_float_goes
+ns-runtime jit::optimizing::represent::tests::a_phi_a_pass_relied_on_stays_a_float
+ns-runtime jit::optimizing::represent::tests::a_repair_phi_is_needed_where_two_floats_reach_it
 ns-runtime jit::optimizing::represent::tests::a_tagging_after_a_frame_node_restarts_at_its_use
 ns-runtime jit::optimizing::represent::tests::a_tagging_past_a_fast_path_is_not_reused_where_its_fallback_goes
 ns-runtime jit::optimizing::represent::tests::a_type_case_on_a_float64_folds_to_its_float_arm_its_fall_through_or_its_trap
@@ -3564,12 +3567,14 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_made
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_a_loop_carries_unchanged_stays_the_weakly_held_one
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_lives_across_a_send
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_loop_entered_by_on_stack_replacement
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_loop_left_at_a_poll_and_entered_again
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_read_past_a_send_whose_loop_goes
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_unary_self_send
@@ -3614,6 +3619,7 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/reading_a_fr
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/sends_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/signed_zero_and_infinity_through_a_raw_chain
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/super_send_customized
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/two_variables_share_a_float_through_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/type_case_widens_after_warm_up
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/types_changing_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/unrun_branch_taken_late
@@ -4294,12 +4300,14 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_made
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_a_loop_carries_unchanged_stays_the_weakly_held_one
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_lives_across_a_send
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_loop_entered_by_on_stack_replacement
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_loop_left_at_a_poll_and_entered_again
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_read_past_a_send_whose_loop_goes
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_unary_self_send
@@ -4344,6 +4352,7 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/reading_a_fr
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/sends_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/signed_zero_and_infinity_through_a_raw_chain
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/super_send_customized
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/two_variables_share_a_float_through_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/type_case_widens_after_warm_up
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/types_changing_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/unrun_branch_taken_late
