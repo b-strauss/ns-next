@@ -1175,13 +1175,15 @@ version's first ask and kept in the metadata cache, the version held
 weakly so that the index goes with it, and cleared at every install with
 the rest: a stop costs its frames, not a walk of every method of the
 level and each method's blocks for each closure frame, which made a long
-module's every stop cost the module (2026-12-09). A version never
-changes once built -- an install builds a new one -- so its index is
-never stale. The mixin is the version
-whose member holds the frame's body (`stack::running_version`): the
-version its class names, or else the newest version of the same id an
-install superseded that the heap still holds (`Heap::superseded_mixins`,
-which keeps every version a running body was compiled in). The class
+module's every stop cost the module (2026-12-09). A method's frame is named by
+the same index (`stack::method_running`), and so are an activation's text and
+the stack of an unhandled Error, which build it with no debugger attached. A
+version never changes once built -- an install builds a new one -- so its index
+is never stale. The mixin is the version whose member holds the frame's body
+(`stack::running_version`): the version its class names, or else the newest
+version of the same id an install superseded that the heap still holds
+(`Heap::superseded_mixins`, which keeps every version a running body was
+compiled in). The class
 alone does not tell: an install re-applies every class object of the
 declaration it edits over the new version
 (`Heap::class_install_application`) and rebuilds every body of it and of
@@ -1444,8 +1446,9 @@ share the lists and neither the other's judgement.
   a body neither lowering pairs -- a superseded version an edit changed,
   a body past the limits -- is compiled twice.
 - **The cache** (`metadata::Cache`, `Mutator::debug_metadata`, on the
-  mutator so that the stress mode `PAUSE_DEBUGGER`, which runs with no debugger
-  attached, reads through it too) keeps each body's metadata, or `None`
+  mutator since the stress mode `PAUSE_DEBUGGER`, and through its index of the
+  members an activation's text and an unhandled Error's stack, read it with no
+  debugger attached) keeps each body's metadata, or `None`
   for a body that pairs with none, keyed by the body's address, for every
   body of the level compiled, so that the other frames of the level
   compile nothing. It holds each body weakly: a strong hold would keep

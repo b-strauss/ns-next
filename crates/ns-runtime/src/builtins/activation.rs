@@ -260,11 +260,12 @@ fn activation_object<'gc>(
 /// `Metaclass>>name` answer, and the selector the version of its mixin that
 /// holds the method's code holds it under, an install having replaced or
 /// removed the method since or not, as the debugger names the frame
-/// (`debugger::stack::method_running`). A factory's activation is named as its entry's method on
-/// the metaclass, `Foo class>>new`. `None` for an activation running a
-/// block, an initializer or a clause, which have no selector to report.
-/// Read off the frame, which records the kind, code and class its stack
-/// frame had, so a suspended activation is named as a married one is.
+/// (`debugger::stack::method_running`). A factory's activation is named as
+/// its entry's method on the metaclass, `Foo class>>new`. `None` for an
+/// activation running a block, an initializer or a clause, which have no
+/// selector to report. Read off the frame, which records the kind, code and
+/// class its stack frame had, so a suspended activation is named as a married
+/// one is.
 fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Option<String> {
     let kind = mutator.heap.frame_kind(frame);
     if let FrameKind::Factory(class) = kind {

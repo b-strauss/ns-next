@@ -869,10 +869,10 @@ not where a test runs machine code on a frame of its own making through
 EXIT_LOOPS alone reaches, through what the macro assembler emits), `compiler`
 when it reads WIDEN_INSTRUCTIONS, which every body the compiler builds asks,
 and `platform` when it calls into the system through the memory layer (a
-reservation, the page size, the code zone, the native stack) or reaches the other code that differs by platform: the
-JIT's register roles (`Roles::of_abi`, which every machine code built takes,
-mostly the host convention's), whether the build has a JIT, a project's
-paths (`ns-cli`'s `project.rs`:
+reservation, the page size, the code zone, the native stack) or reaches the
+other code that differs by platform: the JIT's register roles (`Roles::of_abi`,
+which every machine code built takes, mostly the host convention's), whether the
+build has a JIT, a project's paths (`ns-cli`'s `project.rs`:
 `locate_program`, `same_path`, `resolve_written_path`), the start of a
 binary through the target's runner (`target_runner.rs`'s
 `command_through`), the order a directory lists its files in

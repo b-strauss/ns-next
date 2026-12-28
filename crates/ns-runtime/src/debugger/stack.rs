@@ -934,13 +934,13 @@ fn running_version(
 
 /// The member holding each body of each mixin version a closure's or a
 /// method's frame was placed in (`origin_of`, `method_running`), built once per
-/// version on its first ask: a stop then costs its frames, never a walk of
-/// every member's family of the level for each of them. Kept by the debugger's metadata cache
-/// (`Cache::members`), each version held weakly, so that its index goes
-/// with it and its address is no other mixin's while the index lives. A
-/// version never changes once built -- an install builds a new one -- so
-/// an index is never stale; the cache clears it at every install with the
-/// rest.
+/// version on its first ask, a debugger's or an activation's text's: a stop
+/// then costs its frames, never a walk of every member's family of the level
+/// for each of them. Kept by the metadata cache (`Cache::members`), each
+/// version held weakly, so that its index goes with it and its address is no
+/// other mixin's while the index lives. A version never changes once built --
+/// an install builds a new one -- so an index is never stale; the cache clears
+/// it at every install with the rest.
 #[derive(Default)]
 pub(crate) struct MemberIndexes {
     /// Each version's index, by the version's address.

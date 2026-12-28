@@ -639,9 +639,11 @@ pub struct Mutator<'gc> {
     /// so nothing traces it.
     pub(crate) futures_made: bool,
     /// The debugger metadata of every body asked about, compiled again
-    /// (`debugger::metadata::Cache`): on the mutator, so that the stress mode
-    /// `PAUSE_DEBUGGER`, which runs with no debugger attached, reads through it
-    /// too. Holds no handle, so nothing traces it.
+    /// (`debugger::metadata::Cache`), and the index of each mixin version's
+    /// members that names a frame: on the mutator, since the stress mode
+    /// `PAUSE_DEBUGGER`, an activation's text and an unhandled Error's stack
+    /// read through it with no debugger attached. Holds no handle, so nothing
+    /// traces it.
     pub(crate) debug_metadata: crate::debugger::metadata::Cache,
     /// The attached debugger's breakpoints (`debugger::breakpoints`): on
     /// the mutator, since the run loop's `Breakpoint` arm, a module's

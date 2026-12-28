@@ -1,7 +1,8 @@
 //! The metadata of each body the debugger asked about, compiled again once
 //! and kept (`docs/design/debugger.md`, "Compiling the metadata again").
-//! On the `Mutator`, so that the stress mode `PAUSE_DEBUGGER`, which runs with
-//! no debugger attached, reads through it too.
+//! On the `Mutator`, since it is read with no debugger attached too: by the
+//! stress mode `PAUSE_DEBUGGER`, and its index of the members by an
+//! activation's text and an unhandled Error's stack.
 
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -37,8 +38,9 @@ pub(crate) struct Cache {
     /// declaration's path from the root and the text it was read from,
     /// `None` where that text did not give one.
     chains: IdentityMap<MixinId, Vec<KeptChain>>,
-    /// The member holding each body of each mixin version a closure frame
-    /// was placed in (`stack::origin_of`).
+    /// The member holding each body of each mixin version a closure's or a
+    /// method's frame was placed in (`stack::origin_of`,
+    /// `stack::method_running`), a debugger attached or not.
     pub(crate) members: crate::debugger::stack::MemberIndexes,
     /// Where each body a trace described stands as it was compiled
     /// (`own_placement`), keyed by the body's address, held weakly as
