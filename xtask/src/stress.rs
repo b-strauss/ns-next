@@ -805,6 +805,222 @@ fn repeat_line(suite: &Suite, seed: u64, schedule: Schedule) -> String {
     )
 }
 
+/// What a run by hand of `.github/workflows/stress.yml` asks for, from its
+/// form's fields, or a night, which fills in none: the first job hands it to
+/// the jobs that run it.
+#[derive(Debug, PartialEq, Eq)]
+struct Plan {
+    /// The names `--only "stress <name>"` takes.
+    suites: Vec<String>,
+    schedule: Schedule,
+    seed: Seed,
+    /// Whether it is every run, as a night's, and so what else a night checks.
+    is_whole: bool,
+}
+
+/// The value of the form's field `run` that means every run.
+const EVERY_RUN: &str = "all";
+
+/// The fields of the form as `stress-plan` reads them from its environment,
+/// each empty where it is not filled in.
+#[derive(Debug, Default)]
+struct Form {
+    run: String,
+    modes: String,
+    pacing: String,
+    seed: String,
+}
+
+impl Form {
+    fn of_the_environment() -> Result<Form, String> {
+        let field = |name: &str| match std::env::var(name) {
+            Ok(value) => Ok(value),
+            Err(std::env::VarError::NotPresent) => Ok(String::new()),
+            Err(error) => Err(format!("{name}: {error}")),
+        };
+        Ok(Form {
+            run: field("STRESS_RUN")?,
+            modes: field("STRESS_MODES")?,
+            pacing: field("STRESS_PACING")?,
+            seed: field("STRESS_SEED")?,
+        })
+    }
+
+    /// The modes it names, or else the run, or else every run, densely paced
+    /// unless it says otherwise, from a fresh seed unless it names one.
+    fn plan(&self, fresh: impl FnOnce() -> u64) -> Result<Plan, String> {
+        let schedule = match self.pacing.as_str() {
+            "" | "dense" => Schedule::Nightly,
+            "thin" => Schedule::PullRequest,
+            other => return Err(format!("no pacing `{other}`: dense or thin")),
+        };
+        let seed = if self.seed.is_empty() {
+            Seed {
+                value: fresh(),
+                origin: SeedOrigin::Fresh,
+            }
+        } else {
+            Seed {
+                value: seed_named(&self.seed)?,
+                origin: SeedOrigin::Set,
+            }
+        };
+        let is_whole = self.modes.is_empty() && (self.run.is_empty() || self.run == EVERY_RUN);
+        let suites = if !self.modes.is_empty() {
+            vec![Suite::Modes(modes_named(&self.modes)?)]
+        } else if is_whole {
+            Suite::all()
+        } else {
+            let run = STRESS_RUNS.iter().find(|run| run.name == self.run);
+            vec![Suite::Run(run.ok_or_else(|| {
+                format!(
+                    "no stress run `{}`: {EVERY_RUN}, {}",
+                    self.run,
+                    STRESS_RUNS.map(|run| run.name).join(", ")
+                )
+            })?)]
+        };
+        Ok(Plan {
+            suites: suites.iter().map(Suite::name).collect(),
+            schedule,
+            seed,
+            is_whole,
+        })
+    }
+}
+
+impl Plan {
+    /// Its lines for `GITHUB_OUTPUT`. A suite's name is letters, `-`, `_` and
+    /// `+`, so that it needs no escape in JSON.
+    fn outputs(&self) -> String {
+        let suites: Vec<String> = self
+            .suites
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect();
+        format!(
+            "suites=[{}]\ngroup={}\nseed={}\nwhole={}\n",
+            suites.join(","),
+            self.schedule.group(),
+            self.seed.value,
+            self.is_whole
+        )
+    }
+}
+
+/// `cargo xtask stress-plan`: checks the form's fields before anything is
+/// built and writes what the jobs run to `GITHUB_OUTPUT`, or to standard
+/// output where there is none.
+pub(crate) fn write_plan() -> Result<(), String> {
+    let plan = Form::of_the_environment()?.plan(fresh_seed)?;
+    print!("{}", plan.outputs());
+    append_to("GITHUB_OUTPUT", &plan.outputs())
+}
+
+/// Appends `text` to the file the variable `name` names, one of those GitHub
+/// gives a step; nothing where it is not set.
+fn append_to(name: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let Some(path) = std::env::var_os(name).filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|error| format!("{name}: {error}"))
+}
+
+/// What GitHub says of the runner and the branch a gate runs on.
+struct Runner {
+    system: String,
+    architecture: String,
+    branch: String,
+}
+
+impl Runner {
+    fn of_the_environment() -> Runner {
+        let variable = |name: &str| std::env::var(name).unwrap_or_default();
+        // A pull request's own branch; `GITHUB_REF_NAME` is its merge's there.
+        let head = variable("GITHUB_HEAD_REF");
+        Runner {
+            system: variable("RUNNER_OS"),
+            architecture: variable("RUNNER_ARCH"),
+            branch: if head.is_empty() {
+                variable("GITHUB_REF_NAME")
+            } else {
+                head
+            },
+        }
+    }
+
+    /// The value of the form's field `os` that names it.
+    fn label(&self) -> &'static str {
+        match (self.system.as_str(), self.architecture.as_str()) {
+            ("Linux", "ARM64") => "ubuntu-24.04-arm",
+            ("Windows", _) => "windows-latest",
+            ("macOS", _) => "macos-latest",
+            _ => "ubuntu-latest",
+        }
+    }
+}
+
+/// The line of the workflow run's summary that says how `what`, a step of
+/// `suite`, ran on `runner`, and the command that repeats its job.
+fn summary_line(
+    what: &str,
+    suite: &Suite,
+    pacing: Pacing,
+    settings: (Schedule, u64),
+    runner: &Runner,
+) -> String {
+    let (schedule, seed) = settings;
+    let named = match suite {
+        Suite::Run(run) => format!("-f run={}", run.name),
+        Suite::Modes(_) => format!("-f modes={}", suite.name()),
+    };
+    let form_pacing = match schedule {
+        Schedule::PullRequest => Pacing::Thin,
+        Schedule::Nightly => Pacing::Dense,
+    };
+    // A branch's name may hold what a shell reads as more than a name.
+    let is_plain =
+        |character: char| character.is_ascii_alphanumeric() || "/._-".contains(character);
+    let branch = if !runner.branch.is_empty() && runner.branch.chars().all(is_plain) {
+        runner.branch.as_str()
+    } else {
+        "<branch>"
+    };
+    format!(
+        "- {what} ({}): pacing {}, seed {seed}; repeated by `gh workflow run stress.yml --ref {branch} -f os={} {named} -f pacing={} -f seed={seed}`\n",
+        runner.label(),
+        pacing.name(),
+        runner.label(),
+        form_pacing.name()
+    )
+}
+
+/// Adds a step's line to the workflow run's summary, before it runs, so that
+/// a job that is stopped has it too.
+fn add_to_the_summary(
+    what: &str,
+    suite: &Suite,
+    call: &Call,
+    settings: Settings<'_>,
+) -> Result<(), String> {
+    append_to(
+        "GITHUB_STEP_SUMMARY",
+        &summary_line(
+            what,
+            suite,
+            call.pacing,
+            (settings.schedule, settings.seed),
+            &Runner::of_the_environment(),
+        ),
+    )
+}
+
 /// Refuses `suites` whose rules by name, or whose calls, no test of `tests`
 /// answers to: `tests` are those of the profile the runs' narrow.
 fn check_listed(suites: &[Suite], schedule: Schedule, tests: &[TestId]) -> Result<(), String> {
@@ -910,6 +1126,7 @@ pub(crate) fn run_corpus(
         call.pacing.name(),
         settings.seed
     );
+    add_to_the_summary(&step.label, suite, call, settings)?;
     run_cleared(&step, settings.root, times)
 }
 
@@ -972,6 +1189,8 @@ pub(crate) fn run_suites(
         let mut failed = Vec::new();
         for (call, step) in steps_of(suite, machine)? {
             println!("\n==> {}", describe_call(suite, &call, seed, schedule));
+            let what = format!("stress {}, {}", suite.name(), call.half_name());
+            add_to_the_summary(&what, suite, &call, settings)?;
             failed.extend(run_cleared(&step, root, times).err());
         }
         return failure_of(failed);
@@ -1626,5 +1845,125 @@ mod tests {
             ]
             .map(|(name, value)| (name.to_string(), value.to_string()))
         );
+    }
+
+    fn form(run: &str, modes: &str, pacing: &str, seed: &str) -> Form {
+        Form {
+            run: run.to_string(),
+            modes: modes.to_string(),
+            pacing: pacing.to_string(),
+            seed: seed.to_string(),
+        }
+    }
+
+    /// A night fills in no field, whatever the form's defaults are.
+    #[test]
+    fn a_night_runs_every_run_densely_from_a_fresh_seed() {
+        let every = STRESS_RUNS.map(|run| run.name.to_string()).to_vec();
+        for form in [Form::default(), form("all", "", "dense", "")] {
+            let plan = form.plan(|| 42).expect("a plan");
+            assert_eq!(plan.suites, every);
+            assert_eq!(plan.schedule, Schedule::Nightly);
+            assert_eq!((plan.seed.value, plan.seed.origin), (42, SeedOrigin::Fresh));
+            assert!(plan.is_whole);
+        }
+    }
+
+    #[test]
+    fn a_form_runs_what_it_names() {
+        let outputs = |form: Form| form.plan(|| 42).expect("a plan").outputs();
+        assert_eq!(
+            outputs(form("tier-changes", "", "thin", "7")),
+            "suites=[\"tier-changes\"]\ngroup=stress\nseed=7\nwhole=false\n"
+        );
+        // Modes stand in place of the run, and a thin run by hand is given a
+        // fresh seed too, not the group's constant one.
+        assert_eq!(
+            outputs(form("all", "COMPACT_CODE+DISCARD_OPTIMIZED", "thin", "")),
+            "suites=[\"COMPACT_CODE+DISCARD_OPTIMIZED\"]\ngroup=stress\nseed=42\nwhole=false\n"
+        );
+        // Each name is one the group takes.
+        for run in STRESS_RUNS.map(|run| run.name) {
+            let plan = form(run, "", "dense", "").plan(|| 42).expect("a plan");
+            assert_eq!(plan.suites, [run]);
+            assert!(!plan.is_whole);
+        }
+    }
+
+    #[test]
+    fn a_form_filled_in_wrongly_is_refused() {
+        for (form, says) in [
+            (
+                form("moving", "", "dense", ""),
+                "no stress run `moving`: all, moving-code",
+            ),
+            (
+                form("all", "ZONE", "dense", ""),
+                "no stress mode `ZONE` in `ZONE`",
+            ),
+            (
+                form("all", "COMPACT_CODE, EXIT_LOOPS", "", ""),
+                "no stress mode",
+            ),
+            (
+                form("all", "COMPACT_CODE\nseed=1", "", ""),
+                "no stress mode",
+            ),
+            (form("all", "$(id)", "", ""), "no stress mode"),
+            (
+                form("all", "moving-code", "", ""),
+                "no stress mode `moving-code`",
+            ),
+            (
+                form("all", "", "slow", ""),
+                "no pacing `slow`: dense or thin",
+            ),
+            (form("all", "", "dense", "seven"), "`seven` is no seed"),
+            (form("all", "", "dense", "7 "), "`7 ` is no seed"),
+            (form("all", "", "dense", "-7"), "`-7` is no seed"),
+        ] {
+            let refusal = form.plan(|| 42).expect_err(says);
+            assert!(refusal.contains(says), "{refusal}");
+        }
+    }
+
+    /// The summary's command fills in the form as the job's steps ran.
+    #[test]
+    fn a_summary_line_repeats_its_job() {
+        let runner = |system: &str, architecture: &str, branch: &str| Runner {
+            system: system.to_string(),
+            architecture: architecture.to_string(),
+            branch: branch.to_string(),
+        };
+        let suite = Suite::Run(run_named("moving-code"));
+        assert_eq!(
+            summary_line(
+                "stress moving-code, reference",
+                &suite,
+                Pacing::Thin,
+                (Schedule::Nightly, 99),
+                &runner("Linux", "ARM64", "feature/frames")
+            ),
+            "- stress moving-code, reference (ubuntu-24.04-arm): pacing thin, seed 99; repeated by \
+             `gh workflow run stress.yml --ref feature/frames -f os=ubuntu-24.04-arm \
+             -f run=moving-code -f pacing=dense -f seed=99`\n"
+        );
+        let modes = Suite::Modes(vec!["COMPACT_CODE", "EXIT_LOOPS"]);
+        let line = summary_line(
+            "run-corpus",
+            &modes,
+            Pacing::Thin,
+            (Schedule::PullRequest, 7),
+            &runner("Windows", "X64", "a`$(id)`"),
+        );
+        assert!(line.contains(
+            "--ref <branch> -f os=windows-latest -f modes=COMPACT_CODE+EXIT_LOOPS -f pacing=thin -f seed=7"
+        ), "{line}");
+        for (system, architecture, label) in [
+            ("Linux", "X64", "ubuntu-latest"),
+            ("macOS", "ARM64", "macos-latest"),
+        ] {
+            assert_eq!(runner(system, architecture, "master").label(), label);
+        }
     }
 }

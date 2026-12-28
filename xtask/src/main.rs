@@ -55,6 +55,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask codegen [<tree>]
        cargo xtask unreached-tests
        cargo xtask nextest-config
+       cargo xtask stress-plan
        cargo xtask mcp
        cargo xtask spec
        cargo xtask issues [--check]
@@ -843,6 +844,9 @@ fn main() -> ExitCode {
         return report_outcome(spec::render(&root, &output).map(|()| {
             println!("{}", output.join("html").join("index.html").display());
         }));
+    }
+    if task == "stress-plan" && groups.is_empty() {
+        return report_outcome(stress::write_plan());
     }
     if task == "nextest-config" && groups.is_empty() {
         return report_outcome(
@@ -2192,41 +2196,96 @@ mod tests {
             .collect()
     }
 
-    /// Every run is a job of the pull request's workflow and of each platform
-    /// of the nightly one, the suite and then the corpus under it, by the
-    /// names the groups take.
+    /// Every run is a job of the pull request's workflow, and what the plan
+    /// says one of each platform of the nightly one: the suite and then the
+    /// corpus under it, by the names the groups take. The form offers each.
     #[test]
     fn the_stress_workflows_run_every_run() {
         let runs: Vec<String> = stress::STRESS_RUNS
             .iter()
             .map(|run| run.name.to_string())
             .collect();
-        for (workflow, group_name, platforms) in [
-            ("tests.yml", "stress", 1),
-            ("stress.yml", "stress-nightly", 4),
-        ] {
-            assert_eq!(
-                matrices(workflow, "run"),
-                vec![runs.clone(); platforms],
-                "{workflow}"
-            );
-            let text =
-                std::fs::read_to_string(repository_root().join(".github/workflows").join(workflow))
-                    .expect("the workflow");
+        // The seven, or what the form asked for, of a night's plan
+        // (`stress-plan`), under the names each group takes.
+        for group_name in ["stress", "stress-nightly"] {
             let parts = group(group_name).expect("a group");
-            // The corpus under no mode, once a platform.
-            let plain = format!(
-                "if: ${{{{ !cancelled() && matrix.run == 'interpreter-only' }}}}\n        run: tasks/xtask gates {group_name} --archive suite.tar.zst --only run-corpus\n"
-            );
-            assert_eq!(text.matches(&plain).count(), platforms, "{workflow}");
-            for label in ["stress", "run-corpus under"] {
-                let command = format!(
-                    "tasks/xtask gates {group_name} --archive suite.tar.zst --only \"{label} ${{{{ matrix.run }}}}\""
-                );
-                assert_eq!(text.matches(&command).count(), platforms, "{workflow}");
-                for run in &runs {
+            for run in &runs {
+                for label in ["stress", "run-corpus under"] {
                     assert!(only(parts.clone(), &format!("{label} {run}")).is_ok());
                 }
+            }
+        }
+        let text_of = |workflow: &str| {
+            std::fs::read_to_string(repository_root().join(".github/workflows").join(workflow))
+                .expect("the workflow")
+        };
+        assert_eq!(matrices("tests.yml", "run"), std::slice::from_ref(&runs));
+        let pull_request = text_of("tests.yml");
+        for step in [
+            "stress ${{ matrix.run }}",
+            "run-corpus under ${{ matrix.run }}",
+            "run-corpus",
+        ] {
+            let command = if step == "run-corpus" {
+                "tasks/xtask gates stress --archive suite.tar.zst --only run-corpus\n".to_string()
+            } else {
+                format!("tasks/xtask gates stress --archive suite.tar.zst --only \"{step}\"\n")
+            };
+            assert_eq!(pull_request.matches(&command).count(), 1, "{step}");
+        }
+
+        let nightly = text_of("stress.yml");
+        let of_a_platform = |line: &str| {
+            assert_eq!(nightly.matches(line).count(), 4, "{line}");
+        };
+        of_a_platform("        run: ${{ fromJSON(needs.plan.outputs.suites) }}\n");
+        of_a_platform("      GROUP: ${{ needs.plan.outputs.group }}\n");
+        of_a_platform("      NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}\n");
+        of_a_platform("      RUN: ${{ matrix.run }}\n");
+        for step in ["\"stress $RUN\"", "\"run-corpus under $RUN\"", "run-corpus"] {
+            of_a_platform(&format!(
+                "        run: tasks/xtask gates \"$GROUP\" --archive suite.tar.zst --only {step}\n"
+            ));
+        }
+        for platform in ["linux", "linux-arm", "macos", "windows"] {
+            assert!(
+                nightly.contains(&format!("    needs: [plan, archive-{platform}]\n")),
+                "{platform}"
+            );
+        }
+        // The form offers the runs there are, and every one.
+        let mut choices = vec!["all".to_string()];
+        choices.extend(runs);
+        assert!(
+            nightly.contains(&format!("        options: [{}]\n", choices.join(", "))),
+            "the form's runs"
+        );
+    }
+
+    /// What a person writes into the form reaches a script through its
+    /// environment alone, never as text of the script, where a shell would
+    /// read it.
+    #[test]
+    fn no_script_of_the_stress_workflow_holds_an_expression() {
+        let text = std::fs::read_to_string(repository_root().join(".github/workflows/stress.yml"))
+            .expect("the workflow");
+        // How far the block's key is indented, while within a `run: |`.
+        let mut block: Option<usize> = None;
+        for line in text.lines() {
+            let indentation = line.len() - line.trim_start().len();
+            if block.is_some_and(|key| !line.trim().is_empty() && indentation <= key) {
+                block = None;
+            }
+            let trimmed = line.trim_start().trim_start_matches("- ");
+            let script = trimmed.strip_prefix("run: ");
+            // A matrix's `run:` is a list, read by no shell.
+            let is_a_matrix = script == Some("${{ fromJSON(needs.plan.outputs.suites) }}")
+                || script == Some("${{ steps.decide.outputs.run }}");
+            if block.is_some() || (script.is_some() && !is_a_matrix) {
+                assert!(!line.contains("${{"), "{line}");
+            }
+            if script.is_some_and(|script| script.starts_with('|')) {
+                block = Some(indentation);
             }
         }
     }

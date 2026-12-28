@@ -809,8 +809,21 @@ once, and a broken build reached `master`.
   (`.github/workflows/stress.yml`): `stress-nightly` on Linux on x64 and
   AArch64 and on Windows, an archive each, each platform's runs waiting only
   for its own archive, a job a run; and `release-checks` on AArch64, where
-  the size tests pin the types of its JIT. A run by hand takes the platform
-  its input names, or all with macOS among them.
+  the size tests pin the types of its JIT. One fresh seed serves the whole
+  night. By hand the workflow's form, or `gh workflow run stress.yml --ref
+  <branch> -f …`, names what runs: `os`, the platform, or all with macOS among
+  them; `run`, one of the seven or all; `modes`, any modes in the run's place,
+  `COMPACT_CODE+DISCARD_OPTIMIZED`; `pacing`, dense or thin; and `seed`, a fresh
+  one where it is empty. A first job, `plan`, checks what was written into it
+  before anything else is built (`cargo xtask stress-plan`), and only the
+  archives and the runs asked for follow, `release-checks` only beside all of
+  them. Each step's pacing and seed stand in its log and in the workflow run's
+  summary, there with the command that fills in the form again:
+
+  ```bash
+  gh workflow run stress.yml --ref <branch> -f os=ubuntu-24.04-arm -f run=moving-code -f pacing=dense -f seed=12345
+  ```
+
   `.github/workflows/benchmarks.yml` times the Are We Fast Yet
   benchmarks the same nights, a measurement rather than a gate
   ([execution.md](execution.md), "Against Java and CPython").

@@ -5,8 +5,11 @@
 # all of them: macOS on Apple silicon by hand only, since GitHub's macOS
 # runners were too often not to be had (decided with the user on 2026-12-26;
 # `gh workflow run stress.yml --ref <branch> -f os=macos-latest`). A night
-# paces the modes densely, from a fresh seed each job prints; a pull request
+# paces the modes densely, from one fresh seed for all its jobs; a pull request
 # runs the same seven runs thinly paced from a constant seed (`tests.yml`).
+# The form picks one run, or any modes in a run's place, the pacing and the
+# seed, so that a failure is repeated on the platform it was seen on: the line
+# that does it stands in the run's summary.
 # Each platform builds the suites once into an archive (`archive.yml`) and
 # runs each run from it, a job each: the suite under it, then run-corpus
 # under its modes. The release checks run here on AArch64 too, where a size
@@ -26,6 +29,25 @@ on:
         type: choice
         default: macos-latest
         options: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest, all]
+      run:
+        description: The stress run, unless modes are named below.
+        type: choice
+        default: all
+        # `xtask/src/stress.rs`'s STRESS_RUNS.
+        options: [all, moving-code, suspended-frames, debugger-pauses, debugger-steps, patched-code, tier-changes, interpreter-only]
+      modes:
+        description: Stress modes to run at once in place of a run, as COMPACT_CODE+DISCARD_OPTIMIZED.
+        type: string
+        default: ""
+      pacing:
+        description: How often the modes act.
+        type: choice
+        default: dense
+        options: [dense, thin]
+      seed:
+        description: The seed of every draw, a whole number; empty for a fresh one.
+        type: string
+        default: ""
 
 # Debug builds here carry line tables only, not the full debug info a
 # developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
@@ -44,8 +66,10 @@ permissions:
   contents: read
   actions: read
 
+# A newer run of the same branch cancels the one before it, but by hand only
+# one the form was filled in alike for: two failures are repeated side by side.
 concurrency:
-  group: stress-${{ github.ref }}
+  group: stress-${{ github.ref }}-${{ github.event_name }}-${{ inputs.os }}-${{ inputs.run }}-${{ inputs.modes }}-${{ inputs.pacing }}-${{ inputs.seed }}
   cancel-in-progress: true
 
 jobs:
@@ -62,50 +86,88 @@ jobs:
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD: ${{ github.sha }}
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tested=$(gh run list --repo "${{ github.repository }}" --workflow stress.yml \
+          tested=$(gh run list --repo "$REPOSITORY" --workflow stress.yml \
             --branch master --event schedule --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
-          if [ "$tested" = "${{ github.sha }}" ]; then
+          if [ "$tested" = "$HEAD" ]; then
             echo "master at $tested was tested already"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # What the jobs run, checked before anything else is built
+  # (`cargo xtask stress-plan`): the form's fields, all empty on a night, which
+  # so runs every run densely whatever the form's defaults are. They are what a
+  # person wrote, so they reach the script through its environment.
+  plan:
+    name: plan
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+      group: ${{ steps.plan.outputs.group }}
+      seed: ${{ steps.plan.outputs.seed }}
+      whole: ${{ steps.plan.outputs.whole }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # The commit gate's build, restored and never saved here.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+      - name: Build the tasks
+        run: cargo build --package xtask
+      - id: plan
+        name: Plan
+        env:
+          STRESS_RUN: ${{ inputs.run }}
+          STRESS_MODES: ${{ inputs.modes }}
+          STRESS_PACING: ${{ inputs.pacing }}
+          STRESS_SEED: ${{ inputs.seed }}
+        run: cargo xtask stress-plan
+
   # An archive per platform, each platform's runs needing only its own, so
   # that a slower platform's build holds none of the others back.
   archive-linux:
     name: archive
-    needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-latest') }}
+    needs: plan
+    if: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-latest' }}
     uses: ./.github/workflows/archive.yml
     with:
       os: ubuntu-latest
 
   archive-linux-arm:
     name: archive
-    needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-24.04-arm') }}
+    needs: plan
+    if: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-24.04-arm' }}
     uses: ./.github/workflows/archive.yml
     with:
       os: ubuntu-24.04-arm
 
   archive-macos:
     name: archive
-    needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' && (inputs.os == 'all' || inputs.os == 'macos-latest') }}
+    needs: plan
+    if: ${{ inputs.os == 'all' || inputs.os == 'macos-latest' }}
     uses: ./.github/workflows/archive.yml
     with:
       os: macos-latest
 
   archive-windows:
     name: archive
-    needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows-latest') }}
+    needs: plan
+    if: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows-latest' }}
     uses: ./.github/workflows/archive.yml
     with:
       os: windows-latest
@@ -115,21 +177,17 @@ jobs:
   # archive alone.
   stress-linux:
     name: ${{ matrix.run }} (ubuntu-latest)
-    needs: archive-linux
+    needs: [plan, archive-linux]
     strategy:
       fail-fast: false
       matrix:
-        # `xtask/src/stress.rs`'s STRESS_RUNS.
-        run:
-          - moving-code
-          - suspended-frames
-          - debugger-pauses
-          - debugger-steps
-          - patched-code
-          - tier-changes
-          - interpreter-only
+        run: ${{ fromJSON(needs.plan.outputs.suites) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      GROUP: ${{ needs.plan.outputs.group }}
+      NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
+      RUN: ${{ matrix.run }}
     defaults:
       run:
         shell: bash
@@ -137,31 +195,28 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "stress $RUN"
       - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "run-corpus under $RUN"
       # Once a platform, in the shortest run's job.
       - name: Corpus
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only run-corpus
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
   stress-linux-arm:
     name: ${{ matrix.run }} (ubuntu-24.04-arm)
-    needs: archive-linux-arm
+    needs: [plan, archive-linux-arm]
     strategy:
       fail-fast: false
       matrix:
-        run:
-          - moving-code
-          - suspended-frames
-          - debugger-pauses
-          - debugger-steps
-          - patched-code
-          - tier-changes
-          - interpreter-only
+        run: ${{ fromJSON(needs.plan.outputs.suites) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
+    env:
+      GROUP: ${{ needs.plan.outputs.group }}
+      NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
+      RUN: ${{ matrix.run }}
     defaults:
       run:
         shell: bash
@@ -169,31 +224,28 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "stress $RUN"
       - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "run-corpus under $RUN"
       # Once a platform, in the shortest run's job.
       - name: Corpus
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only run-corpus
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
   stress-macos:
     name: ${{ matrix.run }} (macos-latest)
-    needs: archive-macos
+    needs: [plan, archive-macos]
     strategy:
       fail-fast: false
       matrix:
-        run:
-          - moving-code
-          - suspended-frames
-          - debugger-pauses
-          - debugger-steps
-          - patched-code
-          - tier-changes
-          - interpreter-only
+        run: ${{ fromJSON(needs.plan.outputs.suites) }}
     runs-on: macos-latest
     timeout-minutes: 180
+    env:
+      GROUP: ${{ needs.plan.outputs.group }}
+      NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
+      RUN: ${{ matrix.run }}
     defaults:
       run:
         shell: bash
@@ -201,31 +253,28 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "stress $RUN"
       - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "run-corpus under $RUN"
       # Once a platform, in the shortest run's job.
       - name: Corpus
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only run-corpus
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
   stress-windows:
     name: ${{ matrix.run }} (windows-latest)
-    needs: archive-windows
+    needs: [plan, archive-windows]
     strategy:
       fail-fast: false
       matrix:
-        run:
-          - moving-code
-          - suspended-frames
-          - debugger-pauses
-          - debugger-steps
-          - patched-code
-          - tier-changes
-          - interpreter-only
+        run: ${{ fromJSON(needs.plan.outputs.suites) }}
     runs-on: windows-latest
     timeout-minutes: 180
+    env:
+      GROUP: ${{ needs.plan.outputs.group }}
+      NS_NEXT_STRESS_SEED: ${{ needs.plan.outputs.seed }}
+      RUN: ${{ matrix.run }}
     defaults:
       run:
         shell: bash
@@ -233,21 +282,22 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "stress $RUN"
       - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only "run-corpus under $RUN"
       # Once a platform, in the shortest run's job.
       - name: Corpus
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
-        run: tasks/xtask gates stress-nightly --archive suite.tar.zst --only run-corpus
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
   # The suite without debug assertions on AArch64, where the size tests
   # pin the types of its JIT; the pull request runs them on x64.
   release-checks:
     name: release checks (${{ matrix.os }})
-    needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || contains(fromJSON('["all", "ubuntu-24.04-arm", "macos-latest"]'), inputs.os)) }}
+    # Not where the form asks for one run or some modes.
+    needs: plan
+    if: ${{ needs.plan.outputs.whole == 'true' && (github.event_name == 'schedule' || contains(fromJSON('["all", "ubuntu-24.04-arm", "macos-latest"]'), inputs.os)) }}
     strategy:
       fail-fast: false
       matrix:

@@ -2813,9 +2813,13 @@ xtask::bin/xtask spec::tests::every_toml_spelling_of_a_goldens_rules_is_read
 xtask::bin/xtask spec::tests::lakes_directory_is_not_read
 xtask::bin/xtask spec::tests::only_a_vm_invariant_shows_undetected
 xtask::bin/xtask stress::tests::a_filter_that_matches_no_test_fails_the_run
+xtask::bin/xtask stress::tests::a_form_filled_in_wrongly_is_refused
+xtask::bin/xtask stress::tests::a_form_runs_what_it_names
 xtask::bin/xtask stress::tests::a_half_is_what_its_filterset_says
+xtask::bin/xtask stress::tests::a_night_runs_every_run_densely_from_a_fresh_seed
 xtask::bin/xtask stress::tests::a_run_is_one_call_or_one_a_half
 xtask::bin/xtask stress::tests::a_run_takes_the_profile_that_leaves_its_tests_out
+xtask::bin/xtask stress::tests::a_summary_line_repeats_its_job
 xtask::bin/xtask stress::tests::each_run_leaves_out_what_it_need_not_run
 xtask::bin/xtask stress::tests::every_mode_belongs_to_a_run
 xtask::bin/xtask stress::tests::modes_set_by_hand_run_over_the_whole_list
@@ -2830,6 +2834,7 @@ xtask::bin/xtask tests::a_linked_worktree_mounts_the_repositorys_git_metadata
 xtask::bin/xtask tests::a_step_commented_out_of_a_workflow_is_no_run
 xtask::bin/xtask tests::a_volume_is_named_after_its_checkout
 xtask::bin/xtask tests::a_workflow_calling_the_local_gate_is_found_in_every_spelling
+xtask::bin/xtask tests::no_script_of_the_stress_workflow_holds_an_expression
 xtask::bin/xtask tests::no_step_rebuilds_the_running_xtask
 xtask::bin/xtask tests::one_mode_or_several_run_alone
 xtask::bin/xtask tests::only_a_chosen_step_runs_it_unasked_of_the_choice

@@ -43,7 +43,9 @@ Create a todo for each item.
    it. The log's lines above the tests name the run's modes, its pacing and
    its seed and the command that repeats it; `cargo xtask gates stress
    --only "stress <MODE>[+<MODE>…]"` with the same `NS_NEXT_STRESS_SEED`
-   narrows it to the modes it needs. What each run leaves out is in the same
+   narrows it to the modes it needs, and the workflow run's summary has the
+   `gh workflow run stress.yml …` that repeats it on the platform it was
+   seen on. What each run leaves out is in the same
    document, "The tests a gate leaves out", and `run-corpus` reports "ran 6,
    failed 0, skipped 205". The pull request paces the modes thinly from a
    constant seed; the nightly run on `master` paces them densely from a
