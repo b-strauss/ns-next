@@ -72,8 +72,10 @@ Linux jobs, compared on 2026-12-28. Seconds of tests, summed:
   night after, by about the same factor each. On 2026-12-10 the tests took twice
   as long as on 2026-12-16, the compiler's and the optimizer's analyses, which
   run no program, 1.3 to 1.6 times. No commit between the two touched the
-  collector, and the other jobs of that night were not slow, so it was most
-  likely that job's machine, whose hardware its log does not name.
+  collector, and the other Linux jobs of that night were not slow, so it was
+  most likely that job's machine, whose hardware its log does not name. The
+  Windows job of 2026-12-10 took 1.4 times as long per test as on 2026-12-16
+  too, so 2026-12-16 may as well have been a fast night.
 - **Tests added.** The converted goldens, added between 2026-12-18 and
   2026-12-22, took 3,534 s of the 12,431 on 2026-12-23. What was added between
   2026-12-07 and 2026-12-16 took 2,061 s, the generated number arithmetic a
