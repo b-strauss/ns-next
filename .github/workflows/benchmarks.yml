@@ -15,6 +15,11 @@
 # of the summary written by `.github/scripts/parse_benchmark_summary.py`
 # and its JSON kept in the same artifact.
 #
+# The artifact holds the whole history of the timed runs too, the copy the
+# website's file can be made again from. `spec.yml` runs when this workflow
+# ends and publishes the history as a page (`docs/design/execution.md`,
+# "The history on the website").
+#
 # A shared runner is noisy, ten to twenty percent between two nights, so
 # the numbers show a large regression and how ns-next stands against the
 # JVM and CPython on the same machine, never a small change: that is the
@@ -179,6 +184,22 @@ jobs:
           target/release/ns-next-analyzer bench-parse --json "$FIGURES"
           python -E -S -B .github/scripts/parse_benchmark_summary.py "$FIGURES" "${GITHUB_SHA::8}" >> "$GITHUB_STEP_SUMMARY"
 
+      # The website's history with this run in it, on a branch without it.
+      # One that cannot be read fails neither the run nor the scores'
+      # upload: the step is marked, no history goes into the artifact, and
+      # the publication meets the same failure and publishes nothing.
+      - name: Keep the whole history
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ runner.temp }}
+        run: |
+          python -E -S -B .github/scripts/benchmark_history.py gather \
+            --repository "$GITHUB_REPOSITORY" --output "$SCRATCH/history.json" \
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" \
+            --scores "$SCRATCH/scores.csv" --figures "$SCRATCH/bench-parse.json"
+
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -186,4 +207,5 @@ jobs:
           path: |
             ${{ runner.temp }}/scores.csv
             ${{ runner.temp }}/bench-parse.json
+            ${{ runner.temp }}/history.json
           retention-days: 90
