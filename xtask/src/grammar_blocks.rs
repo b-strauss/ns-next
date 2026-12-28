@@ -473,7 +473,7 @@ mod tests {
                 if path.is_dir() {
                     directories.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    texts.push_str(&std::fs::read_to_string(&path).expect("a source"));
+                    texts.push_str(&crate::checkout::text(&path));
                 }
             }
         }

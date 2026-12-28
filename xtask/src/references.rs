@@ -291,9 +291,8 @@ mod tests {
     #[test]
     fn every_paper_is_ignored_and_listed_with_its_checksum() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let ignored = std::fs::read_to_string(root.join(".gitignore")).expect(".gitignore");
-        let provenance = std::fs::read_to_string(root.join("docs/references/PROVENANCE.md"))
-            .expect("PROVENANCE.md");
+        let ignored = crate::checkout::text(root.join(".gitignore"));
+        let provenance = crate::checkout::text(root.join("docs/references/PROVENANCE.md"));
         for paper in PAPERS {
             let pattern = format!("/docs/references/{}", paper.file);
             assert!(

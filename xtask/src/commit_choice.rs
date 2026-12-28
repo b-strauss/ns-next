@@ -1044,7 +1044,7 @@ mod tests {
 
     /// The quoted strings between `marker` and the next `end` of `file`.
     fn quoted_after(file: &str, marker: &str, end: &str) -> Vec<String> {
-        let text = std::fs::read_to_string(root().join(file)).expect("a file of the repository");
+        let text = crate::checkout::text(root().join(file));
         let start = text
             .find(marker)
             .unwrap_or_else(|| panic!("{file} has no {marker}"));
@@ -1071,7 +1071,7 @@ mod tests {
             if path.is_dir() {
                 sources_named_below(&path, named);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let text = std::fs::read_to_string(&path).expect("a Rust source");
+                let text = crate::checkout::text(&path);
                 let literals = text.lines().flat_map(quoted);
                 let paths = literals.map(|literal| literal.trim_start_matches("../").to_string());
                 named.extend(paths.filter(|path| {

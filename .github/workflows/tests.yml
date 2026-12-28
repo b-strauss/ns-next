@@ -301,6 +301,10 @@ jobs:
     runs-on: ubuntu-latest
     # Generous until the runs' lengths are measured here.
     timeout-minutes: 90
+    # The commit the summary names: a pull request runs its merge's, which no
+    # branch has.
+    env:
+      STRESS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     defaults:
       run:
         shell: bash

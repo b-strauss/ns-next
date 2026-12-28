@@ -44,50 +44,69 @@ pub(crate) const GENERATED_CONFIG: &str = "target/xtask/nextest.toml";
 /// The repository's nextest config, relative to its root.
 const CONFIG: &str = ".config/nextest.toml";
 
-/// The profile the Docker groups run: `default` without the listed tests
-/// that reach no platform-dependent code.
+/// The profile the Docker groups run: `default` without what
+/// `is_left_out_beside_linux` leaves out.
 pub(crate) const PLATFORM_PROFILE: &str = "platform";
 
 /// The same for a platform's commit gate on GitHub, with the settings of the
 /// profile `ci`.
 pub(crate) const PLATFORM_CI_PROFILE: &str = "platform-ci";
 
-/// The listed tests only Windows builds, `#[cfg(windows)]` on each: the list is
-/// measured there, and Linux, which holds it to the tests there are too, knows
-/// them by this. Each is a test of `ns-next`'s binary.
-const ONLY_ON_WINDOWS: [&str; 5] = [
-    "debug::sources::tests::a_canonical_and_a_spelled_path_of_one_file_agree",
-    "debug::sources::tests::a_module_whose_file_is_gone_is_still_named_by_its_path",
-    "program::tests::a_module_on_another_drive_has_no_path_in_the_project",
-    "program::tests::a_verbatim_path_lies_on_the_drive_its_plain_form_names",
-    "project::tests::a_unc_path_is_absolute_with_either_separator",
+/// The listed tests only Windows builds, `#[cfg(windows)]` on each, by binary
+/// and name: the list is measured there, and Linux, which holds it to the tests
+/// there are too, knows them by this. None is left out on another platform, or
+/// no job on GitHub would run it.
+const ONLY_ON_WINDOWS: [(&str, &str); 5] = [
+    (
+        "ns-cli::bin/ns-next",
+        "debug::sources::tests::a_canonical_and_a_spelled_path_of_one_file_agree",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "debug::sources::tests::a_module_whose_file_is_gone_is_still_named_by_its_path",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "program::tests::a_module_on_another_drive_has_no_path_in_the_project",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "program::tests::a_verbatim_path_lies_on_the_drive_its_plain_form_names",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "project::tests::a_unc_path_is_absolute_with_either_separator",
+    ),
 ];
 
-/// The listed tests a platform's commit gate runs all the same, by binary and
-/// the start of the name: the record marks the runtime's sites, and these stand
-/// beside code that asks for the system without one -- a project's and a
-/// source's paths, a file's URI, the case of a variable's letters, the paths
-/// the gates themselves read -- or that Windows alone builds
-/// (`ONLY_ON_WINDOWS`). They take seconds in all.
-const RUN_ON_EVERY_PLATFORM: [(&str, &str); 6] = [
-    ("ns-analyzer", ""),
-    ("ns-cli::bin/ns-next", ""),
-    ("ns-runtime", "stress::"),
-    ("ns-runtime::shipped_source_files", ""),
-    ("ns-tooling", ""),
-    ("xtask::bin/xtask", ""),
-];
-
-/// Whether a platform's commit gate runs the listed test `test` whatever it
-/// reaches.
-fn runs_on_every_platform(test: &TestId) -> bool {
-    RUN_ON_EVERY_PLATFORM
-        .iter()
-        .any(|(binary, start)| test.binary == *binary && test.name.starts_with(start))
+fn is_built_on_windows_alone(test: &TestId) -> bool {
+    ONLY_ON_WINDOWS.contains(&(test.binary.as_str(), test.name.as_str()))
 }
 
-/// The binary of `ONLY_ON_WINDOWS`' tests.
-const ONLY_ON_WINDOWS_BINARY: &str = "ns-cli::bin/ns-next";
+/// The test that a checkout's line ends change nothing the front end reads, on
+/// which leaving its tests out rests, runs on every platform.
+const READS_EITHER_LINE_END: &str = "ns-syntax::line_endings";
+
+/// Whether the platforms beside Linux on x64 leave the listed test `test` out,
+/// which reaches `reaches`: one of `ns-syntax`, or of `ns-analyzer`'s
+/// integration tests, that reaches neither the runtime nor code marked as a
+/// platform's. By package, not by the list alone: the record sees only marked
+/// code, and these two choose nothing by platform, which
+/// `the_packages_left_out_choose_nothing_by_platform` holds. They are nearly all
+/// of what the listed tests cost.
+fn is_left_out_beside_linux(test: &TestId, reaches: &BTreeSet<Reach>) -> bool {
+    let is_of_the_packages = test.binary == "ns-syntax"
+        || test.binary.starts_with("ns-syntax::")
+        || test
+            .binary
+            .strip_prefix("ns-analyzer::")
+            .is_some_and(|rest| !rest.starts_with("bin/"));
+    is_of_the_packages
+        && test.binary != READS_EITHER_LINE_END
+        && !reaches.contains(&Reach::Runtime)
+        && !reaches.contains(&Reach::Platform)
+        && !is_built_on_windows_alone(test)
+}
 
 /// The binaries never listed: the memory layer's, which is the platform
 /// layer itself.
@@ -312,9 +331,7 @@ pub(crate) fn dead(unreached: &Reaches, tests: &[TestId], on_windows: bool) -> V
     unreached
         .keys()
         .filter(|test| {
-            let is_expected = on_windows
-                || test.binary != ONLY_ON_WINDOWS_BINARY
-                || !ONLY_ON_WINDOWS.contains(&test.name.as_str());
+            let is_expected = on_windows || !is_built_on_windows_alone(test);
             there.contains(test) != is_expected
         })
         .map(|test| format!("{} {}", test.binary, test.name))
@@ -471,27 +488,16 @@ pub(crate) struct Profile {
 /// The generated profiles: the Docker groups', the platforms' commit gates' and
 /// the stress runs'.
 fn profiles() -> Vec<Profile> {
-    fn reaches_no_platform(reaches: &BTreeSet<Reach>) -> bool {
-        !reaches.contains(&Reach::Runtime) && !reaches.contains(&Reach::Platform)
-    }
-    let platform = |name: &str, inherits, leaves_out: LeavesOut| Profile {
+    let platform = |name: &str, inherits| Profile {
         name: name.to_string(),
         inherits,
         narrows: "default",
-        leaves_out,
+        leaves_out: Box::new(is_left_out_beside_linux),
         also: Vec::new(),
     };
     let mut profiles = vec![
-        platform(
-            PLATFORM_PROFILE,
-            "default",
-            Box::new(|_, reaches| reaches_no_platform(reaches)),
-        ),
-        platform(
-            PLATFORM_CI_PROFILE,
-            "ci",
-            Box::new(|test, reaches| reaches_no_platform(reaches) && !runs_on_every_platform(test)),
-        ),
+        platform(PLATFORM_PROFILE, "default"),
+        platform(PLATFORM_CI_PROFILE, "ci"),
     ];
     profiles.extend(stress::profiles());
     profiles
@@ -600,7 +606,7 @@ mod tests {
     /// The real list parses, and names no test of the memory layer.
     #[test]
     fn the_checked_in_list_parses() {
-        let text = std::fs::read_to_string(crate::repository_root().join(LIST)).expect("the list");
+        let text = crate::checkout::text(crate::repository_root().join(LIST));
         let unreached = parse_list(&text).expect("a list");
         assert!(!unreached.is_empty());
         assert!(
@@ -713,8 +719,7 @@ mod tests {
             assert_eq!(platform.narrows, "default");
             assert_eq!(
                 exclusion(&unreached, &platform.leaves_out).expect("some"),
-                "(binary_id(=ns-cli::debug_metadata) & (test(=metadata::Kernel.ns))) \
-                 | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
+                "(binary_id(=ns-syntax) & (test(=lexer::a_name)))"
             );
         }
         assert_eq!(exclusion(&Reaches::new(), |_, _| true), None);
@@ -733,7 +738,7 @@ mod tests {
         ));
         assert!(generated.contains(
             "\n[profile.platform]\ninherits = \"default\"\n\
-             default-filter = \"(not binary(slow)) and not ((binary_id(=ns-cli::debug_metadata)"
+             default-filter = \"(not binary(slow)) and not ((binary_id(=ns-syntax)"
         ));
         assert!(generated_config("[profile.stress]\n", &example()).is_err());
     }
@@ -742,8 +747,7 @@ mod tests {
     /// narrow.
     #[test]
     fn the_repositorys_config_has_the_parents_filters() {
-        let config = std::fs::read_to_string(crate::repository_root().join(CONFIG))
-            .expect("the nextest config");
+        let config = crate::checkout::text(crate::repository_root().join(CONFIG));
         for profile in profiles() {
             assert!(
                 default_filter(&config, profile.narrows).is_ok(),
@@ -799,9 +803,10 @@ mod tests {
     /// wrongly where Linux has it.
     #[test]
     fn a_test_only_windows_builds_is_missing_nowhere_else() {
-        let windows = TestId::new(ONLY_ON_WINDOWS_BINARY, ONLY_ON_WINDOWS[0]);
+        let (binary, name) = ONLY_ON_WINDOWS[0];
+        let windows = TestId::new(binary, name);
         let unreached = Reaches::from([(windows.clone(), BTreeSet::new())]);
-        let named = [format!("{} {}", windows.binary, windows.name)];
+        let named = [format!("{binary} {name}")];
         assert_eq!(dead(&unreached, &[], false), Vec::<String>::new());
         assert_eq!(dead(&unreached, &[], true), named);
         let there = [windows];
@@ -809,94 +814,303 @@ mod tests {
         assert_eq!(dead(&unreached, &there, false), named);
     }
 
-    /// The commit gate of a platform keeps the tests beside code that asks for
-    /// the system unmarked: each file outside the memory layer and the JIT that
-    /// does has its unit tests in `RUN_ON_EVERY_PLATFORM`, and each entry there
-    /// names a listed test.
+    /// The list as it stands in the repository.
+    fn the_list() -> Reaches {
+        let text = crate::checkout::text(crate::repository_root().join(LIST));
+        parse_list(&text).expect("a list")
+    }
+
+    /// Each entry of `ONLY_ON_WINDOWS` is a listed test, or it stands there for
+    /// nothing, and is left out nowhere.
     #[test]
-    fn code_that_asks_for_the_system_keeps_its_tests_on_every_platform() {
-        fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(directory).expect("a directory") {
+    fn every_test_only_windows_builds_is_listed_and_left_out_nowhere() {
+        let listed = the_list();
+        for (binary, name) in ONLY_ON_WINDOWS {
+            let test = TestId::new(binary, name);
+            let reaches = listed.get(&test).unwrap_or_else(|| panic!("{name}"));
+            assert!(!is_left_out_beside_linux(&test, reaches), "{name}");
+        }
+    }
+
+    /// Another platform leaves out tests of the two packages alone, those that
+    /// reach neither the runtime nor marked code, and each name of the rule
+    /// answers to some.
+    #[test]
+    fn a_platform_leaves_out_the_front_ends_tests_alone() {
+        let listed = the_list();
+        let left_out: BTreeSet<&str> = listed
+            .iter()
+            .filter(|(test, reaches)| is_left_out_beside_linux(test, reaches))
+            .map(|(test, _)| test.binary.as_str())
+            .collect();
+        for binary in ["ns-syntax", "ns-syntax::recovery", "ns-analyzer::corpus"] {
+            assert!(left_out.contains(binary), "{binary}");
+        }
+        for binary in &left_out {
+            assert!(
+                binary.starts_with("ns-syntax") || binary.starts_with("ns-analyzer::"),
+                "{binary}"
+            );
+        }
+        // Its file, not its place in the list: a measurement runs this test, and
+        // a new list comes only from one that passes.
+        let (package, file) = READS_EITHER_LINE_END.split_once("::").expect("a test file");
+        assert!(
+            crate::repository_root()
+                .join(format!("crates/{package}/tests/{file}.rs"))
+                .is_file()
+        );
+        let nothing = BTreeSet::new();
+        for binary in [
+            READS_EITHER_LINE_END,
+            "ns-analyzer",
+            "ns-analyzer::bin/ns-next-analyzer",
+            "ns-tooling",
+            "ns-runtime",
+            "ns-cli::bin/ns-next",
+            "xtask::bin/xtask",
+        ] {
+            assert!(
+                !is_left_out_beside_linux(&TestId::new(binary, "a_test"), &nothing),
+                "{binary}"
+            );
+        }
+        for reach in [Reach::Runtime, Reach::Platform] {
+            assert!(!is_left_out_beside_linux(
+                &TestId::new("ns-syntax", "a_test"),
+                &BTreeSet::from([reach])
+            ));
+        }
+    }
+
+    /// The words by which `text`, a Rust source, asks for the platform it is
+    /// built for: inside a `cfg` of any form, over however many lines, a name of
+    /// the platform; anywhere, the standard library's constants of it and its
+    /// modules by system and architecture. A line that is a comment whole says
+    /// nothing. Other text that has the words, a string's, is taken for a choice:
+    /// a wrong alarm is seen, a missed choice is not.
+    fn platform_choices(text: &str) -> BTreeSet<String> {
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        // Each word with where it begins and ends.
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut begun = None;
+        for (index, character) in code.char_indices().chain([(code.len(), ' ')]) {
+            if character.is_alphanumeric() || character == '_' {
+                begun.get_or_insert(index);
+            } else if let Some(start) = begun.take() {
+                words.push((start, index));
+            }
+        }
+        let mut choices = BTreeSet::new();
+        // Where the outermost `cfg` being read ends.
+        let mut configured = 0;
+        for (start, end) in words {
+            let word = &code[start..end];
+            let after = code[end..].trim_start();
+            if word.starts_with("cfg") {
+                let opened = after.trim_start_matches('!').trim_start();
+                if opened.starts_with(['(', '{', '[']) {
+                    let opening = code.len() - opened.len();
+                    configured = configured.max(opening + group_length(opened));
+                }
+            }
+            let is_of_a_path = after.starts_with("::") || code[..start].trim_end().ends_with("::");
+            let is_a_choice = match word {
+                "consts" | "is_separator" => true,
+                "os" | "arch" => is_of_a_path,
+                "windows" | "unix" | "ns_jit" => start < configured,
+                _ => {
+                    word.starts_with("MAIN_SEPARATOR")
+                        || word.starts_with("CARGO_CFG_")
+                        || (word.starts_with("target_") && start < configured)
+                }
+            };
+            if is_a_choice {
+                choices.insert(word.to_string());
+            }
+        }
+        choices
+    }
+
+    /// The length of the bracketed group `text` begins with.
+    fn group_length(text: &str) -> usize {
+        let mut depth = 0_usize;
+        for (index, character) in text.char_indices() {
+            match character {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return index + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        text.len()
+    }
+
+    #[test]
+    fn every_spelling_of_a_choice_by_platform_is_seen() {
+        for choice in [
+            "#[cfg(windows)]",
+            "#[cfg(not(unix))]",
+            "#[cfg(any(\n    windows,\n    test\n))]",
+            "#[cfg(any(test, not(debug_assertions)), all(\n// why\ntarget_os = \"linux\"))]",
+            "if cfg!(target_family = \"unix\") {}",
+            "#[cfg_attr(\n    target_vendor = \"apple\",\n    ignore\n)]",
+            "#[cfg(target_arch = \"aarch64\")]",
+            "#[cfg(target_pointer_width = \"64\")]",
+            "#[cfg(target_env = \"gnu\")]",
+            "#[cfg(ns_jit)]",
+            "cfg_select! {\n    windows => { 1 }\n    _ => { 2 }\n}",
+            "std::env::consts::OS == \"windows\"",
+            "use std::env::{self, consts};",
+            "std::path::MAIN_SEPARATOR",
+            "std::path::MAIN_SEPARATOR_STR",
+            "std::path::is_separator('/')",
+            "use std::os::windows::fs::OpenOptionsExt;",
+            "use std::arch::x86_64::__cpuid;",
+            "std::env::var(\"CARGO_CFG_TARGET_OS\")",
+        ] {
+            assert!(!platform_choices(choice).is_empty(), "{choice}");
+        }
+        for none in [
+            "// #[cfg(windows)]",
+            "#[cfg(test)]\nmod tests { fn windows() {} }",
+            "#[cfg(debug_assertions)]\nlet windows = text.windows(2);",
+            "#[cfg(feature = \"test-support\")] fn a_unix_path() {}",
+            "let target_directory = 1;",
+        ] {
+            assert_eq!(platform_choices(none), BTreeSet::new(), "{none}");
+        }
+    }
+
+    /// The Rust sources under `directory`.
+    fn sources(directory: &Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![directory.to_path_buf()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(&current).expect("a directory") {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
-                    sources(&path, found);
+                    pending.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     found.push(path);
                 }
             }
         }
-        let asks = |line: &str| {
-            !line.trim_start().starts_with("//")
-                && line.contains("cfg")
-                && ["windows", "unix", "target_os"]
-                    .iter()
-                    .any(|system| line.contains(system))
-        };
-        let root = crate::repository_root();
-        let mut asking = BTreeSet::new();
-        for (package, binary) in [
-            ("ns-analyzer", "ns-analyzer"),
-            ("ns-assembler", "ns-assembler"),
-            ("ns-cli", "ns-cli::bin/ns-next"),
-            ("ns-runtime", "ns-runtime"),
-            ("ns-syntax", "ns-syntax"),
-            ("ns-tooling", "ns-tooling"),
-        ] {
-            let directory = root.join("crates").join(package).join("src");
-            let mut files = Vec::new();
-            sources(&directory, &mut files);
-            assert!(!files.is_empty(), "{package}");
-            for file in files {
-                let module = file
-                    .strip_prefix(&directory)
-                    .expect("a file of the directory")
-                    .with_extension("")
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                // The JIT marks its choices by platform.
-                if (package, module.starts_with("jit::")) == ("ns-runtime", true) {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&file).expect("a source");
-                if text.lines().any(asks) {
-                    asking.insert(file.clone());
-                    let test = TestId::new(binary, &format!("{module}::tests::any"));
-                    assert!(runs_on_every_platform(&test), "{}", file.display());
-                }
-            }
-        }
-        assert!(asking.len() >= 5, "the scan finds the choices: {asking:?}");
+        found
+    }
 
-        let text = std::fs::read_to_string(root.join(LIST)).expect("the list");
-        let listed = parse_list(&text).expect("a list");
-        for (binary, start) in RUN_ON_EVERY_PLATFORM {
-            assert!(
-                listed
-                    .keys()
-                    .any(|test| test.binary == binary && test.name.starts_with(start)),
-                "{binary} {start}"
-            );
+    /// The workspace's packages `package` is built from, itself among them, by
+    /// the paths of its `[dependencies]` and theirs.
+    fn built_from(package: &str, found: &mut BTreeSet<String>) {
+        if !found.insert(package.to_string()) {
+            return;
         }
-        for name in ONLY_ON_WINDOWS {
-            assert!(runs_on_every_platform(&TestId::new(
-                ONLY_ON_WINDOWS_BINARY,
-                name
-            )));
+        let manifest = crate::repository_root()
+            .join("crates")
+            .join(package)
+            .join("Cargo.toml");
+        let text = crate::checkout::text(manifest);
+        for dependency in text
+            .lines()
+            .skip_while(|line| line.trim() != "[dependencies]")
+            .skip(1)
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .filter_map(|line| line.split_once("path = \"../"))
+            .filter_map(|(_, rest)| rest.split_once('"'))
+        {
+            built_from(dependency.0, found);
         }
     }
 
-    /// Each name of `ONLY_ON_WINDOWS` is a listed test, or it stands there for
-    /// nothing.
+    /// Where the runtime and the crates below it choose by platform, by path or
+    /// its beginning: an interpreter's code, its heap and its machine code, which
+    /// a process reaches only once it has recorded `runtime`, or `platform` at
+    /// the memory layer. What a front-end test runs of the runtime -- the
+    /// resolver, the names, the literals -- is elsewhere, and chooses nothing.
+    const REACHED_WITH_THE_RUNTIME: [&str; 14] = [
+        "ns-memory/",
+        "ns-runtime/build.rs",
+        "ns-runtime/src/builtins/",
+        "ns-runtime/src/bytecode/leftovers",
+        "ns-runtime/src/heap.rs",
+        "ns-runtime/src/heap/",
+        "ns-runtime/src/interpreter/",
+        "ns-runtime/src/jit/",
+        // Its one choice allows code no JIT uses.
+        "ns-runtime/src/lib.rs",
+        "ns-runtime/src/stress/",
+        "ns-runtime/src/trace_events.rs",
+        "ns-runtime/src/trace_events/",
+        "ns-runtime/src/vm.rs",
+        "ns-runtime/tests/",
+    ];
+
+    /// The tests another platform leaves out answer the same there: the two
+    /// packages, their tests and what they are built from choose nothing by
+    /// platform, but where the choice records that a test reached it, or only a
+    /// test of one platform is built, which no list has. What this cannot see is
+    /// a dependency from outside the workspace and the standard library's own
+    /// difference, a path's separator above all, which no test left out prints.
     #[test]
-    fn every_test_only_windows_builds_is_listed() {
-        let text = std::fs::read_to_string(crate::repository_root().join(LIST)).expect("the list");
-        let listed = parse_list(&text).expect("a list");
-        for name in ONLY_ON_WINDOWS {
+    fn the_packages_left_out_choose_nothing_by_platform() {
+        // One test of a FIFO, `#[cfg(unix)]`.
+        const BUILT_ON_ONE_PLATFORM: [&str; 1] = ["ns-analyzer/tests/protocol.rs"];
+        let crates = crate::repository_root().join("crates");
+        let mut packages = BTreeSet::new();
+        built_from("ns-syntax", &mut packages);
+        built_from("ns-analyzer", &mut packages);
+        assert!(packages.contains("ns-memory"), "{packages:?}");
+        let mut choosing = BTreeSet::new();
+        let mut unseen = Vec::new();
+        for package in &packages {
+            let directory = crates.join(package);
+            let manifest = crate::checkout::text(directory.join("Cargo.toml"));
+            if !package.starts_with("ns-runtime") && !package.starts_with("ns-memory") {
+                assert!(!manifest.contains("[target."), "{package}'s dependencies");
+            }
+            for file in sources(&directory) {
+                let text = crate::checkout::text(&file);
+                let choices = platform_choices(&text);
+                if choices.is_empty() {
+                    continue;
+                }
+                let name = file
+                    .strip_prefix(&crates)
+                    .expect("a file of the crates")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let is_seen = text.contains("Reach::Platform)")
+                    || BUILT_ON_ONE_PLATFORM.contains(&name.as_str())
+                    || REACHED_WITH_THE_RUNTIME
+                        .iter()
+                        .any(|start| name.starts_with(start));
+                if !is_seen {
+                    unseen.push(format!("{name}: {choices:?}"));
+                }
+                choosing.insert(name);
+            }
+        }
+        assert!(
+            unseen.is_empty(),
+            "a platform leaves out tests of this code (`is_left_out_beside_linux`), and it \
+             chooses by platform without recording it (`ns_runtime::reach`):\n  {}",
+            unseen.join("\n  ")
+        );
+        for start in REACHED_WITH_THE_RUNTIME
+            .iter()
+            .chain(&BUILT_ON_ONE_PLATFORM)
+        {
             assert!(
-                listed.contains_key(&TestId::new(ONLY_ON_WINDOWS_BINARY, name)),
-                "{name}"
+                choosing.iter().any(|name| name.starts_with(start)),
+                "{start} chooses nothing"
             );
         }
     }

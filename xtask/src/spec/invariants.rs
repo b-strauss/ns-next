@@ -674,7 +674,7 @@ Text.
         let book = root.join("docs/spec");
         let rules = book_rules(&book).expect("the book's rules");
         let references = references_in(&root).expect("the tests' references");
-        let markdown = std::fs::read_to_string(book.join("vm-invariants.md")).expect("the chapter");
+        let markdown = crate::checkout::text(book.join("vm-invariants.md"));
         let detectors =
             detectors_in(&markdown, Path::new("vm-invariants.md")).expect("the detectors");
         check_detectors(

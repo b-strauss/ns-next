@@ -178,16 +178,12 @@ enum ListedTests {
 impl ListedTests {
     fn keeps(self, test: &TestId, reaches: &BTreeSet<Reach>) -> bool {
         let runtime = reaches.contains(&Reach::Runtime);
-        let of_the_runtime =
-            |module: &str| test.binary == "ns-runtime" && test.name.starts_with(module);
         match self {
             ListedTests::LeftOut => false,
             ListedTests::ButTheOptimizers => {
-                runtime
-                    && !of_the_runtime("jit::optimizing::")
-                    && test.binary != "ns-cli::debug_metadata"
+                runtime && !OPTIMIZERS.contain(test) && !DEBUG_METADATA.contain(test)
             }
-            ListedTests::CrossAssembly => runtime && of_the_runtime("jit::cross_assembly_tests::"),
+            ListedTests::CrossAssembly => runtime && CROSS_ASSEMBLY.contain(test),
             ListedTests::Kept => runtime || reaches.contains(&Reach::Compiler),
         }
     }
@@ -340,6 +336,15 @@ impl Tests {
         }
     }
 }
+
+/// `ns-cli`'s compiled positions, held to the source.
+const DEBUG_METADATA: Tests = Tests::Binary("ns-cli::debug_metadata");
+
+/// The optimizer's own tests.
+const OPTIMIZERS: Tests = Tests::Prefix("ns-runtime", "jit::optimizing::");
+
+/// Each body assembled for the other architecture and compared.
+const CROSS_ASSEMBLY: Tests = Tests::Prefix("ns-runtime", "jit::cross_assembly_tests::");
 
 /// A rule by which a run leaves tests out, each run in the commit gate.
 struct LeftOut {
@@ -529,8 +534,6 @@ impl Suite {
         }
     }
 }
-
-const DEBUG_METADATA: Tests = Tests::Binary("ns-cli::debug_metadata");
 
 /// The modes `text` names, `<MODE>[+<MODE>…]`.
 pub(crate) fn modes_named(text: &str) -> Result<Vec<&'static str>, String> {
@@ -937,11 +940,14 @@ struct Runner {
     system: String,
     architecture: String,
     branch: String,
+    /// The commit it runs, the pull request's own and not its merge's.
+    commit: String,
 }
 
 impl Runner {
     fn of_the_environment() -> Runner {
         let variable = |name: &str| std::env::var(name).unwrap_or_default();
+        let commit = variable("STRESS_COMMIT");
         // A pull request's own branch; `GITHUB_REF_NAME` is its merge's there.
         let head = variable("GITHUB_HEAD_REF");
         Runner {
@@ -951,6 +957,11 @@ impl Runner {
                 variable("GITHUB_REF_NAME")
             } else {
                 head
+            },
+            commit: if commit.is_empty() {
+                variable("GITHUB_SHA")
+            } else {
+                commit
             },
         }
     }
@@ -967,7 +978,9 @@ impl Runner {
 }
 
 /// The line of the workflow run's summary that says how `what`, a step of
-/// `suite`, ran on `runner`, and the command that repeats its job.
+/// `suite`, ran on `runner` and at which commit, and the command that repeats
+/// its job: GitHub starts a workflow on a branch, not a commit, so that it
+/// repeats this one only while the branch stands there.
 fn summary_line(
     what: &str,
     suite: &Suite,
@@ -993,8 +1006,9 @@ fn summary_line(
         "<branch>"
     };
     format!(
-        "- {what} ({}): pacing {}, seed {seed}; repeated by `gh workflow run stress.yml --ref {branch} -f os={} {named} -f pacing={} -f seed={seed}`\n",
+        "- {what} ({}) at {}: pacing {}, seed {seed}; repeated, on a branch that stands at that commit, by `gh workflow run stress.yml --ref {branch} -f os={} {named} -f pacing={} -f seed={seed}`\n",
         runner.label(),
+        runner.commit,
         pacing.name(),
         runner.label(),
         form_pacing.name()
@@ -1422,10 +1436,9 @@ mod tests {
     /// pacings and the constant seed included.
     #[test]
     fn the_runtimes_own_table_says_the_same() {
-        let text = std::fs::read_to_string(
+        let text = crate::checkout::text(
             repository_root().join("crates/ns-runtime/src/interpreter/stress_hold_tests.rs"),
-        )
-        .expect("the runtime's test");
+        );
         let written: String = text.split_whitespace().collect();
         let written = written.replace(",]", "]");
         let both_dense = "[(\"optimized\",\"dense\"),(\"reference\",\"dense\")]";
@@ -1928,12 +1941,87 @@ mod tests {
     }
 
     /// The summary's command fills in the form as the job's steps ran.
+    /// Whether the test's source has `tests`: a listed test answers to it, or,
+    /// for one that runs a program and stands in no list, its file and its name.
+    fn exists(tests: Tests, listed: &unreached::Reaches) -> bool {
+        if listed.keys().any(|test| tests.contain(test)) {
+            return true;
+        }
+        let (binary, name) = match tests {
+            Tests::Binary(binary) => (binary, ""),
+            Tests::Prefix(binary, name) | Tests::Named(binary, name) => (binary, name),
+        };
+        let package = crate::repository_root()
+            .join("crates")
+            .join(binary.split("::").next().expect("a package"));
+        // A trial's name is a string of its harness; a unit test's is its
+        // module's path and its function.
+        let (file, needle) = match binary.split_once("::") {
+            Some((_, file)) => {
+                // The harness writes a stress entry's modes after its prefix.
+                let needle = name
+                    .strip_suffix("OPTIMIZE_EARLY::")
+                    .unwrap_or(name)
+                    .to_string();
+                (package.join("tests").join(format!("{file}.rs")), needle)
+            }
+            None => {
+                let (module, function) = name.rsplit_once("::").expect("a module's test");
+                let file = format!("{}.rs", module.replace("::", "/"));
+                (package.join("src").join(file), format!("fn {function}("))
+            }
+        };
+        file.is_file() && crate::checkout::text(file).contains(&needle)
+    }
+
+    /// A rename leaves no name of a filter behind: a prefix that answers to
+    /// nothing would take tests out of a run, or put them back, and no run would
+    /// fail.
+    #[test]
+    fn every_name_a_filter_holds_is_a_tests() {
+        let text = crate::checkout::text(crate::repository_root().join(unreached::LIST));
+        let listed = unreached::parse_list(&text).expect("a list");
+        // These pick among listed tests.
+        for tests in [DEBUG_METADATA, OPTIMIZERS, CROSS_ASSEMBLY] {
+            assert!(
+                listed.keys().any(|test| tests.contain(test)),
+                "no listed test answers to {}",
+                tests.filterset()
+            );
+        }
+        for rule in &LEFT_OUT {
+            assert!(
+                exists(rule.tests, &listed),
+                "no test answers to {}",
+                rule.tests.filterset()
+            );
+        }
+        // The halves, by a golden's name and a check's.
+        for half in [Half::Optimized, Half::Reference] {
+            assert!(
+                listed
+                    .keys()
+                    .any(|test| { DEBUG_METADATA.contain(test) && half.has(&test.name) })
+            );
+        }
+        assert!(!exists(
+            Tests::Named("ns-runtime", "interpreter::stress_hold_tests::renamed"),
+            &listed
+        ));
+        assert!(!exists(Tests::Binary("ns-runtime::renamed"), &listed));
+        assert!(!exists(
+            Tests::Prefix("ns-cli::run_goldens", "renamed::"),
+            &listed
+        ));
+    }
+
     #[test]
     fn a_summary_line_repeats_its_job() {
         let runner = |system: &str, architecture: &str, branch: &str| Runner {
             system: system.to_string(),
             architecture: architecture.to_string(),
             branch: branch.to_string(),
+            commit: "0123abcd".to_string(),
         };
         let suite = Suite::Run(run_named("moving-code"));
         assert_eq!(
@@ -1944,8 +2032,8 @@ mod tests {
                 (Schedule::Nightly, 99),
                 &runner("Linux", "ARM64", "feature/frames")
             ),
-            "- stress moving-code, reference (ubuntu-24.04-arm): pacing thin, seed 99; repeated by \
-             `gh workflow run stress.yml --ref feature/frames -f os=ubuntu-24.04-arm \
+            "- stress moving-code, reference (ubuntu-24.04-arm) at 0123abcd: pacing thin, seed 99; \
+             repeated, on a branch that stands at that commit, by `gh workflow run stress.yml --ref feature/frames -f os=ubuntu-24.04-arm \
              -f run=moving-code -f pacing=dense -f seed=99`\n"
         );
         let modes = Suite::Modes(vec!["COMPACT_CODE", "EXIT_LOOPS"]);

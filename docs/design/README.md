@@ -405,12 +405,12 @@ says that the process ran without machine code, in a build without a JIT or
 where the JIT is off though it was wanted, as under a strict shadow stack
 (`Interpreter::jit_unavailable`). The modes are set in the environment of the
 child process the golden runs in, `WIDEN_INSTRUCTIONS` and `EXIT_LOOPS` among
-them, which are decided per process, and in a plain suite the child gets neither
-a pacing nor a seed. Under a stress mode of the environment, or without the JIT, only an entry
-of `OPTIMIZE_EARLY` alone runs, and none where that mode is on or implied. An
-unknown mode, a mode twice in an entry, one run twice -- `FORCE_DEOPTS` beside
-`FORCE_DEOPTS+OPTIMIZE_EARLY`, which it implies --, an empty entry and a key
-without entries are refused with the file's name.
+them, which are decided per process, and in a plain suite the child gets
+neither a pacing nor a seed. Under a stress mode of the environment, or without
+the JIT, only an entry of `OPTIMIZE_EARLY` alone runs, and none where that mode
+is on or implied. An unknown mode, a mode twice in an entry, one run twice --
+`FORCE_DEOPTS` beside `FORCE_DEOPTS+OPTIMIZE_EARLY`, which it implies --, an
+empty entry and a key without entries are refused with the file's name.
 
 | Directory | What belongs in it |
 |---|---|
@@ -504,26 +504,27 @@ part, a pull request that changes the runtime or the plugin, every night
 development machine runs the commit gate and the small targeted groups,
 the CI everything else (below, "The gates in the CI").
 
-The commit gate is three groups. `commit-full` is the whole of it, which the
-CI runs on Linux x64, and `commit-platform` what can differ on another
-platform, which it runs there (below, "The gates in the CI"). `commit`, the
-development machine's, has the steps of `commit-full` and leaves out what a commit cannot break or the user left to GitHub (decided with the
-user on 2026-12-27, since the whole gate cost each commit minutes that
-said nothing about it). `xtask/src/commit_choice.rs` chooses from the files
-git says changed against `HEAD`, untracked ones included and a renamed one
-under both names: its table names, for each path, which of five parts it
-reaches -- the tests of ns-analyzer, those of ns-syntax, the converted
-goldens, the corpus parse, the plugin's `check` -- and which of them a
-change of the runtime reaches but leaves to GitHub. A path the table does
-not name, a clean tree and a git that does not answer run all five, so that
-a missing row costs time and never a check. The runtime's tests and the
-goldens always run, but for `COSTLY_TESTS` in the same module: tests of
-many seconds, most of them walks over every golden's bodies or generated
-programs, each named with its length and with the tests that stay and assert
-the same over less. A test that alone holds a subject's main assertion stays,
-however long. The group says what it left out and why. `--only "corpus parse"`
-and `--only plugin` run the step whatever changed; `--only suite` still runs the
-chosen suite, and `commit-full --only suite` the whole.
+The commit gate is three groups. `commit-full` is the whole of it, which the CI
+runs on Linux x64, and `commit-platform` what can differ on another platform,
+which it runs there (below, "The gates in the CI"). `commit`, the development
+machine's, has the steps of `commit-full` and leaves out what a commit cannot
+break or the user left to GitHub (decided with the user on 2026-12-27, since
+the whole gate cost each commit minutes that said nothing about it).
+`xtask/src/commit_choice.rs` chooses from the files git says changed against
+`HEAD`, untracked ones included and a renamed one under both names: its table
+names, for each path, which of five parts it reaches -- the tests of
+ns-analyzer, those of ns-syntax, the converted goldens, the corpus parse, the
+plugin's `check` -- and which of them a change of the runtime reaches but
+leaves to GitHub. A path the table does not name, a clean tree and a git that
+does not answer run all five, so that a missing row costs time and never a
+check. The runtime's tests and the goldens always run, but for `COSTLY_TESTS`
+in the same module: tests of many seconds, most of them walks over every
+golden's bodies or generated programs, each named with its length and with the
+tests that stay and assert the same over less. A test that alone holds a
+subject's main assertion stays, however long. The group says what it left out
+and why. `--only "corpus parse"` and `--only plugin` run the step whatever
+changed; `--only suite` still runs the chosen suite, and `commit-full --only
+suite` the whole.
 
 The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
@@ -705,8 +706,8 @@ convention and Linux's memory layer, and the Newspeak benchmark programs
 counterparts, which run nothing of ns-next's), and `aarch64` the suite
 cross-compiled for `aarch64-unknown-linux-gnu` and run through the image's
 own pinned `qemu-aarch64` as the target's runner, the only run
-here of AArch64's machine code -- both suites without the tests that reach no
-platform-dependent code (below), and `linux` the doctests besides, since
+here of AArch64's machine code -- both suites without the front end's tests,
+which no platform changes (below), and `linux` the doctests besides, since
 those of `Interpreter::enter` boot an interpreter and reserve memory
 (`aarch64` runs none: `cargo test --doc` would build them for the host);
 what the host needs is `CLAUDE.md`'s, "Working in this
@@ -745,7 +746,7 @@ once, and a broken build reached `master`.
   |---|---|
   | formatting, the specification's book, the issue files, the corpus parse | left out: each reads files and asks the platform nothing |
   | the lint, the type check without debug assertions | whole: only this platform compiles its own `cfg` code, in either profile |
-  | the suite | without the tests `xtask/unreached-tests.txt` lists as reaching neither the runtime nor platform-dependent code (the generated profile `platform-ci`), but with the few beside code that asks for the system unmarked, `RUN_ON_EVERY_PLATFORM` ("The tests a gate leaves out") |
+  | the suite | without the tests of `ns-syntax`, and `ns-analyzer`'s integration tests, that `xtask/unreached-tests.txt` lists as reaching neither the runtime nor platform-dependent code: the front end chooses nothing by platform (the generated profile `platform-ci`; "The tests a gate leaves out"). With the reach record on, so that a listed test that reaches more there fails the gate |
   | the doctests | whole: `Interpreter::enter`'s boot an interpreter, seconds in all |
   | the plugin's tests | Windows and macOS all six tasks: the ones that start no binary read the system's paths and the line ends of its checkout, the others start `ns-next` or the analyzer. Linux on AArch64 `debugProcessTest` and `traceFileTest`, which read its machine code: a stopped frame's and the trace's listings. The lexers, the protocol and the breakpoints of the other four do not depend on the processor |
 - **By hand, macOS on Apple silicon**: `gh workflow run tests.yml --ref
@@ -868,47 +869,45 @@ the suite under `COLLECT_HEAP` alone grew on Linux, and nothing says why.
 ### The tests a gate leaves out
 
 A stress switch changes only what the runtime does once it runs, the wide
-encoding only what the compiler builds, and a platform only the code that
-asks it something, so a test that reaches none of these answers the same
-under every mode and in every container, and the stress and Docker groups
-leave it out. Which tests those are is measured, never judged by reading
-the test, since many reach an interpreter through a helper. In a debug
-build run with `NS_NEXT_RECORD_REACH=<directory>`, the first record of
-each kind in a process writes a marker there named after the test nextest
-says is running (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`, which a child
-`ns-next` inherits; `ns_memory::reach`, re-exported as
+encoding only what the compiler builds, and a platform only the code that asks
+it something, so a test that reaches none of these answers the same under every
+mode, and the stress groups leave it out; another platform's gate and the
+Docker groups leave out the front end's of them (below). Which tests those are
+is measured, never judged by reading the test, since many reach an interpreter
+through a helper. In a debug build run with `NS_NEXT_RECORD_REACH=<directory>`,
+the first record of each kind in a process writes a marker there named after
+the test nextest says is running (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`,
+which a child `ns-next` inherits; `ns_memory::reach`, re-exported as
 `ns_runtime::reach`): `runtime` when the process makes an interpreter
 (`Interpreter::with_kernel`) or reads a switch other than WIDEN_INSTRUCTIONS
 (`StressMode::is_on_in_environment`, `JitState::new_in`'s `NS_NEXT_NO_JIT`),
 `program` when a host runs Newspeak code outside the core library's boot
 (`Interpreter::run_from_host`, the one way into the run loop: a send, an
-instantiation, a loaded image's run, one a decision alone finishes
-included; and in `ns-runtime`'s unit tests, which reach both without a run, at
-an entry into machine code through `jit::enter_block` and at a safepoint, but
-not where a test runs machine code on a frame of its own making through
+instantiation, a loaded image's run, one a decision alone finishes included;
+and in `ns-runtime`'s unit tests, which reach both without a run, at an entry
+into machine code through `jit::enter_block` and at a safepoint, but not where
+a test runs machine code on a frame of its own making through
 `jit::stubs::testing`, with no interpreter behind it, which of the modes
 EXIT_LOOPS alone reaches, through what the macro assembler emits), `compiler`
 when it reads WIDEN_INSTRUCTIONS, which every body the compiler builds asks,
 and `platform` when it calls into the system through the memory layer (a
 reservation, the page size, the code zone, the native stack) or reaches the
 other code that differs by platform: the JIT's register roles (`Roles::of_abi`,
-which every machine code built takes, mostly the host convention's), whether the
-build has a JIT, a project's paths (`ns-cli`'s `project.rs`:
-`locate_program`, `same_path`, `resolve_written_path`), the start of a
-binary through the target's runner (`target_runner.rs`'s
-`command_through`), the order a directory lists its files in
-(`ns-tooling`'s `collect_ns_files`), the formatter's replacing rename
-(`ns-analyzer`'s `fmt.rs`), a URI's path style (`file_uri.rs`) and the
-processor check (`ns-tooling`'s `processor.rs`). That the readers stay
-wired is held by `crates/ns-runtime/tests/reach_wiring.rs`: every string
-naming a switch in a crate's sources stands in a reader that records or
-is called only from `with_kernel`, after its record, and an
-`Interpreter` is built nowhere else; and the run loop is entered nowhere
-but in `run_from_host`, after its record.
-Each is one relaxed load after the first, where a body is compiled or
-memory reserved, never on the run loop's path, and nothing in a release
-build; a marker is written under a temporary name and renamed into
-place, so that a killed process leaves none half-written; after
+which every machine code built takes, mostly the host convention's), whether
+the build has a JIT, a project's paths (`ns-cli`'s `project.rs`:
+`locate_program`, `same_path`, `resolve_written_path`), the start of a binary
+through the target's runner (`target_runner.rs`'s `command_through`), the order
+a directory lists its files in (`ns-tooling`'s `collect_ns_files`), the
+formatter's replacing rename (`ns-analyzer`'s `fmt.rs`), a URI's path style
+(`file_uri.rs`) and the processor check (`ns-tooling`'s `processor.rs`). That
+the readers stay wired is held by `crates/ns-runtime/tests/reach_wiring.rs`:
+every string naming a switch in a crate's sources stands in a reader that
+records or is called only from `with_kernel`, after its record, and an
+`Interpreter` is built nowhere else; and the run loop is entered nowhere but in
+`run_from_host`, after its record. Each is one relaxed load after the first,
+where a body is compiled or memory reserved, never on the run loop's path, and
+nothing in a release build; a marker is written under a temporary name and
+renamed into place, so that a killed process leaves none half-written; after
 `runtime` a process writes no further marker but `program`, since the two
 decide alone, so that most tests leave two files.
 
@@ -920,10 +919,10 @@ interpreter or reads a switch and runs no Newspeak code but the boot every
 other test runs. `cargo xtask nextest-config` appends generated profiles to
 `.config/nextest.toml` in `target/xtask/nextest.toml` -- a file, since a filter
 would pass Windows' 32 KiB command line -- each inheriting its parent's
-overrides and narrowing its filter: `platform` (`default` without the listed
-tests that reach neither the runtime nor platform-dependent code, for `linux`
-and `aarch64`, which write it in the container), `platform-ci`, the same with
-the settings of `ci`, for `commit-platform`, and one a stress run,
+overrides and narrowing its filter: `platform` (`default` without the front
+end's listed tests, for `linux` and `aarch64`, which write it in the
+container), `platform-ci`, the same with the settings of `ci`, for
+`commit-platform`, and one a stress run,
 `stress-<run>`, and `stress-modes` for modes set by hand, all of `stress`.
 
 What the stress runs leave out (decided with the user on 2026-12-27), a pull
@@ -963,27 +962,42 @@ there any more (a renamed or removed test's entry, told from the names of every
 test, whatever the local gate runs), and when a golden trial of a program that
 runs to status 0 recorded no `program` -- the sentinel that the record still
 sees the child `ns-next`; they name, without failing, the tests that run no
-program but are not listed. A test the list does not name, a new one, runs everywhere.
+program but are not listed. A test the list does not name, a new one, runs
+everywhere.
 
-The list is measured on the development machine, Windows on x64, and held to the
-suite there and on Linux on x64, where the CI runs it whole. A test that reaches
-more on Linux than on Windows fails there, until a reach mark that Windows
-reaches too takes it off the list. The names are the
-same on both: a check cut into windows of a file's bytes names them by the text
-with its line ends counted as one character (`crates/ns-analyzer/tests/corpus.rs`),
-since a checkout on Windows has them as two, and the few listed tests only
-Windows builds stand in `ONLY_ON_WINDOWS` (`xtask/src/unreached.rs`). A test that
+The list is measured on the development machine, Windows on x64, and held to
+the suite there and on Linux on x64, where the CI runs it whole. A test that
+reaches more on Linux than on Windows fails there, until a reach mark that
+Windows reaches too takes it off the list. The names are the same on both: a
+check cut into windows of a file's bytes names them by the text with its line
+ends counted as one character (`crates/ns-analyzer/tests/corpus.rs`), since a
+checkout on Windows has them as two, and the few listed tests only Windows
+builds stand in `ONLY_ON_WINDOWS` (`xtask/src/unreached.rs`). A test that
 exists only on another platform (`#[cfg(unix)]`, say) is in no list and runs
-everywhere. What nothing measures is a test that reaches platform-dependent code
-on AArch64 or macOS alone: their gates, and the Docker groups, leave it out if it
-reached none on x64. The platform sites above are the runtime's, named, not
-proven complete. Code outside it that asks for the system -- a project's paths,
-a source's, a file's URI -- is not marked, nor is what differs only inside the
-standard library, so a platform's commit gate runs the unit tests of
-`ns-analyzer`, `ns-next`, `ns-tooling` and xtask, the stress modes' and
-`shipped_source_files` whatever the list says (`RUN_ON_EVERY_PLATFORM` in
-`xtask/src/unreached.rs`, which a test holds to every such choice in the
-sources). The Docker groups go by the list alone.
+everywhere.
+
+What another platform leaves out is decided by package, since the record sees
+only the choices that are marked: the listed tests of `ns-syntax`, and of
+`ns-analyzer`'s integration tests, that reach neither the runtime nor marked
+code (`is_left_out_beside_linux` in `xtask/src/unreached.rs`). They are nearly
+all of what the listed tests cost, and every other listed test runs everywhere.
+That they answer the same is held three ways. A test reads the sources of the
+two packages, their tests and what they are built from, and refuses a choice by
+platform -- a `cfg` in any form, the constants in `std::env::consts`, a path's
+separator, a module of `std::os` or `std::arch` -- that records no reach and
+does not lie in the parts of the runtime an interpreter alone reaches. Windows'
+checkout may have carriage returns in the sources these tests read, and
+`crates/ns-syntax/tests/line_endings.rs` reads every source under `goldens/`,
+`corpus/modules/`, the core library and `benchmarks/` with either line end, on
+every platform, and finds the same tokens, comments and refusals at the same
+places. And a test that Windows alone builds is left out nowhere. What no check
+sees is a difference inside the standard library or a dependency from outside
+the workspace.
+
+On every platform the tests that do run are held to the list too: the gate runs
+them with the record on and fails, naming them, when one reaches more than the
+list says, as a test that reaches platform-dependent code on AArch64 alone
+would. The platform sites above are named, not proven complete.
 
 A check that runs over many inputs is split into trials that nextest runs
 in parallel, not kept as one test that runs alone at the end of the suite

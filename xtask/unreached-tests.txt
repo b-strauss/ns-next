@@ -2333,6 +2333,8 @@ ns-syntax::lexer_refusals an_unterminated_single_quoted_string_is_refused_under_
 ns-syntax::lexer_refusals closing_quotes_after_text_are_refused_where_they_stand
 ns-syntax::lexer_refusals the_boundary_code_points
 ns-syntax::lexer_refusals the_opening_needs_a_line_break
+ns-syntax::line_endings a_difference_is_seen
+ns-syntax::line_endings a_source_reads_alike_with_either_line_end
 ns-syntax::parse_snapshot hello_world_ast
 ns-syntax::parser_refusals a_class_declaration_is_refused_under_the_production_that_fails
 ns-syntax::parser_refusals a_class_header_is_refused_under_its_rule
@@ -2586,6 +2588,8 @@ xtask::bin/xtask archive::tests::a_nextest_run_takes_the_archives_metadata
 xtask::bin/xtask archive::tests::a_package_selection_becomes_one_filter_with_the_runs_own
 xtask::bin/xtask archive::tests::a_step_that_builds_is_refused
 xtask::bin/xtask archive::tests::an_archive_is_extracted_once_within_a_job_only
+xtask::bin/xtask checkout::tests::a_text_has_line_feeds_whatever_the_checkout_has
+xtask::bin/xtask checkout::tests::every_test_reads_the_checkout_here
 xtask::bin/xtask codegen::tests::a_call_names_its_callee
 xtask::bin/xtask codegen::tests::a_read_of_the_stack_is_no_store
 xtask::bin/xtask codegen::tests::a_stack_operand_reads_its_width_base_and_offset
@@ -2777,6 +2781,7 @@ xtask::bin/xtask stress::tests::a_run_takes_the_profile_that_leaves_its_tests_ou
 xtask::bin/xtask stress::tests::a_summary_line_repeats_its_job
 xtask::bin/xtask stress::tests::each_run_leaves_out_what_it_need_not_run
 xtask::bin/xtask stress::tests::every_mode_belongs_to_a_run
+xtask::bin/xtask stress::tests::every_name_a_filter_holds_is_a_tests
 xtask::bin/xtask stress::tests::modes_set_by_hand_run_over_the_whole_list
 xtask::bin/xtask stress::tests::the_corpus_runs_under_a_runs_modes
 xtask::bin/xtask stress::tests::the_nightly_group_prints_its_seed_and_takes_one_that_is_set
@@ -2825,13 +2830,15 @@ xtask::bin/xtask unreached::tests::a_generated_profile_narrows_its_parents_filte
 xtask::bin/xtask unreached::tests::a_listed_test_that_did_not_run_is_dead
 xtask::bin/xtask unreached::tests::a_listed_test_that_reaches_more_is_stale
 xtask::bin/xtask unreached::tests::a_marker_is_read_into_the_record
+xtask::bin/xtask unreached::tests::a_platform_leaves_out_the_front_ends_tests_alone
 xtask::bin/xtask unreached::tests::a_test_only_windows_builds_is_missing_nowhere_else
 xtask::bin/xtask unreached::tests::a_test_that_runs_a_program_or_is_the_memory_layers_is_not_listed
 xtask::bin/xtask unreached::tests::an_unlisted_test_that_runs_no_program_could_be_listed
-xtask::bin/xtask unreached::tests::code_that_asks_for_the_system_keeps_its_tests_on_every_platform
-xtask::bin/xtask unreached::tests::every_test_only_windows_builds_is_listed
+xtask::bin/xtask unreached::tests::every_spelling_of_a_choice_by_platform_is_seen
+xtask::bin/xtask unreached::tests::every_test_only_windows_builds_is_listed_and_left_out_nowhere
 xtask::bin/xtask unreached::tests::the_checked_in_list_parses
 xtask::bin/xtask unreached::tests::the_list_reads_back_what_it_wrote
+xtask::bin/xtask unreached::tests::the_packages_left_out_choose_nothing_by_platform
 xtask::bin/xtask unreached::tests::the_platform_profile_leaves_out_what_no_platform_reaches
 xtask::bin/xtask unreached::tests::the_repositorys_config_has_the_parents_filters
 xtask::bin/xtask unreached::tests::the_sentinel_wants_every_program_run_recorded

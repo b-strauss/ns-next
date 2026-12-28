@@ -313,10 +313,9 @@ mod tests {
     /// programs, or with a workspace build before it, and pass.
     #[test]
     fn the_plugins_build_reads_every_variable_the_gate_sets() {
-        let build = std::fs::read_to_string(
+        let build = crate::checkout::text(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../editors/jetbrains/build.gradle.kts"),
-        )
-        .expect("the plugin's build");
+        );
         for variable in [
             PLUGIN_ANALYZER_VARIABLE,
             PLUGIN_TEXTS_VARIABLE,

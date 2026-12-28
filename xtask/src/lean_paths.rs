@@ -24,7 +24,7 @@ mod tests {
     }
 
     fn read(path: &str) -> String {
-        std::fs::read_to_string(root().join(path)).expect("a file of the repository")
+        crate::checkout::text(root().join(path))
     }
 
     /// The list's lines, each its class and its pattern.
@@ -214,7 +214,7 @@ mod tests {
                 path.is_file(),
                 "{file}: a directory this test does not read"
             );
-            let text = std::fs::read_to_string(&path).expect("a source");
+            let text = crate::checkout::text(&path);
             for name in names_after(&text, "crate::") {
                 assert!(
                     name.starts_with("arbitrary_integer::"),
@@ -476,7 +476,8 @@ mod tests {
     /// character with a meaning of its own is one `*` at most.
     #[test]
     fn every_line_reads_alike_in_bash_and_here() {
-        let text = read(LIST);
+        // As the checkout has it, which `checkout::text` would hide.
+        let text = std::fs::read_to_string(root().join(LIST)).expect("the list");
         assert!(!text.contains('\r'), "the list has LF line ends only");
         for line in text.lines() {
             assert_eq!(line, line.trim(), "{line:?} has surrounding space");

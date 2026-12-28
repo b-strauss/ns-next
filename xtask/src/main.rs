@@ -24,6 +24,8 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+#[cfg(test)]
+mod checkout;
 mod codegen;
 mod commit_choice;
 mod generated_programs;
@@ -65,7 +67,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
 groups (CLAUDE.md, \"The gates\", says when each runs):
   commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
   commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
-  commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the listed tests that reach neither the runtime nor platform-dependent code, and on Linux on AArch64 the plugin's tests that read no machine code
+  commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching neither the runtime nor platform-dependent code, and on Linux on AArch64 the plugin's tests that read no machine code
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -406,8 +408,8 @@ enum Part {
     /// The same without the tests the changed files choose to leave out
     /// and the costly ones (`commit_choice.rs`).
     ChosenSuite,
-    /// The suite without the listed tests no platform reaches, in the profile
-    /// `platform-ci` (`unreached.rs`).
+    /// The suite without the front end's listed tests, in the profile
+    /// `platform-ci` (`unreached.rs`), with the reach record on.
     PlatformSuite,
     /// A step of another group's label that this one leaves out, and why it
     /// says nothing here.
@@ -1100,12 +1102,12 @@ fn report_outcome(outcome: Result<(), String>) -> ExitCode {
 /// The default profile's suite run with the reach record on, into
 /// `RECORD_DIRECTORY` emptied first; the record it left. It runs under no
 /// stress mode, so that it measures what a test reaches in the default
-/// configuration, the one the list is held to. With a `filter`,
-/// the tests that nextest filterset selects of them.
+/// configuration, the one the list is held to. `narrowing` is what nextest
+/// is told of the tests it runs: a filterset, or another profile.
 fn recorded_suite(
     root: &Path,
     label: &str,
-    filter: Option<&str>,
+    narrowing: &[&str],
     times: &mut Vec<(String, Duration)>,
 ) -> Result<unreached::Reaches, String> {
     let directory = root.join(unreached::RECORD_DIRECTORY);
@@ -1117,7 +1119,7 @@ fn recorded_suite(
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
     let mut step = Step::cargo(label, &["nextest", "run", "--workspace"]);
     step.arguments
-        .extend(filter_arguments(filter).map(str::to_string));
+        .extend(narrowing.iter().map(ToString::to_string));
     step.environment.push((
         ns_runtime::reach::VARIABLE.to_string(),
         directory.display().to_string(),
@@ -1185,7 +1187,8 @@ fn run_recorded_suite(
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
     let filter = choice.map(Choice::suite_filter);
-    let record = recorded_suite(root, "suite", filter.as_deref(), times)?;
+    let narrowing: Vec<&str> = filter_arguments(filter.as_deref()).collect();
+    let record = recorded_suite(root, "suite", &narrowing, times)?;
     let tests = default_tests(root, filter.as_deref())?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
@@ -1248,28 +1251,43 @@ fn run_recorded_suite(
 }
 
 /// The suite a platform's commit gate runs beside the whole one on Linux x64:
-/// without the listed tests that reach neither the runtime nor code a platform
-/// decides, but for `unreached::RUN_ON_EVERY_PLATFORM`'s, and without the record, which the whole suite holds to the list.
+/// without what `unreached::is_left_out_beside_linux` leaves out, and with the
+/// record on, so that a listed test that reaches more on this platform fails the
+/// gate that would otherwise go on leaving it out of a stress run.
 fn run_platform_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
-    let config = unreached::write_generated_config(root)?;
-    let step = Step::cargo(
-        "suite",
-        &[
-            "nextest",
-            "run",
-            "--workspace",
-            "--config-file",
-            &config.display().to_string(),
-            "--profile",
-            unreached::PLATFORM_CI_PROFILE,
-        ],
-    );
+    let config = unreached::write_generated_config(root)?
+        .display()
+        .to_string();
     println!(
-        "\nwithout the tests {} lists as reaching neither the runtime nor \
-         platform-dependent code; `commit-full` runs them",
+        "\nwithout the tests of ns-syntax and ns-analyzer's integration tests that {} lists \
+         as reaching neither the runtime nor platform-dependent code; `commit-full` runs them",
         unreached::LIST
     );
-    run(&step, root, times)
+    let narrowing = [
+        "--config-file",
+        &config,
+        "--profile",
+        unreached::PLATFORM_CI_PROFILE,
+    ];
+    let record = recorded_suite(root, "suite", &narrowing, times)?;
+    unreached::sentinel(&default_tests(root, None)?, &record, |path| {
+        unreached::golden_exits_with_zero(root, path)
+    })?;
+    let text = std::fs::read_to_string(root.join(unreached::LIST))
+        .map_err(|error| format!("read {}: {error}", unreached::LIST))?;
+    let listed =
+        unreached::parse_list(&text).map_err(|error| format!("{}: {error}", unreached::LIST))?;
+    let stale = unreached::stale(&listed, &record);
+    if stale.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} lists tests that reach more on this platform than it says:\n  {}\nIt is measured on \
+         Windows: record the reach (`ns_runtime::reach`) where that platform passes too, then \
+         run `cargo xtask unreached-tests` there.",
+        unreached::LIST,
+        stale.join("\n  ")
+    ))
 }
 
 /// Whether this platform's whole suite tells which listed tests are gone:
@@ -1285,7 +1303,7 @@ const TELLS_DEAD_ENTRIES: bool =
 fn unreached_tests(root: &Path) -> Result<(), String> {
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
-    let record = recorded_suite(root, "the suite, recorded", None, &mut times)?;
+    let record = recorded_suite(root, "the suite, recorded", &[], &mut times)?;
     let tests = default_tests(root, None)?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
@@ -2287,8 +2305,7 @@ mod tests {
     /// `.github/workflows/`: the lists the lines below each `<key>:` hold.
     fn matrices(name: &str, key: &str) -> Vec<Vec<String>> {
         let workflow =
-            std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
-                .expect("the workflow");
+            crate::checkout::text(repository_root().join(".github/workflows").join(name));
         let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
         lines
             .iter()
@@ -2330,8 +2347,7 @@ mod tests {
             }
         }
         let text_of = |workflow: &str| {
-            std::fs::read_to_string(repository_root().join(".github/workflows").join(workflow))
-                .expect("the workflow")
+            crate::checkout::text(repository_root().join(".github/workflows").join(workflow))
         };
         assert_eq!(matrices("tests.yml", "run"), std::slice::from_ref(&runs));
         let pull_request = text_of("tests.yml");
@@ -2381,8 +2397,7 @@ mod tests {
     /// read it.
     #[test]
     fn no_script_of_the_stress_workflow_holds_an_expression() {
-        let text = std::fs::read_to_string(repository_root().join(".github/workflows/stress.yml"))
-            .expect("the workflow");
+        let text = crate::checkout::text(repository_root().join(".github/workflows/stress.yml"));
         // How far the block's key is indented, while within a `run: |`.
         let mut block: Option<usize> = None;
         for line in text.lines() {
@@ -2577,7 +2592,7 @@ mod tests {
         }
         let mut run = Vec::new();
         for path in files {
-            let text = std::fs::read_to_string(&path).expect("a workflow");
+            let text = crate::checkout::text(&path);
             let gate = workflow_gate(&text);
             assert_eq!(gate.local, Vec::<String>::new(), "{}", path.display());
             run.extend(gate.steps);
@@ -2622,8 +2637,7 @@ mod tests {
         }
         let on_arm = plugin_platform_step("linux", "aarch64");
         let build =
-            std::fs::read_to_string(repository_root().join("editors/jetbrains/build.gradle.kts"))
-                .expect("the plugin's build");
+            crate::checkout::text(repository_root().join("editors/jetbrains/build.gradle.kts"));
         let tasks: Vec<&String> = on_arm
             .arguments
             .iter()
@@ -2637,9 +2651,7 @@ mod tests {
             );
         }
 
-        let workflow =
-            std::fs::read_to_string(repository_root().join(".github/workflows/tests.yml"))
-                .expect("the workflow");
+        let workflow = crate::checkout::text(repository_root().join(".github/workflows/tests.yml"));
         let job = workflow
             .split_once("\n  commit-gate:\n")
             .and_then(|(_, rest)| rest.split_once("\n  changes:\n"))
@@ -2732,10 +2744,9 @@ mod tests {
             steps[0].environment,
             [(INTERNAL_FAILURES_PANIC.to_string(), "1".to_string())]
         );
-        let runtime = std::fs::read_to_string(
+        let runtime = crate::checkout::text(
             repository_root().join("crates/ns-runtime/src/jit/optimizing/internal_failures.rs"),
-        )
-        .expect("the runtime's guard of a compile");
+        );
         assert!(
             runtime.contains(&format!(
                 "PANIC_VARIABLE: &str = \"{INTERNAL_FAILURES_PANIC}\";"
