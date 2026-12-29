@@ -13539,7 +13539,8 @@ sees.
   (`r[vm.machine.leaf-contract]`), inside an inlined scope or outside.
   Reading an inlined activation through its metadata without leaving the
   code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
-  stays open to the debugger.
+  is decided for the debugger and not built ("A stop leaves the frames
+  standing").
 
 Open: [issue 401](../issues/0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md),
 the debugger reads an inlined activation only after an exit.
@@ -16705,7 +16706,9 @@ each request does:
 | `FORCE_DEOPTS`, whose exit is what it tests | leave | at the next backward jump |
 
 "At the next backward jump" is of a loop the copy has an entry for, and "Back
-into optimized code after an exit" says what every other does.
+into optimized code after an exit" says what every other does. The rows that say
+"leave, all of them" are to say that they stand but for the topmost, decided
+and not built ("A stop leaves the frames standing").
 
 A compile needs no frame: it reads the bodies' code, their caches and their
 feedback, which no frame holds, and its install only appends code
@@ -17087,7 +17090,7 @@ stretch, the others standing below it):
   writes variables, runs evaluations above the frames and restarts them, and a
   suspension copies every register of each into its object. The frames above keep
   their words, since a frame that waits is written nowhere past the slots of its
-  call.
+  call. For a stop this is to end ("A stop leaves the frames standing").
 
 No frame is rebuilt twice between the call that made it and its return.
 
@@ -17152,6 +17155,52 @@ off unread (`frames_passed`) and those rebuilt (`frames_peeled`).
 Rejected: a word per frame that notes which frames of a stretch have been told,
 which every return would have to keep; and telling every frame of a stretch as
 its copy is given up, one walk of the whole stretch for each body.
+
+### A stop leaves the frames standing
+
+**Decided with the user on 2026-12-29, not built.** Today a stop, a step, an
+evaluation and a method breakpoint have every frame that stands rebuilt first
+("Which safepoints they stand through", the rows that say "leave, all of
+them"). A stop then costs a rebuild for each frame below it, though the user
+looks at one, and the whole program goes on in the interpreter's frames. And
+each frame is rebuilt under its callee, where an interpreted frame, which is
+larger, finds no room once the optimized one is laid out in fewer words. So a
+stop is to rebuild the topmost frame alone, and work is done for the others only
+when it is asked for:
+
+- **A frame is read where it stands.** A scope is named by its physical frame
+  and its number in the copy, since a position names no scope that has no header
+  of its own, and it is answered from the copy's description. Nothing is written
+  into the frame for it. A page of the frame list reads that page, a selected
+  frame that frame.
+- **A frame that is written is set apart.** An evaluation in it, a variable set,
+  a value that must be an object though the code never made it, and a store of
+  an object: each takes the whole physical frame, never one scope, since two
+  scopes may hold one block the code never made. Every place is read first, the
+  blocks are made once, and the registers of every scope go into an `Array` its
+  frame object leads to (`StoredRegisters::Apart`). From then on the array is
+  the only truth: no reader and no collection follows the frame's own words, or
+  the object of a variable overwritten since would live on. A mere read sets
+  nothing apart, nor does a `Float`, which has no identity
+  (`r[semantics.value.identity]`), nor a handler's active state, which every
+  signal writes and the frame's record keeps.
+- **A frame set apart leaves its code at its callee's return**, on top by then,
+  and is rebuilt from the array. Every other frame runs on in its code.
+- **Whoever follows frames as they are popped meets each on top.** While a step
+  is in progress, an expression is evaluated or a method breakpoint is set, an
+  unwind makes every frame it pops the interpreter's first, and the cut hands
+  over to the unwinder.
+
+Every operation the debugger has today stays, on every frame. HotSpot and
+Strongtalk do the same: they read a compiled frame through its description, keep
+what is written beside it, and let the frame leave when its callee returns
+(`prior-art/jdk`, `runtime/vframe_hp.cpp`; `prior-art/strongtalk`,
+`runtime/vframe.cpp`).
+
+Rejected: suspending the frames below the topmost, which makes a frame object
+and an `Array` for each scope at every stop and leaves all of them interpreted;
+and moving the frames above to make room, which rewrites everything that names a
+position and needs the room of every rebuilt frame at once.
 
 ### What it changes in the book
 
