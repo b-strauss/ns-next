@@ -34,8 +34,8 @@
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
 
-use crate::heap::standing::ReadStretch;
-use crate::heap::walk::{PhysicalFrame, ScopeCursor, StackPosition};
+use crate::heap::standing::ReadFrame as CrossedFrame;
+use crate::heap::walk::{PhysicalFrame, RunningScope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, FrameReference, Heap, Value};
 use crate::interpreter::Mutator;
 use ns_memory::CodeOffset;
@@ -553,6 +553,27 @@ pub(crate) fn make_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sen
     }
 }
 
+/// Has the frame read that `scope`, one that was, returns to, where another
+/// frame than its own does.
+#[inline]
+pub(crate) fn make_sender_readable<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
+    if let Some(name) = scope.name()
+        && name.is_own()
+    {
+        make_readable(mutator, name.frame(), true);
+    }
+}
+
+/// Where the header of `scope` is, one on the stack.
+fn header_of(mutator: &Mutator<'_>, scope: ScopeCursor<'_>) -> Option<PhysicalFrame> {
+    let name = scope.name()?;
+    Some(if name.is_own() {
+        name.frame()
+    } else {
+        Heap::physical_frame_of(mutator.heap.header_of_scope(name))
+    })
+}
+
 #[cold]
 #[inline(never)]
 fn make_held_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sender: bool) {
@@ -728,12 +749,16 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
     let kept = (objects.as_slice(), classes.as_slice());
     let innermost = write_headers_in_place(mutator, &walked, &described, pushed, kept);
     if let Some(callee) = mutator.jit.held[index].read.last {
-        (mutator.heap).link_standing(callee.header, callee.registers, innermost);
+        (mutator.heap).link_standing(callee.header, callee.registers, step.next.header);
     }
     if is_entry && pushed.is_none() {
         let sender = Heap::physical_frame_of(below);
         (mutator.heap).link_standing(step.next.header, walked.registers, sender);
     }
+    let crossed = (described.optimized.is_some()).then(|| CrossedFrame {
+        scopes: described.scopes_at(walked.registers),
+        pushed,
+    });
     let read = &mut mutator.jit.held[index].read;
     (read.described).insert(walked.return_address, Rc::clone(&described));
     read.frames.push(ReadFrame {
@@ -745,15 +770,9 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
         described,
     });
     read.last = Some(step.next);
-    let topmost = read.from_the_topmost.then(|| read.frames[0].innermost);
-    mutator.heap.cross_stretch(
-        above,
-        ReadStretch {
-            innermost: topmost,
-            last: step.next.header,
-            complete: is_entry,
-        },
-    );
+    let is_topmost = read.from_the_topmost && read.frames.len() == 1;
+    let place = (is_topmost, is_entry);
+    (mutator.heap).cross_into(above, step.next.header, place, crossed);
     mutator.jit.statistics.frames_read += 1;
 }
 
@@ -776,13 +795,19 @@ pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     }
 }
 
-/// Makes `frame`, one that was read, and those of its stretch above it, the
-/// interpreter's.
+/// Makes the frame of `scope`, whose header is `frame` and which was read, and
+/// those of its stretch above it, the interpreter's. The cursor stands at the
+/// scope's own frame from there on.
 #[cold]
-fn make_interpreted(mutator: &mut Mutator<'_>, frame: PhysicalFrame) {
+fn make_interpreted<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: &mut ScopeCursor<'gc>,
+    frame: PhysicalFrame,
+) {
     while let Some(index) = index_holding(mutator, frame) {
         peel(mutator, index, false);
     }
+    *scope = ScopeCursor::running(&mutator.heap, RunningScope::own_of(frame));
 }
 
 /// Makes `frame`, and every frame above it on the stack, the interpreter's, for
@@ -847,23 +872,20 @@ fn record_of_read<'mutator>(
 /// frame object names it.
 pub(crate) fn reified<'gc>(
     mutator: &mut Mutator<'gc>,
-    scope: ScopeCursor<'gc>,
+    mut scope: ScopeCursor<'gc>,
 ) -> FrameReference<'gc> {
-    let Some(activation) = scope.activation() else {
-        return scope.reified(&mut mutator.heap);
-    };
-    let frame = Heap::physical_frame_of(activation);
-    let Some((index, number)) = read_frame_of(mutator, frame) else {
+    let standing = header_of(mutator, scope);
+    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
+    let Some((frame, (index, number))) = found else {
         return scope.reified(&mut mutator.heap);
     };
     let read = &mutator.jit.held[index].read.frames[number];
     let registers = read.registers;
     if !read.described.runs_on_objects(registers, frame) {
-        make_interpreted(mutator, frame);
-        let activation = mutator.heap.machine_activation_at(frame);
-        return mutator.heap.reify(activation);
+        make_interpreted(mutator, &mut scope, frame);
+        return scope.reified(&mut mutator.heap);
     }
-    let object = mutator.heap.reify(activation);
+    let object = scope.reified(&mut mutator.heap);
     let word = register_of(registers, Heap::object_word_of(frame));
     let objects = &mut record_of_read(mutator, index, number).objects;
     if !objects.contains(&word) {
@@ -875,8 +897,11 @@ pub(crate) fn reified<'gc>(
 /// The receiver of `scope`: of a frame of optimized code that stands, which may
 /// hold a double it made no object of, from its header only where it is one, and
 /// from the interpreter's frame made of it otherwise.
-pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
-    let standing = scope.activation().map(Heap::physical_frame_of);
+pub(crate) fn receiver<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: &mut ScopeCursor<'gc>,
+) -> Value<'gc> {
+    let standing = header_of(mutator, *scope);
     let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
     let Some((frame, (index, number))) = found else {
         return scope.receiver(&mutator.heap);
@@ -885,9 +910,8 @@ pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>)
     if read.described.runs_on_objects(read.registers, frame) {
         return scope.receiver(&mutator.heap);
     }
-    make_interpreted(mutator, frame);
-    let activation = mutator.heap.machine_activation_at(frame);
-    mutator.heap.activation_receiver(activation)
+    make_interpreted(mutator, scope, frame);
+    scope.receiver(&mutator.heap)
 }
 
 /// The number in its frame of the register `register` of the scope whose header
@@ -909,14 +933,12 @@ fn place_of(
 /// A value the code made no object of has its frame made the interpreter's.
 pub(crate) fn register<'gc>(
     mutator: &mut Mutator<'gc>,
-    scope: ScopeCursor<'gc>,
+    scope: &mut ScopeCursor<'gc>,
     register: u16,
 ) -> Value<'gc> {
-    let Some(activation) = scope.activation() else {
-        return scope.register(&mutator.heap, register);
-    };
-    let frame = Heap::physical_frame_of(activation);
-    let Some(found) = read_frame_of(mutator, frame) else {
+    let standing = header_of(mutator, *scope);
+    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
+    let Some((frame, found)) = found else {
         return scope.register(&mutator.heap, register);
     };
     let Some((word, place)) = place_of(mutator, found, frame, register) else {
@@ -935,9 +957,8 @@ pub(crate) fn register<'gc>(
         }
         Some(DescribedPlace::Constant(bits)) => mutator.heap.machine_value(bits),
         _ => {
-            make_interpreted(mutator, frame);
-            let activation = mutator.heap.machine_activation_at(frame);
-            ScopeCursor::standing(activation).register(&mutator.heap, register)
+            make_interpreted(mutator, scope, frame);
+            scope.register(&mutator.heap, register)
         }
     }
 }
@@ -952,8 +973,7 @@ pub(crate) fn set_register<'gc>(
     register: u16,
     value: Value<'gc>,
 ) {
-    let place = scope.activation().and_then(|activation| {
-        let frame = Heap::physical_frame_of(activation);
+    let place = header_of(mutator, scope).and_then(|frame| {
         let found = read_frame_of(mutator, frame)?;
         let (word, _) = place_of(mutator, found, frame, register)?;
         Some((found, word))
@@ -982,8 +1002,7 @@ pub(crate) fn scope_above<'gc>(
 ) -> Option<ScopeCursor<'gc>> {
     let physical = mutator.heap.physical_frame_of_frame(frame)?;
     if mutator.jit.held.is_empty() {
-        let activation = mutator.heap.frame_activation(frame)?;
-        return ScopeCursor::standing(activation).above(&mutator.heap);
+        return ScopeCursor::of_running_frame(&mutator.heap, frame)?.above(&mutator.heap);
     }
     if let Some(index) = index_holding(mutator, physical) {
         read_the_topmost(mutator, index);
@@ -991,7 +1010,7 @@ pub(crate) fn scope_above<'gc>(
         let above = mutator.jit.held[index].callee.header;
         let above = ScopeCursor::standing(mutator.heap.machine_activation_at(above));
         return std::iter::successors(Some(above), |scope| scope.below(&mutator.heap))
-            .take_while(|scope| Heap::physical_frame_of(scope.standing_activation()) != physical)
+            .take_while(|scope| !scope.is_scope_of(&mutator.heap, frame))
             .last();
     }
     let below = |held: &HeldStretch| Heap::physical_frame_of(held.below());
@@ -1002,11 +1021,10 @@ pub(crate) fn scope_above<'gc>(
     if called {
         while read_next(mutator, index) {}
         let outermost = mutator.jit.held[index].read.frames.last()?.header;
-        let outermost = mutator.heap.machine_activation_at(outermost);
-        return Some(ScopeCursor::standing(outermost));
+        let outermost = RunningScope::own_of(outermost);
+        return Some(ScopeCursor::running(&mutator.heap, outermost));
     }
-    let activation = mutator.heap.frame_activation(frame)?;
-    ScopeCursor::standing(activation).above(&mutator.heap)
+    ScopeCursor::of_running_frame(&mutator.heap, frame)?.above(&mutator.heap)
 }
 
 /// What an unwind does once it popped the frame above the innermost held

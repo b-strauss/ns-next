@@ -8,14 +8,15 @@
 
 #[cfg(debug_assertions)]
 use super::kind_tag;
-use super::walk::{PhysicalFrame, StackPosition};
+use super::walk::{FromOutermost, PhysicalFrame, RunningScope, Scope, StackPosition};
 use super::{
-    ActivationReference, ActivationStack, CalleeArguments, FrameFlags, Heap, Word, frame_header,
-    frames,
+    ActivationReference, ActivationStack, CalleeArguments, FrameFlags, FrameReference, Heap, Word,
+    frame_header, frames,
 };
 use crate::bytecode::leftovers::{Asked, KeptSets};
 use crate::bytecode::{CodeKind, CompiledCode};
-use std::ops::Range;
+use std::collections::BTreeMap;
+use std::ops::{Bound, Range};
 use std::rc::Rc;
 
 /// The stretch's outermost frame, whose arguments are its sender's slots:
@@ -396,42 +397,77 @@ fn below_the_stretch(
     }
 }
 
-/// The frames of a held stretch whose headers are written where they stand
-/// (`jit::held::make_readable`): what a cursor needs to go from the
-/// interpreter's frame above into them. Each other step is a caller word of
-/// theirs.
-#[derive(Clone, Copy)]
+/// The frames of a held stretch that are read (`jit::held::make_readable`):
+/// what a cursor needs to go from the interpreter's frame above into them, and
+/// what it finds there.
+#[derive(Default)]
 pub(crate) struct ReadStretch {
-    /// The innermost scope of the topmost; `None` while the frames read begin
-    /// further down.
-    pub(crate) innermost: Option<PhysicalFrame>,
-    /// The outermost whose header is written, by its own body's scope.
-    #[cfg_attr(
-        not(any(test, debug_assertions)),
-        expect(dead_code, reason = "a debug build's check and the tests' ask it")
-    )]
-    pub(crate) last: PhysicalFrame,
+    /// The topmost; `None` while the frames read begin further down.
+    topmost: Option<PhysicalFrame>,
+    /// The outermost.
+    #[cfg(any(test, debug_assertions))]
+    last: Option<PhysicalFrame>,
     /// Whether that is the stretch's outermost.
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(dead_code, reason = "a debug build's check asks it")
-    )]
-    pub(crate) complete: bool,
+    #[cfg(debug_assertions)]
+    complete: bool,
+    /// Those of optimized code. One of baseline code is read as the
+    /// interpreter's, whose header it has.
+    optimized: BTreeMap<FromOutermost, ReadFrame>,
 }
 
-impl Heap<'_> {
-    /// Has cursors cross the stretch below `above`, the interpreter's frame, as
-    /// `read` says, in place of what was said of it before.
-    pub(crate) fn cross_stretch(&mut self, above: PhysicalFrame, read: ReadStretch) {
-        self.stack.read_stretches.insert(above.into(), read);
+/// A frame of optimized code that is read.
+pub(crate) struct ReadFrame {
+    /// Its scopes by their numbers in its copy, the innermost first and its own
+    /// body's last, each with where its header is written.
+    pub(crate) scopes: Vec<(u16, PhysicalFrame)>,
+    /// Its activation where the run loop pushed it, whose header says whom it
+    /// returns to.
+    pub(crate) pushed: Option<ActivationReference>,
+}
+
+impl ReadFrame {
+    fn header_of(&self, scope: u16) -> Option<PhysicalFrame> {
+        let found = self.scopes.iter().find(|(number, _)| *number == scope);
+        found.map(|(_, header)| *header)
+    }
+}
+
+impl<'gc> Heap<'gc> {
+    /// Has cursors go on into `frame`, one of the stretch below `above`, the
+    /// interpreter's frame: `optimized` says what it is where it runs optimized
+    /// code. `is_topmost` and `is_outermost` say where in the stretch it
+    /// stands.
+    pub(crate) fn cross_into(
+        &mut self,
+        above: PhysicalFrame,
+        frame: PhysicalFrame,
+        (is_topmost, is_outermost): (bool, bool),
+        optimized: Option<ReadFrame>,
+    ) {
+        let read = self.stack.read_stretches.entry(above.into()).or_default();
+        if is_topmost {
+            read.topmost = Some(frame);
+        }
+        #[cfg(any(test, debug_assertions))]
+        {
+            read.last = Some(frame);
+        }
+        #[cfg(debug_assertions)]
+        {
+            read.complete = is_outermost;
+        }
+        let _ = is_outermost;
+        if let Some(optimized) = optimized {
+            read.optimized.insert(frame.into(), optimized);
+        }
     }
 
     /// Forgets that the stretch below `above` was read, if it was.
     pub(crate) fn forget_crossing(&mut self, above: PhysicalFrame) {
         let read = self.stack.read_stretches.remove(&above.into());
         #[cfg(any(test, debug_assertions))]
-        if let Some(read) = read {
-            let its_frames = super::walk::FromOutermost::from(read.last)..above.into();
+        if let Some(last) = read.as_ref().and_then(|read| read.last) {
+            let its_frames = FromOutermost::from(last)..above.into();
             let scopes: Vec<_> = (self.stack.on_no_object.range(its_frames))
                 .copied()
                 .collect();
@@ -439,7 +475,98 @@ impl Heap<'_> {
                 self.stack.on_no_object.remove(&scope);
             }
         }
-        let _ = read;
+        drop(read);
+    }
+
+    /// The frame of optimized code whose own header is `frame`, where it stands
+    /// and was read.
+    fn read_frame(&self, frame: PhysicalFrame) -> Option<&ReadFrame> {
+        let frame = FromOutermost::from(frame);
+        self.read_stretch_of(frame)?.optimized.get(&frame)
+    }
+
+    /// What was read of the stretch a frame at `frame` is one of, if it is of
+    /// any: that below the next frame of the interpreter above it. The frame a
+    /// stretch was entered at may be the one another stands below.
+    #[inline]
+    fn read_stretch_of(&self, frame: FromOutermost) -> Option<&ReadStretch> {
+        if self.stack.read_stretches.is_empty() {
+            return None;
+        }
+        let above = (Bound::Excluded(frame), Bound::Unbounded);
+        let (_, read) = self.stack.read_stretches.range(above).next()?;
+        Some(read)
+    }
+
+    /// What a cursor at the scope `running` stands at.
+    pub(super) fn standing_scope(&self, running: RunningScope) -> Scope<'gc> {
+        if self.read_frame(running.frame()).is_some() {
+            return Scope::Compiled(running);
+        }
+        debug_assert!(
+            running.is_own(),
+            "internal: whoever keeps the name of an inlined scope is told of its frame's rebuilding"
+        );
+        Scope::Standing(self.activation_handle(running.frame().offset()))
+    }
+
+    /// What a cursor stands at that came to `frame` from its callee.
+    pub(super) fn innermost_scope_of(&self, frame: PhysicalFrame) -> Scope<'gc> {
+        match self.read_frame(frame).map(|read| read.scopes[0].0) {
+            Some(innermost) => Scope::Compiled(RunningScope::inlined(frame, innermost)),
+            None => Scope::Standing(self.activation_handle(frame.offset())),
+        }
+    }
+
+    /// The activation of `running` where the run loop pushed its frame and it
+    /// is the frame's own body.
+    pub(super) fn pushed_scope(&self, running: RunningScope) -> Option<ActivationReference> {
+        let read = self
+            .read_frame(running.frame())
+            .filter(|_| running.is_own())?;
+        read.pushed
+    }
+
+    /// What a cursor stands at below `running`, one that machine code sent
+    /// from.
+    pub(super) fn scope_below(&self, running: RunningScope) -> Scope<'gc> {
+        let frame = running.frame();
+        let Some(read) = self.read_frame(frame) else {
+            unreachable!("internal: a cursor stands at a scope that was read");
+        };
+        let mut scopes = (read.scopes.iter()).skip_while(|(number, _)| *number != running.number());
+        if let Some((number, _)) = scopes.nth(1) {
+            return Scope::Compiled(RunningScope::inlined(frame, *number));
+        }
+        self.check_frame_below_is_read(frame);
+        let Some(caller) = self.stack.caller(frame.offset()) else {
+            unreachable!("internal: machine code pushed the frame for a caller");
+        };
+        self.innermost_scope_of(PhysicalFrame::of_header(caller))
+    }
+
+    /// The header of `running`, one that was read.
+    pub(crate) fn header_of_scope(&self, running: RunningScope) -> ActivationReference {
+        let read = self.read_frame(running.frame());
+        let Some(header) = read.and_then(|read| read.header_of(running.number())) else {
+            unreachable!("internal: a cursor stands at a scope that was read");
+        };
+        self.machine_activation_at(header)
+    }
+
+    /// The scope that `frame`'s activation is, where it is on the stack: of a
+    /// frame of optimized code that stands, one that was read.
+    pub(crate) fn running_scope(&self, frame: FrameReference<'gc>) -> Option<RunningScope> {
+        let header = self.married_physical_frame(frame)?;
+        let from = FromOutermost::from(header);
+        let inlined = (self.read_stretch_of(from))
+            .and_then(|read| read.optimized.range(..=from).next_back())
+            .and_then(|(_, read)| {
+                let (own, scopes) = read.scopes.split_last()?;
+                let (number, _) = scopes.iter().find(|(_, place)| *place == header)?;
+                Some(RunningScope::inlined(own.1, *number))
+            });
+        Some(inlined.unwrap_or(RunningScope::own_of(header)))
     }
 
     /// Notes that the header of `scope`, one of a stretch that is read, names no
@@ -450,38 +577,34 @@ impl Heap<'_> {
         let _ = scope;
     }
 
-    /// The innermost scope of the compiled frame that called `activation`.
+    /// What a cursor stands at that came from `activation` to the compiled frame
+    /// that called it.
     #[cold]
     #[inline(never)]
-    pub(super) fn innermost_standing_below(
-        &self,
-        activation: ActivationReference,
-    ) -> ActivationReference {
+    pub(super) fn innermost_standing_below(&self, activation: ActivationReference) -> Scope<'gc> {
         let above = Heap::physical_frame_of(activation);
         let read = self.stack.read_stretches.get(&above.into());
-        let Some(innermost) = read.and_then(|read| read.innermost) else {
+        let Some(topmost) = read.and_then(|read| read.topmost) else {
             unreachable!(
                 "internal: whoever walks into compiled frames that stand has them read first"
             );
         };
-        self.machine_activation_at(innermost)
+        self.innermost_scope_of(topmost)
     }
 
-    /// A debug build's check that the frame below `activation`'s, one that
+    /// A debug build's check that the frame below `frame`, one that
     /// machine code called, was read where it stands.
     #[inline(always)]
-    pub(super) fn check_frame_below_is_read(&self, activation: ActivationReference) {
+    pub(super) fn check_frame_below_is_read(&self, frame: PhysicalFrame) {
         #[cfg(debug_assertions)]
         {
-            let frame = Heap::physical_frame_of(activation);
-            let mut above =
-                (self.stack.read_stretches).range(super::walk::FromOutermost::from(frame)..);
+            let mut above = (self.stack.read_stretches).range(FromOutermost::from(frame)..);
             assert!(
-                !(above.next()).is_some_and(|(_, each)| !each.complete && each.last == frame),
+                !(above.next()).is_some_and(|(_, each)| !each.complete && each.last == Some(frame)),
                 "internal: whoever walks down compiled frames that stand has the next read first"
             );
         }
-        let _ = activation;
+        let _ = frame;
     }
 
     /// Where the header of `frame` holds the object of its scope.

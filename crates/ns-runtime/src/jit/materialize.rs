@@ -40,7 +40,7 @@ use std::rc::Rc;
 use crate::Value;
 
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
-use crate::heap::walk::{PhysicalFrame, StackPosition};
+use crate::heap::walk::{PhysicalFrame, RunningScope, StackPosition};
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, Immediate, MachineFrame, MachineKind,
     NewClosure, Word,
@@ -899,6 +899,24 @@ impl Described {
             let count = inlined.code.argument_count;
             (base.header(count) == scope).then_some(count)
         })
+    }
+
+    /// The scopes of the frame, whose register 0 lies at `registers`, by their
+    /// numbers in its copy, each with where its header is written: the
+    /// innermost first, and the frame's own body last.
+    pub(super) fn scopes_at(&self, registers: StackPosition) -> Vec<(u16, PhysicalFrame)> {
+        let own = registers.header(self.installed.code.argument_count);
+        let Some((copy, point)) = &self.optimized else {
+            return vec![(RunningScope::OWN, own)];
+        };
+        let scopes = point.scopes.iter().map(|scope| {
+            let header = copy.inlined_scope(scope.scope).map_or(own, |inlined| {
+                let base = registers.register(u32::from(inlined.offset));
+                base.header(inlined.code.argument_count)
+            });
+            (scope.scope, header)
+        });
+        scopes.collect()
     }
 
     /// The headers of the scopes the frame inlined, each with whether its code

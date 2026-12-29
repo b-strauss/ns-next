@@ -1056,6 +1056,43 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The most scopes `see_the_senders` met that a frame of another inlined.
+    static INLINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Holds every scope on the stack to its name: no two share one, a cursor made
+/// from it stands at the scope, and an object of the scope leads back to it.
+/// Answers how many run in a frame that another of them runs in.
+fn hold_scopes_to_their_names(mutator: &mut crate::interpreter::Mutator<'_>) -> usize {
+    use crate::heap::walk::ScopeCursor;
+    super::held::read_all(mutator);
+    let scopes: Vec<_> = mutator.heap.standing_scopes().collect();
+    let names: Vec<_> = (scopes.iter())
+        .map(|scope| scope.name().expect("it is on the stack"))
+        .collect();
+    let mut inlined = 0;
+    for (number, (scope, name)) in scopes.iter().zip(&names).enumerate() {
+        assert!(!names[..number].contains(name), "a name is one scope's");
+        let named = ScopeCursor::running(&mutator.heap, *name);
+        assert!(named.is_at(*scope));
+        assert!(Rc::ptr_eq(
+            &named.code(&mutator.heap),
+            &scope.code(&mutator.heap)
+        ));
+        let below = scope.below(&mutator.heap);
+        assert_eq!(
+            below.and_then(ScopeCursor::name),
+            names.get(number + 1).copied()
+        );
+        if !name.is_own() {
+            assert_eq!(names[number + 1].frame(), name.frame());
+            inlined += 1;
+        }
+    }
+    inlined
+}
+
 /// Has the object made of the scopes of `inner:`, `middle:` and `outer:`, and
 /// of the first of `down:`, each asked for twice, as a mirror asks for a
 /// sender's.
@@ -1063,9 +1100,7 @@ fn see_the_senders(mutator: &mut crate::interpreter::Mutator<'_>) {
     let mut seen = Vec::new();
     let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
     while seen.len() < 4 {
-        let activation = scope.standing_activation();
-        let frame = crate::heap::Heap::physical_frame_of(activation);
-        super::held::make_readable(mutator, frame, true);
+        super::held::make_sender_readable(mutator, scope);
         scope = scope
             .below(&mutator.heap)
             .expect("the recursion lies below");
@@ -1082,6 +1117,15 @@ fn see_the_senders(mutator: &mut crate::interpreter::Mutator<'_>) {
         let kept = mutator.stash(crate::Value::object(object));
         seen.push((selector.to_string(), kept));
     }
+    let inlined = hold_scopes_to_their_names(mutator);
+    INLINED.with(|most| most.set(most.get().max(inlined)));
+    for (_, object) in &seen {
+        let object = mutator.fetch(object).as_object().expect("an object");
+        let frame = mutator.heap.object_frame(object).expect("a frame's");
+        let name = mutator.heap.running_scope(frame).expect("it runs");
+        let named = crate::heap::walk::ScopeCursor::running(&mutator.heap, name);
+        assert!(named.is_scope_of(&mutator.heap, frame));
+    }
     let peeled = mutator.jit.statistics.frames_peeled;
     SENDERS.with_borrow_mut(|all| all.push((seen, peeled)));
 }
@@ -1090,7 +1134,8 @@ crate::for_each_lowering! {
     /// The search for a handler walks through compiled frames that stand and
     /// rebuilds none, and a scope one of them inlined has one frame object,
     /// however often it is asked for and whether its frame stands still or
-    /// was rebuilt meanwhile, which ends with the scope's return.
+    /// was rebuilt meanwhile, which ends with the scope's return. Each scope
+    /// has a name of its own meanwhile, the frame's and its number there.
     // spec: vm.machine.standing-frames
     // spec: vm.activation.reify-once
     fn the_handler_search_and_sender_name_an_inlined_scope(lowering) {
@@ -1107,6 +1152,7 @@ crate::for_each_lowering! {
         subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
         assert_eq!(ran.answer, 1_708);
         assert!(no_frame_leaves(&mut subject));
+        assert!(lowering == Lowering::Reference || INLINED.get() > 0);
         let seen = SENDERS.take();
         assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
         subject.interpreter.enter(|mutator| {
@@ -1314,8 +1360,7 @@ fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
             scope.kind(&mutator.heap),
             crate::types::ActivationKind::Method(selector) if selector == signalling
         );
-        let frame = crate::heap::Heap::physical_frame_of(scope.standing_activation());
-        super::held::make_readable(mutator, frame, true);
+        super::held::make_sender_readable(mutator, scope);
         scope = scope.below(&mutator.heap).expect("the sender lies below");
     }
     let peeled = mutator.jit.statistics.frames_peeled;

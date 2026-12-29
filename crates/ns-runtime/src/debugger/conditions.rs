@@ -246,7 +246,7 @@ impl Deciding {
         text: &str,
     ) -> bool {
         let activation = self.stop.slot.activation;
-        let frame = StackFrame::Running(activation);
+        let frame = StackFrame::running(activation);
         let code = compiled(mutator, activation, self.stop.slot.index, id, number, text);
         let begun = code.and_then(|compiled| {
             let marked = marked_values(mutator, &compiled);
@@ -339,7 +339,7 @@ fn compiled(
     {
         return Ok(compiled);
     }
-    let frame = StackFrame::Running(activation);
+    let frame = StackFrame::running(activation);
     let compiled = evaluation::compile_in(mutator, &frame, text)?;
     mutator
         .breakpoints
@@ -526,7 +526,7 @@ impl UnwoundExit {
         pending: &PendingUnwind<'gc>,
     ) -> bool {
         let index = mutator.heap.activation_program_counter(top);
-        let frame = StackFrame::Running(top);
+        let frame = StackFrame::running(top);
         let begun = compiled(mutator, top, index, id, number, text).and_then(|compiled| {
             let then = Continuation::ExitEvaluated(Box::new(PendingUnwind::clone(pending)));
             let marked = marked_values(mutator, &compiled);

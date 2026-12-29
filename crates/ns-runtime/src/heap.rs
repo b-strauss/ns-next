@@ -886,7 +886,7 @@ struct ActivationStack {
     #[cfg(ns_jit)]
     standing_below: Vec<standing::StandingFrames>,
     /// The stretches of compiled frames below a frame of the interpreter some
-    /// of whose headers are written, so that a cursor crosses them
+    /// of which are read, so that a cursor crosses them
     /// (`jit::held::make_readable`), by the interpreter's frame above.
     #[cfg(ns_jit)]
     read_stretches: BTreeMap<walk::FromOutermost, standing::ReadStretch>,

@@ -22,7 +22,7 @@ use super::values::StopValues;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{Scope, ScopeCursor, StackPosition};
+use crate::heap::walk::{RunningScope, Scope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
@@ -33,9 +33,9 @@ use ns_syntax::Span;
 
 /// One frame of the stopped run, as the stop keeps it between commands.
 pub(crate) enum StackFrame {
-    /// An activation on the activation stack, which nothing pushes or
-    /// pops while the program is stopped.
-    Running(ActivationReference),
+    /// A scope on the activation stack, which nothing pushes or pops while
+    /// the program is stopped.
+    Running(RunningScope),
     /// An activation suspended into its frame object, held as a `Root`
     /// so that the stop names it across commands whatever the frame
     /// object's handle.
@@ -43,10 +43,16 @@ pub(crate) enum StackFrame {
 }
 
 impl StackFrame {
+    /// The frame `activation` is.
+    pub(crate) fn running(activation: ActivationReference) -> StackFrame {
+        StackFrame::Running(RunningScope::of_activation(activation))
+    }
+
     /// The frame `cursor` stands at, kept for a stop.
     pub(crate) fn of_scope<'gc>(heap: &Heap<'gc>, cursor: ScopeCursor<'gc>) -> StackFrame {
         match cursor.scope() {
-            Scope::Standing(activation) => StackFrame::Running(activation),
+            Scope::Standing(activation) => StackFrame::running(activation),
+            Scope::Compiled(running) => StackFrame::Running(running),
             Scope::Suspended(frame) => {
                 StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
             }
@@ -56,7 +62,7 @@ impl StackFrame {
     /// The frame as one command reads it.
     pub(crate) fn read<'gc>(&self, heap: &Heap<'gc>) -> ScopeCursor<'gc> {
         match self {
-            StackFrame::Running(activation) => ScopeCursor::standing(*activation),
+            StackFrame::Running(running) => ScopeCursor::running(heap, *running),
             StackFrame::Suspended(root) => {
                 let Some(frame) = heap
                     .fetch(root)
@@ -150,7 +156,7 @@ pub(crate) fn running_body(
     Option<BodyOrigin>,
     Option<Rc<BodyMetadata>>,
 ) {
-    body_of(mutator, &StackFrame::Running(activation))
+    body_of(mutator, &StackFrame::running(activation))
 }
 
 /// The body `frame` runs, which declaration it belongs to, and its

@@ -443,6 +443,14 @@ impl Drop for EveryFrameRebuilt {
     }
 }
 
+/// The activation at the header of `scope`, one on the stack.
+fn header_of<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> ActivationReference {
+    match scope.scope() {
+        crate::heap::walk::Scope::Compiled(running) => heap.header_of_scope(running),
+        _ => scope.standing_activation(),
+    }
+}
+
 /// Records the stack an exit left, from `innermost` down to the bottom;
 /// `inlined` when it left an inlined scope, `trapped` when it is a trap.
 pub(crate) fn record_exit(
@@ -467,7 +475,7 @@ pub(crate) fn record_exit(
     let mut placements = Vec::new();
     let innermost = ScopeCursor::standing(innermost);
     for scope in std::iter::successors(Some(innermost), |scope| scope.below(&mutator.heap)) {
-        let activation = scope.standing_activation();
+        let activation = header_of(&mutator.heap, scope);
         frames.push(describe(&mutator.heap, activation));
         let code = mutator.heap.activation_code(activation);
         let base = mutator.heap.activation_register_base(activation);

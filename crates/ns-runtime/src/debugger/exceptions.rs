@@ -246,7 +246,7 @@ fn still_searching(mutator: &Mutator<'_>, handler: Option<&Root>) -> bool {
     let Some(top) = heap.top_activation() else {
         return false;
     };
-    let Some(selector) = kernel_method(mutator, &StackFrame::Running(top)) else {
+    let Some(selector) = kernel_method(mutator, &StackFrame::running(top)) else {
         return false;
     };
     let Some(handler) = handler else {

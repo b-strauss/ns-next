@@ -596,9 +596,9 @@ pub(crate) fn begin_in<'gc>(
     then: Continuation<'gc>,
     checked: bool,
 ) -> Result<(), &'static str> {
-    if let StackFrame::Running(activation) = stack_frame {
-        mutator.heap.nil_tainted_registers(*activation);
-        mutator.heap.clear_compiled(*activation);
+    if let Some(activation) = stack_frame.read(&mutator.heap).activation() {
+        mutator.heap.nil_tainted_registers(activation);
+        mutator.heap.clear_compiled(activation);
     }
     let captured_frame = stack::reified(&mut mutator.heap, stack_frame);
     retain_reached_frames(mutator, captured_frame, farthest_reach(&code));

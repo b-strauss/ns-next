@@ -51,6 +51,9 @@ pub(crate) mod held {
 
     pub(crate) fn make_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame, _sender: bool) {}
 
+    pub(crate) fn make_sender_readable<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {
+    }
+
     pub(crate) fn read_all(_mutator: &mut Mutator<'_>) {}
 
     pub(crate) fn uncover(_mutator: &mut Mutator<'_>, _passes: Passes) {}
@@ -70,13 +73,16 @@ pub(crate) mod held {
         scope.reified(&mut mutator.heap)
     }
 
-    pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
+    pub(crate) fn receiver<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: &mut ScopeCursor<'gc>,
+    ) -> Value<'gc> {
         scope.receiver(&mutator.heap)
     }
 
     pub(crate) fn register<'gc>(
         mutator: &mut Mutator<'gc>,
-        scope: ScopeCursor<'gc>,
+        scope: &mut ScopeCursor<'gc>,
         register: u16,
     ) -> Value<'gc> {
         scope.register(&mutator.heap, register)

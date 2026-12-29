@@ -86,12 +86,8 @@ pub(crate) fn execute<'gc>(
             held::read_all(mutator);
             let members = &mutator.debug_metadata.members;
             let lines = mutator.heap.describe_activations(members);
-            let compiled = |scope: crate::heap::walk::ScopeCursor<'_>| {
-                (scope.activation())
-                    .is_some_and(|activation| mutator.heap.activation_is_compiled(activation))
-            };
             mutator.last_unhandled_compiled = (mutator.heap.standing_scopes().zip(&lines))
-                .filter(|(scope, _)| compiled(*scope))
+                .filter(|(scope, _)| scope.is_compiled(&mutator.heap))
                 .map(|(_, line)| line.clone())
                 .collect();
             mutator.last_unhandled_stack = lines;
@@ -209,9 +205,9 @@ fn activation_leaf<'gc>(
             }
         }
         SubjectLeaf::HandlerClass => {
-            let scope = scope?;
+            let mut scope = scope?;
             let (class_register, _, _) = handler_registers(mutator, scope)?;
-            held::register(mutator, scope, class_register)
+            held::register(mutator, &mut scope, class_register)
         }
         SubjectLeaf::SetHandlerActive => {
             let scope = scope?;
@@ -257,9 +253,9 @@ fn handler_block<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: FrameReference<'gc>,
 ) -> Option<Value<'gc>> {
-    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
+    let mut scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
     let (_, block_register, _) = handler_registers(mutator, scope)?;
-    Some(held::register(mutator, scope, block_register))
+    Some(held::register(mutator, &mut scope, block_register))
 }
 
 /// The object for `activation`: its frame object, reified on the first
@@ -344,17 +340,13 @@ fn next_active_handler<'gc>(
         if evaluating && walked.is_evaluation_base(&mutator.heap) {
             return None;
         }
-        if let Some(activation) = walked.activation() {
-            let physical = crate::heap::Heap::physical_frame_of(activation);
-            held::make_readable(mutator, physical, true);
-        }
+        held::make_sender_readable(mutator, walked);
         walked = walked.sender(&mutator.heap)?;
         if let Some(UnwindMarker::Handler {
             active_register, ..
         }) = walked.unwind_marker(&mutator.heap)
-            && held::register(mutator, walked, active_register).as_boolean() == Some(true)
+            && held::register(mutator, &mut walked, active_register).as_boolean() == Some(true)
         {
-            // Read again: the register may have had its frame rebuilt.
             return Some(held::reified(mutator, walked));
         }
     }
@@ -591,7 +583,7 @@ mod tests {
                     let members = &mutator.debug_metadata.members;
                     let lines = mutator.heap.describe_activations(members);
                     assert_eq!(lines[0], format!("{first} at 0"), "sent {sent}");
-                    let running = StackFrame::Running(activation);
+                    let running = StackFrame::running(activation);
                     assert_eq!(names(mutator, frame, &running), [first; 3], "sent {sent}");
 
                     mutator.heap.suspend_activations(StackPosition::OUTERMOST);
@@ -679,7 +671,7 @@ mod tests {
                 50
             );
             for activation in &activations {
-                let origin = stack::origin(mutator, &StackFrame::Running(*activation));
+                let origin = stack::origin(mutator, &StackFrame::running(*activation));
                 let method = mutator.heap.activation_method(*activation).expect("one");
                 let Some(Member::Method(selector)) = origin.map(|origin| origin.member) else {
                     panic!("no method");
