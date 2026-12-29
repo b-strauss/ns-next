@@ -195,10 +195,14 @@ pub(super) fn make_closure(
     } = block;
     let site = body.macro_assembler.take_body_words(SITE_WORDS);
     let registers = ClosureRegisters::of_assembler(&body.macro_assembler);
+    let copied: Vec<Operand> = copied
+        .iter()
+        .map(|register| body.operand(*register))
+        .collect();
+    let destination = body.result_operand(destination);
     #[cfg(debug_assertions)]
-    for register in copied {
-        body.macro_assembler
-            .load_frame_register(registers.value, *register);
+    for operand in &copied {
+        body.macro_assembler.load_operand(registers.value, *operand);
     }
     store_program_counter(body);
     check_site(body, site, &registers);
@@ -206,7 +210,7 @@ pub(super) fn make_closure(
     if retains {
         retain_registers(body, &registers);
     }
-    allocate_closure(body, site, destination, copied, stands_in, &registers);
+    allocate_closure(body, site, destination, &copied, stands_in, &registers);
     Lowering::Template
 }
 
@@ -670,12 +674,12 @@ fn retain_registers(body: &mut BodyAssembler, registers: &ClosureRegisters) {
 }
 
 /// The closure, as `Heap::allocate_closure_from_registers` makes it, its
-/// word into the frame's `destination`.
+/// word into `destination`.
 fn allocate_closure(
     body: &mut BodyAssembler,
     site: usize,
-    destination: u16,
-    copied: &[u16],
+    destination: Operand,
+    copied: &[Operand],
     stands_in: bool,
     registers: &ClosureRegisters,
 ) {
@@ -743,14 +747,13 @@ fn allocate_closure(
         field(layout.closure_feedback_base_displacement),
         value,
     );
-    for (position, register) in copied.iter().enumerate() {
+    for (position, operand) in copied.iter().enumerate() {
         let displacement = copied_value_displacement(position);
-        // Read as `allocate_closure_from_registers` reads them, the words
-        // themselves: a debug build checked each before anything was
-        // written (`make_closure`).
-        assembler.load(Width::Word64, value, frame_slot(frame, *register));
-        assembler.store(Width::Word64, field(displacement), value);
+        let copied = macro_assembler.operand_in_register(*operand, value);
+        let assembler = macro_assembler.assembler();
+        assembler.store(Width::Word64, field(displacement), copied);
     }
+    let assembler = macro_assembler.assembler();
     if stands_in {
         // `Heap::closure_variables_word`: the frame itself, or, in a
         // fallback closure's body, the variables frame its own closure ends
@@ -785,7 +788,7 @@ fn allocate_closure(
             value,
         );
     }
-    macro_assembler.store_frame_register(destination, object);
+    macro_assembler.store_operand(destination, object);
     macro_assembler.call_leaf_out_of_line(
         slow,
         Leaf::Allocate.index(),

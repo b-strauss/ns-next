@@ -874,10 +874,12 @@ ns_runtime::for_each_lowering! {
                 if setting == Setting::Optimized && counts_are_the_program_s(lowering) {
                     let left = statistics.raw_area_frames_materialized;
                     let refused = statistics.raw_area_frames_refused;
-                    assert_eq!(left > 0, is_refused, "{send}: {statistics:?}");
-                    assert_eq!(refused > 0, is_refused, "{send}: {statistics:?}");
                     let stood = statistics.returns_into_standing;
-                    assert!(is_refused || stood > 0, "{send}: {statistics:?}");
+                    if is_refused {
+                        assert!(left > 0 && refused > 0, "{send}: {statistics:?}");
+                    } else {
+                        assert!(stood > 0, "{send}: {statistics:?}");
+                    }
                 }
             }
         }

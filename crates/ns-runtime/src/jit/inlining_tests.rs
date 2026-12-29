@@ -144,6 +144,9 @@ pub(crate) struct Recorder {
 /// call did not push where `refused` says so.
 struct RecordedWalk {
     registers: Vec<StackPosition>,
+    /// Where each of those frames lays every callee, for one whose code has an
+    /// area past its registers.
+    callees_past_the_area: Vec<Option<StackPosition>>,
     refused: bool,
     /// Whether the first is that of a callee that had returned into the return
     /// stub.
@@ -175,7 +178,7 @@ struct Placement {
 /// Records a walk, the table asked `lookups_before` times before it.
 pub(crate) fn record_walk(
     mutator: &mut Mutator<'_>,
-    registers: Vec<StackPosition>,
+    frames: Vec<(StackPosition, Option<StackPosition>)>,
     entered_by_call: bool,
     lookups_before: u64,
 ) {
@@ -185,10 +188,12 @@ pub(crate) fn record_walk(
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
     // `walk_exit` answers 0 for an entry the run loop pushed with nothing
     // above it, and the stub materializes nothing.
-    let materializing = registers.len() > 1 || entered_by_call;
+    let materializing = frames.len() > 1 || entered_by_call;
+    let (registers, callees_past_the_area) = frames.into_iter().unzip();
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.walks.push(RecordedWalk {
             registers,
+            callees_past_the_area,
             refused: kind == ExitKind::PushRefused as u64,
             returned: kind == ExitKind::LeftAtReturn as u64,
             entered_by_call,
@@ -202,12 +207,19 @@ pub(crate) fn record_walk(
 
 /// Records the frame `registers`, which the last walk left standing, made the
 /// interpreter's (`held::peel`): a step of that walk, made later.
-pub(crate) fn record_step(mutator: &mut Mutator<'_>, registers: StackPosition) {
+pub(crate) fn record_step(
+    mutator: &mut Mutator<'_>,
+    registers: StackPosition,
+    layout: crate::jit::FrameLayout,
+) {
     let lookups = mutator.jit.return_lookups.get();
     if let Some(recorder) = mutator.jit.recorder.as_mut()
         && let Some(walk) = recorder.walks.last_mut()
     {
         walk.registers.push(registers);
+        let past_the_area = layout.callee_past_the_raw_area();
+        (walk.callees_past_the_area)
+            .push(past_the_area.map(|register| registers.register(register)));
         walk.lookups = lookups - walk.lookups_before;
     }
 }
@@ -4669,9 +4681,6 @@ mod polls {
         /// Whether an object a word the entry loads a machine register from
         /// named when the frame left lies elsewhere.
         moved_object: bool,
-        /// Whether the entry writes a value into a frame word the collector's
-        /// pre-pass may have dropped.
-        rewrites_lost_words: bool,
         /// Whether the copy starts elsewhere.
         moved_copy: bool,
     }
@@ -4702,7 +4711,6 @@ mod polls {
         });
         let head = AtTheHead {
             moved_object,
-            rewrites_lost_words: poll.rewrites_lost_words,
             moved_copy: body.start != left.start,
         };
         HEADS.with_borrow_mut(|heads| heads.push(head));
@@ -4749,144 +4757,6 @@ mod polls {
             heads.iter().any(|head| head.moved_object),
             "an object a machine register is restored with moved during the safepoint: {heads:?}"
         );
-    }
-
-    /// `run: limit` sums the element of `step`, which `kept` holds too, each
-    /// turn allocating a `Float` it stores, and calling nothing. Only the
-    /// block `yes` would be handed were it no Boolean names `kept`, by
-    /// reference, so that nothing does in the loop, and the frame, which made
-    /// no such block, does not keep its word. `run: limit` answers
-    /// `2 * limit - 1`.
-    const A_STEP_TWO_VARIABLES_HOLD: &str = indoc! {"
-        class Subject = Object new (
-          |
-            yes = true.
-          |
-        ) (
-          public run: limit = (
-            |
-              step
-              kept
-              sum ::= 0.
-              index ::= 0.
-              last ::= Array new: 1.
-              large
-            |
-            kept:: {1}.
-            large:: 1.0e300.
-            step:: kept.
-            yes ifTrue: [
-              yes ifFalse: [
-                kept:: nil.
-                ^kept
-              ].
-            ].
-            [index < limit] whileTrue: [
-              last at: 1 put: large.
-              large:: large + 1.0.
-              index:: index + 1.
-              sum:: sum + (step at: 1).
-            ].
-            ^sum = index ifTrue: [index + sum - 1] ifFalse: [0]
-          )
-        )
-    "};
-
-    /// A loop head's entry writes a value the code holds into a frame word
-    /// the collector's pre-pass drops, where the code from the head on may read
-    /// it there -- a register only a block the frame never made reads, bound
-    /// to what another holds -- and the frame that enters there after
-    /// `COLLECT_NURSERY`'s scavenges answers the interpreter's count.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn a_loop_head_s_entry_writes_what_the_collector_nilled() {
-        HEADS.take();
-        let Polled {
-            answer, statistics, ..
-        } = run_polling_with(
-            (A_STEP_TWO_VARIABLES_HOLD, 199),
-            2_000,
-            Some(note_the_head),
-            (
-                |_| {},
-                |interpreter| interpreter.set_stress(StressMode::CollectNursery, true),
-            ),
-        );
-        assert_eq!(answer, 3_999);
-        if a_stress_mode_is_on() {
-            return;
-        }
-        let heads = HEADS.take();
-        assert_eq!(
-            statistics.optimized_switches,
-            heads.len() as u64,
-            "every frame goes back in: {statistics:?}"
-        );
-        assert!(
-            heads.iter().any(|head| head.rewrites_lost_words),
-            "an entry rewrote a lost word: {heads:?}"
-        );
-    }
-
-    /// The register of `kept` in `A_STEP_TWO_VARIABLES_HOLD`, as the machine
-    /// code counts them: past `limit`, the header and `step`.
-    const KEPT: u16 = 2 + crate::bytecode::HEADER_REGISTERS;
-
-    thread_local! {
-        /// What `kept`'s word held as the frame was about to enter at the
-        /// loop's head, and at the first safepoint it stood through after.
-        static KEPT_WORDS: std::cell::RefCell<Vec<u64>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    /// The word itself: where the collector's pre-pass dropped the object
-    /// the frame's `kept` held, the head's entry writes it again, since the
-    /// code takes the word to hold it, and the frame that stands at its next
-    /// safepoint holds there what `step` names.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn the_word_a_loop_head_s_entry_wrote_is_in_the_frame() {
-        KEPT_WORDS.take();
-        let entering: PollHook = |mutator, stopped| {
-            let base = mutator.heap.activation_register_base(stopped.physical);
-            let word = mutator.heap.frame_word_bits(base, KEPT);
-            KEPT_WORDS.with_borrow_mut(|words| words.push(word));
-            // From here on the frame stands, and the next safepoint finds its
-            // words as the code left them.
-            mutator.jit.every_safepoint_exits = false;
-            mutator.jit.at_standing_safepoints =
-                [crate::jit::leaving::AtSafepoint::Look(|mutator| {
-                    let registers = crate::jit::standing::innermost_registers(&mutator.jit)
-                        .expect("the frame stands");
-                    let words = [KEPT, KEPT - 1].map(|register| {
-                        mutator
-                            .heap
-                            .walked_word(registers.register(u32::from(register)))
-                    });
-                    KEPT_WORDS.with_borrow_mut(|kept| kept.extend(words));
-                })]
-                .into();
-        };
-        let Polled { answer, .. } = run_polling_with(
-            (A_STEP_TWO_VARIABLES_HOLD, 199),
-            2_000,
-            Some(entering),
-            (
-                |_| {},
-                |interpreter| interpreter.set_stress(StressMode::CollectNursery, true),
-            ),
-        );
-        assert_eq!(answer, 3_999);
-        if a_stress_mode_is_on() {
-            return;
-        }
-        let words = KEPT_WORDS.take();
-        let [before, after, step] = words[..] else {
-            panic!("the frame entered once and stood once: {words:x?}");
-        };
-        assert_eq!(before, crate::heap::Word::DEAD_REGISTER_BITS);
-        assert_eq!(after, step, "{words:x?}");
-        assert_ne!(after, crate::heap::Word::DEAD_REGISTER_BITS);
     }
 
     /// `materialize::rebuild` on a frame a poll left, from a point a test
@@ -5330,7 +5200,7 @@ mod polls {
                 .standing_activation();
             let words: Vec<u64> = (0..)
                 .map(|register| base.register(register))
-                .take_while(|slot| mutator.heap.activation_stack_top().is_above(*slot))
+                .take(usize::try_from(installed.layout.extent).expect("a small frame"))
                 .map(|slot| mutator.heap.walked_word(slot))
                 .collect();
             // The stack as the walk of an exit finds it, before the frame
@@ -5354,7 +5224,7 @@ mod polls {
             assert_eq!(mutator.heap.retains_registers(activation), made);
             for (register, place) in &retained.registers {
                 let DescribedPlace::Tagged(slot) = place else {
-                    panic!("`count` lies in its frame word: {place:?}");
+                    panic!("`count` lies in a word of the frame: {place:?}");
                 };
                 let expected = if made {
                     words[usize::from(slot.0)]
@@ -8479,7 +8349,7 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
                 .metadata
                 .points
                 .iter()
-                .any(crate::jit::optimizing::metadata::InterruptPoint::needs_a_walk),
+                .any(crate::jit::optimizing::metadata::InterruptPoint::stands_for_more_than_its_activation),
             "no point needs the walk"
         );
         let metadata = crate::jit::optimized_metadata(&mutator.heap, &mut optimized)
@@ -8834,12 +8704,14 @@ struct Met {
 
 /// Holds every walk `recorder` holds to the stack its exit left: each frame
 /// the walk found begins a scope of that stack, and lies where the scope
-/// that called it lays a callee by its own bytecode -- on the slots, a block
-/// machine code called past them --, which the walk did not ask; and the
+/// that called it lays a callee by its own bytecode -- on the slots, or past the
+/// area of a frame that has one, a block machine code called past the arguments
+/// placed there --, which the walk did not ask; and the
 /// walk asked the return addresses' table once for each frame it stepped
 /// to. Answers what the walks met.
 fn check_walks(recorder: &Recorder) -> Met {
     let mut met = Met::default();
+    let mut shifted = Vec::new();
     for walk in &recorder.walks {
         assert_eq!(
             walk.lookups,
@@ -8867,10 +8739,14 @@ fn check_walks(recorder: &Recorder) -> Met {
                 let caller = stack[0];
                 let (first, count) = caller.call.expect("a refused call's sender stands at it");
                 let lies = caller.registers.register_at(*callee).expect("above");
-                if lies == u32::from(first) + u32::from(count) && count > 0 {
+                let area = walk.callees_past_the_area[1];
+                let first = area.map_or(u32::from(first), |area| {
+                    (caller.registers.register_at(area)).expect("above the caller")
+                });
+                if lies == first + u32::from(count) && count > 0 {
                     met.refused_past_the_slots += 1;
                 } else {
-                    assert_eq!(lies, u32::from(first));
+                    assert_eq!(lies, first);
                 }
                 met.refused += 1;
                 0
@@ -8895,18 +8771,29 @@ fn check_walks(recorder: &Recorder) -> Met {
                     continue;
                 };
                 let past = scope.is_block && count > 0;
+                let area = walk.callees_past_the_area.get(step + 1).copied().flatten();
+                let first = area.map_or(u32::from(first), |area| {
+                    (caller.registers.register_at(area)).expect("above the caller")
+                });
+                let count = u32::from(count);
                 if entry {
                     // Whoever began the stretch laid it, some push above the
-                    // sender's window.
-                    if past && !walk.entered_by_call && lies == u32::from(first + count) {
+                    // sender's window, where an earlier walk found it if the
+                    // sender's frame has an area.
+                    let was_shifted = lies == first + count || shifted.contains(callee);
+                    if past && !walk.entered_by_call && was_shifted {
                         met.entered_at_a_shifted_block += 1;
                     }
                     continue;
                 }
                 let shift = if past { count } else { 0 };
-                assert_eq!(lies, u32::from(first + shift), "the callee's place");
+                assert_eq!(lies, first + shift, "the callee's place");
+                if past {
+                    shifted.push(*callee);
+                }
                 here.0 += usize::from(past);
-                here.1 += usize::from(scope.is_initializer && scope.argument_count < count);
+                here.1 +=
+                    usize::from(scope.is_initializer && u32::from(scope.argument_count) < count);
                 position + found + 1
             };
             position = caller;

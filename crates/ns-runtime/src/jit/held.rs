@@ -450,6 +450,14 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
     let is_entry = step.frame.registers == held.entry;
+    #[cfg(test)]
+    let layout = {
+        let address = super::materialize::return_address_of(step.frame.return_address);
+        let installed = mutator.jit.body_at_code_address(address);
+        installed
+            .expect("a frame stands in an installed body")
+            .layout
+    };
     let (entered, below, top) = (held.entered, held.below(), held.top);
     let extent = mutator.heap.stack_extent();
     let exited_physical = mutator.jit.exited_physical.take();
@@ -482,7 +490,7 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     mutator.jit.exited_physical = exited_physical;
     mutator.jit.statistics.frames_peeled += 1;
     #[cfg(test)]
-    super::inlining_tests::record_step(mutator, step.frame.registers);
+    super::inlining_tests::record_step(mutator, step.frame.registers, layout);
     stands_no_more(mutator, index, &step.frame);
     if is_entry {
         mutator.jit.held.remove(index);

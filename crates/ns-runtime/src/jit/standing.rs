@@ -37,8 +37,6 @@ use super::leaving::{LeavingFrame, LeavingRecords};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::{WalkCompiled, WalkedFrame, return_address_of};
 use super::optimizing::description::NotedWord;
-#[cfg(debug_assertions)]
-use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
 use super::optimizing::emit::StandingExit;
 use super::stubs::{BlockWord, ExitKind, REFUSED_AT_THE_BOUND, SavedRegisters};
 use super::{BodyIndex, Called, OptimizedMetadata, Resumption, ReturnCall};
@@ -256,13 +254,6 @@ fn goes_on_at(
     Some((index, stands[place].resume))
 }
 
-/// Where the registers begin of the innermost frame that stands, for a test
-/// that looks at its words.
-#[cfg(all(test, debug_assertions))]
-pub(super) fn innermost_registers(jit: &super::JitState) -> Option<StackPosition> {
-    (jit.standing.as_ref()).map(|standing| standing.innermost)
-}
-
 /// Notes how the stretch that stands was entered, and answers where the run
 /// loop takes its safepoint: at the frame below it that the interpreter
 /// knows, where that frame stands.
@@ -349,10 +340,6 @@ struct FrameMap {
     /// The words it needs where it says so itself: a range of
     /// `Description::noted`.
     noted: Range<usize>,
-    /// The words that stand for a block the code did not make, but for those
-    /// the exit left unwritten.
-    #[cfg(debug_assertions)]
-    unmade: Vec<u32>,
 }
 
 /// A frame of the stretch.
@@ -462,8 +449,6 @@ impl FrameMap {
             needed: 0..0,
             unneeded: 0..0,
             noted: 0..0,
-            #[cfg(debug_assertions)]
-            unmade: Vec::new(),
         }
     }
 
@@ -614,11 +599,7 @@ impl Description {
         #[cfg(not(debug_assertions))]
         let unneeded = arguments;
         #[cfg(debug_assertions)]
-        let unneeded = {
-            let (undescribed, unmade) = undescribed(mutator, map);
-            map.unmade = unmade;
-            arguments.chain(undescribed)
-        };
+        let unneeded = arguments.chain(undescribed(mutator, map));
         map.unneeded = add_map_of(&mut self.words, unneeded);
     }
 
@@ -682,14 +663,6 @@ impl Description {
                 if names.levels.last() != Some(&level) {
                     names.levels.push(level);
                 }
-            }
-            #[cfg(debug_assertions)]
-            for number in &map.unmade {
-                assert_eq!(
-                    mutator.heap.walked_word(registers.register(*number)),
-                    crate::heap::Immediate::NIL.bits(),
-                    "internal: the word of a block that was not made holds nil"
-                );
             }
         }
     }
@@ -1038,7 +1011,7 @@ fn mark_refused_callee(
 /// if it runs the send again: the slots it placed its arguments on, which the
 /// send takes them from (`materialize::give_back_the_sources`), since a
 /// block's callee lies past them; and in optimized code what the description
-/// of the refused call lists.
+/// of the refused call lists, in the frame and in machine registers.
 fn mark_refused_send(
     mutator: &Mutator<'_>,
     standing: &mut StandingFrames,
@@ -1057,6 +1030,11 @@ fn mark_refused_send(
         unreachable!("internal: a call that can be refused is described for it");
     };
     let holds = |noted: NotedWord| holds(mutator, registers, map, noted);
+    // The call's template left the operands its registers hold where they were.
+    point.each_tagged_register(holds, |number| {
+        let word = SavedRegisters::word_of(number);
+        standing.add_register(word, mutator.jit.block.get(word));
+    });
     // One the call wrote over, the send takes back from a slot.
     point.each_tagged_word(holds, |slot| {
         let number = u32::from(slot.0);
@@ -1240,33 +1218,17 @@ fn copy_and_offset(mutator: &Mutator<'_>, map: &FrameMap) -> (Rc<OptimizedMetada
 
 /// The words of a frame of optimized code past its arguments that hold a
 /// tagged word at times, for the check that code reads none that no map
-/// lists here -- everything before the raw area but the words of a header
-/// that are none, the words of the callee, and those of a block the code did
-/// not make --, and those last. Such a word is described as the block and not
-/// as tagged, and the code may go on reading it, to hand the block on to a
-/// scope it inlined. Where the code wrote it before it stopped, it holds
-/// `nil` (`Node::EliminatedBlock`), which names no object, so that no
-/// collection has to know it, and `Description::apply` checks that it does.
-/// An allocation that finds eden full writes nothing: a word it left
-/// unwritten (`StandingExit::unwritten`) holds what lay there before, while a
-/// machine register holds the `nil`. Nothing reads such a word before the
-/// code or the exit writes it, and neither answer names it.
+/// lists here: everything before the area of the values' slots but the words
+/// of a header that are none, and the words of the callee.
 #[cfg(debug_assertions)]
-fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> (Vec<u32>, Vec<u32>) {
+fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> Vec<u32> {
     let body = &mutator.jit.bodies[map.body as usize];
     let (raw_start, argument_count) = (body.layout.raw_start, u32::from(map.argument_count));
     let (copy, offset) = copy_and_offset(mutator, map);
     let Some(point) = copy.descriptions.point(offset) else {
         unreachable!("internal: every address optimized code is left at is described");
     };
-    let mut unmade = unmade_words(&copy, &point);
-    let mut kept = unmade.clone();
-    if map.waits == Awaits::Nothing {
-        let unwritten = &exit_stood_at(mutator, map).unwritten;
-        unmade.retain(|number| {
-            !u16::try_from(*number).is_ok_and(|number| unwritten.binary_search(&number).is_ok())
-        });
-    }
+    let mut kept: Vec<u32> = Vec::new();
     for scope in &point.scopes {
         let Some(inlined) = copy.inlined_scope(scope.scope) else {
             kept.extend(argument_count..argument_count + u32::from(HEADER_REGISTERS));
@@ -1287,35 +1249,10 @@ fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> (Vec<u32>, Vec<u32>) {
         );
     }
     kept.sort_unstable();
-    let undescribed = (argument_count..raw_start)
+    (argument_count..raw_start)
         .take_while(|number| map.owns(*number))
         .filter(|number| kept.binary_search(number).is_err())
-        .collect();
-    (undescribed, unmade)
-}
-
-/// The registers of the frame that stand at `point` for a block the code has
-/// not made, those among them a block of its scope would copy.
-#[cfg(debug_assertions)]
-fn unmade_words(copy: &OptimizedMetadata, point: &Point) -> Vec<u32> {
-    let mut words = Vec::new();
-    let mut add = |scope: u16, places: &[(u16, DescribedPlace)]| {
-        let offset = copy.inlined_scope(scope).map_or(0, |scope| scope.offset);
-        let unmade = places
-            .iter()
-            .filter(|(_, place)| matches!(place, DescribedPlace::Virtual(_)));
-        words.extend(unmade.map(|(register, _)| u32::from(offset + register)));
-    };
-    for scope in &point.scopes {
-        add(scope.scope, &scope.registers);
-        if let Some(retained) = &scope.retained {
-            add(scope.scope, &retained.registers);
-        }
-    }
-    for VirtualObject::Block { home, copied, .. } in &point.objects {
-        add(*home, copied);
-    }
-    words
+        .collect()
 }
 
 /// How many words of the activation stack the stretch that stands lies on,

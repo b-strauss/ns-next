@@ -847,13 +847,14 @@ struct Placement {
 impl Placement {
     /// The moves of the registers `sources` of the code `body` lowers from
     /// where their values lie into the slots from `argument_base`. A source
-    /// that is its slot needs none: the slot holds the argument, since a
-    /// frame's words hold what its code reads there at every call.
+    /// that lies in its slot needs none.
     fn of_arguments(body: &BodyAssembler, argument_base: u16, sources: &[u16]) -> Placement {
         let moves: Vec<(Operand, u16)> = (argument_base..)
             .zip(sources)
-            .filter(|(slot, source)| *slot != **source)
             .map(|(slot, source)| (body.operand(*source), slot))
+            .filter(|(source, slot)| {
+                *source != Operand::Slot(body.macro_assembler.frame_operand_slot(*slot))
+            })
             .collect();
         let slots = |(source, _): &&(Operand, u16)| matches!(source, Operand::Slot(_));
         let in_slots = moves.iter().filter(slots).count();
@@ -1808,7 +1809,7 @@ fn give_back_dead_registers(body: &mut BodyAssembler, callee_header: u16) {
 /// registers, one after another otherwise, which a send does only where no
 /// slot written is a source still to be read (`Placement::impossible`). A
 /// source in a machine register is stored from there, and no store writes
-/// it.
+/// it. The constants come last, when no register is taken any more.
 fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
     let mut free = macro_assembler.roles().placement.into_iter();
     let in_slots = placement
@@ -1827,6 +1828,7 @@ fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
                     macro_assembler.operand_in_register(*source, through)
                 }
                 Operand::Register(register) => *register,
+                Operand::Constant(_) => continue,
             };
             held.push((register, *slot));
         }
@@ -1836,6 +1838,16 @@ fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
     } else {
         let [through, ..] = macro_assembler.roles().placement;
         for (source, slot) in &placement.moves {
+            if matches!(source, Operand::Constant(_)) {
+                continue;
+            }
+            let register = macro_assembler.operand_in_register(*source, through);
+            macro_assembler.store_frame_register(*slot, register);
+        }
+    }
+    let [through, ..] = macro_assembler.roles().placement;
+    for (source, slot) in &placement.moves {
+        if let Operand::Constant(_) = source {
             let register = macro_assembler.operand_in_register(*source, through);
             macro_assembler.store_frame_register(*slot, register);
         }

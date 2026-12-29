@@ -50,6 +50,7 @@ fn tainted_at(
         local_count,
         register_count,
         program_counters,
+        &[],
         u64::MAX,
     )
     .expect("no limit was given")
@@ -1285,7 +1286,8 @@ fn an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs() {
 fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
     // What the collector's pre-pass, a frame object's copy and the
     // debugger read: a frame standing outside a block's stretches finds
-    // its temporaries among the registers it may not read.
+    // its temporaries among the registers it may not read, and one standing
+    // where the evaluation begins does too, until the first is written.
     let mut code = CompiledCode::new(
         crate::bytecode::CodeKind::Method,
         vec![
@@ -1308,6 +1310,7 @@ fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
             .iter()
             .any(|range| range.contains(&15))
     };
+    assert!(tainted(0));
     assert!(!tainted(1));
     assert!(tainted(2));
 }

@@ -185,8 +185,7 @@ impl ArrivalRecords {
         }
     }
 
-    /// What a compile for `key` reads, by ascending head, as
-    /// `Graph::refused_at` searches it.
+    /// What a compile for `key` reads, by ascending head.
     pub(crate) fn of_key(&self, key: Option<CustomizationKey>) -> Vec<LoopArrivals> {
         let mut arrivals: Vec<LoopArrivals> = (self.0.iter())
             .filter(|record| record.key == key)

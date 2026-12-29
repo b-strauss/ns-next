@@ -11,7 +11,8 @@
 //! over floats tags nothing and speculates once, at its entry. A type-case
 //! on a `Float64` goes to its `Float` arm, since the value's class is
 //! `Float`. Every other use that needs a tagged word -- a send, a store, a
-//! return, an integer operation -- converts the value
+//! return, an integer operation, the word of a register blocks share --
+//! converts the value
 //! (`Node::FloatToTagged`), and takes a word made of it before where one
 //! may reach the use (`cache_words`), as Maglev's `GetTaggedValue` caches
 //! its own (`maglev/maglev-reducer-inl.h:1474-1574`). A binding
@@ -21,19 +22,16 @@
 //! operand itself.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
 
-use crate::bytecode::HEADER_REGISTERS;
-use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::Immediate;
 use crate::jit::arrivals::Arrived;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, FloatWord, Graph, HeaderBinding, KeptRegisters, Node, Place,
-    Representation, ScopeId, Standing, StepStarts, ValueDefinition, ValueId, ValueKind,
+    Block, BlockId, End, FloatWord, Graph, Node, Place, Representation, StepStarts,
+    ValueDefinition, ValueId, ValueKind,
 };
-use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
+use super::liveness::block_order;
 use super::verify::Stage;
 
 /// Chooses every value's representation in `graph`, built and not yet
@@ -45,13 +43,9 @@ use super::verify::Stage;
 /// needs a tagged word. Under `Speculation::None`, for a copy that can
 /// never trap, no loop entry is converted: such a phi stays tagged.
 ///
-/// A `Float64` bound to a register a frame node cannot write -- none a block
-/// the code makes shares with it (`Graph::shared`) -- is kept across the node,
-/// the reads of the register's frame word after it replaced by the value
-/// (`repair_across_frames`), and the representations chosen again until nothing
-/// changes. Every binding of a `Float64` the frame must hold as a word -- at a
-/// frame node that does not keep it, or on a way into a merge that does not
-/// carry it on -- is converted where it leaves (`tag_write_backs`). Last,
+/// What a register is bound to is no use of it: a description names a
+/// `Float64` where it lies (`r[vm.machine.raw-area]`), and no `Float` is made
+/// of it until something reads one. Last,
 /// each conversion takes the word an earlier one may have made
 /// (`cache_words`).
 pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
@@ -84,31 +78,19 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         return;
     }
     graph.place_step_starts();
-    // The leftover analysis at each block's top, read once for every
-    // fixed point of the bindings the steps below ask for.
-    let tops = TopsCache::default();
-    // Whether a pass has made of a phi's being a `Float64` what holds for
-    // no other value.
+    // Whether a fold has made of a phi's being a `Float64` what holds for no
+    // other value.
     let mut relied_on = false;
     loop {
-        loop {
-            choose_phi_representations(graph, speculation, relied_on);
-            verified(graph, Stage::PhisChosen, "choosing the phis");
-            // A fold drops the ways into the arms it leaves, whose inputs may
-            // have kept a phi tagged.
-            if !fold_float_type_cases(graph, &tops) {
-                break;
-            }
-            relied_on = true;
-            verified(graph, Stage::PhisPending, "folding the type-cases");
-        }
-        // A read replaced by a `Float64` may make a phi one, or a
-        // type-case foldable.
-        if !repair_across_frames(graph, &tops) {
+        choose_phi_representations(graph, speculation, relied_on);
+        verified(graph, Stage::PhisChosen, "choosing the phis");
+        // A fold drops the ways into the arms it leaves, whose inputs may
+        // have kept a phi tagged.
+        if !fold_float_type_cases(graph) {
             break;
         }
         relied_on = true;
-        verified(graph, Stage::PhisPending, "the repair across frame nodes");
+        verified(graph, Stage::PhisPending, "folding the type-cases");
     }
     convert_loop_entries(graph);
     place_values(graph);
@@ -117,15 +99,12 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         Stage::EntriesConverted,
         "converting the loop entries",
     );
-    let tagged = tag_float_uses(graph, &tops);
+    tag_float_uses(graph);
     place_values(graph);
     verified(graph, Stage::Chosen, "tagging the uses");
-    tag_write_backs(graph, &tops, tagged);
     cache_words(graph);
     place_values(graph);
     graph.representations_chosen = true;
-    // What the repair kept, and where it left a `Float64` for a frame
-    // word, the verifier holds to `keeps` and the frame lifetimes.
     debug_assert_eq!(
         super::verify::verify(graph),
         Ok(()),
@@ -143,251 +122,11 @@ fn verified(graph: &Graph, stage: Stage, pass: &str) {
     );
 }
 
-/// What a register holds as the repair sees it: nothing yet, on a way
-/// not reached; a `Float64`, by the value or the phi of a merge it is;
-/// or anything else -- a tagged value, or its frame word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
-    Unseen,
-    Float(Reference),
-    Other,
-}
-
-/// A `Float64` a register holds: a value, or the phi the repair makes at
-/// the top of a block for a register its ways in bring different
-/// `Float64`s in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Reference {
-    Value(ValueId),
-    Phi(usize, u16),
-}
-
-/// Keeps every `Float64` bound to a register across each frame node that
-/// cannot write the register (`Node::Frame`'s `kept`), so that the code
-/// after the node reads the value rather than the frame word the node
-/// would have left: each such frame read is removed, its uses given the
-/// value -- or a phi made where ways that bring different `Float64`s
-/// meet, as Braun et al.'s construction places one only where a merge
-/// needs it -- and every frame node's `kept` decided afresh. Answers
-/// whether it replaced a read or made a phi, after which the
-/// representations are chosen again (`docs/design/execution.md`,
-/// "Numbers", decision 5).
-fn repair_across_frames(graph: &mut Graph, tops: &TopsCache) -> bool {
-    repair_walking(graph, tops).0
-}
-
-/// What the repair's fixed point spent: how many walks of a block it
-/// made, and in how many rounds over the block order that walked one.
-#[derive(Debug, Clone, Copy)]
-struct RepairWalks {
-    walks: usize,
-    rounds: usize,
-}
-
-/// `repair_across_frames`, answering besides what its fixed point spent.
-/// A block is walked once where its inputs settle at its first walk --
-/// every block of a graph without a loop, in one round -- and again only
-/// where a way in or a read it copies changed. A round walks a block at
-/// most once and carries a change along every way that leads forward in
-/// the block order, so a change waits for the next round only where it
-/// crosses a back edge: the rounds end within the graph's loop nesting
-/// depth plus two -- one more for each back edge a change crosses, and
-/// one that finds nothing new -- Kam and Ullman's bound for iterating in
-/// reverse postorder ("Global data flow analysis and iterative
-/// algorithms", 1976). A `Float64` kept in a register before a loop
-/// nest, whose register a frame node of the innermost loop cannot keep,
-/// takes them: the frame word the node leaves reaches each enclosing
-/// loop's head a round after the loop inside it, and each such round
-/// walks that loop's body again.
-fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
-    let order = block_order(graph);
-    let count = graph.blocks.len();
-    // Every other register holds anything but a `Float64` throughout.
-    let tracked = Tracked::of_graph(graph);
-    let mut entries: Vec<Option<Vec<Held>>> = vec![None; count];
-    // What each way leaves its successor with, by the way's block and the
-    // successor.
-    let mut exits: Exits = vec![Vec::new(); count];
-    // What the frame needs no more at each block's top, which the
-    // walks to the fixed point ask again and again.
-    let dead: Vec<_> = (0..count)
-        .map(|index| tops.of_block(graph, BlockId::of_index(index), true))
-        .collect();
-    // Each frame read whose register holds a `Float64`, and that one.
-    let mut reads: HashMap<ValueId, Reference> = HashMap::new();
-    // The blocks whose `Copy`s read each value: a walk of one reads what
-    // `reads` holds for a frame read's.
-    let mut copiers: HashMap<ValueId, Vec<usize>> = HashMap::new();
-    for block_id in &order {
-        for node in &graph.blocks[block_id.index()].nodes {
-            if let Node::Copy { source, .. } = node {
-                let readers = copiers.entry(*source).or_default();
-                if readers.last() != Some(&block_id.index()) {
-                    readers.push(block_id.index());
-                }
-            }
-        }
-    }
-    // A walk answers from its block's entry and the `reads` its copies
-    // read alone: a block is walked again only where one of them changed,
-    // so that the rounds to the fixed point walk only what can change.
-    let mut stale = vec![true; count];
-    let mut spent = RepairWalks {
-        walks: 0,
-        rounds: 0,
-    };
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let walked_before = spent.walks;
-        for block_id in &order {
-            let index = block_id.index();
-            if !std::mem::replace(&mut stale[index], false) {
-                continue;
-            }
-            spent.walks += 1;
-            let entry = entry_held(graph, index, &exits, &tracked, &dead[index]);
-            if entries[index].as_ref() != Some(&entry) {
-                entries[index] = Some(entry.clone());
-                changed = true;
-            }
-            let mut changed_reads = Vec::new();
-            for (successor, held) in walk_held(
-                graph,
-                index,
-                (entry, &tracked),
-                &mut reads,
-                &mut changed_reads,
-                None,
-            ) {
-                let ways = &mut exits[index];
-                match ways.iter_mut().find(|(each, _)| *each == successor) {
-                    Some((_, brought)) if *brought == held => continue,
-                    Some((_, brought)) => *brought = held,
-                    None => ways.push((successor, held)),
-                }
-                changed = true;
-                stale[successor] = true;
-            }
-            for value in changed_reads {
-                changed = true;
-                for reader in copiers.get(&value).into_iter().flatten() {
-                    stale[*reader] = true;
-                }
-            }
-        }
-        if spent.walks > walked_before {
-            spent.rounds += 1;
-        }
-    }
-    // What each phi the walks took a merge for would join, by block and
-    // register, so that a compile makes the same graph every time.
-    let mut joined: BTreeMap<Reference, Vec<Reference>> = BTreeMap::new();
-    for (block, entry) in entries.iter().enumerate() {
-        for (slot, held) in entry.iter().flatten().enumerate() {
-            let register = tracked.registers[slot];
-            if *held != Held::Float(Reference::Phi(block, register)) {
-                continue;
-            }
-            let inputs = graph.blocks[block]
-                .predecessors
-                .iter()
-                .map(|predecessor| {
-                    let brought = exit_of(&exits, predecessor.index(), block)
-                        .expect("internal: every way into a reached block is walked");
-                    match brought[slot] {
-                        Held::Float(reference) => reference,
-                        held => unreachable!(
-                            "internal: a repair phi's input is a Float64, not {held:?}"
-                        ),
-                    }
-                })
-                .collect();
-            joined.insert(Reference::Phi(block, register), inputs);
-        }
-    }
-    // The phis the merges need, each made once.
-    let needed = needed_references(&joined);
-    let mut phis: BTreeMap<Reference, ValueId> = BTreeMap::new();
-    for phi in joined.keys() {
-        if needed[phi] == *phi {
-            phis.insert(*phi, new_value(graph, Representation::Float64));
-        }
-    }
-    let resolve = |reference: Reference| {
-        let source = needed.get(&reference).copied().unwrap_or(reference);
-        match source {
-            Reference::Value(value) => value,
-            Reference::Phi(..) => phis[&source],
-        }
-    };
-    for (phi, &value) in &phis {
-        let Reference::Phi(block, register) = *phi else {
-            unreachable!("internal: a repair phi joins what its ways bring");
-        };
-        let inputs = joined[phi].iter().map(|input| resolve(*input)).collect();
-        graph.blocks[block].phis.push(super::graph::Phi {
-            register: Some(register),
-            value,
-            inputs,
-            arrives: None,
-        });
-    }
-    // Every frame node's `kept`.
-    for block_id in &order {
-        let index = block_id.index();
-        let Some(entry) = entries[index].clone() else {
-            continue;
-        };
-        let mut kept = Vec::new();
-        let mut unchanged = Vec::new();
-        let ways = walk_held(
-            graph,
-            index,
-            (entry, &tracked),
-            &mut reads,
-            &mut unchanged,
-            Some(&mut kept),
-        );
-        debug_assert!(
-            unchanged.is_empty(),
-            "internal: the repair's walks reached their fixed point"
-        );
-        debug_assert!(
-            ways.iter().all(|(successor, held)| exits[index]
-                .iter()
-                .any(|(each, brought)| each == successor && brought == held)),
-            "internal: the repair's last walk leaves each way as its fixed point did"
-        );
-        for (position, registers) in kept {
-            if let Node::Frame { kept, .. } = &mut graph.blocks[index].nodes[position] {
-                *kept = KeptRegisters::from_registers(registers);
-            }
-        }
-    }
-    let replaced: HashMap<ValueId, ValueId> = reads
-        .into_iter()
-        .map(|(read, reference)| (read, resolve(reference)))
-        .collect();
-    if replaced.is_empty() && phis.is_empty() {
-        return (false, spent);
-    }
-    remove_replaced_reads(graph, &replaced);
-    place_values(graph);
-    (true, spent)
-}
-
 /// What each name stands for, of the merges `joined` holds with what their
 /// ways bring, and of what those bring: itself, or, for a merge every way
 /// into which brings one and the same in the end, that one, which needs no
 /// phi.
 ///
-/// The repair's walks take a merge for good where two ways bring different
-/// `Float64`s, also where they do so only until the change of one has come
-/// round a loop: a loop's head an enclosing loop's phi reaches is brought
-/// that phi from before the loop while its back edge still brings what the
-/// head held a round ago. A phi of such a merge would be one `Float64` twice,
-/// and cost a register, a slot of the raw area and a move at every way.
 /// `cache_words` asks for a word at every top between a tagging and the
 /// value's definition, most of which merge nothing.
 ///
@@ -465,383 +204,17 @@ fn needed_references<Name: Copy + Eq + Ord + std::hash::Hash>(
         .collect()
 }
 
-/// What each block's ways out leave their successors with, by the
-/// block's index: each successor's index and what its way brings, by
-/// tracked register (`Tracked`).
-type Exits = Vec<Vec<(usize, Vec<Held>)>>;
-
-/// The registers the repair follows, each a slot of what it holds: those
-/// a `Float64` can reach -- a `Float64` phi's, and the destination of a
-/// node that defines one or of a `Copy` of one or of a frame read's
-/// value, which the repair may make one. Every other register holds
-/// anything but a `Float64` throughout, so the walks to the fixed point
-/// spend nothing on it.
-struct Tracked {
-    /// The tracked registers, ascending, by slot.
-    registers: Vec<u16>,
-    /// Each register's slot, by register number, `None` if untracked.
-    slots: Vec<Option<usize>>,
-}
-
-impl Tracked {
-    fn of_graph(graph: &Graph) -> Tracked {
-        // A frame read's value is a `Float64`'s only where its register
-        // is tracked, and a `Copy` of it makes its destination tracked:
-        // grown to its fixed point from the registers a `Float64` is
-        // defined in.
-        let mut tracked: std::collections::HashSet<u16> = std::collections::HashSet::new();
-        let mut copies: Vec<(u16, ValueId)> = Vec::new();
-        let mut frame_reads: HashMap<ValueId, u16> = HashMap::new();
-        for block in &graph.blocks {
-            for phi in &block.phis {
-                if graph.is_float(phi.value) {
-                    tracked.extend(phi.register);
-                }
-            }
-            for node in &block.nodes {
-                match node {
-                    Node::FrameRead { register, value } => {
-                        frame_reads.insert(*value, *register);
-                    }
-                    Node::Copy {
-                        destination_register,
-                        source,
-                    } => {
-                        if graph.is_float(*source) {
-                            tracked.insert(*destination_register);
-                        } else {
-                            copies.push((*destination_register, *source));
-                        }
-                    }
-                    Node::IntegerBinary {
-                        destination_register,
-                        value,
-                        ..
-                    }
-                    | Node::FloatOperation {
-                        destination_register,
-                        value,
-                        ..
-                    }
-                    | Node::NewArray {
-                        destination_register,
-                        value,
-                        ..
-                    } if graph.is_float(*value) => {
-                        tracked.insert(*destination_register);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut grown = true;
-        while grown {
-            grown = false;
-            for (destination, source) in &copies {
-                if !tracked.contains(destination)
-                    && frame_reads
-                        .get(source)
-                        .is_some_and(|register| tracked.contains(register))
-                {
-                    tracked.insert(*destination);
-                    grown = true;
-                }
-            }
-        }
-        let mut registers: Vec<u16> = tracked.into_iter().collect();
-        registers.sort_unstable();
-        registers.dedup();
-        let length = registers.last().map_or(0, |last| usize::from(*last) + 1);
-        let mut slots = vec![None; length];
-        for (slot, register) in registers.iter().enumerate() {
-            slots[usize::from(*register)] = Some(slot);
-        }
-        Tracked { registers, slots }
-    }
-
-    /// `register`'s slot, if tracked.
-    fn slot(&self, register: u16) -> Option<usize> {
-        self.slots.get(usize::from(register)).copied().flatten()
-    }
-}
-
-/// What the way from the block at `predecessor` brings into the block at
-/// `block`, once walked.
-fn exit_of(exits: &Exits, predecessor: usize, block: usize) -> Option<&[Held]> {
-    exits[predecessor]
-        .iter()
-        .find(|(successor, _)| *successor == block)
-        .map(|(_, held)| held.as_slice())
-}
-
-/// A register number of a graph, which fits a `u16`.
-fn register_number(register: usize) -> u16 {
-    u16::try_from(register).expect("internal: a register number fits a u16")
-}
-
-/// What each register holds at the top of the block at `index`, from
-/// what its ways in leave it: a phi's register its phi, if a `Float64`; a
-/// register its ways in bring one `Float64` in, that one; different
-/// `Float64`s, the repair's phi; anything else, or a register the frame
-/// needs no more there (`dead`), `Held::Other`, as is one a frame an earlier
-/// copy refused at a loop's head brought something in (`LoopArrivals`): the
-/// frame would have to bring that very `Float64`. The entry block's registers
-/// are their frame words.
-fn entry_held(
-    graph: &Graph,
-    index: usize,
-    exits: &Exits,
-    tracked: &Tracked,
-    dead: &[Range<u16>],
-) -> Vec<Held> {
-    let count = tracked.registers.len();
-    if index == 0 {
-        return vec![Held::Other; count];
-    }
-    let block = &graph.blocks[index];
-    let mut entry = vec![Held::Unseen; count];
-    for predecessor in &block.predecessors {
-        let Some(brought) = exit_of(exits, predecessor.index(), index) else {
-            continue;
-        };
-        for ((held, brought), register) in entry.iter_mut().zip(brought).zip(&tracked.registers) {
-            *held = match (*held, *brought) {
-                (Held::Unseen, brought) | (brought, Held::Unseen) => brought,
-                (Held::Float(first), Held::Float(second)) if first == second => Held::Float(first),
-                (Held::Float(_), Held::Float(_)) => Held::Float(Reference::Phi(index, *register)),
-                _ => Held::Other,
-            };
-        }
-    }
-    for register in graph.refused_at(BlockId::of_index(index)) {
-        if let Some(slot) = tracked.slot(register) {
-            entry[slot] = Held::Other;
-        }
-    }
-    // A phi decides its register whatever the ways bring, the first phi
-    // of a register deciding it; that decides over a phi.
-    for phi in block.phis.iter().rev() {
-        let Some(slot) = phi.register.and_then(|register| tracked.slot(register)) else {
-            continue;
-        };
-        entry[slot] = if graph.is_float(phi.value) {
-            Held::Float(Reference::Value(phi.value))
-        } else {
-            Held::Other
-        };
-    }
-    for range in dead {
-        let first = tracked
-            .registers
-            .partition_point(|register| *register < range.start);
-        for (held, _) in entry[first..]
-            .iter_mut()
-            .zip(&tracked.registers[first..])
-            .take_while(|(_, register)| **register < range.end)
-        {
-            *held = Held::Other;
-        }
-    }
-    entry
-}
-
-/// Walks the block at `index` from `held`, its top's, and answers what
-/// each way out leaves its successor with: each frame read whose register
-/// holds a `Float64` recorded in `reads` with that one, each read whose
-/// record changed in `changed`, and, given `kept`, the registers each
-/// frame node keeps, by the node's position.
-fn walk_held(
-    graph: &Graph,
-    index: usize,
-    (mut held, tracked): (Vec<Held>, &Tracked),
-    reads: &mut HashMap<ValueId, Reference>,
-    changed: &mut Vec<ValueId>,
-    mut kept: Option<&mut Vec<(usize, Vec<u16>)>>,
-) -> Vec<(usize, Vec<Held>)> {
-    let block = &graph.blocks[index];
-    let mut ways = Vec::new();
-    let float_of = |value: ValueId, reads: &HashMap<ValueId, Reference>| {
-        if let Some(reference) = reads.get(&value) {
-            return Held::Float(*reference);
-        }
-        if graph.is_float(value) {
-            Held::Float(Reference::Value(value))
-        } else {
-            Held::Other
-        }
-    };
-    for (position, node) in block.nodes.iter().enumerate() {
-        if let Some(fallback) = node.fallback() {
-            ways.push((fallback.index(), held.clone()));
-        }
-        match node {
-            Node::FrameRead { register, value } => {
-                let mut other = Held::Other;
-                let slot = match tracked.slot(*register) {
-                    Some(slot) => &mut held[slot],
-                    None => &mut other,
-                };
-                match *slot {
-                    Held::Float(reference) => {
-                        if reads.insert(*value, reference) != Some(reference) {
-                            changed.push(*value);
-                        }
-                    }
-                    _ => {
-                        if reads.remove(value).is_some() {
-                            changed.push(*value);
-                        }
-                        *slot = Held::Other;
-                    }
-                }
-            }
-            Node::Copy {
-                destination_register,
-                source,
-            } => {
-                if let Some(slot) = tracked.slot(*destination_register) {
-                    held[slot] = float_of(*source, reads);
-                }
-            }
-            Node::IntegerBinary {
-                destination_register,
-                value,
-                ..
-            }
-            | Node::FloatOperation {
-                destination_register,
-                value,
-                ..
-            }
-            | Node::NewArray {
-                destination_register,
-                value,
-                ..
-            } => {
-                if let Some(slot) = tracked.slot(*destination_register) {
-                    held[slot] = float_of(*value, reads);
-                }
-            }
-            Node::Frame { .. } => {
-                let mut registers = Vec::new();
-                // Asked once a node, and only where a register holds a
-                // `Float64`.
-                let after = if held.iter().any(|slot| matches!(slot, Held::Float(_))) {
-                    dead_after(graph, node)
-                } else {
-                    SortedRanges::default()
-                };
-                for (slot, number) in held.iter_mut().zip(&tracked.registers) {
-                    let number = *number;
-                    if matches!(slot, Held::Float(_)) && keeps_given(graph, node, number, &after) {
-                        registers.push(number);
-                    } else {
-                        *slot = Held::Other;
-                    }
-                }
-                if let Some(kept) = kept.as_deref_mut() {
-                    kept.push((position, registers));
-                }
-            }
-            Node::Overlay { ranges } => {
-                for (slot, register) in held.iter_mut().zip(&tracked.registers) {
-                    if ranges.iter().any(|range| range.contains(register)) {
-                        *slot = Held::Other;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // The last way out takes what the registers hold itself.
-    let successors = block.end.successors();
-    if let Some((last, others)) = successors.split_last() {
-        for successor in others {
-            ways.push((successor.index(), held.clone()));
-        }
-        ways.push((last.index(), held));
-    }
-    ways
-}
-
-/// Whether the frame node `node` keeps `register`, bound to a `Float64`:
-/// whether nothing its instruction runs can write the register's frame
-/// word -- not the register it writes, none on or past its callee's
-/// argument slots, none the frame needs no more after it, where the
-/// frame may hold what a callee left, and none a block may name
-/// (`Graph::shared`), which such a block reads and writes in its frame word
-/// wherever it runs -- nor reads it unnamed: no header binding of the node's
-/// inlined scope, its receiver or its current class, which a template
-/// reads from its frame's header without naming it among its operands --
-/// a send to `self`, a lexical, `super` or outer send, an own slot's
-/// access -- so that the header holds the tagged word the interpreter's
-/// activation would. A register the node reads by name is bound to the
-/// value's tagging before it (`tag_float_uses`), which its frame word then
-/// holds.
-pub(crate) fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
-    keeps_given(graph, node, register, &dead_after(graph, node))
-}
-
-/// The registers the frame needs no more after the frame node
-/// `node`, nothing for any other node.
-fn dead_after(graph: &Graph, node: &Node) -> SortedRanges {
-    match node {
-        Node::Frame {
-            scope,
-            program_counter,
-            ..
-        } => graph.dead_at(*scope, program_counter + 1),
-        _ => SortedRanges::default(),
-    }
-}
-
-/// `keeps`, given `after`, what `dead_after` answers for `node`.
-fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &SortedRanges) -> bool {
-    let Node::Frame {
-        scope,
-        instruction,
-        written,
-        ..
-    } = node
-    else {
-        return false;
-    };
-    if *written == Some(register) || !instruction.falls_through() || graph.shared.contains(register)
-    {
-        return false;
-    }
-    let graph_scope = graph.scopes.get(scope.0 as usize);
-    if let Some(graph_scope) = graph_scope
-        && graph_scope.parent.is_some()
-        && [HeaderBinding::Receiver, HeaderBinding::CurrentClass]
-            .into_iter()
-            .any(|binding| graph_scope.header_register(binding) == register)
-    {
-        return false;
-    }
-    let offset = graph_scope.map_or(0, |scope| scope.offset);
-    if let Some((argument_base, _)) = instruction.argument_slots()
-        && register >= offset.saturating_add(argument_base)
-    {
-        return false;
-    }
-    !after.contains(register)
-}
-
-/// Removes every frame read `replaced` names, giving each of its uses the
-/// value that replaces it -- followed through a chain of replacements --
-/// and moving each block's step starts with the nodes. A conversion into
-/// a `Float64` (`Node::TaggedToFloat`) whose input a replacement made a
-/// `Float64` -- a loop entry's, converted where a fold took the loop's
-/// back edges, whose tagged input the repair then replaced by the value it
-/// read -- is removed the same way, its uses given its input: the input is
-/// a `Float` already, and a conversion reads only a tagged word. Answers,
-/// by block, whether it changed the block.
-fn remove_replaced_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>) -> Vec<bool> {
+/// Gives each use of a value `replaced` names the one that replaces it --
+/// followed through a chain of replacements -- and removes the conversions
+/// that defined one, moving each block's step starts with the nodes. A
+/// conversion into a `Float64` (`Node::TaggedToFloat`) whose input a
+/// replacement made a `Float64` is removed the same way, its uses given its
+/// input: the input is a `Float` already, and a conversion reads only a tagged
+/// word.
+fn replace_values(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>) {
     let mut replaced = replaced.clone();
-    let mut changed = vec![false; graph.blocks.len()];
     loop {
-        replace_reads(graph, &replaced, &mut changed);
+        replace_once(graph, &replaced);
         let redundant: Vec<(ValueId, ValueId)> = graph
             .blocks
             .iter()
@@ -861,26 +234,16 @@ fn remove_replaced_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>
     for value in replaced.keys() {
         graph.values[value.index()].block = BlockId::REMOVED;
     }
-    changed
 }
 
-/// `remove_replaced_reads`'s pass over every block, which records in
-/// `changed` the blocks it changed.
-fn replace_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>, changed: &mut [bool]) {
-    let resolved = |mut value: ValueId| {
-        while let Some(next) = replaced.get(&value) {
-            value = *next;
+/// `replace_values`'s pass over every block.
+fn replace_once(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>) {
+    let resolve = |operand: &mut ValueId| {
+        while let Some(next) = replaced.get(operand) {
+            *operand = *next;
         }
-        value
     };
-    for (block, changed) in graph.blocks.iter_mut().zip(changed) {
-        let mut resolve = |operand: &mut ValueId| {
-            let value = resolved(*operand);
-            if value != *operand {
-                *operand = value;
-                *changed = true;
-            }
-        };
+    for block in &mut graph.blocks {
         for phi in &mut block.phis {
             for input in &mut phi.inputs {
                 resolve(input);
@@ -888,33 +251,27 @@ fn replace_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>, change
         }
         let length = block.nodes.len();
         let mut moved = vec![0; length + 1];
-        let mut kept_nodes = Vec::with_capacity(length);
-        for (position, node) in std::mem::take(&mut block.nodes).into_iter().enumerate() {
-            moved[position] = kept_nodes.len();
-            if let Node::FrameRead { value, .. }
-            | Node::TaggedToFloat { value, .. }
-            | Node::FloatToTagged { value, .. }
-            | Node::FloatForBlocks { value, .. } = node
+        let mut left = Vec::with_capacity(length);
+        for (position, mut node) in std::mem::take(&mut block.nodes).into_iter().enumerate() {
+            moved[position] = left.len();
+            if let Node::TaggedToFloat { value, .. } | Node::FloatToTagged { value, .. } = node
                 && replaced.contains_key(&value)
             {
                 continue;
             }
-            let mut node = node;
             for operand in node.uses_mut() {
                 resolve(operand);
             }
-            kept_nodes.push(node);
+            left.push(node);
         }
-        moved[length] = kept_nodes.len();
-        let removed_any = kept_nodes.len() != length;
-        block.nodes = kept_nodes;
+        moved[length] = left.len();
+        block.nodes = left;
         for (start, _) in &mut block.step_starts {
             *start = moved[*start];
         }
         if let Some(operand) = block.end.uses_mut() {
             resolve(operand);
         }
-        *changed |= removed_any;
     }
 }
 
@@ -973,15 +330,6 @@ fn reachable_blocks(graph: &Graph) -> Vec<bool> {
     reachable
 }
 
-#[cfg(test)]
-fn successors_of(graph: &Graph) -> Vec<Vec<usize>> {
-    graph
-        .blocks
-        .iter()
-        .map(|block| block.successors().into_iter().map(BlockId::index).collect())
-        .collect()
-}
-
 /// Whether `input`, the input of a phi of the loop head `head` from
 /// `predecessor`, is one the edge into the loop converts: a way in from
 /// before the loop -- a back edge leads to a block at or before its own
@@ -1024,15 +372,13 @@ fn converted_at_entry(
 /// inputs, so that a loop phi whose back edge brings only the phi itself
 /// converts nothing on speculation alone.
 ///
-/// Once a fold or a repair has `relied_on` the choice, a phi that is a
-/// `Float64` stays one, reached by such a node or not. A fold took a type-case
-/// on it for a `Float`'s without a test, and the repair replaced a frame read
-/// past a frame node by it, which only a `Float64` lives across; neither is
-/// undone. The next fold may drop the way back that brought the phi its one
-/// `Float64` -- behind a type-case whose `Float` arm no execution took, folded
-/// to its trap -- and the phi made tagged then would be no `Float` for certain,
-/// and hold nothing past the node. No input makes such a phi tagged either: a
-/// repair makes more of them `Float64`s, and a fold leaves fewer.
+/// Once a fold has `relied_on` the choice, a phi that is a `Float64` stays
+/// one, reached by such a node or not: the fold took a type-case on it for a
+/// `Float`'s without a test, which is not undone. The next fold may drop the
+/// way back that brought the phi its one `Float64` -- behind a type-case whose
+/// `Float` arm no execution took, folded to its trap -- and the phi made
+/// tagged then would be no `Float` for certain. No input makes such a phi
+/// tagged either: a fold leaves fewer of them.
 ///
 /// A conversion into a `Float64` whose input a phi's choice made one -- a loop
 /// a fold took the way back of converts its entry in place, and an enclosing
@@ -1139,7 +485,7 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation, relie
             .flat_map(|block| &block.nodes)
             .any(decodes_a_float)
     {
-        remove_replaced_reads(graph, &HashMap::new());
+        replace_values(graph, &HashMap::new());
         place_values(graph);
     }
 }
@@ -1150,7 +496,7 @@ fn choose_phi_representations(graph: &mut Graph, speculation: Speculation, relie
 /// receiver where it has neither; the ways into the arms left are dropped,
 /// and with them every way from a block no longer reached. Answers whether
 /// it folded any.
-fn fold_float_type_cases(graph: &mut Graph, tops: &TopsCache) -> bool {
+fn fold_float_type_cases(graph: &mut Graph) -> bool {
     let reachable = reachable_blocks(graph);
     let mut folded = false;
     for index in 0..graph.blocks.len() {
@@ -1203,7 +549,7 @@ fn fold_float_type_cases(graph: &mut Graph, tops: &TopsCache) -> bool {
         folded = true;
     }
     if folded {
-        remove_unreachable_blocks(graph, tops);
+        remove_unreachable_blocks(graph);
     }
     folded
 }
@@ -1215,14 +561,12 @@ fn fold_float_type_cases(graph: &mut Graph, tops: &TopsCache) -> bool {
 /// order, so that a back edge stays one; a head whose back edges were all
 /// removed heads no loop, its ways in converting what a `Float64` phi of
 /// it takes tagged as a loop's entry would; a block left one way in loses
-/// its phis, each use reading the value the way brings, and each frame
-/// read past it of a register the way binds to a value its frame word
-/// does not hold reads that value instead
-/// (`forward_unwritten_frame_reads`). The values the removed blocks
+/// its phis, each use reading the value the way brings. The values the removed
+/// blocks
 /// defined stay in the value table, read by nothing, their block
 /// `BlockId::REMOVED`, so that a lookup of one fails and `verify` refuses
 /// a use of one.
-fn remove_unreachable_blocks(graph: &mut Graph, tops: &TopsCache) {
+fn remove_unreachable_blocks(graph: &mut Graph) {
     let reachable = reachable_blocks(graph);
     for (block, _) in graph
         .blocks
@@ -1300,10 +644,8 @@ fn remove_unreachable_blocks(graph: &mut Graph, tops: &TopsCache) {
     place_values(graph);
     // A `Float64` phi of a loop whose back edges went took its tagged
     // inputs from before the loop to the entry's conversion, which
-    // `convert_loop_entries` makes only at a loop's head; and the repair
-    // may have given its value to reads past a frame node that keeps it,
-    // where a tagged word does not hold. So its ways in convert those
-    // inputs now, as they would have into the loop, however many ways
+    // `convert_loop_entries` makes only at a loop's head. So its ways in
+    // convert those inputs now, as they would have into the loop, however many ways
     // there are -- a conditional's arms both may lead to the head -- each
     // trapping at the head's instruction as the entry's would. From the
     // last back, so that a split moves only heads already converted.
@@ -1324,242 +666,9 @@ fn remove_unreachable_blocks(graph: &mut Graph, tops: &TopsCache) {
         }
     }
     if !joined_no_more.is_empty() {
-        remove_replaced_reads(graph, &joined_no_more);
+        replace_values(graph, &joined_no_more);
     }
     place_values(graph);
-    forward_unwritten_frame_reads(graph, tops);
-}
-
-/// Whether a frame read may read a register bound to a value its frame
-/// word does not hold, as the bindings' fixed point would find it
-/// (`liveness::entry_bindings`): found over two bits a register, whether
-/// it may be bound to a value and whether that binding may be unwritten,
-/// each a union over the ways in -- a cheaper question than the fixed
-/// point's, whose answer `forward_unwritten_frame_reads` asks after every
-/// fold, and which a fold that leaves every merge's bindings as they were
-/// answers no. A binding may turn unwritten where it is not written to:
-/// at a merge's top, where the ways bring it unwritten under one phi.
-fn may_read_unwritten(graph: &Graph) -> bool {
-    let order = block_order(graph);
-    let count = graph.blocks.len();
-    let registers = super::liveness::named_registers(graph);
-    let words = registers.div_ceil(64);
-    // Each register's two bits, as words: the may be bound, then the may
-    // be unwritten.
-    let width = 2 * words;
-    let set = |bits: &mut [u64], register: usize| bits[register / 64] |= 1 << (register % 64);
-    let holds = |bits: &[u64], register: usize| bits[register / 64] & (1 << (register % 64)) != 0;
-    // The bits at each block's top, and what its end leaves its
-    // successors with; a fast path's fallback leaves before the node.
-    let mut entries = vec![0u64; count * width];
-    let mut ends = vec![0u64; count * width];
-    let mut fallbacks: Vec<Vec<(usize, Vec<u64>)>> = vec![Vec::new(); count];
-    let mut walked = vec![false; count];
-    let mut bits = vec![0u64; width];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for block_id in &order {
-            let index = block_id.index();
-            let block = &graph.blocks[index];
-            bits.fill(0);
-            for predecessor in &block.predecessors {
-                let predecessor = predecessor.index();
-                if !walked[predecessor] {
-                    continue;
-                }
-                let brought = if graph.blocks[predecessor].end.leads_to(*block_id) {
-                    Some(&ends[predecessor * width..(predecessor + 1) * width])
-                } else {
-                    fallbacks[predecessor]
-                        .iter()
-                        .find(|(successor, _)| *successor == index)
-                        .map(|(_, brought)| brought.as_slice())
-                };
-                for (word, each) in bits.iter_mut().zip(brought.into_iter().flatten()) {
-                    *word |= each;
-                }
-            }
-            let (bound, unwritten) = bits.split_at_mut(words);
-            for phi in &block.phis {
-                if let Some(register) = phi.register.map(usize::from)
-                    && register < registers
-                {
-                    set(bound, register);
-                    set(unwritten, register);
-                }
-            }
-            let entry = &mut entries[index * width..(index + 1) * width];
-            if walked[index] && *entry == *bits {
-                continue;
-            }
-            entry.copy_from_slice(&bits);
-            walked[index] = true;
-            changed = true;
-            fallbacks[index].clear();
-            for (position, node) in block.nodes.iter().enumerate() {
-                if let Some(fallback) = node.fallback()
-                    && block.exit_position(fallback) == Some(position)
-                {
-                    fallbacks[index].push((fallback.index(), bits.clone()));
-                }
-                walk_unwritten(node, bits.split_at_mut(words));
-            }
-            ends[index * width..(index + 1) * width].copy_from_slice(&bits);
-        }
-    }
-    order.iter().any(|block_id| {
-        let index = block_id.index();
-        bits.copy_from_slice(&entries[index * width..(index + 1) * width]);
-        graph.blocks[index].nodes.iter().any(|node| {
-            let read_unwritten = matches!(node, Node::FrameRead { register, .. }
-                if holds(&bits[words..], usize::from(*register)));
-            walk_unwritten(node, bits.split_at_mut(words));
-            read_unwritten
-        })
-    })
-}
-
-/// What `node` does to the two bits of `may_read_unwritten`, as `bind`
-/// does to the bindings: a frame read binds its register written, a node
-/// that defines one into a register binds it unwritten, a frame node
-/// leaves every register it does not keep its frame word's, and an
-/// overlay ends its registers' bindings.
-fn walk_unwritten(node: &Node, (bound, unwritten): (&mut [u64], &mut [u64])) {
-    let bit = |register: usize| (register / 64, 1u64 << (register % 64));
-    match node {
-        Node::FrameRead { register, .. } => {
-            let (word, mask) = bit(usize::from(*register));
-            bound[word] |= mask;
-            unwritten[word] &= !mask;
-        }
-        Node::Copy {
-            destination_register,
-            ..
-        }
-        | Node::IntegerBinary {
-            destination_register,
-            ..
-        }
-        | Node::FloatOperation {
-            destination_register,
-            ..
-        }
-        | Node::NewArray {
-            destination_register,
-            ..
-        } => {
-            let (word, mask) = bit(usize::from(*destination_register));
-            bound[word] |= mask;
-            unwritten[word] |= mask;
-        }
-        Node::Frame { kept, .. } => {
-            let mut keeping = vec![0u64; if kept.is_empty() { 0 } else { bound.len() }];
-            for register in kept {
-                let (word, mask) = bit(usize::from(*register));
-                if let Some(each) = keeping.get_mut(word) {
-                    *each |= mask;
-                }
-            }
-            for (word, (bound, unwritten)) in bound.iter_mut().zip(unwritten.iter_mut()).enumerate()
-            {
-                let keeping = keeping.get(word).copied().unwrap_or(0);
-                *bound &= keeping;
-                *unwritten &= keeping;
-            }
-        }
-        Node::Overlay { ranges } => {
-            let count = bound.len() * 64;
-            for range in ranges {
-                for register in usize::from(range.start)..usize::from(range.end).min(count) {
-                    let (word, mask) = bit(register);
-                    bound[word] &= !mask;
-                    unwritten[word] &= !mask;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Whether the bindings' fixed point finds a frame read to forward: what
-/// `may_read_unwritten` is held to in a debug build.
-fn forwards_any(graph: &Graph, tops: &TopsCache) -> bool {
-    let order = block_order(graph);
-    let positions = super::liveness::Positions::of_graph(graph, &order);
-    let register_count = super::liveness::named_registers(graph);
-    let fixed = FixedPoint::of_graph(graph, &positions, (register_count, true), tops);
-    order.iter().any(|block_id| {
-        let Some(mut bindings) = fixed.entries[block_id.index()].clone() else {
-            return false;
-        };
-        graph.block(*block_id).nodes.iter().any(|node| {
-            let forwarded = matches!(node, Node::FrameRead { register, .. }
-                if matches!(bindings.get(usize::from(*register)), Some(Binding { value: Some(_), clean: false })));
-            super::liveness::bind(&mut bindings, node);
-            forwarded
-        })
-    })
-}
-/// Gives each frame read of a register bound to a value its frame word
-/// does not hold the value instead, the read removed. A merge that a
-/// removal left one way in joins that way's binding rather than the frame
-/// word its ways disagreed on, so the write-back the way made on its way
-/// in is made no more, and a read the build placed after the merge would
-/// read the word the frame held before (`liveness::join`). A binding holds
-/// across no frame node that does not keep it, so the value lives where it
-/// is read.
-fn forward_unwritten_frame_reads(graph: &mut Graph, tops: &TopsCache) {
-    // Where no frame read can read a register bound to a value its word
-    // does not hold, the bindings' fixed point would find none to forward.
-    if !may_read_unwritten(graph) {
-        debug_assert!(
-            !forwards_any(graph, tops),
-            "internal: no frame read of an unwritten binding is found where none may be"
-        );
-        return;
-    }
-    // The fixed point of the round before, and the blocks the round's
-    // removals changed: the next round joins only what they reach again.
-    let mut before: Option<(FixedPoint, Vec<bool>)> = None;
-    loop {
-        let order = block_order(graph);
-        let positions = super::liveness::Positions::of_graph(graph, &order);
-        let register_count = super::liveness::named_registers(graph);
-        let fixed = match before.take() {
-            Some((fixed, changed)) => {
-                fixed.after(graph, &positions, register_count, tops, &changed)
-            }
-            None => FixedPoint::of_graph(graph, &positions, (register_count, true), tops),
-        };
-        let entries = &fixed.entries;
-        let mut replaced: HashMap<ValueId, ValueId> = HashMap::new();
-        for block_id in &order {
-            let Some(mut bindings) = entries[block_id.index()].clone() else {
-                continue;
-            };
-            for node in &graph.block(*block_id).nodes {
-                if let Node::FrameRead { register, value } = node
-                    && let Some(Binding {
-                        value: Some(bound),
-                        clean: false,
-                    }) = bindings.get(usize::from(*register))
-                {
-                    replaced.insert(*value, *bound);
-                    // The read is removed: the register stays bound to
-                    // the value.
-                    continue;
-                }
-                super::liveness::bind(&mut bindings, node);
-            }
-        }
-        if replaced.is_empty() {
-            return;
-        }
-        let changed = remove_replaced_reads(graph, &replaced);
-        place_values(graph);
-        before = Some((fixed, changed));
-    }
 }
 
 /// Drops `predecessor` from `block`'s ways in, and each phi's input from
@@ -1828,88 +937,6 @@ fn takes_tagged_float(graph: &Graph, block_id: BlockId) -> bool {
     })
 }
 
-/// What nobody but a block naming a frame's registers by reference still
-/// reads at a point of a graph: where the code leaves such a register its
-/// frame word there, a `Float64` bound to it is no value the program needs
-/// but where the frame made such a block, which only its run decides
-/// (`Node::FloatForBlocks`).
-struct BlocksAlone {
-    /// The registers that need a value for no other reason
-    /// (`Graph::nilled_at`), dead ones among them.
-    unneeded: SortedRanges,
-    /// The header words of the scopes that stand there, which a template
-    /// and a walk of the stack read without naming them.
-    headers: Vec<Range<u16>>,
-    /// Each scope whose run decides whether it made such a block, with the
-    /// registers unneeded where it alone did.
-    noted: Vec<(ScopeId, SortedRanges)>,
-}
-
-impl BlocksAlone {
-    /// Before the instruction at `program_counter` of `scope`.
-    fn before(graph: &Graph, (scope, program_counter): (ScopeId, u32)) -> BlocksAlone {
-        let mut found = BlocksAlone {
-            unneeded: graph.nilled_at(scope, program_counter, Standing::Before),
-            headers: Vec::new(),
-            noted: Vec::new(),
-        };
-        let mut next = (!graph.scopes.is_empty()).then_some(scope);
-        while let Some(standing) = next {
-            let owner = graph.scope(standing);
-            let header = owner.offset + owner.argument_count;
-            found.headers.push(header..header + HEADER_REGISTERS);
-            if graph.run_decides_retention(standing) {
-                let unneeded =
-                    graph.unneeded_at(scope, program_counter, Standing::Before, Some(standing));
-                found.noted.push((standing, unneeded));
-            }
-            next = owner.parent.map(|(sender, _)| sender);
-        }
-        found
-    }
-
-    /// The scopes a block of which may still read `register`, none where no
-    /// one does; `None` where the frame needs the register itself.
-    fn scopes_reading(&self, register: u16) -> Option<Box<[ScopeId]>> {
-        if !self.unneeded.contains(register)
-            || self.headers.iter().any(|header| header.contains(&register))
-        {
-            return None;
-        }
-        Some(
-            self.noted
-                .iter()
-                .filter(|(_, unneeded)| !unneeded.contains(register))
-                .map(|(scope, _)| *scope)
-                .collect(),
-        )
-    }
-}
-
-/// The node that defines `value` as the word a register keeps of `float`
-/// for the blocks of the scopes `noted` alone (`BlocksAlone::scopes_reading`): `nil`
-/// where there is none.
-fn word_for_blocks(
-    value: ValueId,
-    float: ValueId,
-    noted: Box<[ScopeId]>,
-    program_counter: u32,
-) -> Node {
-    if noted.is_empty() {
-        return Node::Constant {
-            value,
-            word: Immediate::NIL.bits(),
-        };
-    }
-    Node::FloatForBlocks {
-        program_counter,
-        value,
-        input: float,
-        cached: None,
-        noted,
-    }
-}
-
 /// The word of the `Float` constant `float` is, if it is one's: a
 /// `SmallFloat64`'s, which is made of nothing.
 fn constant_word(graph: &Graph, float: ValueId) -> Option<u64> {
@@ -1954,9 +981,9 @@ struct Planned {
 /// No point lies before a block's first step of its own scope but in an
 /// inlined scope's entry, whose standing point is its sender's send: no
 /// instruction of the block's scope runs there, its frame not laid yet.
-/// Nothing the entry lowers -- frame reads, constants, its bindings, which
-/// take a `Float64` as it is, and the overlay -- takes a value tagged, so
-/// no conversion is ever placed there.
+/// Nothing the entry lowers -- constants, and its bindings, which take a
+/// `Float64` as it is -- takes a value tagged, so no conversion is ever placed
+/// there.
 fn step_at(block: &Block, position: usize) -> (usize, u32) {
     if let Some(found) = block
         .step_starts
@@ -1997,32 +1024,17 @@ fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usi
     }
 }
 
-/// Converts every `Float64` a use needs tagged: an operand of any node
-/// but a float operation, a binding or a conversion; a frame node's read,
-/// its register bound to the tagged value for the write-back before it; an
-/// end's operand, a return's register bound likewise; and an input of a
-/// tagged phi, converted where its way leaves the predecessor -- for a
-/// phi of a register only a block still reads at the merge, the word such a
-/// block needs (`BlocksAlone`). Each
-/// conversion is made at the start of its use's step (`step_at`) -- or
-/// past the value's definition, where the step defines it -- whose
+/// Converts every `Float64` a use needs tagged: an operand of any node but a
+/// float operation, a binding or a conversion, a frame node's reads and the
+/// word of a register blocks share among them; an end's operand; and an input
+/// of a tagged phi, converted where its way leaves the predecessor. What a
+/// register is bound to stays the `Float64`, which a description names in its
+/// slot. Each conversion is made at the start of its use's step (`step_at`) --
+/// or past the value's definition, where the step defines it -- whose
 /// instruction its eden-full exit runs again, never one already done; every
 /// use has its own, of which `cache_words` leaves those that make a word.
-fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>) {
-    let order = block_order(graph);
-    // What each block binds its registers to at its top, before this
-    // pass, which binds a register only to a tagging of what it held or
-    // back to the `Float64`.
-    let register_count = super::liveness::named_registers(graph);
-    let fixed = FixedPoint::of_graph(
-        graph,
-        &super::liveness::Positions::of_graph(graph, &order),
-        (register_count, true),
-        tops,
-    );
-    let entries = &fixed.entries;
-    let mut changed = vec![false; graph.blocks.len()];
-    for block_id in order {
+fn tag_float_uses(graph: &mut Graph) {
+    for block_id in block_order(graph) {
         let index = block_id.index();
         // A block that reads no `Float64` tagged and brings none to a
         // tagged phi changes not at all: it is passed over rather than
@@ -2030,7 +1042,6 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
         if !takes_tagged_float(graph, block_id) {
             continue;
         }
-        changed[index] = true;
         let block = graph.block(block_id).clone();
         let length = block.nodes.len();
         let mut planned: Vec<Planned> = Vec::new();
@@ -2062,215 +1073,77 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
             .filter(|(_, fallback)| !ends.contains(fallback))
             .collect();
         exits.extend(ends.iter().map(|successor| (length, *successor)));
-        let mut nodes = block.nodes.clone();
-        // The registers each frame node's reads bind to their tagging.
-        let mut rebound: Vec<(usize, u16, ValueId, ValueId)> = Vec::new();
-        // The phis' registers bound to a converted input where the way
-        // leaves: the old node it goes before, the register, the tagging
-        // and the `Float64`.
-        let mut leaving: Vec<(usize, u16, ValueId, ValueId)> = Vec::new();
-        // What the block binds each register to before the old node at
-        // `position`, carried along the nodes rather than bound afresh
-        // from the top for each way out.
-        let mut bindings = entries[index]
-            .clone()
-            .unwrap_or_else(|| vec![super::liveness::Binding::STALE; register_count]);
-        exits.sort_by_key(|(leaving, _)| *leaving);
-        let mut next_exit = 0;
-        for position in 0..=length {
-            if position > 0 {
-                super::liveness::bind(&mut bindings, &block.nodes[position - 1]);
-            }
-            while let Some(&(leaves, successor)) = exits.get(next_exit)
-                && leaves == position
-            {
-                next_exit += 1;
-                let entered = graph.block(successor);
-                debug_assert!(
-                    entered
-                        .predecessors
-                        .iter()
-                        .filter(|predecessor| **predecessor == block_id)
-                        .count()
-                        <= 1,
-                    "internal: a block lists each way in once (`Block::predecessors`)"
-                );
-                let Some(way) = entered
-                    .predecessors
-                    .iter()
-                    .position(|predecessor| *predecessor == block_id)
-                else {
-                    continue;
-                };
-                let inputs: Vec<(usize, u16, ValueId)> = entered
-                    .phis
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, phi)| {
-                        !graph.is_float(phi.value) && graph.is_float(phi.inputs[way])
-                    })
-                    .map(|(phi_index, phi)| {
-                        let register = phi
-                            .register
-                            .expect("internal: no word is cached before the uses are tagged");
-                        (phi_index, register, phi.inputs[way])
-                    })
-                    .collect();
-                // The step whose instruction an exit on the way runs again.
-                let step = if position == length {
-                    exit_at_end(graph, &block, Some(successor))
-                } else {
-                    step_at(&block, position)
-                };
-                let alone = (!inputs.is_empty())
-                    .then(|| BlocksAlone::before(graph, graph.block(successor).stands_at));
-                for (phi_index, register, input) in inputs {
-                    let for_blocks = alone
-                        .as_ref()
-                        .filter(|_| constant_word(graph, input).is_none())
-                        .and_then(|alone| alone.scopes_reading(register));
-                    let value = match for_blocks {
-                        Some(noted) => {
-                            let definition = graph.values[input.index()];
-                            let before = match definition.place {
-                                Place::Node(defined) if definition.block == block_id => {
-                                    step.0.max(defined + 1)
-                                }
-                                Place::Node(_) | Place::Phi(_) => step.0,
-                            };
-                            let value = new_value(graph, Representation::Tagged);
-                            let node = word_for_blocks(value, input, noted, step.1);
-                            planned.push(Planned { before, node });
-                            value
-                        }
-                        None => tagged(graph, &mut planned, input, step),
-                    };
-                    graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
-                    // The register the phi joins goes into the merge bound
-                    // to the input the phi takes, as the merge assumes.
-                    if bindings
-                        .get(usize::from(register))
-                        .is_some_and(|binding| binding.value == Some(input))
-                    {
-                        leaving.push((position, register, value, input));
-                    }
-                }
-            }
-            let Some(node) = nodes.get_mut(position) else {
-                break;
+        for (position, successor) in exits {
+            let entered = graph.block(successor);
+            let Some(way) = (entered.predecessors.iter()).position(|each| *each == block_id) else {
+                continue;
             };
-            match node {
-                Node::FloatOperation { .. } | Node::Copy { .. } | Node::FloatToTagged { .. } => {}
-                Node::Frame { reads, .. } => {
-                    for (register, value) in reads.iter_mut() {
-                        if graph.is_float(*value) {
-                            // One word for a register the node reads twice, which
-                            // is bound to one value at a time.
-                            let before = rebound.iter().rev();
-                            let bound = before
-                                .take_while(|each| each.0 == position)
-                                .find(|each| each.1 == *register);
-                            if let Some((_, _, word, _)) = bound {
-                                *value = *word;
-                                continue;
-                            }
-                            let float = *value;
-                            let step = step_at(&block, position);
-                            *value = tagged(graph, &mut planned, *value, step);
-                            rebound.push((position, *register, *value, float));
-                        }
-                    }
+            let inputs: Vec<(usize, ValueId)> = entered
+                .phis
+                .iter()
+                .enumerate()
+                .filter(|(_, phi)| !graph.is_float(phi.value) && graph.is_float(phi.inputs[way]))
+                .map(|(phi_index, phi)| (phi_index, phi.inputs[way]))
+                .collect();
+            // The step whose instruction an exit on the way runs again.
+            let step = if position == length {
+                exit_at_end(graph, &block, Some(successor))
+            } else {
+                step_at(&block, position)
+            };
+            for (phi_index, input) in inputs {
+                let value = tagged(graph, &mut planned, input, step);
+                graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
+            }
+        }
+        let mut nodes = block.nodes.clone();
+        for (position, node) in nodes.iter_mut().enumerate() {
+            if matches!(
+                node,
+                Node::FloatOperation { .. } | Node::Copy { .. } | Node::FloatToTagged { .. }
+            ) {
+                continue;
+            }
+            // One word for a value the node reads twice.
+            let mut words: Vec<(ValueId, ValueId)> = Vec::new();
+            for operand in node.uses_mut() {
+                if !graph.is_float(*operand) {
+                    continue;
                 }
-                other => {
-                    for operand in other.uses_mut() {
-                        if graph.is_float(*operand) {
-                            let step = step_at(&block, position);
-                            *operand = tagged(graph, &mut planned, *operand, step);
-                        }
+                let float = *operand;
+                let made = (words.iter()).find(|(each, _)| *each == float);
+                *operand = match made {
+                    Some((_, word)) => *word,
+                    None => {
+                        let step = step_at(&block, position);
+                        let word = tagged(graph, &mut planned, float, step);
+                        words.push((float, word));
+                        word
                     }
-                }
+                };
             }
         }
         let mut end = block.end.clone();
-        let mut returned = None;
         if let Some(operand) = end.uses_mut()
             && graph.is_float(*operand)
         {
-            *operand = tagged(
-                graph,
-                &mut planned,
-                *operand,
-                exit_at_end(graph, &block, None),
-            );
-            if let End::Return { value, register } = &end {
-                returned = Some((*register, *value));
-            }
+            let step = exit_at_end(graph, &block, None);
+            *operand = tagged(graph, &mut planned, *operand, step);
         }
         // The nodes with the conversions before the old nodes they were
-        // placed at, each frame node's bindings right before it, and the
-        // steps' starts moved with them.
-        // Each list taken in the order of the old nodes, the conversions
-        // in the order they were planned at each.
+        // placed at, in the order they were planned at each, and the steps'
+        // starts moved with them.
         planned.sort_by_key(|each| each.before);
-        fn placed_at(
-            list: &[(usize, u16, ValueId, ValueId)],
-            position: usize,
-        ) -> &[(usize, u16, ValueId, ValueId)] {
-            let start = list.partition_point(|each| each.0 < position);
-            let end = list.partition_point(|each| each.0 <= position);
-            &list[start..end]
-        }
         let mut laid = Vec::with_capacity(length + planned.len());
         let mut moved = vec![0; length + 1];
         let mut planned = planned.into_iter().peekable();
+        let mut nodes = nodes.into_iter();
         for (position, slot) in moved.iter_mut().enumerate() {
             *slot = laid.len();
             while let Some(each) = planned.next_if(|each| each.before == position) {
                 laid.push(each.node);
             }
-            for &(_, register, value, _) in placed_at(&leaving, position) {
-                laid.push(Node::Copy {
-                    destination_register: register,
-                    source: value,
-                });
-            }
-            if let Some(node) = nodes.get(position) {
-                for &(_, register, value, _) in placed_at(&rebound, position) {
-                    laid.push(Node::Copy {
-                        destination_register: register,
-                        source: value,
-                    });
-                }
-                laid.push(node.clone());
-                // A fallback's way leaves before the node; past it the
-                // register is bound to the `Float64` again.
-                for &(_, register, _, float) in placed_at(&leaving, position) {
-                    laid.push(Node::Copy {
-                        destination_register: register,
-                        source: float,
-                    });
-                }
-                // A register the node keeps goes on bound to the `Float64`
-                // itself, never its tagging: no word bound to one lives across a
-                // frame node (`r[vm.machine.registers-held-between-frame-nodes]`).
-                if let Node::Frame { kept, .. } = node {
-                    for &(_, register, _, float) in placed_at(&rebound, position)
-                        .iter()
-                        .filter(|each| kept.contains(&each.1))
-                    {
-                        laid.push(Node::Copy {
-                            destination_register: register,
-                            source: float,
-                        });
-                    }
-                }
-            }
-        }
-        if let Some((register, value)) = returned {
-            laid.push(Node::Copy {
-                destination_register: register,
-                source: value,
-            });
+            laid.extend(nodes.next());
         }
         let block = &mut graph.blocks[index];
         for (start, _) in &mut block.step_starts {
@@ -2280,214 +1153,6 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
         block.end = end;
         place_block_values(graph, index);
     }
-    (fixed, changed)
-}
-
-/// Converts every `Float64` binding the frame must hold as a word where
-/// it leaves for it (`docs/design/execution.md`, "Numbers", decision 5): a
-/// register bound to a `Float64` at a frame node that does not keep it is
-/// bound to the value's tagging right before the node, which its
-/// write-back stores; and one that a way into a merge does not carry on
-/// -- no phi of the merge, nor one binding there, takes it, and the
-/// frame still needs it there -- is bound to the tagging at
-/// the end of the way's block, which the merge's write-back stores. A
-/// register only a block still reads there is bound to the word such a
-/// block needs instead (`BlocksAlone`): no `Float` is made for it, and none
-/// of its frame word read, but where the frame made one. Each
-/// conversion is placed at the start of the step its exit runs again, or
-/// past the value's definition. Repeated until no binding needs one: a
-/// conversion changes the bindings the merges join.
-fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec<bool>)) {
-    const ROUNDS: usize = 8;
-    // The fixed point the round before found, and the blocks it changed
-    // since: each round joins only what they reach again.
-    let (mut fixed, mut changed) = before;
-    for _ in 0..ROUNDS {
-        let order = block_order(graph);
-        let positions = super::liveness::Positions::of_graph(graph, &order);
-        let register_count = super::liveness::named_registers(graph);
-        fixed = fixed.after(graph, &positions, register_count, tops, &changed);
-        let entries = &fixed.entries;
-        changed = vec![false; graph.blocks.len()];
-        let mut converted = false;
-        for block_id in &order {
-            let index = block_id.index();
-            let Some(mut bindings) = entries[index].clone() else {
-                continue;
-            };
-            // The conversions the block needs, found over the graph as it
-            // is: a block that needs none is neither copied nor laid again.
-            let requests = write_back_requests(graph, *block_id, entries, &mut bindings);
-            if requests.is_empty() {
-                continue;
-            }
-            converted = true;
-            changed[index] = true;
-            let block = graph.blocks[index].clone();
-            let length = block.nodes.len();
-            // Each insertion: the old node it goes before, then whether it
-            // is the binding, which goes after the conversions there.
-            let mut inserted: Vec<(usize, bool, Node)> = Vec::new();
-            let convert = |graph: &mut Graph,
-                           inserted: &mut Vec<(usize, bool, Node)>,
-                           (register, float): (usize, ValueId),
-                           (start, program_counter): (usize, u32),
-                           bound_before: usize,
-                           for_blocks: Option<Box<[ScopeId]>>| {
-                let definition = graph.values[float.index()];
-                let before = match definition.place {
-                    Place::Node(defined) if definition.block == *block_id => start.max(defined + 1),
-                    Place::Node(_) | Place::Phi(_) => start,
-                };
-                let value = new_value(graph, Representation::Tagged);
-                let node = match for_blocks.filter(|_| constant_word(graph, float).is_none()) {
-                    Some(noted) => word_for_blocks(value, float, noted, program_counter),
-                    None => word_of(graph, value, float, program_counter),
-                };
-                inserted.push((before, false, node));
-                inserted.push((
-                    bound_before,
-                    true,
-                    Node::Copy {
-                        destination_register: register_number(register),
-                        source: value,
-                    },
-                ));
-            };
-            for (conversion, step, position, for_blocks) in requests {
-                convert(graph, &mut inserted, conversion, step, position, for_blocks);
-            }
-            if inserted.is_empty() {
-                continue;
-            }
-            inserted.sort_by_key(|(before, binding, _)| (*before, *binding));
-            let mut laid = Vec::with_capacity(length + inserted.len());
-            let mut moved = vec![0; length + 1];
-            let mut pending = inserted.into_iter().peekable();
-            for (position, slot) in moved.iter_mut().enumerate() {
-                *slot = laid.len();
-                while let Some((_, _, node)) = pending.next_if(|(before, _, _)| *before == position)
-                {
-                    laid.push(node);
-                }
-                if let Some(node) = block.nodes.get(position) {
-                    laid.push(node.clone());
-                }
-            }
-            let block = &mut graph.blocks[index];
-            for (start, _) in &mut block.step_starts {
-                *start = moved[*start];
-            }
-            block.nodes = laid;
-            place_block_values(graph, index);
-        }
-        if !converted {
-            return;
-        }
-    }
-    panic!("internal: the write-backs' conversions reach their fixed point");
-}
-
-/// A conversion `write_back_requests` finds: the register and the
-/// `Float64` bound to it, the step whose exit runs again there, the
-/// old node the register is bound to the tagging before, and what
-/// `BlocksAlone::scopes_reading` says of the register where the code leaves it.
-type WriteBackRequest = (
-    (usize, ValueId),
-    (usize, u32),
-    usize,
-    Option<Box<[ScopeId]>>,
-);
-
-/// The conversions `tag_write_backs` makes in the block `block_id`, in
-/// the order it makes them, walking `bindings` from the block's top
-/// (`entries`): each a register and the `Float64` bound to it dirty, the
-/// step whose exit runs again there, and the old node it is bound before.
-fn write_back_requests(
-    graph: &Graph,
-    block_id: BlockId,
-    entries: &[Option<Vec<Binding>>],
-    bindings: &mut [Binding],
-) -> Vec<WriteBackRequest> {
-    let block = graph.block(block_id);
-    let length = block.nodes.len();
-    let dirty_float = |binding: &Binding| match binding {
-        Binding {
-            value: Some(value),
-            clean: false,
-        } if graph.is_float(*value) => Some(*value),
-        _ => None,
-    };
-    let mut requests = Vec::new();
-    for position in 0..=length {
-        let leaving: Vec<BlockId> = if position == length {
-            block.end.successors()
-        } else {
-            block.nodes[position]
-                .fallback()
-                .filter(|fallback| block.exit_position(*fallback) == Some(position))
-                .into_iter()
-                .collect()
-        };
-        for successor in leaving {
-            let Some(joined) = entries[successor.index()].as_ref() else {
-                continue;
-            };
-            let phis = &graph.block(successor).phis;
-            let mut alone = None;
-            for (register, binding) in bindings.iter().enumerate() {
-                let Some(float) = dirty_float(binding) else {
-                    continue;
-                };
-                let carried = joined[register].value == Some(float)
-                    || joined[register] == Binding::STALE
-                    || phis
-                        .iter()
-                        .any(|phi| phi.register == Some(register_number(register)));
-                if carried {
-                    continue;
-                }
-                let step = if position == length {
-                    exit_at_end(graph, block, Some(successor))
-                } else {
-                    step_at(block, position)
-                };
-                let for_blocks = alone
-                    .get_or_insert_with(|| {
-                        BlocksAlone::before(graph, graph.block(successor).stands_at)
-                    })
-                    .scopes_reading(register_number(register));
-                requests.push(((register, float), step, position, for_blocks));
-            }
-        }
-        let Some(node) = block.nodes.get(position) else {
-            break;
-        };
-        if let Node::Frame {
-            scope,
-            program_counter,
-            kept,
-            ..
-        } = node
-        {
-            let mut alone = None;
-            for (register, binding) in bindings.iter().enumerate() {
-                let Some(float) = dirty_float(binding) else {
-                    continue;
-                };
-                if kept.contains(&register_number(register)) {
-                    continue;
-                }
-                let for_blocks = alone
-                    .get_or_insert_with(|| BlocksAlone::before(graph, (*scope, *program_counter)))
-                    .scopes_reading(register_number(register));
-                let step = step_at(block, position);
-                requests.push(((register, float), step, position, for_blocks));
-            }
-        }
-        super::liveness::bind(bindings, node);
-    }
-    requests
 }
 
 /// What is known of the tagged word of a `Float64` at a point of the graph,
@@ -2514,25 +1179,22 @@ enum KnownWord {
 /// last makes a word for each value it finds and none for each turn.
 ///
 /// The words are the graph's own tagged values: a phi of one is bound to no
-/// register, nothing writes one back, and one no conversion reads any more
+/// register, no description names one, and one no conversion reads any more
 /// is dead. A word is asked for at the tops between a conversion and its
 /// value's definition alone, where the value lives, so the blocks asked
 /// after are no more than the liveness walks for it.
 fn cache_words(graph: &mut Graph) {
     // Where each `Float64`'s word is known, in the order of the blocks and
-    // their nodes, and the conversions, each with whether a block alone
-    // reads it.
+    // their nodes, and the conversions.
     let mut known: HashMap<ValueId, Vec<(usize, usize, KnownWord)>> = HashMap::new();
-    let mut conversions: Vec<(usize, usize, ValueId, ValueId, bool)> = Vec::new();
+    let mut conversions: Vec<(usize, usize, ValueId, ValueId)> = Vec::new();
     // A `Float64` each word is the word of.
     let mut floats: HashMap<ValueId, ValueId> = HashMap::new();
     for (index, block) in graph.blocks.iter().enumerate() {
         for (position, node) in block.nodes.iter().enumerate() {
             let (float, word) = match node {
-                Node::FloatToTagged { value, input, .. }
-                | Node::FloatForBlocks { value, input, .. } => {
-                    let for_blocks = matches!(node, Node::FloatForBlocks { .. });
-                    conversions.push((index, position, *value, *input, for_blocks));
+                Node::FloatToTagged { value, input, .. } => {
+                    conversions.push((index, position, *value, *input));
                     (*input, KnownWord::Value(*value))
                 }
                 Node::TaggedToFloat { value, input, .. } => (*value, KnownWord::Value(*input)),
@@ -2569,7 +1231,7 @@ fn cache_words(graph: &mut Graph) {
     // What the ways into each block asked after bring.
     let asked: Vec<KnownWord> = conversions
         .iter()
-        .map(|(block, position, _, input, _)| before(*input, *block, *position))
+        .map(|(block, position, _, input)| before(*input, *block, *position))
         .collect();
     let mut joined: BTreeMap<KnownWord, Vec<KnownWord>> = BTreeMap::new();
     let mut pending = asked.clone();
@@ -2615,32 +1277,12 @@ fn cache_words(graph: &mut Graph) {
         pending.extend_from_slice(&inputs);
         phis.insert(word, inputs);
     }
-    // A map of a point names a word of the raw area by its number in the
-    // frame, which has sixteen bits: a frame that may reach past them, each
-    // value in a slot of its own, goes without the cache. The values made
-    // here are among them: a phi for each merge, and a constant for an input
-    // that is one.
-    let made = phis.len()
-        + (phis.values().flatten())
-            .filter(|input| matches!(input, KnownWord::Nil | KnownWord::Constant(_)))
-            .count();
-    let slots = graph.values.len() + made;
-    if u64::from(graph.raw_start) + slots as u64 > u64::from(u16::MAX) {
-        return;
-    }
-    // The words that may be `nil`: `nil` itself, what joins one that may
-    // be, and the word a block alone reads, where none made before it is
-    // certain.
+    // The words that may be `nil`: `nil` itself, and what joins one that may
+    // be.
     let mut readers: HashMap<KnownWord, Vec<KnownWord>> = HashMap::new();
     for (phi, inputs) in &phis {
         for input in inputs {
             readers.entry(*input).or_default().push(*phi);
-        }
-    }
-    for ((_, _, value, _, for_blocks), word) in conversions.iter().zip(&asked) {
-        if *for_blocks {
-            let reader = KnownWord::Value(*value);
-            readers.entry(resolve(*word)).or_default().push(reader);
         }
     }
     let mut uncertain = std::collections::HashSet::from([KnownWord::Nil]);
@@ -2660,7 +1302,7 @@ fn cache_words(graph: &mut Graph) {
     // along the conversions before it: a block's come in its order, and a
     // word made in another block is looked up once that is known.
     let mut replaced: HashMap<ValueId, ValueId> = HashMap::new();
-    for ((block, position, value, _, _), word) in conversions.iter().zip(&asked) {
+    for ((block, position, value, _), word) in conversions.iter().zip(&asked) {
         let word = resolve(*word);
         let node = &mut graph.blocks[*block].nodes[*position];
         match word {
@@ -2678,9 +1320,7 @@ fn cache_words(graph: &mut Graph) {
                 };
                 if !uncertain.contains(&word) {
                     replaced.insert(*value, other);
-                } else if let Node::FloatToTagged { cached, .. }
-                | Node::FloatForBlocks { cached, .. } = node
-                {
+                } else if let Node::FloatToTagged { cached, .. } = node {
                     *cached = Some(other);
                 }
             }
@@ -2753,7 +1393,7 @@ fn cache_words(graph: &mut Graph) {
                 .or_insert(word_of(word, value));
         }
     }
-    remove_replaced_reads(graph, &replaced);
+    replace_values(graph, &replaced);
 }
 
 /// Has each key of `replaced` name what the chain from it ends at, in as
@@ -2777,7 +1417,6 @@ fn shorten(replaced: &mut HashMap<ValueId, ValueId>) {
 mod tests {
     use indoc::indoc;
 
-    use super::super::liveness::TopsCache;
     use super::super::snapshot::SnapshotInstruction;
 
     use crate::jit::optimizing::Speculation;
@@ -2950,19 +1589,16 @@ mod tests {
         assert!(certain.count() > 0, "{graph:#?}");
     }
 
-    /// A frame whose raw area may reach past the number a point's map names a
-    /// word by goes without cached words, every value the cache makes counted:
-    /// at each frame's end around the bound, a graph with cached words has room
-    /// for a slot a value, one without converts afresh, and both allocate as
-    /// the replay asks.
+    /// A frame whose area may reach past the number a point's map names a
+    /// word by is refused: around that bound a frame either names every slot,
+    /// and is allocated as the replay asks, or is not compiled.
     #[cfg(ns_jit)]
-    // spec: vm.machine.float-shadow
     // spec: vm.machine.raw-area
     #[test]
-    fn a_frame_too_wide_for_a_map_to_name_a_word_goes_without_the_cache() {
+    fn a_frame_too_wide_for_a_map_to_name_a_word_is_refused() {
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::build::build_inlined;
-        use crate::jit::optimizing::liveness::intervals_knowing;
+        use crate::jit::optimizing::liveness::intervals;
         use crate::jit::optimizing::metadata::{allocate_and_describe, verify_allocation};
 
         let tree = tree_of_run(
@@ -2989,17 +1625,14 @@ mod tests {
             graph.raw_start = raw_start;
             super::choose_representations(&mut graph, Speculation::Traps);
             assert_eq!(verify(&graph), Ok(()));
-            let cached = !graph.float_words.is_empty();
-            let slots = u32::try_from(graph.values.len()).expect("a value's id");
-            assert!(
-                !cached || raw_start + slots <= u32::from(u16::MAX),
-                "a frame of {raw_start} registers names {slots} slots"
-            );
-            widths[usize::from(cached)] += 1;
-            assert!(!float_to_tagged(&graph).is_empty(), "{graph:#?}");
             let roles = Roles::of_abi(Abi::host());
-            let (allocation, described) = allocate_and_describe(&graph, &roles);
-            let lives = intervals_knowing(&graph, &allocation.positions.order);
+            let allocated = allocate_and_describe(&graph, &roles);
+            widths[usize::from(allocated.is_some())] += 1;
+            let Some((allocation, described)) = allocated else {
+                continue;
+            };
+            assert!(raw_start + u32::from(allocation.slots) <= u32::from(u16::MAX));
+            let lives = intervals(&graph, &allocation.positions.order);
             assert_eq!(
                 verify_allocation(&graph, &allocation, &described, &lives),
                 Ok(())
@@ -3066,58 +1699,6 @@ mod tests {
           )
         )
     "};
-
-    /// A merge no poll enters has no way in but its predecessors': a
-    /// tagged phi every way brings its input clean to is clean, not met with
-    /// an entry that does not exist.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn a_merge_no_poll_enters_keeps_what_every_way_holds() {
-        use crate::jit::optimizing::liveness::{Binding, join, named_registers, poll_target};
-
-        let graph = represented(&tree_of_run(MIXED_MERGE, "pick:with:"));
-        let (merge, phi) = graph
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(index, block)| {
-                let merge = BlockId::of_index(index);
-                let entered_by_a_poll = block
-                    .predecessors
-                    .iter()
-                    .any(|predecessor| poll_target(&graph, *predecessor) == Some(merge));
-                (block.predecessors.len() > 1 && !entered_by_a_poll)
-                    .then(|| block.phis.first().cloned().map(|phi| (merge, phi)))
-                    .flatten()
-            })
-            .unwrap_or_else(|| panic!("a merge with a phi: {graph:#?}"));
-        let register_count = named_registers(&graph);
-        let register = usize::from(phi.register.expect("the merge's register"));
-        let ways: Vec<Vec<Binding>> = phi
-            .inputs
-            .iter()
-            .map(|input| {
-                let mut bindings = vec![Binding::FRAME_WORD; register_count];
-                bindings[register] = Binding::clean(*input);
-                bindings
-            })
-            .collect();
-        let incoming: Vec<Option<&[Binding]>> =
-            ways.iter().map(|way| Some(way.as_slice())).collect();
-        let joined = join(
-            &graph,
-            merge,
-            &incoming,
-            register_count,
-            &super::super::liveness::LazyTops::of_block(
-                &graph,
-                merge,
-                false,
-                &TopsCache::default(),
-            ),
-        );
-        assert_eq!(joined[register], Binding::clean(phi.value), "{graph:#?}");
-    }
 
     /// Where a `SmallInteger` and a `Float64` meet, the phi is tagged:
     /// `0` and `0.0` are two objects of two classes, and the float is
@@ -3203,8 +1784,7 @@ mod tests {
     "};
 
     /// A float a send takes twice is tagged once, before the send, and
-    /// both argument registers are bound to the tagged word the send's
-    /// write-back stores.
+    /// both argument registers are bound to that one tagged word.
     // spec: vm.machine.float-rows-as-leaf
     #[test]
     fn a_float_passed_to_a_send_is_tagged_once() {
@@ -3388,1308 +1968,6 @@ mod tests {
         );
     }
 
-    /// The passes the representation choice repaired and tagged by before
-    /// their walks were made to follow only what changed -- the repair's
-    /// walk of every tracked and untracked register in every round, every
-    /// use tagged as it walks, every fixed point of the bindings found
-    /// afresh by the plain join -- the oracle the passes in use are held
-    /// to (`the_passes_are_the_reference_passes_step_by_step`).
-    mod reference {
-        use std::collections::HashMap;
-
-        use super::super::{
-            BlocksAlone, Held, Planned, Reference, constant_word, convert_entries_of, exit_at_end,
-            keeps, new_value, place_block_values, place_values, reachable_blocks, register_number,
-            remove_predecessor, remove_replaced_reads, step_at, word_for_blocks, word_of,
-        };
-        use crate::jit::optimizing::graph::{
-            BlockId, End, Graph, Node, Place, Representation, ScopeId, ValueId,
-        };
-        use crate::jit::optimizing::liveness::{Binding, block_order};
-
-        /// The bindings' fixed point as the plain join finds it.
-        fn plain_entry_bindings(
-            graph: &Graph,
-            positions: &crate::jit::optimizing::liveness::Positions,
-            register_count: usize,
-            knowing: bool,
-        ) -> Vec<Option<Vec<Binding>>> {
-            crate::jit::optimizing::liveness::tests::reference::entry_bindings(
-                graph,
-                positions,
-                register_count,
-                knowing,
-            )
-        }
-
-        /// Keeps every `Float64` bound to a register across each frame node that
-        /// cannot write the register (`Node::Frame`'s `kept`), so that the code
-        /// after the node reads the value rather than the frame word the node
-        /// would have left: each such frame read is removed, its uses given the
-        /// value -- or a phi made where ways that bring different `Float64`s
-        /// meet, as Braun et al.'s construction places one only where a merge
-        /// needs it -- and every frame node's `kept` decided afresh. Answers
-        /// whether it replaced a read or made a phi, after which the
-        /// representations are chosen again (`docs/design/execution.md`,
-        /// "Numbers", decision 5).
-        pub(super) fn repair_across_frames(graph: &mut Graph) -> bool {
-            let register_count = crate::jit::optimizing::liveness::named_registers(graph);
-            let order = block_order(graph);
-            let count = graph.blocks.len();
-            let mut entries: Vec<Option<Vec<Held>>> = vec![None; count];
-            // What each way leaves its successor with, by the way's block and the
-            // successor.
-            let mut exits: HashMap<(usize, usize), Vec<Held>> = HashMap::new();
-            // Each frame read whose register holds a `Float64`, and that one.
-            let mut reads: HashMap<ValueId, Reference> = HashMap::new();
-            let mut changed = true;
-            while changed {
-                changed = false;
-                for block_id in &order {
-                    let index = block_id.index();
-                    let entry = entry_held(graph, index, &exits, register_count);
-                    if entries[index].as_ref() != Some(&entry) {
-                        entries[index] = Some(entry.clone());
-                        changed = true;
-                    }
-                    for (successor, held) in
-                        walk_held(graph, index, entry, &mut reads, &mut changed, None)
-                    {
-                        if exits.get(&(index, successor)) != Some(&held) {
-                            exits.insert((index, successor), held);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            // The phis the merges need, each made once: of those the walks
-            // took merges for, one whose ways bring one value, or itself, is
-            // that value, until every phi left joins two (Braun et al.'s
-            // `tryRemoveTrivialPhi`).
-            let mut joined: Vec<(usize, u16)> = Vec::new();
-            for (index, entry) in entries.iter().enumerate() {
-                for (register, held) in entry.iter().flatten().enumerate() {
-                    if *held == Held::Float(Reference::Phi(index, register_number(register))) {
-                        joined.push((index, register_number(register)));
-                    }
-                }
-            }
-            let mut dropped: HashMap<Reference, Reference> = HashMap::new();
-            let followed = |mut reference: Reference, dropped: &HashMap<Reference, Reference>| {
-                while let Some(next) = dropped.get(&reference) {
-                    reference = *next;
-                }
-                reference
-            };
-            let mut dropped_one = true;
-            while dropped_one {
-                dropped_one = false;
-                for &(block, register) in &joined {
-                    let phi = Reference::Phi(block, register);
-                    if dropped.contains_key(&phi) {
-                        continue;
-                    }
-                    let mut brought: Vec<Reference> = graph.blocks[block]
-                        .predecessors
-                        .iter()
-                        .filter_map(|predecessor| {
-                            match exits[&(predecessor.index(), block)][usize::from(register)] {
-                                Held::Float(reference) => Some(followed(reference, &dropped)),
-                                _ => None,
-                            }
-                        })
-                        .filter(|reference| *reference != phi)
-                        .collect();
-                    brought.dedup();
-                    if let [only] = brought[..] {
-                        dropped.insert(phi, only);
-                        dropped_one = true;
-                    }
-                }
-            }
-            let mut phis: HashMap<(usize, u16), ValueId> = HashMap::new();
-            for (block, register) in joined {
-                if !dropped.contains_key(&Reference::Phi(block, register)) {
-                    let value = new_value(graph, Representation::Float64);
-                    phis.insert((block, register), value);
-                }
-            }
-            let resolve = |reference: Reference| match followed(reference, &dropped) {
-                Reference::Value(value) => value,
-                Reference::Phi(block, register) => phis[&(block, register)],
-            };
-            for (&(block, register), &value) in &phis {
-                let inputs = graph.blocks[block]
-                    .predecessors
-                    .iter()
-                    .map(|predecessor| {
-                        let brought = exits
-                            .get(&(predecessor.index(), block))
-                            .expect("internal: every way into a reached block is walked");
-                        match brought[usize::from(register)] {
-                            Held::Float(reference) => resolve(reference),
-                            held => {
-                                unreachable!(
-                                    "internal: a repair phi's input is a Float64, not {held:?}"
-                                )
-                            }
-                        }
-                    })
-                    .collect();
-                graph.blocks[block]
-                    .phis
-                    .push(crate::jit::optimizing::graph::Phi {
-                        register: Some(register),
-                        value,
-                        inputs,
-                        arrives: None,
-                    });
-            }
-            // Every frame node's `kept`.
-            for block_id in &order {
-                let index = block_id.index();
-                let Some(entry) = entries[index].clone() else {
-                    continue;
-                };
-                let mut kept = Vec::new();
-                let mut unchanged = false;
-                walk_held(
-                    graph,
-                    index,
-                    entry,
-                    &mut reads,
-                    &mut unchanged,
-                    Some(&mut kept),
-                );
-                debug_assert!(
-                    !unchanged,
-                    "internal: the repair's walks reached their fixed point"
-                );
-                for (position, registers) in kept {
-                    if let Node::Frame { kept, .. } = &mut graph.blocks[index].nodes[position] {
-                        *kept =
-                            crate::jit::optimizing::graph::KeptRegisters::from_registers(registers);
-                    }
-                }
-            }
-            let replaced: HashMap<ValueId, ValueId> = reads
-                .into_iter()
-                .map(|(read, reference)| (read, resolve(reference)))
-                .collect();
-            if replaced.is_empty() && phis.is_empty() {
-                return false;
-            }
-            let _ = remove_replaced_reads(graph, &replaced);
-            place_values(graph);
-            true
-        }
-
-        /// What each register holds at the top of the block at `index`, from
-        /// what its ways in leave it: a phi's register its phi, if a `Float64`; a
-        /// register its ways in bring one `Float64` in, that one; different
-        /// `Float64`s, the repair's phi; anything else, or a register the frame
-        /// needs no more there, `Held::Other`. The entry block's registers are
-        /// their frame words.
-        fn entry_held(
-            graph: &Graph,
-            index: usize,
-            exits: &HashMap<(usize, usize), Vec<Held>>,
-            register_count: usize,
-        ) -> Vec<Held> {
-            if index == 0 {
-                return vec![Held::Other; register_count];
-            }
-            let block = &graph.blocks[index];
-            let dead = graph.dead_at_top(BlockId::of_index(index));
-            let mut entry = vec![Held::Unseen; register_count];
-            for (register, held) in entry.iter_mut().enumerate() {
-                let number = register_number(register);
-                if dead.iter().any(|range| range.contains(&number)) {
-                    *held = Held::Other;
-                    continue;
-                }
-                if let Some(phi) = block.phis.iter().find(|phi| phi.register == Some(number)) {
-                    *held = if graph.is_float(phi.value) {
-                        Held::Float(Reference::Value(phi.value))
-                    } else {
-                        Held::Other
-                    };
-                    continue;
-                }
-                for predecessor in &block.predecessors {
-                    let Some(brought) = exits.get(&(predecessor.index(), index)) else {
-                        continue;
-                    };
-                    *held = match (*held, brought[register]) {
-                        (Held::Unseen, brought) | (brought, Held::Unseen) => brought,
-                        (Held::Float(first), Held::Float(second)) if first == second => {
-                            Held::Float(first)
-                        }
-                        (Held::Float(_), Held::Float(_)) => {
-                            Held::Float(Reference::Phi(index, number))
-                        }
-                        _ => Held::Other,
-                    };
-                }
-            }
-            entry
-        }
-
-        /// Walks the block at `index` from `held`, its top's, and answers what
-        /// each way out leaves its successor with: each frame read whose register
-        /// holds a `Float64` recorded in `reads` with that one, `changed` set
-        /// when `reads` changes, and, given `kept`, the registers each frame node
-        /// keeps, by the node's position.
-        fn walk_held(
-            graph: &Graph,
-            index: usize,
-            mut held: Vec<Held>,
-            reads: &mut HashMap<ValueId, Reference>,
-            changed: &mut bool,
-            mut kept: Option<&mut Vec<(usize, Vec<u16>)>>,
-        ) -> Vec<(usize, Vec<Held>)> {
-            let block = &graph.blocks[index];
-            let mut ways = Vec::new();
-            let float_of = |value: ValueId, reads: &HashMap<ValueId, Reference>| {
-                if let Some(reference) = reads.get(&value) {
-                    return Held::Float(*reference);
-                }
-                if graph.is_float(value) {
-                    Held::Float(Reference::Value(value))
-                } else {
-                    Held::Other
-                }
-            };
-            for (position, node) in block.nodes.iter().enumerate() {
-                if let Some(fallback) = node.fallback() {
-                    ways.push((fallback.index(), held.clone()));
-                }
-                match node {
-                    Node::FrameRead { register, value } => {
-                        let slot = &mut held[usize::from(*register)];
-                        match *slot {
-                            Held::Float(reference) => {
-                                if reads.insert(*value, reference) != Some(reference) {
-                                    *changed = true;
-                                }
-                            }
-                            _ => {
-                                if reads.remove(value).is_some() {
-                                    *changed = true;
-                                }
-                                *slot = Held::Other;
-                            }
-                        }
-                    }
-                    Node::Copy {
-                        destination_register,
-                        source,
-                    } => {
-                        held[usize::from(*destination_register)] = float_of(*source, reads);
-                    }
-                    Node::IntegerBinary {
-                        destination_register,
-                        value,
-                        ..
-                    }
-                    | Node::FloatOperation {
-                        destination_register,
-                        value,
-                        ..
-                    }
-                    | Node::NewArray {
-                        destination_register,
-                        value,
-                        ..
-                    } => {
-                        held[usize::from(*destination_register)] = float_of(*value, reads);
-                    }
-                    Node::Frame { .. } => {
-                        let mut registers = Vec::new();
-                        for (register, slot) in held.iter_mut().enumerate() {
-                            let number = register_number(register);
-                            if matches!(slot, Held::Float(_)) && keeps(graph, node, number) {
-                                registers.push(number);
-                            } else {
-                                *slot = Held::Other;
-                            }
-                        }
-                        if let Some(kept) = kept.as_deref_mut() {
-                            kept.push((position, registers));
-                        }
-                    }
-                    Node::Overlay { ranges } => {
-                        for range in ranges {
-                            let end = usize::from(range.end).min(held.len());
-                            for slot in held.iter_mut().take(end).skip(usize::from(range.start)) {
-                                *slot = Held::Other;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for successor in block.end.successors() {
-                ways.push((successor.index(), held.clone()));
-            }
-            ways
-        }
-
-        /// Folds every reachable type-case whose receiver is a `Float64` to the
-        /// arm a `Float`'s guard selects (`Graph::float_guard`), or to its
-        /// fall-through where it has none, or to the trap it takes for any other
-        /// receiver where it has neither; the ways into the arms left are dropped,
-        /// and with them every way from a block no longer reached. Answers whether
-        /// it folded any.
-        pub(super) fn fold_float_type_cases(graph: &mut Graph) -> bool {
-            let reachable = reachable_blocks(graph);
-            let mut folded = false;
-            for index in 0..graph.blocks.len() {
-                if !reachable[index] {
-                    continue;
-                }
-                let block = &graph.blocks[index];
-                let End::TypeCase {
-                    program_counter,
-                    scope,
-                    receiver,
-                    arms,
-                    fall_through,
-                    site,
-                } = &block.end
-                else {
-                    continue;
-                };
-                if !graph.is_float(*receiver) {
-                    continue;
-                }
-                let target = graph
-                    .float_guard
-                    .and_then(|guard| {
-                        arms.iter()
-                            .find(|(arm_guard, _)| *arm_guard == guard)
-                            .map(|(_, arm)| *arm)
-                    })
-                    .or(*fall_through);
-                let end = match target {
-                    // An arm is laid out after its type-case: a jump back would be
-                    // a back edge, which polls.
-                    Some(target) if target.index() > index => End::Jump(target),
-                    Some(_) => continue,
-                    // A trap runs the send of the block's own scope again.
-                    None if *scope == block.scope => End::Trap {
-                        program_counter: *program_counter,
-                        site: *site,
-                    },
-                    None => continue,
-                };
-                let before = block.successors();
-                graph.blocks[index].end = end;
-                let after = graph.blocks[index].successors();
-                for successor in before {
-                    if !after.contains(&successor) {
-                        remove_predecessor(graph, successor, BlockId::of_index(index));
-                    }
-                }
-                folded = true;
-            }
-            if folded {
-                remove_unreachable_blocks(graph);
-            }
-            folded
-        }
-
-        /// Removes every block block 0 no longer reaches, and its ways into the
-        /// blocks it reaches, so that no later pass meets a block that never runs
-        /// -- the copy's dependencies would name the guards of its type-cases and
-        /// the scopes of its instructions -- and renumbers the rest in their
-        /// order, so that a back edge stays one; a head whose back edges were all
-        /// removed heads no loop, its ways in converting what a `Float64` phi of
-        /// it takes tagged as a loop's entry would; a block left one way in loses
-        /// its phis, each use reading the value the way brings, and each frame
-        /// read past it of a register the way binds to a value its frame word
-        /// does not hold reads that value instead
-        /// (`forward_unwritten_frame_reads`). The values the removed blocks
-        /// defined stay in the value table, read by nothing, their block
-        /// `BlockId::REMOVED`, so that a lookup of one fails and `verify` refuses
-        /// a use of one.
-        fn remove_unreachable_blocks(graph: &mut Graph) {
-            let reachable = reachable_blocks(graph);
-            for (block, _) in graph
-                .blocks
-                .iter()
-                .zip(&reachable)
-                .filter(|(_, reached)| !**reached)
-            {
-                let defined = block
-                    .phis
-                    .iter()
-                    .map(|phi| phi.value)
-                    .chain(block.nodes.iter().filter_map(Node::defined));
-                for value in defined {
-                    graph.values[value.index()].block = BlockId::REMOVED;
-                }
-            }
-            for index in 0..graph.blocks.len() {
-                if !reachable[index] {
-                    continue;
-                }
-                let unreached: Vec<BlockId> = graph.blocks[index]
-                    .predecessors
-                    .iter()
-                    .filter(|predecessor| !reachable[predecessor.index()])
-                    .copied()
-                    .collect();
-                for predecessor in unreached {
-                    remove_predecessor(graph, BlockId::of_index(index), predecessor);
-                }
-            }
-            let mut renumbered = Vec::with_capacity(graph.blocks.len());
-            let mut next = 0;
-            for reached in &reachable {
-                renumbered.push(next);
-                if *reached {
-                    next += 1;
-                }
-            }
-            let renumber =
-                |block: &mut BlockId| *block = BlockId::of_index(renumbered[block.index()]);
-            let blocks = std::mem::take(&mut graph.blocks);
-            graph.blocks = blocks
-                .into_iter()
-                .zip(&reachable)
-                .filter(|(_, reached)| **reached)
-                .map(|(mut block, _)| {
-                    for target in block.end.targets_mut() {
-                        renumber(target);
-                    }
-                    for node in &mut block.nodes {
-                        if let Node::IntegerBinary {
-                            fallback: Some(fallback),
-                            ..
-                        } = node
-                        {
-                            renumber(fallback);
-                        }
-                    }
-                    for predecessor in &mut block.predecessors {
-                        renumber(predecessor);
-                    }
-                    block
-                })
-                .collect();
-            let mut former_heads = Vec::new();
-            for (index, block) in graph.blocks.iter_mut().enumerate() {
-                let was_head = block.loop_head;
-                block.loop_head = block
-                    .predecessors
-                    .iter()
-                    .any(|predecessor| predecessor.index() >= index);
-                if was_head && !block.loop_head {
-                    former_heads.push(index);
-                }
-            }
-            place_values(graph);
-            // A `Float64` phi of a loop whose back edges went took its tagged
-            // inputs from before the loop to the entry's conversion, which
-            // `convert_loop_entries` makes only at a loop's head; and the repair
-            // may have given its value to reads past a frame node that keeps it,
-            // where a tagged word does not hold. So its ways in convert those
-            // inputs now, as they would have into the loop, however many ways
-            // there are -- a conditional's arms both may lead to the head -- each
-            // trapping at the head's instruction as the entry's would. From the
-            // last back, so that a split moves only heads already converted.
-            for &head in former_heads.iter().rev() {
-                convert_entries_of(graph, head);
-            }
-            place_values(graph);
-            // A block left one way in -- not its own -- needs no phi: each phi
-            // is the value that way brings, which every use reads instead, as a
-            // block of one way in is allocated.
-            let mut joined_no_more: HashMap<ValueId, ValueId> = HashMap::new();
-            for (index, block) in graph.blocks.iter_mut().enumerate() {
-                if block.predecessors.len() != 1 || block.predecessors[0].index() == index {
-                    continue;
-                }
-                for phi in block.phis.drain(..) {
-                    joined_no_more.insert(phi.value, phi.inputs[0]);
-                }
-            }
-            if !joined_no_more.is_empty() {
-                remove_replaced_reads(graph, &joined_no_more);
-            }
-            place_values(graph);
-            forward_unwritten_frame_reads(graph);
-        }
-
-        /// Gives each frame read of a register bound to a value its frame word
-        /// does not hold the value instead, the read removed. A merge that a
-        /// removal left one way in joins that way's binding rather than the frame
-        /// word its ways disagreed on, so the write-back the way made on its way
-        /// in is made no more, and a read the build placed after the merge would
-        /// read the word the frame held before (`liveness::join`). A binding holds
-        /// across no frame node that does not keep it, so the value lives where it
-        /// is read.
-        fn forward_unwritten_frame_reads(graph: &mut Graph) {
-            loop {
-                let order = block_order(graph);
-                let positions =
-                    crate::jit::optimizing::liveness::Positions::of_graph(graph, &order);
-                let register_count = crate::jit::optimizing::liveness::named_registers(graph);
-                let entries = plain_entry_bindings(graph, &positions, register_count, true);
-                let mut replaced: HashMap<ValueId, ValueId> = HashMap::new();
-                for block_id in &order {
-                    let Some(mut bindings) = entries[block_id.index()].clone() else {
-                        continue;
-                    };
-                    for node in &graph.block(*block_id).nodes {
-                        if let Node::FrameRead { register, value } = node
-                            && let Some(Binding {
-                                value: Some(bound),
-                                clean: false,
-                                ..
-                            }) = bindings.get(usize::from(*register))
-                        {
-                            replaced.insert(*value, *bound);
-                            // The read is removed: the register stays bound to
-                            // the value.
-                            continue;
-                        }
-                        crate::jit::optimizing::liveness::bind(&mut bindings, node);
-                    }
-                }
-                if replaced.is_empty() {
-                    return;
-                }
-                let _ = remove_replaced_reads(graph, &replaced);
-                place_values(graph);
-            }
-        }
-
-        /// Converts every `Float64` a use needs tagged: an operand of any node
-        /// but a float operation, a binding or a conversion; a frame node's read,
-        /// its register bound to the tagged value for the write-back before it; an
-        /// end's operand, a return's register bound likewise; and an input of a
-        /// tagged phi, converted where its way leaves the predecessor. Each
-        /// conversion is made at the start of its use's step (`step_at`) -- or
-        /// past the value's definition, where the step defines it -- whose
-        /// instruction its eden-full exit runs again, never one already done.
-        pub(super) fn tag_float_uses(graph: &mut Graph) {
-            let order = block_order(graph);
-            // What each block binds its registers to at its top, before this
-            // pass, which binds a register only to a tagging of what it held or
-            // back to the `Float64`.
-            let register_count = crate::jit::optimizing::liveness::named_registers(graph);
-            let entries = plain_entry_bindings(
-                graph,
-                &crate::jit::optimizing::liveness::Positions::of_graph(graph, &order),
-                register_count,
-                true,
-            );
-            for block_id in order {
-                let index = block_id.index();
-                let block = graph.block(block_id).clone();
-                let length = block.nodes.len();
-                let mut planned: Vec<Planned> = Vec::new();
-                // The tagged value for a use of `float`, whose step begins at
-                // `start` and runs `program_counter` again.
-                let tagged = |graph: &mut Graph,
-                              planned: &mut Vec<Planned>,
-                              float: ValueId,
-                              (start, program_counter): (usize, u32)|
-                 -> ValueId {
-                    let definition = graph.values[float.index()];
-                    let before = match definition.place {
-                        Place::Node(defined) if definition.block == block_id => {
-                            start.max(defined + 1)
-                        }
-                        Place::Node(_) | Place::Phi(_) => start,
-                    };
-                    let value = new_value(graph, Representation::Tagged);
-                    let node = word_of(graph, value, float, program_counter);
-                    planned.push(Planned { before, node });
-                    value
-                };
-                // The ways out, where each leaves: an integer fast path's fallback
-                // before the fast path, every other past the nodes.
-                let ends = block.end.successors();
-                let mut exits: Vec<(usize, BlockId)> = block
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(position, node)| Some((position, node.fallback()?)))
-                    .filter(|(_, fallback)| !ends.contains(fallback))
-                    .collect();
-                exits.extend(ends.iter().map(|successor| (length, *successor)));
-                let mut nodes = block.nodes.clone();
-                // The registers each frame node's reads bind to their tagging.
-                let mut rebound: Vec<(usize, u16, ValueId, ValueId)> = Vec::new();
-                // The phis' registers bound to a converted input where the way
-                // leaves: the old node it goes before, the register, the tagging
-                // and the `Float64`.
-                let mut leaving: Vec<(usize, u16, ValueId, ValueId)> = Vec::new();
-                for position in 0..=length {
-                    for &(_, successor) in exits.iter().filter(|(leaving, _)| *leaving == position)
-                    {
-                        let entered = graph.block(successor);
-                        debug_assert!(
-                            entered
-                                .predecessors
-                                .iter()
-                                .filter(|predecessor| **predecessor == block_id)
-                                .count()
-                                <= 1,
-                            "internal: a block lists each way in once (`Block::predecessors`)"
-                        );
-                        let Some(way) = entered
-                            .predecessors
-                            .iter()
-                            .position(|predecessor| *predecessor == block_id)
-                        else {
-                            continue;
-                        };
-                        let inputs: Vec<(usize, u16, ValueId)> = entered
-                            .phis
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, phi)| {
-                                !graph.is_float(phi.value) && graph.is_float(phi.inputs[way])
-                            })
-                            .filter_map(|(phi_index, phi)| {
-                                Some((phi_index, phi.register?, phi.inputs[way]))
-                            })
-                            .collect();
-                        // What the block binds each register to where the way
-                        // leaves.
-                        let mut bindings = entries[index].clone().unwrap_or_else(|| {
-                            vec![crate::jit::optimizing::liveness::Binding::STALE; register_count]
-                        });
-                        for node in &block.nodes[..position] {
-                            crate::jit::optimizing::liveness::bind(&mut bindings, node);
-                        }
-                        // The step whose instruction an exit on the way runs again.
-                        let step = if position == length {
-                            exit_at_end(graph, &block, Some(successor))
-                        } else {
-                            step_at(&block, position)
-                        };
-                        let alone = BlocksAlone::before(graph, graph.block(successor).stands_at);
-                        for (phi_index, register, input) in inputs {
-                            let for_blocks = alone
-                                .scopes_reading(register)
-                                .filter(|_| constant_word(graph, input).is_none());
-                            let value = match for_blocks {
-                                Some(noted) => {
-                                    let definition = graph.values[input.index()];
-                                    let before = match definition.place {
-                                        Place::Node(defined) if definition.block == block_id => {
-                                            step.0.max(defined + 1)
-                                        }
-                                        Place::Node(_) | Place::Phi(_) => step.0,
-                                    };
-                                    let value = new_value(graph, Representation::Tagged);
-                                    let node = word_for_blocks(value, input, noted, step.1);
-                                    planned.push(Planned { before, node });
-                                    value
-                                }
-                                None => tagged(graph, &mut planned, input, step),
-                            };
-                            graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
-                            // The register the phi joins goes into the merge bound
-                            // to the input the phi takes, as the merge assumes.
-                            if bindings
-                                .get(usize::from(register))
-                                .is_some_and(|binding| binding.value == Some(input))
-                            {
-                                leaving.push((position, register, value, input));
-                            }
-                        }
-                    }
-                    let Some(node) = nodes.get_mut(position) else {
-                        break;
-                    };
-                    match node {
-                        Node::FloatOperation { .. }
-                        | Node::Copy { .. }
-                        | Node::FloatToTagged { .. } => {}
-                        Node::Frame { reads, .. } => {
-                            for (register, value) in reads.iter_mut() {
-                                if graph.is_float(*value) {
-                                    // One word for a register the node reads twice, which
-                                    // is bound to one value at a time.
-                                    let before = rebound.iter().rev();
-                                    let bound = before
-                                        .take_while(|each| each.0 == position)
-                                        .find(|each| each.1 == *register);
-                                    if let Some((_, _, word, _)) = bound {
-                                        *value = *word;
-                                        continue;
-                                    }
-                                    let float = *value;
-                                    let step = step_at(&block, position);
-                                    *value = tagged(graph, &mut planned, *value, step);
-                                    rebound.push((position, *register, *value, float));
-                                }
-                            }
-                        }
-                        other => {
-                            for operand in other.uses_mut() {
-                                if graph.is_float(*operand) {
-                                    let step = step_at(&block, position);
-                                    *operand = tagged(graph, &mut planned, *operand, step);
-                                }
-                            }
-                        }
-                    }
-                }
-                let mut end = block.end.clone();
-                let mut returned = None;
-                if let Some(operand) = end.uses_mut()
-                    && graph.is_float(*operand)
-                {
-                    *operand = tagged(
-                        graph,
-                        &mut planned,
-                        *operand,
-                        exit_at_end(graph, &block, None),
-                    );
-                    if let End::Return { value, register } = &end {
-                        returned = Some((*register, *value));
-                    }
-                }
-                // The nodes with the conversions before the old nodes they were
-                // placed at, each frame node's bindings right before it, and the
-                // steps' starts moved with them.
-                let mut laid = Vec::with_capacity(length + planned.len());
-                let mut moved = vec![0; length + 1];
-                for (position, slot) in moved.iter_mut().enumerate() {
-                    *slot = laid.len();
-                    for each in planned.iter().filter(|each| each.before == position) {
-                        laid.push(each.node.clone());
-                    }
-                    for &(_, register, value, _) in leaving.iter().filter(|each| each.0 == position)
-                    {
-                        laid.push(Node::Copy {
-                            destination_register: register,
-                            source: value,
-                        });
-                    }
-                    if let Some(node) = nodes.get(position) {
-                        for &(_, register, value, _) in
-                            rebound.iter().filter(|each| each.0 == position)
-                        {
-                            laid.push(Node::Copy {
-                                destination_register: register,
-                                source: value,
-                            });
-                        }
-                        laid.push(node.clone());
-                        // A fallback's way leaves before the node; past it the
-                        // register is bound to the `Float64` again.
-                        for &(_, register, _, float) in
-                            leaving.iter().filter(|each| each.0 == position)
-                        {
-                            laid.push(Node::Copy {
-                                destination_register: register,
-                                source: float,
-                            });
-                        }
-                        // A register the node keeps goes on bound to the `Float64`
-                        // itself, never its tagging: no word bound to one lives across a
-                        // frame node (`r[vm.machine.registers-held-between-frame-nodes]`).
-                        if let Node::Frame { kept, .. } = node {
-                            for &(_, register, _, float) in rebound
-                                .iter()
-                                .filter(|each| each.0 == position && kept.contains(&each.1))
-                            {
-                                laid.push(Node::Copy {
-                                    destination_register: register,
-                                    source: float,
-                                });
-                            }
-                        }
-                    }
-                }
-                if let Some((register, value)) = returned {
-                    laid.push(Node::Copy {
-                        destination_register: register,
-                        source: value,
-                    });
-                }
-                let block = &mut graph.blocks[index];
-                for (start, _) in &mut block.step_starts {
-                    *start = moved[*start];
-                }
-                block.nodes = laid;
-                block.end = end;
-                place_block_values(graph, index);
-            }
-        }
-
-        /// Converts every `Float64` binding the frame must hold as a word where
-        /// it leaves for it (`docs/design/execution.md`, "Numbers", decision 5): a
-        /// register bound to a `Float64` at a frame node that does not keep it is
-        /// bound to the value's tagging right before the node, which its
-        /// write-back stores; and one that a way into a merge does not carry on
-        /// -- no phi of the merge, nor one binding there, takes it, and the
-        /// frame still needs it there -- is bound to the tagging at
-        /// the end of the way's block, which the merge's write-back stores. Each
-        /// conversion is placed at the start of the step its exit runs again, or
-        /// past the value's definition. Repeated until no binding needs one: a
-        /// conversion changes the bindings the merges join.
-        pub(super) fn tag_write_backs(graph: &mut Graph) {
-            const ROUNDS: usize = 8;
-            for _ in 0..ROUNDS {
-                let order = block_order(graph);
-                let positions =
-                    crate::jit::optimizing::liveness::Positions::of_graph(graph, &order);
-                let register_count = crate::jit::optimizing::liveness::named_registers(graph);
-                let entries = plain_entry_bindings(graph, &positions, register_count, true);
-                let mut converted = false;
-                for block_id in &order {
-                    let index = block_id.index();
-                    let Some(mut bindings) = entries[index].clone() else {
-                        continue;
-                    };
-                    let block = graph.blocks[index].clone();
-                    let length = block.nodes.len();
-                    // Each insertion: the old node it goes before, then whether it
-                    // is the binding, which goes after the conversions there.
-                    let mut inserted: Vec<(usize, bool, Node)> = Vec::new();
-                    let convert =
-                        |graph: &mut Graph,
-                         inserted: &mut Vec<(usize, bool, Node)>,
-                         (register, float): (usize, ValueId),
-                         (start, program_counter): (usize, u32),
-                         bound_before: usize,
-                         for_blocks: Option<Box<[ScopeId]>>| {
-                            let definition = graph.values[float.index()];
-                            let before = match definition.place {
-                                Place::Node(defined) if definition.block == *block_id => {
-                                    start.max(defined + 1)
-                                }
-                                Place::Node(_) | Place::Phi(_) => start,
-                            };
-                            let value = new_value(graph, Representation::Tagged);
-                            let for_blocks =
-                                for_blocks.filter(|_| constant_word(graph, float).is_none());
-                            let node = match for_blocks {
-                                Some(noted) => {
-                                    word_for_blocks(value, float, noted, program_counter)
-                                }
-                                None => word_of(graph, value, float, program_counter),
-                            };
-                            inserted.push((before, false, node));
-                            inserted.push((
-                                bound_before,
-                                true,
-                                Node::Copy {
-                                    destination_register: register_number(register),
-                                    source: value,
-                                },
-                            ));
-                        };
-                    let dirty_float = |graph: &Graph, binding: &Binding| match binding {
-                        Binding {
-                            value: Some(value),
-                            clean: false,
-                        } if graph.is_float(*value) => Some(*value),
-                        _ => None,
-                    };
-                    for position in 0..=length {
-                        let leaving: Vec<BlockId> = if position == length {
-                            block.end.successors()
-                        } else {
-                            block.nodes[position]
-                                .fallback()
-                                .filter(|fallback| block.exit_position(*fallback) == Some(position))
-                                .into_iter()
-                                .collect()
-                        };
-                        for successor in leaving {
-                            let phi_registers: Vec<u16> = graph
-                                .block(successor)
-                                .phis
-                                .iter()
-                                .filter_map(|phi| phi.register)
-                                .collect();
-                            let Some(joined) = entries[successor.index()].as_ref() else {
-                                continue;
-                            };
-                            for (register, binding) in bindings.iter().enumerate() {
-                                let Some(float) = dirty_float(graph, binding) else {
-                                    continue;
-                                };
-                                let carried = joined[register].value == Some(float)
-                                    || joined[register] == Binding::STALE
-                                    || phi_registers.contains(&register_number(register));
-                                if carried {
-                                    continue;
-                                }
-                                let step = if position == length {
-                                    exit_at_end(graph, &block, Some(successor))
-                                } else {
-                                    step_at(&block, position)
-                                };
-                                let point = graph.block(successor).stands_at;
-                                let for_blocks = BlocksAlone::before(graph, point)
-                                    .scopes_reading(register_number(register));
-                                convert(
-                                    graph,
-                                    &mut inserted,
-                                    (register, float),
-                                    step,
-                                    position,
-                                    for_blocks,
-                                );
-                                converted = true;
-                            }
-                        }
-                        let Some(node) = block.nodes.get(position) else {
-                            break;
-                        };
-                        if let Node::Frame {
-                            scope,
-                            program_counter,
-                            kept,
-                            ..
-                        } = node
-                        {
-                            for (register, binding) in bindings.iter().enumerate() {
-                                let Some(float) = dirty_float(graph, binding) else {
-                                    continue;
-                                };
-                                if kept.contains(&register_number(register)) {
-                                    continue;
-                                }
-                                let step = step_at(&block, position);
-                                let for_blocks =
-                                    BlocksAlone::before(graph, (*scope, *program_counter))
-                                        .scopes_reading(register_number(register));
-                                convert(
-                                    graph,
-                                    &mut inserted,
-                                    (register, float),
-                                    step,
-                                    position,
-                                    for_blocks,
-                                );
-                                converted = true;
-                            }
-                        }
-                        crate::jit::optimizing::liveness::bind(&mut bindings, node);
-                    }
-                    if inserted.is_empty() {
-                        continue;
-                    }
-                    inserted.sort_by_key(|(before, binding, _)| (*before, *binding));
-                    let mut laid = Vec::with_capacity(length + inserted.len());
-                    let mut moved = vec![0; length + 1];
-                    let mut pending = inserted.into_iter().peekable();
-                    for (position, slot) in moved.iter_mut().enumerate() {
-                        *slot = laid.len();
-                        while let Some((_, _, node)) =
-                            pending.next_if(|(before, _, _)| *before == position)
-                        {
-                            laid.push(node);
-                        }
-                        if let Some(node) = block.nodes.get(position) {
-                            laid.push(node.clone());
-                        }
-                    }
-                    let block = &mut graph.blocks[index];
-                    for (start, _) in &mut block.step_starts {
-                        *start = moved[*start];
-                    }
-                    block.nodes = laid;
-                    place_block_values(graph, index);
-                }
-                if !converted {
-                    return;
-                }
-            }
-            panic!("internal: the write-backs' conversions reach their fixed point");
-        }
-    }
-
-    /// Over every graph the inlining corpus's trees plan that holds a
-    /// float, speculating and not, each pass the walks that follow only
-    /// what changed made faster -- the fold with its forwarding of the
-    /// frame reads, the repair across frame nodes, the tagging of the
-    /// uses and of the write-backs -- leaves the graph its reference
-    /// leaves (`reference`), from the same graph, step by step as
-    /// `choose_representations` takes them: the repair's tracked
-    /// registers and its walks again where a way in or a read changed,
-    /// the tagging that passes over a block no tagged `Float64` reaches,
-    /// and the join that joins the phis after the other registers. The
-    /// phis are compared by register, the order the reference's map gave
-    /// them in no part of what it decides.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    // spec: vm.machine.float-shadow
-    #[test]
-    fn the_passes_are_the_reference_passes_step_by_step() {
-        let normalized = |graph: &Graph| {
-            let mut graph = graph.clone();
-            for block in &mut graph.blocks {
-                block.phis.sort_by_key(|phi| phi.register);
-            }
-            super::place_values(&mut graph);
-            graph
-        };
-        // Folds, repairs, taggings of the uses and of the write-backs
-        // compared, each that changed the graph.
-        let mut changed = [0usize; 4];
-        // The corpus, and the programs of this module's tests, which keep
-        // floats across sends and restart their taggings; and a callee
-        // that adds `SmallInteger`s and `Float`s, whose type-case the
-        // copy inlined with `Float` operands folds.
-        let mut trees = inlining_corpus();
-        for (source, selector) in [
-            (ACCUMULATOR, "run"),
-            (SLOT_STARTED, "run"),
-            (MIXED_MERGE, "pick:with:"),
-            (TAGGED_BACK_EDGE, "run"),
-            (PAIR, "pair:"),
-            (RESTARTS, "bump:"),
-            (RESTARTS, "store:"),
-            (ACROSS_A_SEND, "accumulate:"),
-            (ESCAPING, "capture:"),
-            (
-                indoc! {"
-                    class Mixed = () (
-                      add: augend to: addend = (
-                        ^augend + addend
-                      )
-                      public run = (
-                        | sum ::= 0.5. |
-                        self add: 1 to: 2.
-                        1 to: 10 do: [:index | sum:: self add: sum to: 0.25].
-                        ^sum
-                      )
-                    )
-                "},
-                "run",
-            ),
-        ] {
-            trees.push(tree_of_run(source, selector));
-        }
-        for tree in trees {
-            for speculation in [Speculation::Traps, Speculation::None] {
-                let plan = plan(&tree, speculation);
-                let mut graph =
-                    crate::jit::optimizing::build::build_inlined(&tree, &plan, speculation);
-                super::represent_floats(&mut graph);
-                if !graph.holds_float64() {
-                    continue;
-                }
-                graph.place_step_starts();
-                let tops = TopsCache::default();
-                let mut relied_on = false;
-                loop {
-                    loop {
-                        super::choose_phi_representations(&mut graph, speculation, relied_on);
-                        let mut expected = graph.clone();
-                        let expected_folded = reference::fold_float_type_cases(&mut expected);
-                        let folded = super::fold_float_type_cases(&mut graph, &tops);
-                        assert_eq!(folded, expected_folded, "{expected:#?}");
-                        assert_eq!(normalized(&graph), normalized(&expected));
-                        if !folded {
-                            break;
-                        }
-                        relied_on = true;
-                        changed[0] += 1;
-                    }
-                    let mut expected = graph.clone();
-                    let expected_repaired = reference::repair_across_frames(&mut expected);
-                    let repaired = super::repair_across_frames(&mut graph, &tops);
-                    assert_eq!(repaired, expected_repaired, "{expected:#?}");
-                    assert_eq!(normalized(&graph), normalized(&expected));
-                    if !repaired {
-                        break;
-                    }
-                    relied_on = true;
-                    changed[1] += 1;
-                }
-                super::convert_loop_entries(&mut graph);
-                super::place_values(&mut graph);
-                let mut expected = graph.clone();
-                reference::tag_float_uses(&mut expected);
-                super::place_values(&mut expected);
-                let before = graph.clone();
-                let tagged = super::tag_float_uses(&mut graph, &tops);
-                super::place_values(&mut graph);
-                assert_eq!(normalized(&graph), normalized(&expected));
-                changed[2] += usize::from(graph != before);
-                let mut expected = graph.clone();
-                reference::tag_write_backs(&mut expected);
-                super::place_values(&mut expected);
-                let before = graph.clone();
-                super::tag_write_backs(&mut graph, &tops, tagged);
-                super::place_values(&mut graph);
-                assert_eq!(normalized(&graph), normalized(&expected));
-                changed[3] += usize::from(graph != before);
-            }
-        }
-        assert!(
-            changed.iter().all(|count| *count > 0),
-            "every pass changed a graph: {changed:?}"
-        );
-    }
-
-    /// What the repair's fixed point spends on `tree`'s graph, built and
-    /// its phis chosen: the blocks it orders, their deepest loop nesting
-    /// and the walks and rounds the repair made, `None` for a graph that
-    /// holds no `Float64`.
-    fn repair_spent(tree: &SnapshotTree) -> Option<(usize, usize, super::RepairWalks)> {
-        repair_spent_sharing(tree, None)
-    }
-
-    /// `repair_spent` with the registers `shared` says a block shares with
-    /// the code, where it says any, in place of the ones the tree does.
-    fn repair_spent_sharing(
-        tree: &SnapshotTree,
-        shared: Option<crate::bytecode::leftovers::SortedRanges>,
-    ) -> Option<(usize, usize, super::RepairWalks)> {
-        let plan = plan(tree, Speculation::Traps);
-        let mut graph =
-            crate::jit::optimizing::build::build_inlined(tree, &plan, Speculation::Traps);
-        if let Some(shared) = shared {
-            graph.shared = shared;
-        }
-        super::represent_floats(&mut graph);
-        if !graph.holds_float64() {
-            return None;
-        }
-        super::choose_phi_representations(&mut graph, Speculation::Traps, false);
-        let blocks = super::block_order(&graph).len();
-        let depth = loop_nesting_depth(&graph);
-        let (_, spent) = super::repair_walking(&mut graph, &TopsCache::default());
-        Some((blocks, depth, spent))
-    }
-
-    /// The most loops of `graph` any block lies in: each loop the blocks
-    /// that reach one of its back edges -- a way to a block at or before
-    /// its own in the block order -- without passing its head.
-    fn loop_nesting_depth(graph: &Graph) -> usize {
-        let order = super::block_order(graph);
-        let mut position = vec![None; graph.blocks.len()];
-        for (index, block) in order.iter().enumerate() {
-            position[block.index()] = Some(index);
-        }
-        let successors = super::successors_of(graph);
-        let mut nesting = vec![0_usize; graph.blocks.len()];
-        for head in order.iter().map(|block| block.index()) {
-            let latches: Vec<usize> = order
-                .iter()
-                .map(|block| block.index())
-                .filter(|latch| {
-                    successors[*latch].contains(&head) && position[*latch] >= position[head]
-                })
-                .collect();
-            if latches.is_empty() {
-                continue;
-            }
-            let mut inside = vec![false; graph.blocks.len()];
-            inside[head] = true;
-            let mut pending = latches;
-            while let Some(block) = pending.pop() {
-                if position[block].is_some() && !std::mem::replace(&mut inside[block], true) {
-                    pending.extend(
-                        graph.blocks[block]
-                            .predecessors
-                            .iter()
-                            .map(|predecessor| predecessor.index()),
-                    );
-                }
-            }
-            for (block, inside) in inside.iter().enumerate() {
-                if *inside {
-                    nesting[block] += 1;
-                }
-            }
-        }
-        nesting.into_iter().max().unwrap_or(0)
-    }
-
-    /// The repair's fixed point walks a block again only where a way in
-    /// or a read it copies changed: every block of a graph without a loop
-    /// once, in one round, and a graph with loops in at most its loop
-    /// nesting depth plus two rounds, each walking a block at most once,
-    /// so that its cost grows with the graph and its nesting, never with
-    /// the graph times its tracked registers or the changes they take.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn the_repair_walks_a_block_again_only_where_its_inputs_changed() {
-        let mut acyclic = 0;
-        for tree in inlining_corpus() {
-            let Some((blocks, depth, spent)) = repair_spent(&tree) else {
-                continue;
-            };
-            assert!(
-                spent.walks <= spent.rounds * blocks,
-                "{spent:?} over {blocks} blocks"
-            );
-            if depth == 0 {
-                assert_eq!((spent.walks, spent.rounds), (blocks, 1));
-                acyclic += 1;
-            } else {
-                assert!(
-                    spent.rounds <= depth + 2,
-                    "{spent:?} over {blocks} blocks nested {depth} deep"
-                );
-            }
-        }
-        assert!(acyclic > 0, "the corpus holds a float graph without a loop");
-    }
-
-    /// A `Float64` kept in a register before two nested loops, and a closure
-    /// made in the inner loop, whose frame node keeps no register, since a
-    /// block shares each: the inner loop's back edge brings the register's
-    /// frame word to the inner loop's head in the second round, and the outer
-    /// loop's back edge brings it to the outer loop's head in the third, whose
-    /// body is walked again -- more rounds than a graph of single loops takes,
-    /// and still within the nesting depth plus two. The shape a collection at
-    /// every safepoint first gave the corpus.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn a_frame_node_in_an_inner_loop_reaches_the_outer_loop_s_head_a_round_later() {
-        let tree = tree_of_run(
-            indoc! {"
-                class Nested = (
-                  | kept |
-                ) (
-                  keep: aBlock = (
-                    kept:: aBlock
-                  )
-                  public run = (
-                    ^self nest: 3 from: 0.25
-                  )
-                  public nest: count from: start = (
-                    | sum ::= start * 2.0. row ::= 0. column |
-                    [row < count] whileTrue: [
-                      column:: 0.
-                      [column < count] whileTrue: [
-                        self keep: [self].
-                        column:: column + 1].
-                      row:: row + 1].
-                    ^sum + 1.0
-                  )
-                )
-            "},
-            "nest:from:",
-        );
-        let registers = u16::try_from(tree.root.register_count()).expect("few registers");
-        let every = std::iter::once(0..registers).collect();
-        let shared = crate::bytecode::leftovers::SortedRanges::from_ranges(every);
-        let (blocks, depth, spent) =
-            repair_spent_sharing(&tree, Some(shared)).expect("the graph holds a Float64");
-        assert!(depth >= 2, "the loops nest {depth} deep");
-        assert!(
-            (3..=depth + 2).contains(&spent.rounds),
-            "{spent:?} over {blocks} blocks nested {depth} deep"
-        );
-    }
-
     /// Every graph of the inlining corpus verifies with its
     /// representations chosen.
     // spec: vm.machine.float-rows-as-leaf
@@ -4769,7 +2047,7 @@ mod tests {
         use crate::jit::arrivals::{Arrived, LoopArrivals};
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::allocate;
-        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::liveness::{block_order, intervals};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
 
         const KINDS: [Arrived; 4] = [
@@ -4780,7 +2058,7 @@ mod tests {
         ];
         let holds = |tree: &SnapshotTree| {
             let graph = represented(tree);
-            let lives = intervals_knowing(&graph, &block_order(&graph));
+            let lives = intervals(&graph, &block_order(&graph));
             let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
             let described = metadata(&graph, &allocation);
             assert_eq!(
@@ -5023,12 +2301,7 @@ mod tests {
                         own_index: 0,
                     },
                     reads: Box::new([]),
-                    written: Some(3),
-                    kept: crate::jit::optimizing::graph::KeptRegisters::default(),
-                },
-                Node::FrameRead {
-                    register: 3,
-                    value: ValueId(0),
+                    written: Some((3, ValueId(0))),
                 },
                 Node::FloatOperation {
                     operation: FloatOperation::Negated,
@@ -5068,23 +2341,26 @@ mod tests {
                 register: 4,
             },
             vec![],
-            vec![(0, 0), (1, 1), (4, 2), (7, 3)],
+            vec![(0, 0), (1, 1), (3, 2), (6, 3)],
         )]);
         super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         let (_, position, program_counter) = the_tagging(&graph);
-        assert_eq!((position, program_counter), (7, 3), "{graph:#?}");
+        assert_eq!((position, program_counter), (6, 3), "{graph:#?}");
         assert_eq!(
             *graph.blocks[0].step_starts,
-            [(0, 0), (1, 1), (4, 2), (7, 3)]
+            [(0, 0), (1, 1), (3, 2), (6, 3)]
         );
         let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("a return: {graph:#?}");
         };
-        assert!(matches!(
-            graph.blocks[0].nodes[8],
-            Node::Copy { destination_register: 4, source } if source == value
-        ));
+        assert!(
+            matches!(
+                graph.blocks[0].nodes[6],
+                Node::FloatToTagged { value: tagged, .. } if tagged == value
+            ),
+            "{graph:#?}"
+        );
     }
 
     /// Block 0 computes a `Float64`, then makes an integer fast path that
@@ -5134,6 +2410,10 @@ mod tests {
                     destination_register: 5,
                     source: ValueId(3),
                 },
+                Node::Copy {
+                    destination_register: 6,
+                    source: ValueId(1),
+                },
             ],
             End::Jump(BlockId(2)),
             vec![],
@@ -5149,6 +2429,10 @@ mod tests {
                 Node::Constant {
                     value: ValueId(4),
                     word: small_integer(2),
+                },
+                Node::Copy {
+                    destination_register: 6,
+                    source: ValueId(4),
                 },
             ],
             End::Jump(BlockId(2)),
@@ -5464,49 +2748,19 @@ mod tests {
         )
     "};
 
-    /// The frame nodes of `graph` that keep a register, with the block
-    /// each lies in and its position there.
-    fn keeping(graph: &Graph) -> Vec<(usize, usize, Vec<u16>)> {
-        graph
-            .blocks
-            .iter()
-            .enumerate()
-            .flat_map(|(index, block)| {
-                block
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(position, node)| match node {
-                        Node::Frame { kept, .. } if !kept.is_empty() => {
-                            Some((index, position, kept.to_vec()))
-                        }
-                        _ => None,
-                    })
-            })
-            .collect()
-    }
-
-    /// An accumulator's `Float64` computed before a `sin` send and read
-    /// after it stays one value across the send: the send keeps its
-    /// register, nothing after the send in its block reads the register's
-    /// frame word, the addition takes the value itself, and the graph
-    /// verifies.
+    /// An accumulator's `Float64` computed before a `sin` send and read after
+    /// it stays one value across the send: nothing past the body's entry reads
+    /// a register's frame word, the addition takes the value itself, and the
+    /// graph verifies.
     // spec: vm.machine.raw-area
     #[test]
     fn an_accumulator_across_a_send_stays_one_float64() {
         let graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
-        let kept = keeping(&graph);
-        assert!(!kept.is_empty(), "a send keeps a Float64: {graph:#?}");
-        for (index, position, registers) in &kept {
-            let after = &graph.blocks[*index].nodes[position + 1..];
-            assert!(
-                after.iter().all(|node| !matches!(
-                    node,
-                    Node::FrameRead { register, .. } if registers.contains(register)
-                )),
-                "{graph:#?}"
-            );
-        }
+        assert!(
+            nodes(&graph)
+                .all(|(index, node)| index == 0 || !matches!(node, Node::FrameRead { .. })),
+            "{graph:#?}"
+        );
         let added_floats = nodes(&graph).any(|(_, node)| {
             matches!(
                 node,
@@ -5516,189 +2770,6 @@ mod tests {
         });
         assert!(added_floats, "`x + x sin` adds the kept x: {graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
-    }
-
-    /// No send keeps a register on or past its argument slots, which its
-    /// callee writes, nor the one it writes.
-    // spec: vm.machine.raw-area
-    #[test]
-    fn a_send_keeps_no_register_of_its_callee_s() {
-        let graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
-        for (_, node) in nodes(&graph) {
-            let Node::Frame {
-                instruction,
-                written,
-                kept,
-                ..
-            } = node
-            else {
-                continue;
-            };
-            if let Some((argument_base, _)) = instruction.argument_slots() {
-                assert!(
-                    kept.iter().all(|register| *register < argument_base),
-                    "{graph:#?}"
-                );
-            }
-            assert!(
-                written.is_none_or(|written| !kept.contains(&written)),
-                "{graph:#?}"
-            );
-        }
-    }
-
-    /// The frame node that keeps a register in `graph`, the first, where
-    /// it lies.
-    fn first_keeping(graph: &Graph) -> (usize, usize) {
-        let (index, position, _) = keeping(graph)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| panic!("a send keeps a Float64: {graph:#?}"));
-        (index, position)
-    }
-
-    /// The registers the frame node at `position` of block `index` keeps.
-    fn kept_at(
-        graph: &mut Graph,
-        (index, position): (usize, usize),
-    ) -> &mut crate::jit::optimizing::graph::KeptRegisters {
-        match &mut graph.blocks[index].nodes[position] {
-            Node::Frame { kept, .. } => kept,
-            other => panic!("not a frame node: {other:?}"),
-        }
-    }
-
-    /// A register a block shares with the code is read and written in its
-    /// frame word by the block whenever a frame node's callee runs it, so
-    /// the verifier refuses a frame node that keeps one.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn the_verifier_refuses_a_kept_register_a_block_shares() {
-        let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
-        let node = first_keeping(&graph);
-        let register = kept_at(&mut graph, node)
-            .iter()
-            .copied()
-            .next()
-            .expect("one");
-        graph.shared = crate::bytecode::leftovers::SortedRanges::from_ranges(
-            std::iter::once(register..register + 1).collect(),
-        );
-        assert!(
-            matches!(verify(&graph), Err(VerifyError::KeptAmiss { .. })),
-            "{:?}",
-            verify(&graph)
-        );
-    }
-
-    /// The verifier holds every kept register to the rule the
-    /// representations pass kept it by (`keeps`): `x`'s at the making of
-    /// a closure that names it is refused.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn the_verifier_refuses_a_register_the_node_cannot_keep() {
-        let mut graph = represented(&tree_of_run(SHARING, "capture:"));
-        let (index, _, frame, register) = tagged_before_a_frame(&graph);
-        let kept = kept_at(&mut graph, (index, frame));
-        *kept = crate::jit::optimizing::graph::KeptRegisters::from_registers(
-            kept.iter().copied().chain([register]).collect(),
-        );
-        assert_eq!(
-            verify(&graph),
-            Err(VerifyError::KeptAmiss {
-                register,
-                block: BlockId::of_index(index),
-            })
-        );
-    }
-
-    /// A `Float64` lives across a frame node only in a register the node
-    /// keeps: the verifier refuses the graph once the node keeps it no
-    /// longer.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn the_verifier_refuses_a_float64_across_a_frame_node_that_keeps_it_not() {
-        let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
-        let node = first_keeping(&graph);
-        *kept_at(&mut graph, node) = crate::jit::optimizing::graph::KeptRegisters::default();
-        assert!(
-            matches!(verify(&graph), Err(VerifyError::AcrossFrame { .. })),
-            "{:?}",
-            verify(&graph)
-        );
-    }
-
-    /// Where a register the frame node does not read is bound to a
-    /// `Float64`'s tagging right before the node (`tag_write_backs`): the
-    /// block, the binding's position, the node's and the register.
-    fn tagged_before_a_frame(graph: &Graph) -> (usize, usize, usize, u16) {
-        graph
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(index, block)| {
-                block.nodes.iter().enumerate().find_map(|(position, node)| {
-                    let Node::Copy {
-                        destination_register,
-                        source,
-                    } = node
-                    else {
-                        return None;
-                    };
-                    if !matches!(
-                        graph.defining_node(*source),
-                        Some(Node::FloatToTagged { .. })
-                    ) {
-                        return None;
-                    }
-                    let frame = position
-                        + 1
-                        + block.nodes[position + 1..]
-                            .iter()
-                            .position(|node| !matches!(node, Node::Copy { .. }))?;
-                    match &block.nodes[frame] {
-                        Node::Frame { reads, .. }
-                            if reads.iter().all(|(read, _)| read != destination_register) =>
-                        {
-                            Some((index, position, frame, *destination_register))
-                        }
-                        _ => None,
-                    }
-                })
-            })
-            .unwrap_or_else(|| panic!("`x` is tagged before the closure is made: {graph:#?}"))
-    }
-
-    /// The replay refuses a `Float64` binding a frame node neither keeps
-    /// nor finds written back: with the binding of `x`'s tagging before the
-    /// closure is made removed, the register goes into the node bound to
-    /// the raw double.
-    #[cfg(ns_jit)]
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn the_replay_refuses_a_float64_left_unwritten_at_a_frame_node() {
-        use crate::jit::macro_assembler::{Abi, Roles};
-        use crate::jit::optimizing::allocate::allocate;
-        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
-        use crate::jit::optimizing::metadata::{metadata, verify_allocation};
-
-        let mut graph = represented(&tree_of_run(SHARING, "capture:"));
-        let (index, position, _, _) = tagged_before_a_frame(&graph);
-        graph.blocks[index].nodes.remove(position);
-        super::place_values(&mut graph);
-        assert_eq!(verify(&graph), Ok(()));
-        let order = block_order(&graph);
-        let lives = intervals_knowing(&graph, &order);
-        let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
-        let described = metadata(&graph, &allocation);
-        assert!(
-            matches!(
-                verify_allocation(&graph, &allocation, &described, &lives),
-                Err(VerifyError::FloatNotWrittenBack { .. } | VerifyError::NotWrittenBack { .. })
-            ),
-            "{:?}",
-            verify_allocation(&graph, &allocation, &described, &lives)
-        );
     }
 
     /// A `Float64` local live across the making of a block that escapes
@@ -5746,19 +2817,20 @@ mod tests {
         )
     "};
 
-    /// The closure nodes of `graph`, with whether each keeps a register, and
-    /// whether an operation after `x`'s product reads the product itself.
-    fn closures_and_reuse(graph: &Graph) -> (Vec<bool>, bool) {
-        let closures = nodes(graph)
-            .filter_map(|(_, node)| match node {
-                Node::Frame {
-                    instruction: SnapshotInstruction::MakeClosure { .. },
-                    kept,
-                    ..
-                } => Some(!kept.is_empty()),
-                _ => None,
-            })
-            .collect();
+    fn makes_a_block(node: &Node) -> bool {
+        matches!(
+            node,
+            Node::Frame {
+                instruction: SnapshotInstruction::MakeClosure { .. },
+                ..
+            }
+        )
+    }
+
+    /// How many blocks `graph` makes, and whether an operation after `x`'s
+    /// product reads the product itself.
+    fn closures_and_reuse(graph: &Graph) -> (usize, bool) {
+        let closures = nodes(graph).filter(|(_, node)| makes_a_block(node)).count();
         let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(graph)
             .filter_map(|(_, node)| match node {
                 Node::FloatOperation { value, .. } => Some((*value, node.uses())),
@@ -5781,7 +2853,7 @@ mod tests {
     fn the_replay_refuses_a_block_the_graph_does_not_say_it_makes() {
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::allocate;
-        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::liveness::{block_order, intervals};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
 
         let replayed_saying = |source: &str, said: (bool, bool)| {
@@ -5789,7 +2861,7 @@ mod tests {
             let made = graph.makes_own_block();
             assert_eq!((graph.reifying, graph.retaining), made);
             (graph.reifying, graph.retaining) = said;
-            let lives = intervals_knowing(&graph, &block_order(&graph));
+            let lives = intervals(&graph, &block_order(&graph));
             let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
             let described = metadata(&graph, &allocation);
             let verdict = verify_allocation(&graph, &allocation, &described, &lives);
@@ -5814,19 +2886,14 @@ mod tests {
         );
     }
 
-    /// A register a block names by reference is kept across no frame node:
+    /// A register a block names by reference holds its variable alone:
     /// `x + 1.0` adds what `x`'s frame word holds after the block was made
     /// and could run, read there, never the product bound before.
     // spec: vm.machine.raw-area
-    // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn a_register_a_block_shares_keeps_its_frame_read() {
         let graph = represented(&tree_of_run(SHARING, "capture:"));
-        assert_eq!(
-            closures_and_reuse(&graph),
-            (vec![false], false),
-            "{graph:#?}"
-        );
+        assert_eq!(closures_and_reuse(&graph), (1, false), "{graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
     }
 
@@ -5840,17 +2907,20 @@ mod tests {
             .replace("x:: start * 2.0.", "x:: start * 2.0. y:: start * 3.0.")
             .replace("^x + 1.0", "^x + y");
         let graph = represented(&tree_of_run(&source, "capture:"));
-        let kept: Vec<usize> = nodes(&graph)
+        assert!(!graph.shared.is_empty(), "{graph:#?}");
+        let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(&graph)
             .filter_map(|(_, node)| match node {
-                Node::Frame {
-                    instruction: SnapshotInstruction::MakeClosure { .. },
-                    kept,
-                    ..
-                } => Some(kept.len()),
+                Node::FloatOperation { value, .. } => Some((*value, node.uses())),
                 _ => None,
             })
             .collect();
-        assert_eq!(kept, vec![1], "`y` alone: {graph:#?}");
+        let [(shared, _), (beside, _), (_, read)] = &operations[..] else {
+            panic!("three operations: {graph:#?}");
+        };
+        assert!(
+            read.contains(beside) && !read.contains(shared),
+            "{graph:#?}"
+        );
         assert_eq!(verify(&graph), Ok(()));
     }
 
@@ -5861,28 +2931,32 @@ mod tests {
     fn a_register_no_block_names_is_kept_where_a_block_is_made() {
         let graph = represented(&tree_of_run(ESCAPING, "capture:"));
         assert!(graph.shared.is_empty());
-        assert_eq!(closures_and_reuse(&graph), (vec![true], true), "{graph:#?}");
+        assert_eq!(closures_and_reuse(&graph), (1, true), "{graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
     }
 
-    /// Of the phis the repair's walks took merges for, one `Float64` reaches
-    /// some and two reach the others: a phi that joins one with itself, phis
+    /// Of the merges a word is asked for at, one word reaches some and two
+    /// reach the others: a phi that joins one with itself, phis
     /// that join it with each other, and one behind them are that one; a phi
     /// that joins two is needed, as are phis in a cycle two come into, and
     /// what joins only a needed phi is that phi.
     #[test]
-    fn a_repair_phi_is_needed_where_two_floats_reach_it() {
-        use super::{Reference, needed_references};
-        let value = |index| Reference::Value(ValueId(index));
-        let phi = |block| Reference::Phi(block, 7);
+    fn a_phi_is_needed_where_two_words_reach_it() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        enum Name {
+            Word(u32),
+            Merge(u32),
+        }
+        let value = Name::Word;
+        let phi = Name::Merge;
         let joined = std::collections::BTreeMap::from([
-            // One `Float64` around a loop.
+            // One word around a loop.
             (phi(1), vec![value(0), phi(1)]),
             // Two phis that join each other, each entered with it.
             (phi(2), vec![phi(1), phi(3)]),
             (phi(3), vec![value(0), phi(2)]),
             (phi(4), vec![phi(3), phi(2), phi(4)]),
-            // Two in a cycle, one `Float64` coming into each.
+            // Two in a cycle, one word coming into each.
             (phi(5), vec![value(0), phi(6)]),
             (phi(6), vec![value(1), phi(5)]),
             // Behind a needed one.
@@ -5890,7 +2964,7 @@ mod tests {
             (phi(9), vec![phi(8), phi(9)]),
             (phi(10), vec![phi(6), phi(5)]),
         ]);
-        let needed = needed_references(&joined);
+        let needed = super::needed_references(&joined);
         for (block, expected) in [
             (1, value(0)),
             (2, value(0)),
@@ -5904,53 +2978,6 @@ mod tests {
         ] {
             assert_eq!(needed[&phi(block)], expected, "the phi of block {block}");
         }
-    }
-
-    /// Two variables share a `Float64` over a loop that assigns neither, and
-    /// one of them turns in a later one: past the repair, no phi of the graph
-    /// brings one `Float64` around under a second name.
-    #[test]
-    fn the_repair_leaves_no_phi_of_one_float() {
-        let tree = tree_of_run(
-            indoc! {"
-                class Shared = () (
-                  public run = (
-                    ^self share: 30
-                  )
-                  public share: rounds = (
-                    | turning ::= 0.5. held ::= 'x'. digits ::= 0.
-                      round ::= 1. column ::= 1. inner ::= 1. |
-                    [round <= rounds] whileTrue: [
-                      column:: 1.
-                      inner:: 1.
-                      [column <= 12] whileTrue: [
-                        held:: turning.
-                        [inner <= 7] whileTrue: [inner:: inner + 1].
-                        column:: column + 1].
-                      [column <= 18] whileTrue: [
-                        turning:: (turning + 0.5) - 0.25.
-                        digits:: digits + column printString size.
-                        column:: column + 1].
-                      round:: round + 1].
-                    ^held
-                  )
-                )
-            "},
-            "share:",
-        );
-        let graph = represented(&tree);
-        let mut floats = 0;
-        for block in &graph.blocks {
-            for phi in block.phis.iter().filter(|phi| graph.is_float(phi.value)) {
-                floats += 1;
-                let mut brought: Vec<ValueId> = (phi.inputs.iter().copied())
-                    .filter(|input| *input != phi.value)
-                    .collect();
-                brought.dedup();
-                assert!(brought.len() > 1, "{phi:?} is {brought:?}: {graph:#?}");
-            }
-        }
-        assert!(floats > 0, "{graph:#?}");
     }
 
     /// A loop's phi whose one way back brings it itself is a `Float64` for

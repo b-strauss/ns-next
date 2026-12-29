@@ -3,23 +3,22 @@
 //! which an observer may read optimized code's frame -- every frame node,
 //! every back edge's poll, every trap -- the chain of scopes it stops
 //! in, innermost first, and for each its program counter, which of the
-//! two ways it resumes there, and where the value of each of its
-//! registers the frame still needs is. That is its frame
-//! word: the point's write-back (`allocate::DirtyPoint`) stores every
-//! binding that is not there yet -- but at a trap, which stores nothing
-//! and leaves such a value in its machine register, where the exit reads
-//! it --, and `verify_allocation` holds the
-//! allocation to it by replaying every move -- and but for a register that
-//! holds a block the compile eliminated on every way there
-//! (`plan::ScopePlan::eliminated_before`), whose word holds `nil` for it:
-//! there it is that block, which the exit makes (`jit::materialize`). Each
-//! point is also written as a description (`description`), the compact form
-//! every copy keeps, which the replay reads back and holds to the same frame.
+//! two ways it resumes there, and where the value of each register its
+//! description names is: in its slot, in a word its caller left, as a
+//! constant, or, where its instruction runs again, in a machine register,
+//! which the exit reads (`allocate::PointPlaces`). A register blocks share
+//! (`Graph::shared`) is its own frame word, and one that holds a block the
+//! compile eliminated on every way there (`plan::ScopePlan::eliminated_before`)
+//! is that block, which the exit makes (`jit::materialize`).
+//! `verify_allocation` holds the allocation to it by replaying every move.
+//! Each point is also written as a description (`description`), the compact
+//! form every copy keeps, which the replay reads back and holds to the same
+//! frame.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::allocate::{
-    Allocation, DirtyPoint, DoubleAt, Location, Move, PointKind, RawSpot, Spot, allocate,
+    Allocation, Location, Move, PointKind, PointPlaces, SlotSpot, Spot, allocate,
 };
 use ns_assembler::{FloatRegister, Register};
 
@@ -31,9 +30,9 @@ use super::evidence::BodyEvidence;
 use super::graph::{
     BlockId, Graph, GraphScope, HeaderBinding, Node, ScopeId, Standing, ValueId, ValueKind,
 };
-use super::liveness::{Binding, Intervals, Positions, block_order, intervals_knowing, poll_target};
+use super::liveness::{Intervals, Positions, block_order, intervals, poll_target};
 use super::plan::EliminatedId;
-use super::verify::VerifyError;
+use super::verify::{FloatWords, VerifyError};
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
@@ -47,9 +46,9 @@ pub(crate) enum Resumes {
     /// the only one at a send: a template that exits before its call --
     /// a call refused, a stub that hands the send to the interpreter --
     /// leaves the frame to re-execute the instruction at the same program
-    /// counter, with the same frame words, so the point's locations hold
-    /// for either way. Every scope an interrupt point's scope is inlined
-    /// into resumes so, at the send it is inlined at.
+    /// counter, where what the point names is still where it says. Every
+    /// scope an interrupt point's scope is inlined into resumes so, at the
+    /// send it is inlined at.
     Deliver,
     /// The instruction at the point runs again: a poll's loop head, a
     /// trap's instruction, and every other frame node, whose template
@@ -60,10 +59,10 @@ pub(crate) enum Resumes {
 /// One scope an interrupt point stops in: the activation the exit leaves
 /// of it, lying at `offset` in the physical frame -- its body, the
 /// instruction it stopped at and how it goes on there, and where each of
-/// its registers the frame still needs is, numbered from
-/// its register 0. An inlined scope's registers end where the scope
-/// inlined into it begins, the slots of the send it is inlined at, and
-/// the header words the exit writes are not among them. A block scope's
+/// its registers the point names is, numbered from its register 0. An
+/// inlined scope's registers end where the scope inlined into it begins, the
+/// slots of the send it is inlined at, and the header words the exit writes
+/// are not among them. A block scope's
 /// activation's closure is no register: the exit writes it into the
 /// header of the scope that runs the block (`jit::InlinedScope::block`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,22 +83,13 @@ pub(crate) struct InterruptPoint {
 }
 
 impl InterruptPoint {
-    /// Whether the exit there does more than leave the body's own frame:
-    /// it lies in an inlined scope, a block the compile eliminated is
-    /// live, or a raw slot holds a register's `Float64`.
-    pub(crate) fn needs_a_walk(&self) -> bool {
-        self.scopes.len() > 1 || self.holds_eliminated_blocks() || self.holds_raw_slots()
-    }
-
-    /// Whether a register of a scope the point stops in is a `Float64` in
-    /// its raw slot, which an exit there boxes into its frame word.
-    pub(crate) fn holds_raw_slots(&self) -> bool {
-        self.scopes.iter().any(|scope| {
-            scope
-                .locations
-                .iter()
-                .any(|(_, location)| matches!(location, Location::RawSlot(_)))
-        })
+    /// Whether the frame stands there for more than its body's activation: it
+    /// stops in an inlined scope, or a block the compile eliminated is live,
+    /// which an exit makes. Where each value lies says nothing of it, since
+    /// every exit reads that off the description, and a frame that is popped
+    /// needs none.
+    pub(crate) fn stands_for_more_than_its_activation(&self) -> bool {
+        self.scopes.len() > 1 || self.holds_eliminated_blocks()
     }
 
     /// Whether a register of a scope the point stops in holds a block the
@@ -115,7 +105,7 @@ impl InterruptPoint {
 }
 
 /// The metadata of a body's interrupt points, in the order of the
-/// allocation's `dirty_at`.
+/// allocation's `points`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Metadata {
     pub(crate) points: Vec<InterruptPoint>,
@@ -128,10 +118,19 @@ pub(crate) struct Metadata {
 /// replay verifies where `internal_failures::replays_allocation` says: in
 /// a debug build, and in a build without debug assertions under the
 /// release checks' switch.
-pub(crate) fn allocate_and_describe(graph: &Graph, roles: &Roles) -> (Allocation, Metadata) {
+///
+/// `None` where the frame is too wide for a description to name its every
+/// word (`Allocation::too_wide`).
+pub(crate) fn allocate_and_describe(
+    graph: &Graph,
+    roles: &Roles,
+) -> Option<(Allocation, Metadata)> {
     let order = block_order(graph);
-    let intervals = intervals_knowing(graph, &order);
+    let intervals = intervals(graph, &order);
     let allocation = allocate(graph, &intervals, roles);
+    if allocation.too_wide {
+        return None;
+    }
     let metadata = metadata(graph, &allocation);
     replayed(
         graph,
@@ -139,7 +138,7 @@ pub(crate) fn allocate_and_describe(graph: &Graph, roles: &Roles) -> (Allocation
         &intervals,
         super::internal_failures::replays_allocation(),
     );
-    (allocation, metadata)
+    Some((allocation, metadata))
 }
 
 /// Replays `allocation` and `metadata` of `graph` where `replay` says,
@@ -157,7 +156,7 @@ pub(crate) fn replayed(
 
 /// The scope an interrupt point stops in, the program counter it stores
 /// and how it resumes.
-fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Resumes) {
+pub(super) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Resumes) {
     let scope = graph.block(block).scope;
     match kind {
         PointKind::Frame { node } => {
@@ -202,85 +201,49 @@ fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Re
     }
 }
 
-/// Where the value of `register` of `scope`, stopped before its
-/// instruction at `program_counter`, is: the block the compile eliminated
-/// that it holds on every way there, which its frame word holds `nil` for
-/// until the exit makes it, or else its frame word -- always for one at or
-/// past `callee_from`, where the callee of the send the frame stopped at
-/// lies from the call on, its arguments copied in.
-fn location_of(
-    scope: &GraphScope,
-    program_counter: u32,
-    register: u16,
-    callee_from: Option<u16>,
-) -> Location {
-    if callee_from.is_some_and(|start| register >= start) {
-        return Location::FrameWord;
-    }
-    scope
-        .eliminated_before
-        .get(program_counter as usize)
-        .and_then(|held| held.iter().find(|(holder, _)| *holder == register))
-        .map_or(Location::FrameWord, |(_, block)| {
-            Location::EliminatedBlock(*block)
-        })
+/// The block the compile eliminated that `register` of `scope`, stopped before
+/// its instruction at `program_counter`, holds on every way there.
+fn eliminated_at(scope: &GraphScope, program_counter: u32, register: u16) -> Option<EliminatedId> {
+    let held = scope.eliminated_before.get(program_counter as usize)?;
+    let (_, block) = held.iter().find(|(holder, _)| *holder == register)?;
+    Some(*block)
 }
 
-/// Where the callee of the send a frame node of `graph` stops at lies, in
-/// its scope's numbering, for the interrupt point `kind` of `block`: from
-/// the send's argument base up, the callee's frame, which a frame below
-/// it reads none of its own blocks in; `None` for any other point -- a
-/// trap or a type-case's, whose frame runs the send again, the arguments
-/// it copies from those registers among what it reads.
-fn callee_from(graph: &Graph, block: BlockId, kind: PointKind) -> Option<u16> {
-    match kind {
-        PointKind::Frame { node } => match &graph.block(block).nodes[node] {
-            Node::Frame { instruction, .. } => instruction.argument_slots().map(|(base, _)| base),
-            _ => None,
-        },
-        PointKind::Poll | PointKind::Trap { .. } => None,
-    }
+/// Whether the physical `register` is described by its own frame word,
+/// whatever value is bound to it: one blocks share, and a word of the body's
+/// own header.
+fn is_its_own_word(graph: &Graph, register: u16) -> bool {
+    let own = graph.scope(ScopeId::ROOT);
+    let header = own.argument_count..own.argument_count + HEADER_REGISTERS;
+    graph.shared.contains(register) || header.contains(&register)
 }
 
 /// The chain of scopes a point that stops in `scope` at `program_counter`
-/// and resumes as `resumes` describes (`ScopeAtPoint`): each register of
-/// each scope the leftover analysis leaves to the frame there is in its
-/// frame word, the point's write-back having stored every one that was
-/// not, or the block the compile eliminated that it holds
-/// (`location_of`), the innermost's past `callee_from` its callee's; or,
-/// as `elsewhere` says for the point, in a machine register it was left in
-/// or in its double's place.
+/// and resumes as `resumes` describes (`ScopeAtPoint`), each with the
+/// registers the point names, all but `unnamed`, and where they are: the block the
+/// compile eliminated that one holds (`eliminated_at`), its own frame word
+/// (`is_its_own_word`), or what `places`, ascending, says of it.
 fn chain_at(
     graph: &Graph,
     (scope, program_counter, resumes): (ScopeId, u32, Resumes),
-    callee_from: Option<u16>,
-    elsewhere: &[(u16, Location)],
+    unnamed: &SortedRanges,
+    places: impl Fn(u16) -> Location,
 ) -> Vec<ScopeAtPoint> {
-    let dead_here = graph.dead_at(scope, program_counter);
     let mut chain = Vec::new();
     let mut stopped = (scope, program_counter, resumes);
     let mut end = graph.scope(scope).top();
-    // Only the innermost scope's frame reaches past a send it stopped
-    // at: every other ends where the one inlined into it begins.
-    let mut callee_from = callee_from;
     loop {
         let (id, program_counter, resumes) = stopped;
         let owner = graph.scope(id);
         // Sized for all of them, which no size hint of the registers left
         // says: grown, a point's were half the time it took.
         let mut locations = Vec::with_capacity(usize::from(end.saturating_sub(owner.offset)));
-        locations.extend(dead_here.outside(owner.offset..end).map(|register| {
+        locations.extend(unnamed.outside(owner.offset..end).map(|register| {
             let own = register - owner.offset;
-            // A block the exit makes is that whatever holds its
-            // `nil`.
-            let location = match location_of(owner, program_counter, own, callee_from) {
-                Location::FrameWord => {
-                    let other = elsewhere
-                        .binary_search_by_key(&register, |(other, _)| *other)
-                        .ok();
-                    other.map_or(Location::FrameWord, |index| elsewhere[index].1)
-                }
-                block => block,
+            let location = match eliminated_at(owner, program_counter, own) {
+                Some(block) => Location::EliminatedBlock(block),
+                None if is_its_own_word(graph, register) => Location::Slot(FrameSlot(register)),
+                None => places(register),
             };
             (own, location)
         }));
@@ -292,38 +255,12 @@ fn chain_at(
             offset: owner.offset,
             locations,
         });
-        callee_from = None;
         let Some((sender, call)) = owner.parent else {
             return chain;
         };
         end = owner.offset;
         stopped = (sender, call, Resumes::Deliver);
     }
-}
-
-/// Each physical register whose value `point` finds in another place than
-/// its frame word, ascending, and the place: the machine register a trap leaves it in
-/// (`DirtyPoint::left_in_registers`), or the place of its double
-/// (`DirtyPoint::raw_registers`).
-fn elsewhere(point: &DirtyPoint) -> Vec<(u16, Location)> {
-    let left = point.left_in_registers().iter();
-    let doubles = point.raw_registers.iter();
-    let places = left
-        .map(|(register, _, location)| (*register, *location))
-        .chain(doubles.map(|(register, _, double)| {
-            let location = match *double {
-                DoubleAt::Slot(slot) => Location::RawSlot(slot),
-                DoubleAt::Register(held) => Location::FloatRegister(held),
-            };
-            (*register, location)
-        }));
-    let mut places: Vec<(u16, Location)> = places.collect();
-    places.sort_unstable_by_key(|(register, _)| *register);
-    debug_assert!(
-        places.is_sorted_by(|(last, _), (next, _)| last < next),
-        "internal: a point names one place a register"
-    );
-    places
 }
 
 /// Where the value of the call the point `kind` of `block` makes goes;
@@ -344,17 +281,13 @@ fn result_of(graph: &Graph, block: BlockId, kind: PointKind) -> Option<ResultKin
     })
 }
 
-/// The place of a register the metadata finds at `location`, its frame
-/// word the physical register `register`; `number_of` numbers an
-/// eliminated block among the point's objects.
-fn place_of(
-    location: Location,
-    register: u16,
-    number_of: &mut impl FnMut(EliminatedId) -> u16,
-) -> DescribedPlace {
+/// The place of a register the metadata finds at `location`; `number_of`
+/// numbers an eliminated block among the point's objects.
+fn place_of(location: Location, number_of: &mut impl FnMut(EliminatedId) -> u16) -> DescribedPlace {
     match location {
-        Location::FrameWord => DescribedPlace::Tagged(FrameSlot(register)),
+        Location::Slot(slot) => DescribedPlace::Tagged(slot),
         Location::RawSlot(slot) => DescribedPlace::Raw(RawSlot(slot)),
+        Location::Constant(word) => DescribedPlace::Constant(word),
         Location::EliminatedBlock(block) => DescribedPlace::Virtual(number_of(block)),
         Location::Register(held) => DescribedPlace::Register(held.0),
         Location::FloatRegister(held) => DescribedPlace::FloatRegister(held.0),
@@ -407,11 +340,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
             let mut number_of = |block| numbered(&mut objects, block);
             let header = scope.argument_count..scope.argument_count + HEADER_REGISTERS;
             let receiver = Heap::receiver_register(scope.argument_count);
-            let receiver = place_of(
-                located(stopped, receiver),
-                scope.offset + receiver,
-                &mut number_of,
-            );
+            let receiver = place_of(located(stopped, receiver), &mut number_of);
             let runs = match scope.block {
                 Some(block) => Some(DescribedPlace::Virtual(number_of(block))),
                 None => (scope.kind == CodeKind::Block).then(|| {
@@ -431,7 +360,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 }
                 let physical = scope.offset + *register;
                 if !dead.contains(physical) {
-                    let place = place_of(*location, physical, &mut number_of);
+                    let place = place_of(*location, &mut number_of);
                     registers.push((*register, place));
                 } else if let Some((_, dead_retaining)) = &retaining
                     && !dead_retaining.contains(physical)
@@ -460,7 +389,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                         .into_iter()
                         .chain(shared)
                         .map(|(physical, location)| {
-                            let place = place_of(location, physical, &mut number_of);
+                            let place = place_of(location, &mut number_of);
                             (physical - scope.offset, place)
                         })
                         .collect(),
@@ -500,7 +429,6 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 Some((stopped.scope, stopped, made_block))
             })
             .expect("internal: a live eliminated block's home stands at the point");
-        let offset = graph.scope(home).offset;
         made.push(VirtualObject::Block {
             code_id: made_block.code_id,
             home: scope_number(home),
@@ -508,11 +436,9 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 .copied
                 .iter()
                 .map(|register| {
-                    let place = place_of(
-                        located(stopped, *register),
-                        offset + register,
-                        &mut |block| numbered(&mut objects, block),
-                    );
+                    let place = place_of(located(stopped, *register), &mut |block| {
+                        numbered(&mut objects, block)
+                    });
                     (*register, place)
                 })
                 .collect(),
@@ -618,31 +544,18 @@ pub(crate) fn unlisted_header_words(
 }
 
 /// The point the code's entry stands at: the body's own scope before its
-/// first instruction, every register in its frame word.
+/// first instruction, every register in its own frame word.
 fn entry_point(graph: &Graph) -> InterruptPoint {
     let program_counter = graph.block(BlockId(0)).program_counter;
+    let unnamed = graph.unnamed_at(ScopeId::ROOT, program_counter, Standing::Before);
     InterruptPoint {
         scopes: chain_at(
             graph,
             (ScopeId::ROOT, program_counter, Resumes::Reexecute),
-            None,
-            &[],
+            &unnamed,
+            |register| Location::Slot(FrameSlot(register)),
         ),
     }
-}
-
-/// The words of the frame the cached tagged words lie in that the code past
-/// the frame node `point` goes on with (`DirtyPoint::word_slots`), which no
-/// register's place names.
-pub(super) fn word_slots(graph: &Graph, point: &DirtyPoint) -> impl Iterator<Item = FrameSlot> {
-    let raw_start = graph.raw_start;
-    point.word_slots.iter().map(move |slot| {
-        let number = raw_start + u32::from(*slot);
-        FrameSlot(
-            u16::try_from(number)
-                .expect("internal: a word is cached only where a map can name its slot"),
-        )
-    })
 }
 
 /// The descriptions of `points`, the interrupt points of `allocation`, and
@@ -654,11 +567,11 @@ fn descriptions(
 ) -> PointDescriptions {
     let mut writer = DescriptionWriter::default();
     let header = header_words(graph);
-    for (dirty, point) in allocation.dirty_at.iter().zip(points) {
-        let delivered = result_of(graph, dirty.block, dirty.kind)
+    for (places, point) in allocation.points.iter().zip(points) {
+        let delivered = result_of(graph, places.block, places.kind)
             .map(|result| described_point(graph, point, Some(result)));
         let mut unplaced = header.clone();
-        unplaced.extend(word_slots(graph, dirty));
+        unplaced.extend(&places.word_slots);
         writer.add(
             &described_point(graph, point, None),
             delivered.as_ref(),
@@ -684,151 +597,185 @@ pub(crate) fn metadata(graph: &Graph, allocation: &Allocation) -> Metadata {
 
 fn points(graph: &Graph, allocation: &Allocation) -> Vec<InterruptPoint> {
     allocation
-        .dirty_at
+        .points
         .iter()
-        .map(|point| {
-            let stopped = point_of(graph, point.block, point.kind);
-            InterruptPoint {
-                scopes: chain_at(
-                    graph,
-                    stopped,
-                    callee_from(graph, point.block, point.kind),
-                    &elsewhere(point),
-                ),
-            }
+        .map(|point| InterruptPoint {
+            scopes: chain_at(
+                graph,
+                point_of(graph, point.block, point.kind),
+                &point.unnamed.on_every_way(),
+                |register| {
+                    let index = (point.registers)
+                        .binary_search_by_key(&register, |(named, _, _)| *named)
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "internal: register {register} has a value where a description \
+                                 names it"
+                            )
+                        });
+                    point.registers[index].2
+                },
+            ),
         })
         .collect()
 }
 
-/// What a frame word holds, as the replay knows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Word {
-    /// What it held when the stretch began: the interpreter's.
-    Original,
-    /// The value's word.
-    Value(ValueId),
-    /// Something the replay does not know.
-    Stale,
-}
-
-/// The replay's state: the machine registers, and for each bytecode
-/// register the value the interpreter's frame would hold -- `None` for
-/// the frame word's own -- and what optimized code's frame word holds.
+/// The replay's state: what each place optimized code writes holds, and for
+/// each bytecode register the value the interpreter's would, `None` for one
+/// blocks share whose own word says it, and for one nothing names.
 #[derive(Debug, Clone)]
 struct Replay<'graph> {
     graph: &'graph Graph,
+    float_words: &'graph FloatWords<'graph>,
     machine: HashMap<Spot, ValueId>,
     /// The `Float64`s in float registers.
     floats: HashMap<FloatRegister, ValueId>,
-    /// The `Float64`s and the tagged values in raw slots.
+    /// The tagged values in words of the frame.
+    words: HashMap<FrameSlot, ValueId>,
+    /// The `Float64`s in the frame's area.
     raw: HashMap<u16, ValueId>,
-    /// The raw slot's word a cycle of an edge's raw copies saved
-    /// (`RawSpot::Scratch`).
-    raw_scratch: Option<ValueId>,
+    /// The slot's word a cycle of an edge's copies saved
+    /// (`SlotSpot::Scratch`).
+    saved: Option<ValueId>,
     interpreter: Vec<Option<ValueId>>,
-    words: Vec<Word>,
-    /// Whether the replay stands at a trap, whose exit reads the machine
-    /// registers as the trap left them. At every other interrupt point
-    /// something else has them before an exit reads the frame.
-    at_trap: bool,
+    /// The registers blocks share that the code assigned and has not stored
+    /// into their words yet.
+    unstored: HashSet<u16>,
+    /// Whether the replay stands at the code's entry, where every register is
+    /// its own word.
+    at_entry: bool,
+}
+
+/// The word `value` always is, where a constant defines it, and the `nil` the
+/// register of an eliminated block holds.
+fn constant_of(graph: &Graph, value: ValueId) -> Option<u64> {
+    match graph.defining_node(value)? {
+        Node::Constant { word, .. } => Some(*word),
+        Node::EliminatedBlock { .. } => Some(Immediate::NIL.bits()),
+        _ => None,
+    }
 }
 
 impl Replay<'_> {
-    /// Whether `register`'s frame word holds `value`'s word.
-    fn holds_word_of(&self, register: usize, value: ValueId) -> bool {
-        self.words[register] == Word::Value(value)
-    }
-
-    fn in_sync(&self, register: usize) -> bool {
-        match (self.words[register], self.interpreter[register]) {
-            (Word::Original, None) => true,
-            (Word::Value(held), Some(value)) => held == value,
-            _ => false,
+    /// Whether `location` holds `value`.
+    fn holds(&self, location: Location, value: ValueId) -> bool {
+        match location {
+            Location::Register(register) => {
+                self.machine.get(&Spot::Machine(register)) == Some(&value)
+            }
+            Location::FloatRegister(register) => self.floats.get(&register) == Some(&value),
+            Location::Slot(slot) => self.words.get(&slot) == Some(&value),
+            Location::RawSlot(slot) => self.raw.get(&slot) == Some(&value),
+            Location::Constant(word) => constant_of(self.graph, value) == Some(word),
+            Location::EliminatedBlock(_) => false,
         }
     }
 
-    /// The replay as a trap leaves it: nothing stored on the way.
-    fn trapped(&self) -> Self {
-        let mut stopped = self.clone();
-        stopped.at_trap = true;
-        stopped
+    /// Whether `location` holds what the interpreter's `register` would.
+    fn holds_register(&self, location: Location, register: u16) -> bool {
+        if self.at_entry || is_its_own_word(self.graph, register) {
+            return location == Location::Slot(FrameSlot(register))
+                && !self.unstored.contains(&register);
+        }
+        (self
+            .interpreter
+            .get(usize::from(register))
+            .copied()
+            .flatten())
+        .is_some_and(|value| self.holds(location, value))
     }
 
-    /// Whether the register bound to `value` finds it in the machine
-    /// register `held` at an exit there.
-    fn left_in(&self, held: Register, value: Option<ValueId>) -> bool {
-        self.at_trap
-            && value.is_some_and(|value| !self.graph.is_float(value))
-            && self.machine.get(&Spot::Machine(held)) == value.as_ref()
+    /// Notes that `value` lies at `location` from here on.
+    fn place(&mut self, value: ValueId, location: Location) {
+        match location {
+            Location::Register(register) => {
+                self.machine.insert(Spot::Machine(register), value);
+            }
+            Location::FloatRegister(register) => {
+                self.floats.insert(register, value);
+            }
+            Location::Slot(slot) => {
+                self.words.insert(slot, value);
+            }
+            Location::RawSlot(slot) => {
+                self.raw.insert(slot, value);
+            }
+            Location::Constant(_) | Location::EliminatedBlock(_) => {}
+        }
     }
 
-    /// Whether a machine register holds `value` at a trap's exit there.
-    fn left_in_any(&self, value: Option<ValueId>) -> bool {
-        self.at_trap && value.is_some_and(|value| self.machine.values().any(|held| *held == value))
+    /// Whether `read`, what the code takes a register's value as, is `bound`,
+    /// what the register is bound to, or the tagged word of that `Float64`.
+    fn is_read_as(&self, bound: ValueId, read: ValueId) -> bool {
+        read == bound || self.float_words.is_word_of(read, bound)
     }
 
-    /// Whether the register bound to `value` finds its double in the float
-    /// register `held` at an exit there.
-    fn double_left_in(&self, held: FloatRegister, value: Option<ValueId>) -> bool {
-        self.at_trap
-            && value.is_some_and(|value| self.graph.is_float(value))
-            && self.floats.get(&held) == value.as_ref()
-    }
-
-    /// Forgets the registers and the frame, as a frame node does, but for
-    /// the raw slots and the registers in `kept`, which the node's
-    /// instruction leaves (`Node::Frame::kept`).
-    fn reset_keeping(&mut self, kept: &[u16]) {
-        let held: Vec<(usize, Option<ValueId>, Word)> = kept
-            .iter()
-            .map(|register| usize::from(*register))
-            .map(|register| (register, self.interpreter[register], self.words[register]))
-            .collect();
+    /// Notes that no machine register holds anything.
+    fn keep_nothing(&mut self) {
         self.machine.clear();
         self.floats.clear();
-        self.interpreter.fill(None);
-        self.words.fill(Word::Original);
-        for (register, value, word) in held {
-            self.interpreter[register] = value;
-            self.words[register] = word;
-        }
+        self.saved = None;
     }
 
-    /// Replays the raw stores of a point.
-    fn store_raw(
-        &mut self,
-        raw_stores: &[(ValueId, FloatRegister, u16)],
-        position: u32,
-    ) -> Result<(), VerifyError> {
-        for (value, from, slot) in raw_stores {
-            if self.floats.get(from) != Some(value) {
-                return Err(VerifyError::Misplaced {
-                    value: *value,
-                    position,
-                });
+    /// Whether the word of `register` is one a read of the frame finds its
+    /// value in: a word blocks share, once the code has stored what it
+    /// assigned, or one the frame's caller wrote. A graph made by hand knows
+    /// no layout.
+    fn reads_own_word(&self, register: u16) -> bool {
+        self.graph.scopes.is_empty()
+            || !self.unstored.contains(&register)
+                && (self.graph.shared.contains(register)
+                    || self.graph.scope(ScopeId::ROOT).is_entered_with(register)
+                    || is_its_own_word(self.graph, register))
+    }
+
+    /// Notes what `node` binds a register to, a register blocks share being
+    /// stored by a node of its own.
+    fn bind(&mut self, node: &Node) {
+        super::liveness::bind(&mut self.interpreter, node, &self.graph.shared);
+        let assigned = match node {
+            Node::Copy {
+                destination_register,
+                ..
             }
-            self.raw.insert(*slot, *value);
+            | Node::IntegerBinary {
+                destination_register,
+                ..
+            }
+            | Node::FloatOperation {
+                destination_register,
+                ..
+            }
+            | Node::NewArray {
+                destination_register,
+                ..
+            } => Some(*destination_register),
+            Node::Frame { written, .. } => written.map(|(register, _)| register),
+            _ => None,
+        };
+        if let Some(register) = assigned.filter(|register| self.graph.shared.contains(*register)) {
+            self.unstored.insert(register);
         }
-        Ok(())
     }
 }
 
 /// Checks `allocation` of `graph` and `metadata` against a replay of
 /// every move: every use finds its value where its definition or the last
 /// move left it; every way into a block brings what the block assumes;
-/// at every interrupt point, after its write-back, every physical register
-/// the frame still needs (`Graph::dead_at`) -- an
-/// inlined scope's receiver among them, and its current class at a frame
-/// node of the scope, whose template reads it -- holds in its frame word
-/// what the interpreter's frames would, and the metadata says
-/// so of every scope the point stops in; no move names a register no
+/// at every interrupt point the metadata places every register the point
+/// names where the interpreter's value of it is, and nothing is stored on the
+/// way out; past a frame node nothing is left but what lies in a word the
+/// point names to the collector or in the slot of a `Float64`
+/// (`r[vm.machine.raw-area]`), and no word is named that holds no value; a
+/// register blocks share has its value in its own frame word at every point
+/// and is read there again past a frame node; no move names a register no
 /// value is allocated to; and no value is kept past a leaf call in a
 /// register the call clobbers.
 ///
-/// `lives` are the graph's intervals knowing the leftover analysis in the
-/// allocation's order (`intervals_knowing`), the very ones a compile
-/// allocated over: the replay checks the moves against the liveness, a
-/// function of the graph alone, which finding again would only repeat.
+/// `lives` are the graph's intervals in the allocation's order
+/// (`liveness::intervals`), the very ones a compile allocated over: the
+/// replay checks the moves against the liveness, a function of the graph
+/// alone, which finding again would only repeat.
 pub(crate) fn verify_allocation(
     graph: &Graph,
     allocation: &Allocation,
@@ -850,7 +797,7 @@ fn replay(
     let positions = Positions::of_graph(graph, order);
     if positions != allocation.positions
         || lives.positions != allocation.positions
-        || metadata.points.len() != allocation.dirty_at.len()
+        || metadata.points.len() != allocation.points.len()
         || order.first() != Some(&BlockId(0))
     {
         return Err(VerifyError::Unaligned);
@@ -862,105 +809,66 @@ fn replay(
     if !graph.scopes.is_empty() && (reifies && !graph.reifying || retains && !graph.retaining) {
         return Err(VerifyError::OwnBlockUndeclared);
     }
-    let named_registers = graph
-        .scopes
-        .iter()
-        .map(|scope| usize::from(scope.top()))
-        .max()
-        .unwrap_or(0);
-    let register_count = named_registers.max(lives.register_count);
     let survivors = &allocation.allocatable[..allocation.survive_leaf_calls];
-    let reads = ReadsOn::of_graph(graph);
-    let mut entered: HashSet<BlockId> = HashSet::new();
-    let mut points = allocation.dirty_at.iter().zip(&metadata.points).enumerate();
     let float_survivors = &allocation.float_allocatable
         [allocation.float_allocatable.len() - allocation.float_survive_leaf_calls..];
+    let mut entered: HashSet<BlockId> = HashSet::new();
+    let mut points = allocation.points.iter().zip(&metadata.points).enumerate();
+    let float_words = FloatWords::of_graph(graph);
     let mut replay = Replay {
         graph,
+        float_words: &float_words,
         machine: HashMap::new(),
         floats: HashMap::new(),
+        words: HashMap::new(),
         raw: HashMap::new(),
-        raw_scratch: None,
-        interpreter: vec![None; register_count],
-        words: vec![Word::Original; register_count],
-        at_trap: false,
+        saved: None,
+        interpreter: vec![None; lives.register_count],
+        unstored: HashSet::new(),
+        at_entry: true,
     };
     let noted_at_tops = noted_at_tops(graph, order);
     // The code's entry, where the frame is the interpreter's.
-    description(
-        &replay,
-        graph,
-        &entry_point(graph),
-        None,
-        (&metadata.descriptions, metadata.points.len()),
-        (&noted_at_tops[0], &[]),
-    )?;
-    let stands = |stopped: &Replay<'_>,
-                  block,
-                  kind,
-                  described: &InterruptPoint,
-                  number,
-                  noted: &NotedScopes| {
-        interrupt(stopped, graph, block, kind, described)?;
-        let words: Vec<FrameSlot> = word_slots(graph, &allocation.dirty_at[number]).collect();
+    if !graph.scopes.is_empty() {
         description(
-            stopped,
-            graph,
-            described,
-            result_of(graph, block, kind),
-            (&metadata.descriptions, number),
-            (noted, &words),
-        )
-    };
+            &replay,
+            &entry_point(graph),
+            None,
+            (&metadata.descriptions, metadata.points.len()),
+            (&noted_at_tops[0], &[]),
+        )?;
+    }
+    replay.at_entry = false;
     for block in order {
         let Some(entry) = &allocation.entries[block.index()] else {
             return Err(VerifyError::Unaligned);
         };
+        let bindings = lives.entry_bindings[block.index()]
+            .as_ref()
+            .ok_or(VerifyError::Unaligned)?;
         if block.index() == 0
             && (!entry.machine.is_empty()
                 || !entry.floats.is_empty()
-                || !entry.in_slot.is_empty()
-                || entry
-                    .bindings
-                    .iter()
-                    .any(|binding| *binding != super::liveness::Binding::FRAME_WORD))
+                || !entry.stable.is_empty()
+                || bindings.iter().any(Option::is_some))
         {
             return Err(VerifyError::EdgeDisagrees {
                 predecessor: *block,
                 successor: *block,
             });
         }
-        replay.reset_keeping(&[]);
+        replay.keep_nothing();
+        replay.words.clear();
         replay.raw.clear();
+        replay.interpreter.clone_from(bindings);
         for (register, value) in &entry.machine {
-            replay.machine.insert(Spot::Machine(*register), *value);
+            replay.place(*value, Location::Register(*register));
         }
         for (register, value) in &entry.floats {
-            replay.floats.insert(*register, *value);
+            replay.place(*value, Location::FloatRegister(*register));
         }
-        for value in &entry.in_slot {
-            let Some(slot) = allocation.raw_slot_of[value.index()] else {
-                return Err(VerifyError::Misplaced {
-                    value: *value,
-                    position: positions.entry(*block),
-                });
-            };
-            replay.raw.insert(slot, *value);
-        }
-        // A register the frame needs no more at the block's top that
-        // holds the interpreter's word holds what no one may read: a word
-        // a callee or a popped frame left, which the collector's pre-pass
-        // drops, so that a read of it before a write is refused.
-        let dead_here = graph.dead_at_top(*block);
-        for (register, binding) in entry.bindings.iter().enumerate() {
-            replay.interpreter[register] = binding.value;
-            let dead_word = u16::try_from(register).is_ok_and(|number| dead_here.contains(number));
-            replay.words[register] = match (binding.clean, binding.value) {
-                (true, None) if dead_word => Word::Stale,
-                (true, None) => Word::Original,
-                (true, Some(value)) => Word::Value(value),
-                (false, _) => Word::Stale,
-            };
+        for (value, location) in &entry.stable {
+            replay.place(*value, *location);
         }
         let nodes = &graph.block(*block).nodes;
         let mut noted = noted_at_tops[block.index()].clone();
@@ -969,112 +877,34 @@ fn replay(
             let definition = use_position + 1;
             note(&mut noted, node);
             apply(&mut replay, allocation, use_position)?;
-            if let Node::Frame { reads, kept, .. } = node {
-                let Some((number, (point, described))) = points.next() else {
-                    return Err(VerifyError::Unaligned);
-                };
-                if point.position != use_position
-                    || point.kind != (PointKind::Frame { node: index })
-                {
-                    return Err(VerifyError::Unaligned);
-                }
-                // A frame node's raw stores precede it, and last.
-                replay.store_raw(&point.raw_stores, use_position)?;
-                let mut stopped = replay.clone();
-                write_back(&mut stopped, &point.stores, use_position)?;
-                stands(&stopped, *block, point.kind, described, number, &noted)?;
-                for (register, value) in reads {
-                    let register = usize::from(*register);
-                    if stopped.interpreter[register] != Some(*value) || !stopped.in_sync(register) {
-                        return Err(VerifyError::StaleFrameWord {
-                            register: u16::try_from(register)
-                                .expect("internal: a register number fits a u16"),
-                            position: use_position,
-                        });
-                    }
-                }
-                // A `Float64` the node does not keep was written back
-                // tagged before it; one it keeps goes on in its raw slot.
-                for (register, value) in stopped.interpreter.iter().enumerate() {
-                    let number =
-                        u16::try_from(register).expect("internal: a register number fits a u16");
-                    if value.is_some_and(|value| graph.is_float(value))
-                        && !kept.contains(&number)
-                        && !stopped.in_sync(register)
-                    {
-                        return Err(VerifyError::FloatNotWrittenBack {
-                            register: number,
-                            position: use_position,
-                        });
-                    }
-                }
-                let kept_values: Vec<ValueId> = kept
-                    .iter()
-                    .filter_map(|register| {
-                        super::verify::kept_float(
-                            graph,
-                            graph.block(*block),
-                            index,
-                            *register,
-                            replay.interpreter[usize::from(*register)],
-                        )
-                    })
-                    .collect();
-                // Every cached word that lives past the node is in a slot the
-                // point names, which the collector keeps current; what any
-                // other slot holds is lost there.
-                for value in graph.float_words.keys() {
-                    let named = point
-                        .word_slots
-                        .iter()
-                        .any(|slot| replay.raw.get(slot) == Some(value));
-                    if lives.live_at(*value, definition) && !named {
-                        return Err(VerifyError::Misplaced {
-                            value: *value,
-                            position: use_position,
-                        });
-                    }
-                }
-                names_only_words(
+            if let Node::Frame { reads, .. } = node {
+                let (number, point, described) =
+                    next_point(&mut points, use_position, PointKind::Frame { node: index })?;
+                interrupt(&replay, point, described)?;
+                description(
                     &replay,
-                    &point.word_slots,
-                    (lives, definition),
-                    use_position,
+                    described,
+                    result_of(graph, *block, point.kind),
+                    (&metadata.descriptions, number),
+                    (&noted, &point.word_slots),
                 )?;
-                replay.raw.retain(|slot, value| {
-                    if graph.is_float(*value) {
-                        kept_values.contains(value)
-                    } else {
-                        point.word_slots.contains(slot)
-                    }
-                });
-                replay.reset_keeping(kept);
+                operands(&replay, allocation, reads, point)?;
+                past_frame_node(&mut replay, lives, point, definition)?;
+                if let Some(value) = node.defined() {
+                    define(&mut replay, allocation, (node, value), definition)?;
+                }
+                replay.bind(node);
                 apply(&mut replay, allocation, definition)?;
                 continue;
             }
-            for operand in node.uses() {
-                in_register(&replay, allocation, operand, use_position)?;
-            }
-            if let Node::FloatForBlocks {
-                input,
-                noted: scopes,
-                ..
-            } = node
-            {
-                // The note is tested, so the code wrote it.
-                if scopes.is_empty()
-                    || !scopes
-                        .iter()
-                        .all(|scope| noted.contains(scope) && graph.run_decides_retention(*scope))
-                {
-                    return Err(VerifyError::Misplaced {
-                        value: *input,
-                        position: use_position,
-                    });
+            // A `Copy` reads nothing: it says which value a register holds.
+            if !matches!(node, Node::Copy { .. }) {
+                for operand in node.uses() {
+                    in_register(&replay, allocation, operand, use_position)?;
                 }
             }
             if let Node::FrameRead { register, .. } = node
-                && !replay.in_sync(usize::from(*register))
+                && !replay.reads_own_word(*register)
             {
                 return Err(VerifyError::StaleFrameWord {
                     register: *register,
@@ -1084,159 +914,80 @@ fn replay(
             if let Some(fallback) = node.fallback()
                 && graph.block(*block).exit_position(fallback) == Some(index)
             {
-                enters(&replay, graph, allocation, (*block, fallback))?;
+                enters(&replay, allocation, lives, (*block, fallback))?;
             }
-            // The trap stores nothing on its way out.
             if node.trap().is_some() {
-                let Some((number, (point, described))) = points.next() else {
-                    return Err(VerifyError::Unaligned);
-                };
-                if point.position != use_position
-                    || point.kind != (PointKind::Trap { node: Some(index) })
-                    || !point.raw_stores.is_empty()
-                {
-                    return Err(VerifyError::Unaligned);
+                let kind = PointKind::Trap { node: Some(index) };
+                let (number, point, described) = next_point(&mut points, use_position, kind)?;
+                // The box of a `Float64` an instruction assigned to a register
+                // blocks share runs that instruction again, before which the
+                // register's word still is what it was.
+                let mut boxed = None;
+                if matches!(node, Node::FloatToTagged { .. }) && !replay.unstored.is_empty() {
+                    let mut without = replay.clone();
+                    for later in &nodes[index + 1..] {
+                        if let Node::StoreShared { register, source } = later
+                            && node.defined() == Some(*source)
+                        {
+                            without.unstored.remove(register);
+                        }
+                    }
+                    boxed = Some(without);
                 }
-                names_words(&replay, allocation, lives, use_position)?;
-                stands(
-                    &replay.trapped(),
-                    *block,
-                    point.kind,
+                let stopped = boxed.as_ref().unwrap_or(&replay);
+                names_values(stopped, allocation, lives, use_position)?;
+                interrupt(stopped, point, described)?;
+                description(
+                    stopped,
                     described,
-                    number,
-                    &noted,
+                    None,
+                    (&metadata.descriptions, number),
+                    (&noted, &[]),
                 )?;
             }
             if leaf_calls.binary_search(&use_position).is_ok() {
-                let clobbered: Vec<(Spot, ValueId)> = replay
-                    .machine
-                    .iter()
-                    .filter(|(spot, _)| match spot {
-                        Spot::Machine(register) => !survivors.contains(register),
-                        Spot::Scratch => true,
-                    })
-                    .map(|(spot, value)| (*spot, *value))
-                    .collect();
-                for (spot, value) in clobbered {
-                    replay.machine.remove(&spot);
-                    let kept = matches!(
-                        allocation.location_of(value, definition),
-                        Location::Register(register) if Spot::Machine(register) == spot
-                    );
-                    if lives.live_at(value, definition) && kept {
-                        return Err(VerifyError::LeafClobbered {
-                            value,
-                            position: use_position,
-                        });
-                    }
+                let lost = replay.machine.iter().find(|(spot, value)| {
+                    matches!(spot, Spot::Machine(register) if !survivors.contains(register)
+                        && allocation.location_of(**value, definition)
+                            == Location::Register(*register))
+                        && lives.live_at(**value, definition)
+                });
+                let lost_float = replay.floats.iter().find(|(register, value)| {
+                    !float_survivors.contains(register)
+                        && allocation.location_of(**value, definition)
+                            == Location::FloatRegister(**register)
+                        && lives.live_at(**value, definition)
+                });
+                let lost = lost
+                    .map(|(_, value)| *value)
+                    .or(lost_float.map(|(_, value)| *value));
+                if let Some(value) = lost {
+                    return Err(VerifyError::LeafClobbered {
+                        value,
+                        position: use_position,
+                    });
                 }
-                let clobbered: Vec<(FloatRegister, ValueId)> = replay
-                    .floats
-                    .iter()
-                    .filter(|(register, _)| !float_survivors.contains(register))
-                    .map(|(register, value)| (*register, *value))
-                    .collect();
-                for (register, value) in clobbered {
-                    replay.floats.remove(&register);
-                    let kept = matches!(
-                        allocation.location_of(value, definition),
-                        Location::FloatRegister(held) if held == register
-                    );
-                    if lives.live_at(value, definition) && kept {
-                        return Err(VerifyError::LeafClobbered {
-                            value,
-                            position: use_position,
-                        });
-                    }
-                }
+                replay.machine.retain(
+                    |spot, _| matches!(spot, Spot::Machine(register) if survivors.contains(register)),
+                );
+                (replay.floats).retain(|register, _| float_survivors.contains(register));
             }
             if let Some(value) = node.defined() {
-                match allocation.location_of(value, definition) {
-                    Location::Register(register) => {
-                        if !allocation.allocatable.contains(&register) {
-                            return Err(VerifyError::NotAllocatable {
-                                position: definition,
-                            });
-                        }
-                        replay.machine.insert(Spot::Machine(register), value);
-                    }
-                    Location::FloatRegister(register) => {
-                        if !allocation.float_allocatable.contains(&register) {
-                            return Err(VerifyError::NotAllocatable {
-                                position: definition,
-                            });
-                        }
-                        replay.floats.insert(register, value);
-                    }
-                    Location::FrameWord if matches!(node, Node::FrameRead { .. }) => {}
-                    Location::FrameWord | Location::EliminatedBlock(_) | Location::RawSlot(_) => {
-                        return Err(VerifyError::Misplaced {
-                            value,
-                            position: definition,
-                        });
-                    }
-                }
+                define(&mut replay, allocation, (node, value), definition)?;
             }
-            match node {
-                Node::FrameRead { register, value } => {
-                    let register = usize::from(*register);
-                    replay.interpreter[register] = Some(*value);
-                    replay.words[register] = Word::Value(*value);
+            if let Node::StoreShared { register, source } = node {
+                let bound = replay.interpreter[usize::from(*register)];
+                if !graph.shared.contains(*register)
+                    || !bound.is_some_and(|bound| replay.is_read_as(bound, *source))
+                {
+                    return Err(VerifyError::StaleFrameWord {
+                        register: *register,
+                        position: use_position,
+                    });
                 }
-                Node::Copy {
-                    destination_register,
-                    source,
-                } => replay.interpreter[usize::from(*destination_register)] = Some(*source),
-                Node::IntegerBinary {
-                    destination_register,
-                    value,
-                    ..
-                }
-                | Node::FloatOperation {
-                    destination_register,
-                    value,
-                    ..
-                }
-                | Node::NewArray {
-                    destination_register,
-                    value,
-                    ..
-                } => replay.interpreter[usize::from(*destination_register)] = Some(*value),
-                // An inlined callee's frame is laid over the registers, or
-                // left there: neither frame's value is one the replay
-                // knows, and the frame no longer needs any of them there.
-                Node::Overlay { ranges } => {
-                    for range in ranges {
-                        let end = usize::from(range.end).min(replay.words.len());
-                        for register in usize::from(range.start)..end {
-                            replay.interpreter[register] = None;
-                            replay.words[register] = Word::Stale;
-                        }
-                    }
-                }
-                Node::Constant { .. }
-                | Node::Receiver { .. }
-                | Node::OwnSlotLoad { .. }
-                | Node::CurrentClass { .. }
-                | Node::EnterOwnSlotLevel { .. }
-                | Node::NoteRetained { .. }
-                | Node::StoreProgramCounter { .. }
-                | Node::Frame { .. }
-                | Node::FieldLoad { .. }
-                | Node::FieldStore { .. }
-                | Node::IdentityCompare { .. }
-                | Node::ClassOf { .. }
-                | Node::BuiltinClass { .. }
-                | Node::IndexedLoad { .. }
-                | Node::IndexedSize { .. }
-                | Node::IndexedStore { .. }
-                | Node::TrapIfNil { .. }
-                | Node::FloatToTagged { .. }
-                | Node::FloatForBlocks { .. }
-                | Node::TaggedToFloat { .. }
-                | Node::FloatConstant { .. }
-                | Node::EliminatedBlock { .. } => {}
+                replay.unstored.remove(register);
             }
+            replay.bind(node);
             apply(&mut replay, allocation, definition)?;
         }
         let end_use = positions.end_use(*block);
@@ -1245,49 +996,47 @@ fn replay(
             in_register(&replay, allocation, value, end_use)?;
         }
         if poll_target(graph, *block).is_some() {
-            let Some((number, (point, described))) = points.next() else {
-                return Err(VerifyError::Unaligned);
-            };
-            if point.position != end_use || point.kind != PointKind::Poll {
-                return Err(VerifyError::Unaligned);
-            }
-            let mut stopped = replay.clone();
-            stopped.store_raw(&point.raw_stores, end_use)?;
-            write_back(&mut stopped, &point.stores, end_use)?;
-            names_words(&stopped, allocation, lives, end_use)?;
-            stands(&stopped, *block, point.kind, described, number, &noted)?;
+            let (number, point, described) = next_point(&mut points, end_use, PointKind::Poll)?;
+            names_values(&replay, allocation, lives, end_use)?;
+            interrupt(&replay, point, described)?;
+            description(
+                &replay,
+                described,
+                None,
+                (&metadata.descriptions, number),
+                (&noted, &[]),
+            )?;
+            // The code goes on past the poll, where a collection may have left
+            // a register it does not name as it was.
+            let named = allocation.standing_at[&end_use].registers;
+            replay.machine.retain(
+                |spot, _| matches!(spot, Spot::Machine(register) if named & 1 << register.0 != 0),
+            );
             // A frame that switches into the code at the loop's head, checked
             // once a head.
             let head = poll_target(graph, *block).filter(|head| entered.insert(*head));
             if let Some(head) = head
-                && let Some(restores) = head_restores(graph, allocation, described, head, &reads)
+                && let Some(restores) = head_restores(graph, allocation, described, head)
             {
-                replay_head_entry(&reads, allocation, described, &restores, head)?;
+                replay_head_entry(graph, allocation, described, &restores, head)?;
             }
         }
         if graph.end_trap(*block).is_some() {
-            let Some((number, (point, described))) = points.next() else {
-                return Err(VerifyError::Unaligned);
-            };
-            if point.position != end_use
-                || point.kind != (PointKind::Trap { node: None })
-                || !point.raw_stores.is_empty()
-            {
-                return Err(VerifyError::Unaligned);
-            }
-            names_words(&replay, allocation, lives, end_use)?;
-            stands(
-                &replay.trapped(),
-                *block,
-                point.kind,
+            let kind = PointKind::Trap { node: None };
+            let (number, point, described) = next_point(&mut points, end_use, kind)?;
+            names_values(&replay, allocation, lives, end_use)?;
+            interrupt(&replay, point, described)?;
+            description(
+                &replay,
                 described,
-                number,
-                &noted,
+                None,
+                (&metadata.descriptions, number),
+                (&noted, &[]),
             )?;
         }
         apply(&mut replay, allocation, positions.end_definition(*block))?;
         for successor in graph.block(*block).end.successors() {
-            enters(&replay, graph, allocation, (*block, successor))?;
+            enters(&replay, allocation, lives, (*block, successor))?;
         }
     }
     if points.next().is_some() {
@@ -1296,48 +1045,237 @@ fn replay(
     Ok(())
 }
 
-/// Checks that every raw slot that holds a tagged word live at the poll or
-/// the trap at `position` is named for a frame that stands there
-/// (`allocate::StandingValues`), since a collection leaves any other as it
-/// was, and no other slot (`names_only_words`).
-fn names_words(
+/// The next of `points`, which must be the one `kind` at `position`.
+fn next_point<'all>(
+    points: &mut impl Iterator<Item = (usize, (&'all PointPlaces, &'all InterruptPoint))>,
+    position: u32,
+    kind: PointKind,
+) -> Result<(usize, &'all PointPlaces, &'all InterruptPoint), VerifyError> {
+    let (number, (point, described)) = points.next().ok_or(VerifyError::Unaligned)?;
+    if point.position != position || point.kind != kind {
+        return Err(VerifyError::Unaligned);
+    }
+    Ok((number, point, described))
+}
+
+/// Checks the operands of a frame node, whose `reads` pair each register with
+/// the value its template takes it to hold: each where `point` says, in a word
+/// of the frame, as a constant, or in a register no template computes in.
+fn operands(
+    replay: &Replay<'_>,
+    allocation: &Allocation,
+    reads: &[(u16, ValueId)],
+    point: &PointPlaces,
+) -> Result<(), VerifyError> {
+    if point.operands.len() != reads.len() {
+        return Err(VerifyError::Unaligned);
+    }
+    let graph = replay.graph;
+    let scope = graph.block(point.block).scope;
+    let class_word = (!graph.scopes.is_empty()).then(|| {
+        graph
+            .scope(scope)
+            .header_register(HeaderBinding::CurrentClass)
+    });
+    for ((register, value), (operand, location)) in reads.iter().zip(&point.operands) {
+        // An inlined scope's current class is computed for it where something
+        // reads it, and never bound to its word: what is bound there is what a
+        // register of the sender's held before the scope lay over it.
+        let is_read = if class_word == Some(*register)
+            && matches!(graph.defining_node(*value), Some(Node::CurrentClass { .. }))
+        {
+            true
+        } else {
+            let bound = replay.interpreter[usize::from(*register)];
+            bound.is_some_and(|bound| replay.is_read_as(bound, *value))
+        };
+        let left_alone = match location {
+            Location::Register(held) => allocation.operand_registers.contains(held),
+            Location::Slot(_) | Location::Constant(_) => true,
+            Location::FloatRegister(_) | Location::RawSlot(_) | Location::EliminatedBlock(_) => {
+                false
+            }
+        };
+        if operand != register || !left_alone || !is_read || !replay.holds(*location, *value) {
+            return Err(VerifyError::Misplaced {
+                value: *value,
+                position: point.position,
+            });
+        }
+    }
+    // What a refused call finds again, the template has left alone too.
+    let computed_in = point
+        .registers
+        .iter()
+        .find(|(_, _, location)| match location {
+            Location::Register(held) => !allocation.operand_registers.contains(held),
+            Location::FloatRegister(_) => true,
+            _ => false,
+        });
+    match computed_in {
+        Some((_, value, _)) => Err(VerifyError::Misplaced {
+            value: *value,
+            position: point.position,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Takes the replay past the frame node at `point`, whose code goes on at
+/// `definition`: no machine register holds anything, and no word of the frame
+/// does but those the point names to the collector and those a value kept for
+/// a block alone lies in, whose slot the description lists apart. Every
+/// tagged value that lives on must lie in one of them, and every `Float64` in
+/// its slot.
+fn past_frame_node(
+    replay: &mut Replay<'_>,
+    lives: &Intervals,
+    point: &PointPlaces,
+    definition: u32,
+) -> Result<(), VerifyError> {
+    names_only_words(
+        replay,
+        &point.word_slots,
+        (lives, definition),
+        point.position,
+    )?;
+    replay.words.retain(|slot, value| {
+        point.word_slots.contains(slot)
+            || lives.live_at(*value, definition) && !lives.needed_at(*value, definition)
+    });
+    let misplaced = |value: &ValueId| VerifyError::Misplaced {
+        value: *value,
+        position: point.position,
+    };
+    let kept: HashSet<ValueId> = (replay.words.values().chain(replay.raw.values()))
+        .copied()
+        .collect();
+    let lost = |value: &&ValueId| {
+        lives.live_at(**value, definition)
+            && constant_of(replay.graph, **value).is_none()
+            && !kept.contains(value)
+    };
+    if let Some(value) = (replay.machine.values().chain(replay.floats.values())).find(lost) {
+        return Err(misplaced(value));
+    }
+    replay.keep_nothing();
+    Ok(())
+}
+
+/// Notes the value a node defines, `value`, where the allocation places it: in
+/// a register of its kind; for a frame node, whose template writes it there,
+/// in its slot too; and nowhere for one that lies without a slot of its own
+/// -- a constant, and a word of the frame's caller, which nothing writes.
+fn define(
+    replay: &mut Replay<'_>,
+    allocation: &Allocation,
+    (node, value): (&Node, ValueId),
+    position: u32,
+) -> Result<(), VerifyError> {
+    let graph = replay.graph;
+    let own_word = match node {
+        Node::FrameRead { register, .. } if !graph.shared.contains(*register) => Some(*register),
+        Node::Receiver { .. } if !graph.scopes.is_empty() => Some(
+            graph
+                .scope(ScopeId::ROOT)
+                .header_register(HeaderBinding::Receiver),
+        ),
+        _ => None,
+    }
+    .map(|register| Location::Slot(FrameSlot(register)));
+    if let Some(word) = own_word {
+        replay.place(value, word);
+    }
+    let location = allocation.location_of(value, position);
+    let placed = match location {
+        Location::Register(register) => {
+            if !allocation.allocatable.contains(&register) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            true
+        }
+        Location::FloatRegister(register) => {
+            if !allocation.float_allocatable.contains(&register) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            true
+        }
+        Location::Slot(_) => own_word == Some(location) || matches!(node, Node::Frame { .. }),
+        Location::Constant(word) => constant_of(graph, value) == Some(word),
+        Location::RawSlot(_) | Location::EliminatedBlock(_) => false,
+    };
+    if !placed {
+        return Err(VerifyError::Misplaced { value, position });
+    }
+    replay.place(value, location);
+    Ok(())
+}
+
+/// Checks what a frame that stands at the poll or the trap at `position`
+/// names to the collector (`allocate::StandingValues`): every word of the
+/// frame that holds a tagged value the code or the frame goes on with, and
+/// a machine register for one no word holds, since a collection leaves any
+/// other as it was, and no register nothing goes on with. A value kept for a block alone lies in its slot, which the
+/// description lists apart.
+fn names_values(
     replay: &Replay<'_>,
     allocation: &Allocation,
     lives: &Intervals,
     position: u32,
 ) -> Result<(), VerifyError> {
-    let named = &allocation.standing_at[&position].raw_slots;
-    let unnamed = replay.raw.iter().find(|(slot, value)| {
-        !replay.graph.is_float(**value) && lives.live_at(**value, position) && !named.contains(slot)
-    });
-    match unnamed {
-        Some((_, value)) => Err(VerifyError::Misplaced {
-            value: *value,
-            position,
-        }),
-        None => names_only_words(replay, named, (lives, position), position),
+    let named = &allocation.standing_at[&position];
+    let misplaced = |value: &ValueId| VerifyError::Misplaced {
+        value: *value,
+        position,
+    };
+    let is_tagged = |value: &ValueId| !replay.graph.is_float(*value);
+    for (slot, value) in &replay.words {
+        if is_tagged(value) && lives.needed_at(*value, position) && !named.words.contains(slot) {
+            return Err(misplaced(value));
+        }
     }
+    for (spot, value) in &replay.machine {
+        let Spot::Machine(register) = spot else {
+            continue;
+        };
+        let names = |register: Register| named.registers & 1 << register.0 != 0;
+        let is_named = names(*register);
+        if !lives.live_at(*value, position) {
+            continue;
+        }
+        let needed = lives.needed_at(*value, position);
+        let lies_in_a_word = replay.words.values().any(|held| held == value)
+            || constant_of(replay.graph, *value).is_some();
+        // A register given up at the point still holds what now lies in the
+        // value's slot, or in a register its leaf call keeps, and is read no
+        // more.
+        let lies_in_another = needed
+            && replay.machine.iter().any(|(spot, held)| {
+                held == value && matches!(spot, Spot::Machine(other) if names(*other))
+            });
+        if is_named && !needed || !is_named && !lies_in_a_word && !lies_in_another {
+            return Err(misplaced(value));
+        }
+    }
+    names_only_words(replay, &named.words, (lives, position), position)
 }
 
-/// Checks that each raw slot of `named`, which the interrupt point at
-/// `position` names to the collector, holds a tagged word live at `past`,
+/// Checks that each word of the frame `named`, which the interrupt point at
+/// `position` names to the collector, holds a tagged value needed at `past`,
 /// where the code goes on: the collector traces the word it finds there,
 /// whatever it is.
 fn names_only_words(
     replay: &Replay<'_>,
-    named: &[u16],
+    named: &[FrameSlot],
     (lives, past): (&Intervals, u32),
     position: u32,
 ) -> Result<(), VerifyError> {
-    let holds_word = |slot: &u16| {
-        replay
-            .raw
-            .get(slot)
-            .is_some_and(|value| !replay.graph.is_float(*value) && lives.live_at(*value, past))
+    let holds_word = |slot: &FrameSlot| {
+        (replay.words.get(slot)).is_some_and(|value| lives.needed_at(*value, past))
     };
     match named.iter().find(|slot| !holds_word(slot)) {
         Some(slot) => Err(VerifyError::NamedWithoutWord {
-            slot: *slot,
+            slot: slot.0,
             position,
         }),
         None => Ok(()),
@@ -1346,45 +1284,39 @@ fn names_only_words(
 
 /// Where a loop head's entry reads a value from (`head_restores`): a frame word
 /// the frame keeps there, or a constant's word. For a `Float64` the word is a
-/// `Float`'s, which the entry decodes (`HeadPlace::Raw`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Float`'s, which the entry decodes (`HeadSlot::Raw`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeadSource {
     Frame(u16),
-    /// A `Float64`'s word only a block reading the frame by reference may
-    /// still read (`retained_at`): its `Float` where the frame made such a
-    /// block, and otherwise whatever the collector's pre-pass left, which is
-    /// not brought, since nothing reads the value then.
-    Retained(u16),
+    /// The words of registers only a block reading the frame by reference may
+    /// still read (`retained_at`), all bound to one value: each holds it where
+    /// the frame made such a block of its scope's, and otherwise it, or what a
+    /// collection left in its place, `Word::DEAD_REGISTER` or `nil`. Where
+    /// none holds it nothing reads the value.
+    Retained(Vec<u16>),
     Word(u64),
 }
 
-/// Where the code at a loop's head holds a value beside the frame words
-/// bound to it.
+/// The slot a value lies in at a loop's head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeadPlace {
-    Machine(Register),
-    /// The raw slot of a `Float64`, the double decoded from the source's word
-    /// as `MacroAssembler::load_float` decodes a `Float`, which cannot fail:
-    /// the frame was checked to hold a `Float` there before it entered
-    /// (`Holds::Float`). The raw area the entry reserves holds nothing of the
-    /// frame's.
+pub(crate) enum HeadSlot {
+    /// A tagged value's word of the frame.
+    Word(FrameSlot),
+    /// A `Float64`'s, the double decoded from the source's word as
+    /// `MacroAssembler::load_float` decodes a `Float`, which cannot fail: the
+    /// frame was checked to hold a `Float` there before it entered
+    /// (`Holds::Float`).
     Raw(u16),
-    /// The raw slot of a tagged value: a `Float64`'s cached word, brought as it
-    /// is.
-    WordSlot(u16),
-    /// In the frame words alone.
-    Words,
 }
 
-/// One value a loop head's entry brings: which, from where, to where, and each
-/// frame word the collector's pre-pass may have dropped that the code reads it
-/// from, which the entry writes.
+/// One value a loop head's entry brings: which, from where, and into which
+/// machine register, which slot, or both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeadRestore {
     pub(crate) value: ValueId,
     pub(crate) source: HeadSource,
-    pub(crate) place: HeadPlace,
-    pub(crate) lost: Vec<u16>,
+    pub(crate) register: Option<Register>,
+    pub(crate) slot: Option<HeadSlot>,
 }
 
 /// The tagged word of `value` where a `Float` constant defines it: the
@@ -1403,12 +1335,11 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 /// The registers of the frame words the frame keeps at the interrupt
 /// point `described`, in the physical frame's numbering: every register
 /// of its chain the collector's pre-pass may not drop (`Graph::nilled_at`),
-/// which the collector traces and keeps current -- a `Float64`'s in its raw
-/// slot among them, whose word the exit writes the value into, boxed. The
-/// pre-pass drops more than the point owes no value: the allocation's dead
-/// sets leave out the ended stretches, and count a frame as one that
-/// retains its registers wherever it may be, so that a loop head's entry
-/// reads none of those (`r[vm.compiler.inlined-temporaries-fresh]`).
+/// which the collector traces and keeps current. The
+/// pre-pass drops more than the point leaves unnamed: a point names what a
+/// block may still read wherever the frame may have made one, so that a loop
+/// head's entry reads none of those otherwise
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
 fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
     let innermost = &described.scopes[0];
     let nilled = &graph.nilled_at(innermost.scope, innermost.program_counter, Standing::Before);
@@ -1419,12 +1350,7 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
             scope
                 .locations
                 .iter()
-                .filter(move |(own, location)| {
-                    matches!(
-                        location,
-                        Location::FrameWord | Location::EliminatedBlock(_) | Location::RawSlot(_)
-                    ) && !nilled.contains(scope.offset + own)
-                })
+                .filter(move |(own, _)| !nilled.contains(scope.offset + own))
                 .map(move |(own, _)| scope.offset + own)
         })
         .collect()
@@ -1477,118 +1403,16 @@ fn retained_at(graph: &Graph, described: &InterruptPoint) -> Vec<(u16, RetainedB
     retained
 }
 
-/// The values the nodes and the blocks' ends of a graph name, found once a
-/// graph and only where a loop's head asks whether one is read on.
-pub(crate) struct ReadsOn<'graph> {
-    graph: &'graph Graph,
-    named: std::cell::OnceCell<std::collections::HashSet<ValueId>>,
-}
-
-impl<'graph> ReadsOn<'graph> {
-    pub(crate) fn of_graph(graph: &'graph Graph) -> ReadsOn<'graph> {
-        ReadsOn {
-            graph,
-            named: std::cell::OnceCell::new(),
-        }
-    }
-
-    fn named(&self, value: ValueId) -> bool {
-        self.named
-            .get_or_init(|| {
-                self.graph
-                    .blocks
-                    .iter()
-                    .flat_map(|block| {
-                        block
-                            .nodes
-                            .iter()
-                            .flat_map(|node| node.uses().into_iter())
-                            .chain(block.end.uses())
-                    })
-                    .collect()
-            })
-            .contains(&value)
-    }
-}
-
-/// Whether code that goes on from `head`, its phis defined, may read `value`
-/// before it is defined again: whether a way from there leads, without passing
-/// its definition, to a node or a block's end that names it, or into a phi
-/// whose value one of them names. What an exit writes of it is no read of
-/// the code's.
-fn read_from(reads: &ReadsOn<'_>, value: ValueId, head: BlockId) -> bool {
-    let graph = reads.graph;
-    // The phis `value` flows into, through others, and whether one is
-    // named.
-    let phi_is_read = |phi: ValueId| {
-        let mut asked = vec![phi];
-        let mut next = 0;
-        while let Some(&value) = asked.get(next) {
-            next += 1;
-            if reads.named(value) {
-                return true;
-            }
-            for phi in graph.blocks.iter().flat_map(|block| &block.phis) {
-                if phi.inputs.contains(&value) && !asked.contains(&phi.value) {
-                    asked.push(phi.value);
-                }
-            }
-        }
-        false
-    };
-    let mut seen = vec![false; graph.blocks.len()];
-    let mut work = vec![head];
-    let mut at_the_head = true;
-    while let Some(id) = work.pop() {
-        if std::mem::replace(&mut seen[id.index()], true) {
-            continue;
-        }
-        let block = graph.block(id);
-        if !std::mem::take(&mut at_the_head) && block.phis.iter().any(|phi| phi.value == value) {
-            continue;
-        }
-        let mut defined = false;
-        for node in &block.nodes {
-            if node.uses().contains(&value) {
-                return true;
-            }
-            if node.defined() == Some(value) {
-                defined = true;
-                break;
-            }
-        }
-        if defined {
-            continue;
-        }
-        if block.end.uses() == Some(value) {
-            return true;
-        }
-        let mut successors = Vec::new();
-        block.successors_into(&mut successors);
-        for successor in successors {
-            if graph
-                .block(successor)
-                .phis
-                .iter()
-                .any(|phi| phi.inputs.contains(&value) && phi_is_read(phi.value))
-            {
-                return true;
-            }
-            work.push(successor);
-        }
-    }
-    false
-}
-
 /// A value the code at a loop's head goes on with: where it lies there, and
 /// the registers bound to it, whose words the interpreter's frame holds it in
 /// as it stands at the head.
 struct HeadValue {
     value: ValueId,
-    place: HeadPlace,
+    /// The machine register it enters in, if it does.
+    register: Option<Register>,
+    /// Where it lies besides, or instead.
+    stable: Option<Location>,
     bound: Vec<u16>,
-    /// Those of them whose frame words the code takes to hold it.
-    taken: Vec<u16>,
 }
 
 /// Every value live at the top of `head`, its phis among them, in the order of
@@ -1601,67 +1425,45 @@ fn values_at_head(graph: &Graph, allocation: &Allocation, head: BlockId) -> Opti
         entry.floats.is_empty(),
         "internal: every Float64 enters a merge in its raw slot"
     );
-    let positions = &allocation.positions;
-    // A set, since every value of the entry is looked up in it.
-    let phis: HashSet<ValueId> = (graph.block(head).phis.iter())
-        .map(|phi| phi.value)
-        .collect();
-    let live = |value: ValueId| {
-        // A phi is live from its definition on; one no code reads is not past
-        // it.
-        let position = if phis.contains(&value) {
-            positions.phi_definition(head) + 1
-        } else {
-            positions.entry(head)
-        };
-        allocation.live_at(value, position)
-    };
-    let mut places: BTreeMap<ValueId, HeadPlace> = (entry.bindings.iter())
-        .filter_map(|binding| Some((binding.value?, HeadPlace::Words)))
-        .collect();
-    let slots = (entry.in_slot.iter()).filter_map(|value| {
-        let slot = allocation.raw_slot_of[value.index()]?;
-        let place = if graph.is_float(*value) {
-            HeadPlace::Raw(slot)
-        } else {
-            HeadPlace::WordSlot(slot)
-        };
-        Some((*value, place))
-    });
-    places.extend(slots);
-    let registers = entry.machine.iter();
-    places.extend(registers.map(|(register, value)| (*value, HeadPlace::Machine(*register))));
-    let mut bound: HashMap<ValueId, (Vec<u16>, Vec<u16>)> = HashMap::new();
-    for (number, binding) in (0..).zip(&entry.bindings) {
-        if let Some(value) = binding.value {
-            let (bound, taken) = bound.entry(value).or_default();
-            bound.push(number);
-            if binding.clean {
-                taken.push(number);
-            }
+    let defined = allocation.positions.phi_definition(head);
+    let mut places: BTreeMap<ValueId, (Option<Register>, Option<Location>)> = BTreeMap::new();
+    for (value, location) in &entry.stable {
+        places.entry(*value).or_default().1 = Some(*location);
+    }
+    for (register, value) in &entry.machine {
+        places.entry(*value).or_default().0 = Some(*register);
+    }
+    let mut bound: HashMap<ValueId, Vec<u16>> = HashMap::new();
+    for (register, value) in (0..).zip(&allocation.bindings_at[head.index()]) {
+        if let Some(value) = value {
+            bound.entry(*value).or_default().push(register);
         }
     }
     let values = places
         .into_iter()
-        .filter(|(value, _)| live(*value))
-        .map(|(value, place)| {
-            let (mut each, taken) = bound.get(&value).cloned().unwrap_or_default();
+        .filter(|(value, _)| allocation.live_at(*value, defined))
+        .map(|(value, (register, stable))| {
+            let mut each = bound.get(&value).cloned().unwrap_or_default();
             if let Some(word) = graph.float_words.get(&value)
                 && each.is_empty()
             {
-                each = bound
-                    .get(&word.float)
-                    .map_or(Vec::new(), |(registers, _)| registers.clone());
+                each = bound.get(&word.float).cloned().unwrap_or_default();
             }
             HeadValue {
                 value,
-                place,
+                register,
+                stable,
                 bound: each,
-                taken,
             }
         })
         .collect();
     Some(values)
+}
+
+/// The word `value` always is: a constant's, and a `Float` constant's the
+/// `SmallFloat64`'s.
+fn word_of_constant(graph: &Graph, value: ValueId) -> Option<u64> {
+    constant_of(graph, value).or_else(|| float_constant_word(graph, value))
 }
 
 /// The registers of the frame words a frame of the interpreter's that stands
@@ -1681,77 +1483,64 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
 
 /// What a frame that switches into the code at the loop's head `head`, which
 /// `described`, the point of a poll there, stands at, brings it: every value
-/// live there, each phi's from its own register's word, to the place the head
-/// takes it in, and into every frame word the head reads it from that the
-/// collector's pre-pass may have dropped (`Heap::trace_stack`). Each is read
-/// from a frame word the frame holds (`held_at`), or a constant from its word.
-/// A `Float64` is decoded from its `Float`, and its cached word is that
-/// `Float`, or `nil` where the code makes another. A `Float64` bound only to
-/// registers a block reading the frame by reference may still read
-/// (`retained_at`), and read by no code past the head (`read_from`), is
-/// brought from each of them that holds it, since an exit writes it into them
-/// all. `None` where a value the code goes on with is in no such word and no
-/// constant: no frame enters there.
+/// live there, each phi's from its own register's word, into the register and
+/// the slot the head takes it in. Each is read from a frame word the frame
+/// holds (`held_at`), or a constant from its word. What lies in the word its
+/// caller left it in is brought only where a collection may have dropped that
+/// word (`Heap::trace_stack`), and a constant only into a register. A
+/// `Float64` is decoded from its `Float`, and its cached word is that `Float`,
+/// or `nil` where the code makes another. A value kept for a block alone
+/// (`Allocation::needed_at`) is brought from the registers bound to it that
+/// one may read (`retained_at`). `None` where a value the code goes on with is
+/// in no such word and no constant: no frame enters there.
 pub(crate) fn head_restores(
     graph: &Graph,
     allocation: &Allocation,
     described: &InterruptPoint,
     head: BlockId,
-    reads: &ReadsOn<'_>,
 ) -> Option<Vec<HeadRestore>> {
     let held = held_at(graph, described);
-    let retained = retained_at(graph, described);
+    let retained: HashSet<u16> = (retained_at(graph, described).into_iter())
+        .map(|(register, _)| register)
+        .collect();
+    let defined = allocation.positions.phi_definition(head);
     let mut restores = Vec::new();
     for each in values_at_head(graph, allocation, head)? {
-        let HeadValue {
-            value,
-            place,
-            bound,
-            taken,
-        } = each;
-        let lost: Vec<u16> = (taken.into_iter())
-            .filter(|register| !held.contains(register))
-            .collect();
-        if place == HeadPlace::Words && lost.is_empty() {
+        let value = each.value;
+        let slot = match each.stable {
+            Some(Location::Slot(slot)) if held.contains(&slot.0) => None,
+            Some(Location::Slot(slot)) => Some(HeadSlot::Word(slot)),
+            Some(Location::RawSlot(slot)) => Some(HeadSlot::Raw(slot)),
+            _ => None,
+        };
+        if each.register.is_none() && slot.is_none() {
             continue;
         }
-        let constant = || {
-            graph
-                .constant_word(value)
-                .or_else(|| float_constant_word(graph, value))
+        let own_word = match each.stable {
+            Some(Location::Slot(word)) if held.contains(&word.0) => Some(word.0),
+            _ => None,
         };
-        let source = match bound.iter().find(|register| held.contains(register)) {
-            Some(register) => HeadSource::Frame(*register),
-            None => match constant() {
-                Some(word) => HeadSource::Word(word),
-                None if (graph.float_words.get(&value)).is_some_and(|word| !word.certain) => {
-                    HeadSource::Word(Immediate::NIL.bits())
-                }
-                None => {
-                    let keepers: Vec<u16> = bound
-                        .iter()
-                        .copied()
-                        .filter(|register| retained.iter().any(|(each, _)| each == register))
-                        .collect();
-                    if keepers.is_empty() || !graph.is_float(value) || read_from(reads, value, head)
-                    {
-                        return None;
-                    }
-                    restores.extend(keepers.into_iter().map(|register| HeadRestore {
-                        value,
-                        source: HeadSource::Retained(register),
-                        place,
-                        lost: Vec::new(),
-                    }));
-                    continue;
-                }
-            },
+        let in_the_frame = || (each.bound.iter().copied()).find(|register| held.contains(register));
+        let source = if let Some(word) = word_of_constant(graph, value) {
+            HeadSource::Word(word)
+        } else if let Some(register) = own_word.or_else(in_the_frame) {
+            HeadSource::Frame(register)
+        } else if (graph.float_words.get(&value)).is_some_and(|word| !word.certain) {
+            HeadSource::Word(Immediate::NIL.bits())
+        } else {
+            let keepers: Vec<u16> = (each.bound.iter().copied())
+                .filter(|register| retained.contains(register))
+                .collect();
+            if keepers.is_empty() || allocation.needed_at(value, defined) {
+                return None;
+            }
+            HeadSource::Retained(keepers)
         };
         restores.push(HeadRestore {
             value,
             source,
-            place,
-            lost,
+            register: each.register,
+            slot,
         });
     }
     Some(restores)
@@ -1868,8 +1657,7 @@ pub(crate) struct WordFact {
 /// `SmallInteger` or a Boolean where the value's kind says so, which the
 /// code then tests no more; a `Float` -- a `SmallFloat64` or a boxed
 /// `Float` -- where the value is a `Float64`, which the head's entry
-/// decodes into its raw slot without a check
-/// (`HeadPlace::Raw`);
+/// decodes into its raw slot without a check (`HeadSlot::Raw`);
 /// the very word of a constant, which the code may use for it, a `Float`
 /// constant's its `SmallFloat64`'s; or, of every register but a value's first,
 /// the value of those before it, which the code reads any of for it: the same
@@ -1953,8 +1741,7 @@ pub(crate) fn entry_facts(
     for each in values {
         // A cached word is the frame's word of its `Float64`, whose facts
         // are asked for that value where it lives.
-        let word_of = (graph.float_words.get(&each.value))
-            .filter(|_| matches!(each.place, HeadPlace::WordSlot(_)));
+        let word_of = graph.float_words.get(&each.value);
         if word_of.is_some_and(|word| listed.contains(&word.float)) {
             continue;
         }
@@ -1977,9 +1764,7 @@ pub(crate) fn entry_facts(
                     .map(|(register, retained_by)| (*register, Some(*retained_by))),
             )
             .peekable();
-        let constant = graph
-            .constant_word(each.value)
-            .or_else(|| float_constant_word(graph, each.value));
+        let constant = word_of_constant(graph, each.value);
         let kind = match constant {
             Some(word) => Holds::Word(word),
             None if graph.is_float(each.value) || word_of.is_some() => Holds::Float,
@@ -2021,29 +1806,35 @@ pub(crate) fn entry_facts(
 /// what the head binds the register to, which the facts checked, and one the
 /// collector's pre-pass may have dropped holds nothing. With what the entry
 /// writes, the head finds everything it assumes (`allocate::Entry`) of every
-/// value live there: each machine register's, each raw slot's, and each
-/// binding's in its frame word. From
-/// the head on the replay of every block holds the code to never reading a
-/// word the analysis calls dead before it writes it.
+/// value live there, in its register and in its slot.
 fn replay_head_entry(
-    reads: &ReadsOn<'_>,
+    graph: &Graph,
     allocation: &Allocation,
     described: &InterruptPoint,
     restores: &[HeadRestore],
     head: BlockId,
 ) -> Result<(), VerifyError> {
-    let graph = reads.graph;
     let position = allocation.positions.entry(head);
     let misplaced = |value: ValueId| VerifyError::Misplaced { value, position };
-    let Some(entry) = &allocation.entries[head.index()] else {
-        return Err(VerifyError::Unaligned);
-    };
     let held = held_at(graph, described);
-    let retained = retained_at(graph, described);
-    let mut words: Vec<Option<ValueId>> = (0..)
-        .zip(&entry.bindings)
-        .map(|(register, binding)| binding.value.filter(|_| held.contains(&register)))
+    let retained: HashSet<u16> = (retained_at(graph, described).into_iter())
+        .map(|(register, _)| register)
         .collect();
+    let values = values_at_head(graph, allocation, head).ok_or(VerifyError::Unaligned)?;
+    let bindings = &allocation.bindings_at[head.index()];
+    let root = graph.scope(ScopeId::ROOT);
+    // What a word of the frame is known to hold, the body's own receiver being
+    // bound to no register.
+    let in_word = |register: u16| -> Option<ValueId> {
+        let receiver = root.header_register(HeaderBinding::Receiver);
+        if register == receiver {
+            return (graph.blocks[0].nodes.iter()).find_map(|node| match node {
+                Node::Receiver { value } => Some(*value),
+                _ => None,
+            });
+        }
+        bindings.get(usize::from(register)).copied().flatten()
+    };
     // What a register bound to the value, or to the `Float64` it is the
     // cached word of, holds.
     let word = |value: ValueId| graph.float_words.get(&value);
@@ -2051,70 +1842,62 @@ fn replay_head_entry(
         bound == Some(value) || bound.is_some() && bound == word(value).map(|word| word.float)
     };
     let mut machine: HashMap<Register, ValueId> = HashMap::new();
-    let mut raw: HashMap<u16, ValueId> = HashMap::new();
+    let mut slots: HashMap<Location, ValueId> = HashMap::new();
     for restore in restores {
-        let brings_it = match restore.source {
+        let value = restore.value;
+        let brings_it = match &restore.source {
             HeadSource::Frame(register) => {
-                is_of(words[usize::from(register)], restore.value) && held.contains(&register)
+                held.contains(register) && is_of(in_word(*register), value)
             }
-            HeadSource::Retained(register) => {
-                entry.bindings[usize::from(register)].value == Some(restore.value)
-                    && retained.iter().any(|(each, _)| *each == register)
-                    && !read_from(reads, restore.value, head)
+            HeadSource::Retained(registers) => {
+                !allocation.needed_at(value, allocation.positions.phi_definition(head))
+                    && registers.iter().all(|register| {
+                        retained.contains(register) && is_of(in_word(*register), value)
+                    })
             }
-            HeadSource::Word(word) => {
-                let constant = graph.constant_word(restore.value);
-                let constant = constant.or_else(|| float_constant_word(graph, restore.value));
-                let absent = graph
-                    .float_words
-                    .get(&restore.value)
+            HeadSource::Word(bits) => {
+                let absent = word(value)
                     .filter(|word| !word.certain)
                     .map(|_| Immediate::NIL.bits());
-                constant.or(absent) == Some(word)
+                word_of_constant(graph, value).or(absent) == Some(*bits)
             }
         };
         if !brings_it {
-            return Err(misplaced(restore.value));
-        }
-        match restore.place {
-            HeadPlace::Machine(register) => {
-                machine.insert(register, restore.value);
-            }
-            HeadPlace::Raw(slot) | HeadPlace::WordSlot(slot) => {
-                raw.insert(slot, restore.value);
-            }
-            HeadPlace::Words => {}
-        }
-        for register in &restore.lost {
-            // A word a later restore reads would be another value's.
-            if held.contains(register) {
-                return Err(misplaced(restore.value));
-            }
-            words[usize::from(*register)] = Some(restore.value);
-        }
-    }
-    for each in values_at_head(graph, allocation, head).unwrap_or_default() {
-        let value = each.value;
-        let placed = match each.place {
-            HeadPlace::Machine(register) => machine.get(&register) == Some(&value),
-            HeadPlace::Raw(slot) | HeadPlace::WordSlot(slot) => raw.get(&slot) == Some(&value),
-            HeadPlace::Words => !each.taken.is_empty(),
-        };
-        let in_words =
-            (each.taken.iter()).all(|register| words[usize::from(*register)] == Some(value));
-        if !(placed && in_words) {
             return Err(misplaced(value));
         }
+        if let Some(register) = restore.register {
+            machine.insert(register, value);
+        }
+        match restore.slot {
+            // A word a later restore reads would be another value's.
+            Some(HeadSlot::Word(slot)) if held.contains(&slot.0) => {
+                return Err(misplaced(value));
+            }
+            Some(HeadSlot::Word(slot)) => {
+                slots.insert(Location::Slot(slot), value);
+            }
+            Some(HeadSlot::Raw(slot)) => {
+                slots.insert(Location::RawSlot(slot), value);
+            }
+            None => {}
+        }
     }
-    // A register the head takes the interpreter's own word of is one the
-    // frame holds, or one nobody reads again.
-    let nilled = graph.nilled_at_top(head);
-    for (register, binding) in (0..).zip(&entry.bindings) {
-        if *binding == Binding::FRAME_WORD
-            && !held.contains(&register)
-            && !nilled.contains(register)
-        {
-            return Err(VerifyError::StaleFrameWord { register, position });
+    for each in values {
+        let value = each.value;
+        let in_register = each
+            .register
+            .is_none_or(|register| machine.get(&register) == Some(&value));
+        let in_slot = match each.stable {
+            None => each.register.is_some(),
+            Some(Location::Constant(word)) => word_of_constant(graph, value) == Some(word),
+            Some(location) => {
+                slots.get(&location) == Some(&value)
+                    || matches!(location, Location::Slot(word)
+                        if held.contains(&word.0) && is_of(in_word(word.0), value))
+            }
+        };
+        if !(in_register && in_slot) {
+            return Err(misplaced(value));
         }
     }
     Ok(())
@@ -2128,14 +1911,12 @@ fn in_register(
     value: ValueId,
     position: u32,
 ) -> Result<(), VerifyError> {
-    match allocation.location_of(value, position) {
-        Location::Register(register)
-            if replay.machine.get(&Spot::Machine(register)) == Some(&value) =>
-        {
-            Ok(())
-        }
-        Location::FloatRegister(register) if replay.floats.get(&register) == Some(&value) => Ok(()),
-        _ => Err(VerifyError::Misplaced { value, position }),
+    let location = allocation.location_of(value, position);
+    let in_a_register = matches!(location, Location::Register(_) | Location::FloatRegister(_));
+    if in_a_register && replay.holds(location, value) {
+        Ok(())
+    } else {
+        Err(VerifyError::Misplaced { value, position })
     }
 }
 
@@ -2151,7 +1932,7 @@ fn apply(
     Ok(())
 }
 
-/// Replays the move `each` at `position`.
+/// Replays the move `each` at `position`: what it reads must hold its value.
 fn apply_move(
     replay: &mut Replay<'_>,
     allocation: &Allocation,
@@ -2162,212 +1943,166 @@ fn apply_move(
         Spot::Machine(register) => allocation.allocatable.contains(&register),
         Spot::Scratch => true,
     };
-    match each {
-        Move::Store {
+    let holds_double = |register: FloatRegister| allocation.float_allocatable.contains(&register);
+    let in_a_register = |replay: &Replay<'_>, from: Spot| replay.machine.get(&from).copied();
+    let (value, registers_allocatable, held) = match each {
+        Move::Transfer { value, from, into } => (
             value,
-            from,
-            register,
-        } => {
-            if !allocatable(Spot::Machine(from)) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.machine.get(&Spot::Machine(from)) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.words[usize::from(register)] = Word::Value(value);
+            allocatable(from) && allocatable(into),
+            in_a_register(replay, from),
+        ),
+        Move::StoreWord { value, from, .. } => {
+            (value, allocatable(from), in_a_register(replay, from))
         }
-        Move::Load {
+        Move::LoadWord { value, slot, into } => (
             value,
-            register,
-            into,
-        } => {
-            if !allocatable(Spot::Machine(into)) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if !replay.holds_word_of(usize::from(register), value) {
-                return Err(VerifyError::StaleFrameWord { register, position });
-            }
-            replay.machine.insert(Spot::Machine(into), value);
-        }
-        Move::Transfer { value, from, into } => {
-            if !allocatable(from) || !allocatable(into) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.machine.get(&from) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.machine.insert(into, value);
-        }
-        Move::StoreRaw { value, from, slot } => {
-            if replay.floats.get(&from) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.raw.insert(slot, value);
-        }
-        Move::LoadRaw { value, slot, into } => {
-            if !allocation.float_allocatable.contains(&into) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.raw.get(&slot) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.floats.insert(into, value);
-        }
-        Move::CopyRaw { value, from, into } => {
+            allocatable(Spot::Machine(into)),
+            replay.words.get(&slot).copied(),
+        ),
+        Move::CopyWord { value, from, .. } => {
             let held = match from {
-                RawSpot::Slot(slot) => replay.raw.get(&slot).copied(),
-                RawSpot::Scratch => replay.raw_scratch,
+                SlotSpot::Slot(slot) => replay.words.get(&slot).copied(),
+                SlotSpot::Scratch => replay.saved,
             };
-            if held != Some(value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            match into {
-                RawSpot::Slot(slot) => {
-                    replay.raw.insert(slot, value);
-                }
-                RawSpot::Scratch => replay.raw_scratch = Some(value),
-            }
+            (value, true, held)
         }
-        Move::StoreWordRaw { value, from, slot } => {
-            if !allocatable(from) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.machine.get(&from) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.raw.insert(slot, value);
-        }
-        Move::CopyWordRaw {
+        Move::LoadConstant { value, word, into } => (
             value,
-            register,
-            slot,
-        } => {
-            if !replay.holds_word_of(usize::from(register), value) {
-                return Err(VerifyError::StaleFrameWord { register, position });
-            }
-            replay.raw.insert(slot, value);
+            allocatable(Spot::Machine(into)),
+            Some(value).filter(|value| constant_of(replay.graph, *value) == Some(word)),
+        ),
+        Move::StoreConstant { value, word, .. } => (
+            value,
+            true,
+            Some(value).filter(|value| constant_of(replay.graph, *value) == Some(word)),
+        ),
+        Move::StoreRaw { value, from, .. } => (value, true, replay.floats.get(&from).copied()),
+        Move::LoadRaw { value, slot, into } => {
+            (value, holds_double(into), replay.raw.get(&slot).copied())
         }
-        Move::LoadWordRaw { value, slot, into } => {
-            if !allocatable(Spot::Machine(into)) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.raw.get(&slot) != Some(&value) {
-                return Err(VerifyError::Misplaced { value, position });
-            }
-            replay.machine.insert(Spot::Machine(into), value);
+        Move::CopyRaw { value, from, .. } => {
+            let held = match from {
+                SlotSpot::Slot(slot) => replay.raw.get(&slot).copied(),
+                SlotSpot::Scratch => replay.saved,
+            };
+            (value, true, held)
         }
         Move::TransferFloat { value, from, into } => {
-            if !allocation.float_allocatable.contains(&into) {
-                return Err(VerifyError::NotAllocatable { position });
-            }
-            if replay.floats.get(&from) != Some(&value) {
+            (value, holds_double(into), replay.floats.get(&from).copied())
+        }
+    };
+    if !registers_allocatable {
+        return Err(VerifyError::NotAllocatable { position });
+    }
+    if held != Some(value) {
+        return Err(VerifyError::Misplaced { value, position });
+    }
+    // A window word is the frame's own: no value is given one.
+    let given = |slot: FrameSlot| u32::from(slot.0) >= allocation.area;
+    match each {
+        Move::Transfer { into, .. } => {
+            replay.machine.insert(into, value);
+        }
+        Move::LoadWord { into, .. } | Move::LoadConstant { into, .. } => {
+            replay.place(value, Location::Register(into));
+        }
+        Move::StoreWord { slot, .. }
+        | Move::StoreConstant { slot, .. }
+        | Move::CopyWord {
+            into: SlotSpot::Slot(slot),
+            ..
+        } => {
+            if !given(slot) {
                 return Err(VerifyError::Misplaced { value, position });
             }
-            replay.floats.insert(into, value);
+            replay.place(value, Location::Slot(slot));
+        }
+        Move::CopyWord {
+            into: SlotSpot::Scratch,
+            ..
+        }
+        | Move::CopyRaw {
+            into: SlotSpot::Scratch,
+            ..
+        } => replay.saved = Some(value),
+        Move::StoreRaw { slot, .. }
+        | Move::CopyRaw {
+            into: SlotSpot::Slot(slot),
+            ..
+        } => replay.place(value, Location::RawSlot(slot)),
+        Move::LoadRaw { into, .. } | Move::TransferFloat { into, .. } => {
+            replay.place(value, Location::FloatRegister(into));
         }
     }
     Ok(())
 }
 
-/// Replays an interrupt point's write-back.
-fn write_back(
-    replay: &mut Replay<'_>,
-    stores: &[(u16, ValueId, Location)],
-    position: u32,
+/// Checks the frame at an interrupt point: the metadata `described` names the
+/// point's chain of scopes, innermost first, each delivering at the send its
+/// inner scope is inlined at, and among each scope's locations every register
+/// of its own the point names (`liveness::unnamed_there`) and no other, each
+/// where the interpreter's value of it is.
+fn interrupt(
+    stopped: &Replay<'_>,
+    point: &PointPlaces,
+    described: &InterruptPoint,
 ) -> Result<(), VerifyError> {
-    for (register, value, location) in stores {
-        match location {
-            Location::Register(held)
-                if replay.machine.get(&Spot::Machine(*held)) == Some(value) =>
-            {
-                replay.words[usize::from(*register)] = Word::Value(*value);
-            }
-            _ => {
-                return Err(VerifyError::Misplaced {
-                    value: *value,
-                    position,
+    let graph = stopped.graph;
+    if graph.scopes.is_empty() {
+        return Ok(());
+    }
+    let (scope, program_counter, resumes) = stopped_at(graph, point.block, point.kind)?;
+    let disagrees = VerifyError::MetadataDisagrees { program_counter };
+    let mut expected = Some((scope, program_counter, resumes));
+    let mut end = graph.scope(scope).top();
+    let unnamed = point.unnamed.on_every_way();
+    for scope in &described.scopes {
+        let Some((id, counter, resumes)) = expected else {
+            return Err(disagrees);
+        };
+        let owner = graph.scope(id);
+        if scope.scope != id
+            || scope.code_id != owner.code_id
+            || scope.program_counter != counter
+            || scope.resumes != resumes
+            || scope.offset != owner.offset
+        {
+            return Err(disagrees);
+        }
+        let named = unnamed.outside(owner.offset..end);
+        if !(scope.locations.iter())
+            .map(|(own, _)| owner.offset + own)
+            .eq(named)
+        {
+            return Err(disagrees);
+        }
+        for (own, location) in &scope.locations {
+            let register = owner.offset + own;
+            let found = match location {
+                // Every register an eliminated block is bound to holds its
+                // `nil`, which the exit writes over with the block it makes.
+                Location::EliminatedBlock(block) => {
+                    eliminated_at(owner, counter, *own) == Some(*block)
+                }
+                location => {
+                    eliminated_at(owner, counter, *own).is_none()
+                        && stopped.holds_register(*location, register)
+                }
+            };
+            if !found {
+                return Err(VerifyError::Unplaced {
+                    register,
+                    program_counter,
                 });
             }
         }
+        end = owner.offset;
+        expected = owner
+            .parent
+            .map(|(sender, call)| (sender, call, Resumes::Deliver));
     }
-    Ok(())
-}
-
-/// Checks the frame at an interrupt point, after its write-back: every
-/// physical register the frame still needs holds the
-/// interpreter's value in its frame word -- or, at a trap, which writes
-/// nothing back, in the machine register the metadata says --, and the
-/// metadata names the point's chain of scopes, each with every one of its
-/// registers among them there (`chain_at`).
-fn interrupt(
-    stopped: &Replay<'_>,
-    graph: &Graph,
-    block: BlockId,
-    kind: PointKind,
-    described: &InterruptPoint,
-) -> Result<(), VerifyError> {
-    let (scope, program_counter, resumes) = stopped_at(graph, block, kind)?;
-    if usize::try_from(program_counter)
-        .ok()
-        .is_none_or(|index| index >= graph.scope(scope).dead.instruction_count())
-    {
-        return Err(VerifyError::Unaligned);
-    }
-    let dead_here = graph.dead_at(scope, program_counter);
-    let elsewhere = described_chain(
-        graph,
-        described,
-        (scope, program_counter, resumes),
-        (&dead_here, callee_from(graph, block, kind)),
-    )?;
-    for register in 0..stopped.words.len() {
-        let number = u16::try_from(register).expect("internal: a register number fits a u16");
-        if dead_here.contains(number) {
-            continue;
-        }
-        // A `Float64` the metadata places in its raw slot or a float
-        // register is the interpreter's value there, and its frame word
-        // holds nothing of it; any other value it places in a machine register is
-        // there.
-        let value = stopped.interpreter[register];
-        let in_slot = |slot: u16| {
-            value.is_some_and(|value| graph.is_float(value))
-                && stopped.raw.get(&slot) == value.as_ref()
-        };
-        let found = match elsewhere.get(&number) {
-            None => stopped.in_sync(register),
-            Some(Location::Register(held)) => stopped.left_in(*held, value),
-            Some(Location::RawSlot(slot)) => in_slot(*slot),
-            Some(Location::FloatRegister(held)) => stopped.double_left_in(*held, value),
-            // A trap leaves the block's `nil` where it is, in the frame word
-            // or in a machine register, which the exit writes over with the
-            // block it makes.
-            Some(Location::EliminatedBlock(_)) => {
-                stopped.in_sync(register) || stopped.left_in_any(value)
-            }
-            Some(Location::FrameWord) => false,
-        };
-        if !found {
-            return Err(VerifyError::NotWrittenBack {
-                register: number,
-                program_counter,
-            });
-        }
-    }
-    // An inlined scope's current class is the exit's to write, but at its
-    // frame node the template reads it from the frame: there it is bound
-    // to the class computed before the node and written back.
-    if matches!(kind, PointKind::Frame { .. }) && scope != ScopeId::ROOT {
-        let class = graph
-            .scope(scope)
-            .header_register(super::graph::HeaderBinding::CurrentClass);
-        let index = usize::from(class);
-        if stopped.interpreter.get(index).copied().flatten().is_none() || !stopped.in_sync(index) {
-            return Err(VerifyError::NotWrittenBack {
-                register: class,
-                program_counter,
-            });
-        }
+    if expected.is_some() {
+        return Err(disagrees);
     }
     Ok(())
 }
@@ -2525,7 +2260,7 @@ impl<'point> Needs<'point> {
 }
 
 /// Checks the description `number` of `descriptions` against the frame at
-/// the interrupt point `described` after its write-back, read back as an
+/// the interrupt point `described`, read back as an
 /// exit and the collector will read it, by what the bodies' own code says
 /// (`BodyEvidence`) and by nothing the description was written from: for
 /// each `Way` the point has, the chain of scopes; every register the frame
@@ -2539,12 +2274,12 @@ impl<'point> Needs<'point> {
 /// whose scopes come of no body, has nothing to be held to.
 fn description(
     stopped: &Replay<'_>,
-    graph: &Graph,
     described: &InterruptPoint,
     result: Option<ResultKind>,
     (descriptions, number): (&PointDescriptions, usize),
     (noted, words): (&NotedScopes, &[FrameSlot]),
 ) -> Result<(), VerifyError> {
+    let graph = stopped.graph;
     let innermost = &described.scopes[0];
     let program_counter = innermost.program_counter;
     let disagrees = Err(VerifyError::DescriptionDisagrees { program_counter });
@@ -2601,7 +2336,7 @@ fn description(
                 || scope.resumes != resumes
                 || scope.guard.map(|slot| slot.0) != guard
                 || !scope.protected.is_empty()
-                || !runs_its_block(stopped, graph, point, scope.runs, (here, evidence[depth]))
+                || !runs_its_block(graph, point, scope.runs, (here, evidence[depth]))
                 || !lists(&scope.registers, &kept)
             {
                 return disagrees;
@@ -2613,7 +2348,7 @@ fn description(
             for (register, place) in scope.registers.iter().copied().chain([receiver]) {
                 let block = eliminated_in(here, register);
                 let physical = owner.offset + register;
-                if !holds(stopped, graph, point, place, (physical, block)) {
+                if !holds(stopped, point, (place, way), (physical, block)) {
                     return disagrees;
                 }
                 always.push(place);
@@ -2659,7 +2394,7 @@ fn description(
                     let holder =
                         &described.scopes[depth - usize::from(physical >= end && depth > 0)];
                     let block = eliminated_in(holder, physical - holder.offset);
-                    if !holds(stopped, graph, point, *place, (physical, block)) {
+                    if !holds(stopped, point, (*place, way), (physical, block)) {
                         return disagrees;
                     }
                     places.push(*place);
@@ -2670,7 +2405,7 @@ fn description(
             end_with_arguments = owner.offset + owner.argument_count;
         }
         for object in &point.objects {
-            if !describes_its_block(stopped, graph, point, object, described) {
+            if !describes_its_block(stopped, (point, way), object, described) {
                 return disagrees;
             }
         }
@@ -2732,11 +2467,11 @@ fn tagged_reached(point: &Point, places: &[DescribedPlace]) -> Vec<FrameSlot> {
 /// over places that hold what it copied.
 fn describes_its_block(
     stopped: &Replay<'_>,
-    graph: &Graph,
-    point: &Point,
+    (point, way): (&Point, Way),
     object: &VirtualObject,
     described: &InterruptPoint,
 ) -> bool {
+    let graph = stopped.graph;
     let VirtualObject::Block { home, copied, .. } = object;
     let found = described
         .scopes
@@ -2758,7 +2493,7 @@ fn describes_its_block(
                 .all(|(register, (named, place))| {
                     let block = eliminated_in(here, *register);
                     let physical = here.offset + register;
-                    named == register && holds(stopped, graph, point, *place, (physical, block))
+                    named == register && holds(stopped, point, (*place, way), (physical, block))
                 })
     })
 }
@@ -2766,9 +2501,9 @@ fn describes_its_block(
 /// Whether `runs` is the closure of the scope `here`, whose body says
 /// `evidence`: the block the compile eliminated that it runs, among the
 /// point's objects, or for another block's the word its call wrote it
-/// into, which the frame still holds; nothing for a body that is no block.
+/// into, which nothing writes while the frame lives; nothing for a body that
+/// is no block.
 fn runs_its_block(
-    stopped: &Replay<'_>,
     graph: &Graph,
     point: &Point,
     runs: Option<DescribedPlace>,
@@ -2786,7 +2521,6 @@ fn runs_its_block(
         (Some(DescribedPlace::Tagged(slot)), None) => {
             evidence.runs_a_block()
                 && slot.0 == here.offset + Heap::operand_register(owner.argument_count)
-                && stopped.in_sync(usize::from(slot.0))
         }
         (None, None) => !evidence.runs_a_block(),
         _ => false,
@@ -2825,25 +2559,21 @@ fn tagged_word(place: DescribedPlace) -> Option<FrameSlot> {
 
 /// Whether `place` holds what the interpreter's frame would in the
 /// physical register `register`, which holds the block `block` where the
-/// compile eliminated one there. No place is a constant or in a machine
-/// register: the point has written them back.
+/// compile eliminated one there. A callee keeps no machine register, so that
+/// none is a place where its value is delivered.
 fn holds(
     stopped: &Replay<'_>,
-    graph: &Graph,
     point: &Point,
-    place: DescribedPlace,
+    (place, way): (DescribedPlace, Way),
     (register, block): (u16, Option<EliminatedId>),
 ) -> bool {
-    let index = usize::from(register);
-    let raw_holds = |raw: RawSlot| {
-        stopped.interpreter[index]
-            .is_some_and(|value| graph.is_float(value) && stopped.raw.get(&raw.0) == Some(&value))
-    };
+    let graph = stopped.graph;
     // Where the replay knows the value the register is bound to, it says
     // itself whether that is a block no code makes, and which. It knows
     // neither a phi's, which may be any of its inputs, nor one read from
     // the frame, whose word is `nil` where such a block lies.
-    let known = stopped.interpreter[index]
+    let known = (stopped.interpreter.get(usize::from(register)).copied())
+        .flatten()
         .and_then(|value| graph.defining_node(value))
         .filter(|node| !matches!(node, Node::FrameRead { .. }));
     if let Some(node) = known {
@@ -2855,21 +2585,22 @@ fn holds(
             return false;
         }
     }
-    let value = stopped.interpreter[index];
-    match (place, block) {
-        (DescribedPlace::Virtual(number), Some(block)) => point
-            .objects
-            .get(usize::from(number))
-            .is_some_and(|object| is_block(graph, object, block)),
-        (_, Some(_)) => false,
-        (DescribedPlace::Tagged(slot), None) => slot.0 == register && stopped.in_sync(index),
-        (DescribedPlace::Raw(raw), None) => raw_holds(raw),
-        (DescribedPlace::FloatRegister(held), None) => {
-            stopped.double_left_in(FloatRegister(held), value)
+    let location = match (place, block) {
+        (DescribedPlace::Virtual(number), Some(block)) => {
+            return point
+                .objects
+                .get(usize::from(number))
+                .is_some_and(|object| is_block(graph, object, block));
         }
-        (DescribedPlace::Register(held), None) => stopped.left_in(Register(held), value),
-        (DescribedPlace::Constant(_) | DescribedPlace::Virtual(_), None) => false,
-    }
+        (_, Some(_)) | (DescribedPlace::Virtual(_), None) => return false,
+        (DescribedPlace::Tagged(slot), None) => Location::Slot(slot),
+        (DescribedPlace::Raw(raw), None) => Location::RawSlot(raw.0),
+        (DescribedPlace::Constant(word), None) => Location::Constant(word),
+        (DescribedPlace::FloatRegister(held), None) => Location::FloatRegister(FloatRegister(held)),
+        (DescribedPlace::Register(held), None) => Location::Register(Register(held)),
+    };
+    let in_a_register = matches!(location, Location::Register(_) | Location::FloatRegister(_));
+    !(in_a_register && way == Way::Delivered) && stopped.holds_register(location, register)
 }
 
 /// Where a frame stopped at an interrupt point stands, found from the
@@ -2922,94 +2653,27 @@ fn stopped_at(
     }
 }
 
-/// Checks that `described` names the chain of scopes a frame stopped at
-/// `stopped` stands in, innermost first, each delivering at the send its
-/// inner scope is inlined at, and among each scope's locations every
-/// register of its own that `dead_here` leaves, and no other; and answers
-/// where those are that it places elsewhere than in their frame words,
-/// a block the exit makes among them, which `interrupt` holds to the
-/// replay.
-fn described_chain(
-    graph: &Graph,
-    described: &InterruptPoint,
-    stopped: (ScopeId, u32, Resumes),
-    (dead_here, mut callee_from): (&SortedRanges, Option<u16>),
-) -> Result<HashMap<u16, Location>, VerifyError> {
-    let (_, program_counter, _) = stopped;
-    let mut elsewhere = HashMap::new();
-    let disagrees = VerifyError::MetadataDisagrees { program_counter };
-    let mut expected = Some(stopped);
-    let mut end = graph.scope(stopped.0).top();
-    for scope in &described.scopes {
-        let Some((id, counter, resumes)) = expected else {
-            return Err(disagrees);
-        };
-        let owner = graph.scope(id);
-        if scope.scope != id
-            || scope.code_id != owner.code_id
-            || scope.program_counter != counter
-            || scope.resumes != resumes
-            || scope.offset != owner.offset
-        {
-            return Err(disagrees);
-        }
-        let mut listed = scope.locations.iter();
-        for register in owner.offset..end {
-            if dead_here.contains(register) {
-                continue;
-            }
-            let own = register - owner.offset;
-            let expected = location_of(owner, counter, own, callee_from);
-            match listed.next() {
-                Some((listed_own, location)) if *listed_own == own && *location == expected => {
-                    if expected != Location::FrameWord {
-                        elsewhere.insert(register, expected);
-                    }
-                }
-                Some((listed_own, location))
-                    if *listed_own == own
-                        && expected == Location::FrameWord
-                        && !matches!(location, Location::EliminatedBlock(_)) =>
-                {
-                    elsewhere.insert(register, *location);
-                }
-                _ => return Err(disagrees),
-            }
-        }
-        if listed.next().is_some() {
-            return Err(disagrees);
-        }
-        callee_from = None;
-        end = owner.offset;
-        expected = owner
-            .parent
-            .map(|(sender, call)| (sender, call, Resumes::Deliver));
-    }
-    if expected.is_some() {
-        return Err(disagrees);
-    }
-    Ok(elsewhere)
-}
-
 /// Checks that control leaving `predecessor` in `replay`'s state brings
-/// what `successor`'s entry assumes: each of its machine registers'
-/// values -- a phi's input for the phi -- and each register's binding,
-/// held in its frame word wherever the entry says so, or where it forgets
-/// it, unless the frame no longer needs the register there.
+/// what `successor`'s entry assumes: each value -- a phi's input for the phi
+/// -- where the entry has it, each register's binding, and every register
+/// blocks share in its own frame word.
 fn enters(
     replay: &Replay<'_>,
-    graph: &Graph,
     allocation: &Allocation,
+    lives: &Intervals,
     (predecessor, successor): (BlockId, BlockId),
 ) -> Result<(), VerifyError> {
     let disagrees = VerifyError::EdgeDisagrees {
         predecessor,
         successor,
     };
-    let Some(entry) = &allocation.entries[successor.index()] else {
+    let (Some(entry), Some(bindings)) = (
+        &allocation.entries[successor.index()],
+        &lives.entry_bindings[successor.index()],
+    ) else {
         return Err(disagrees);
     };
-    let block = graph.block(successor);
+    let block = replay.graph.block(successor);
     let Some(way) = block
         .predecessors
         .iter()
@@ -3017,63 +2681,26 @@ fn enters(
     else {
         return Err(disagrees);
     };
-    let brought = |value: ValueId| {
-        block
-            .phis
-            .iter()
-            .find(|phi| phi.value == value)
-            .map_or(value, |phi| phi.inputs[way])
-    };
-    for (register, value) in &entry.machine {
-        if replay.machine.get(&Spot::Machine(*register)) != Some(&brought(*value)) {
-            return Err(disagrees);
-        }
+    let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
+        .map(|phi| (phi.value, phi.inputs[way]))
+        .collect();
+    let brought = |value: ValueId| inputs.get(&value).copied().unwrap_or(value);
+    let machine = (entry.machine.iter()).map(|(held, value)| (*value, Location::Register(*held)));
+    let floats =
+        (entry.floats.iter()).map(|(held, value)| (*value, Location::FloatRegister(*held)));
+    let all_there = machine
+        .chain(floats)
+        .chain(entry.stable.iter().copied())
+        .all(|(value, location)| replay.holds(location, brought(value)));
+    let all_bound = (bindings.iter().zip(&replay.interpreter)).all(|(assumed, bound)| {
+        assumed
+            .is_none_or(|value| bound.is_some_and(|bound| replay.is_read_as(bound, brought(value))))
+    });
+    if all_there && all_bound && replay.unstored.is_empty() {
+        Ok(())
+    } else {
+        Err(disagrees)
     }
-    for (register, value) in &entry.floats {
-        if replay.floats.get(register) != Some(&brought(*value)) {
-            return Err(disagrees);
-        }
-    }
-    for value in &entry.in_slot {
-        let Some(slot) = allocation.raw_slot_of[value.index()] else {
-            return Err(disagrees);
-        };
-        if replay.raw.get(&slot) != Some(&brought(*value)) {
-            return Err(disagrees);
-        }
-    }
-    let dead_there = graph.dead_at_top(successor);
-    for (register, assumed) in entry.bindings.iter().enumerate() {
-        let phi = block
-            .phis
-            .iter()
-            .find(|phi| phi.register.map(usize::from) == Some(register));
-        match (phi, assumed.value) {
-            (Some(phi), Some(value)) if value == phi.value => {
-                if replay.interpreter[register] != Some(brought(value)) {
-                    return Err(disagrees);
-                }
-            }
-            (Some(_), _) => return Err(disagrees),
-            (None, Some(value)) => {
-                if replay.interpreter[register] != Some(value) {
-                    return Err(disagrees);
-                }
-            }
-            (None, None) => {}
-        }
-        // The interpreter's word of a register dead there is what no
-        // one reads, whatever it holds.
-        let dead_word = u16::try_from(register).is_ok_and(|number| dead_there.contains(number));
-        let unread = dead_word && assumed.value.is_none();
-        if assumed.clean && !unread && !replay.in_sync(register) {
-            return Err(disagrees);
-        }
-        if !assumed.clean && assumed.value.is_none() && !dead_word {
-            return Err(disagrees);
-        }
-    }
-    Ok(())
 }
 
 /// Checks the entry of the one loop's head of `graph` as `change` leaves what
@@ -3085,18 +2712,16 @@ pub(crate) fn verify_head_entry_with(
     metadata: &Metadata,
     change: impl FnOnce(&mut Vec<HeadRestore>),
 ) -> Result<(), VerifyError> {
-    let (point, dirty) = metadata
+    let (point, places) = metadata
         .points
         .iter()
-        .zip(&allocation.dirty_at)
-        .find(|(_, dirty)| dirty.kind == PointKind::Poll)
+        .zip(&allocation.points)
+        .find(|(_, places)| places.kind == PointKind::Poll)
         .expect("the body loops");
-    let head = poll_target(graph, dirty.block).expect("a poll's block jumps to a head");
-    let reads = ReadsOn::of_graph(graph);
-    let mut restores =
-        head_restores(graph, allocation, point, head, &reads).expect("a frame enters");
+    let head = poll_target(graph, places.block).expect("a poll's block jumps to a head");
+    let mut restores = head_restores(graph, allocation, point, head).expect("a frame enters");
     change(&mut restores);
-    replay_head_entry(&reads, allocation, point, &restores, head)
+    replay_head_entry(graph, allocation, point, &restores, head)
 }
 
 #[cfg(test)]
@@ -3106,7 +2731,7 @@ pub(crate) fn replay_with_leaf_calls(
     metadata: &Metadata,
     leaf_calls: &[u32],
 ) -> Result<(), VerifyError> {
-    let lives = intervals_knowing(graph, &allocation.positions.order);
+    let lives = intervals(graph, &allocation.positions.order);
     replay(graph, allocation, metadata, &lives, leaf_calls)
 }
 
@@ -3120,13 +2745,12 @@ pub(crate) fn entries_where_two_scopes_retain_a_float(
     allocation: &Allocation,
     metadata: &Metadata,
 ) -> Vec<bool> {
-    let reads = ReadsOn::of_graph(graph);
     let mut entries = Vec::new();
-    for (point, dirty) in metadata.points.iter().zip(&allocation.dirty_at) {
-        if dirty.kind != PointKind::Poll {
+    for (point, places) in metadata.points.iter().zip(&allocation.points) {
+        if places.kind != PointKind::Poll {
             continue;
         }
-        let head = poll_target(graph, dirty.block).expect("a poll's block jumps to a head");
+        let head = poll_target(graph, places.block).expect("a poll's block jumps to a head");
         let retained = retained_at(graph, point);
         let held = held_at(graph, point);
         let values = values_at_head(graph, allocation, head).unwrap_or_default();
@@ -3142,10 +2766,10 @@ pub(crate) fn entries_where_two_scopes_retain_a_float(
                 && keepers.windows(2).any(|pair| {
                     pair[0].map(|(_, keeper)| keeper) != pair[1].map(|(_, keeper)| keeper)
                 })
-                && !read_from(&reads, each.value, head)
+                && !allocation.needed_at(each.value, allocation.positions.phi_definition(head))
         });
         if held_by_two {
-            entries.push(head_restores(graph, allocation, point, head, &reads).is_some());
+            entries.push(head_restores(graph, allocation, point, head).is_some());
         }
     }
     entries

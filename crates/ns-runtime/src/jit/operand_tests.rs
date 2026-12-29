@@ -5,7 +5,7 @@
 //! `Subject::check` is the harness: it lowers one instruction through
 //! `baseline::lower`, as baseline code and as optimized code -- there in an
 //! inlined scope, the frame register shifted, its operands in slots and then
-//! in machine registers --, with `Displaced` naming each operand's place.
+//! in machine registers, and the immediates as constants --, with `Displaced` naming each operand's place.
 //! The registers the instruction names hold the dead word meanwhile, and the
 //! header's receiver and current class a word that is neither, so that a
 //! template or a leaf that reads one fails. The instruction done, the
@@ -64,7 +64,7 @@ impl Displaced {
             .zip(0u16..)
             .filter_map(|((_, operand), index)| match operand {
                 Operand::Register(register) => Some((slot_of(index), *register)),
-                Operand::Slot(_) => None,
+                Operand::Slot(_) | Operand::Constant(_) => None,
             })
     }
 }
@@ -101,6 +101,9 @@ enum Tier {
     OptimizedFromSlots,
     /// The same, as many operands as fit in machine registers.
     OptimizedFromRegisters,
+    /// The same, each operand it reads that is an immediate a constant of
+    /// the code, as a frame node's or a poll's own value may be.
+    OptimizedFromConstants,
 }
 
 /// What a case's frame starts with.
@@ -427,6 +430,7 @@ impl Subject {
             Tier::Baseline,
             Tier::OptimizedFromSlots,
             Tier::OptimizedFromRegisters,
+            Tier::OptimizedFromConstants,
         ] {
             assert_eq!(
                 self.run_twice(case, tier),
@@ -621,17 +625,22 @@ fn run_first_in_machine_code(
         .into_iter()
         .chain(case.reads.iter().copied())
         .collect();
+    let mut displaced_to = |register: u16, index: u16| {
+        let word = mutator.heap.physical_word(activation, register);
+        // An object's address has its three low bits clear.
+        let is_immediate = word.trailing_zeros() < 3;
+        let is_result = index == 0 && case.result.is_some();
+        match tier {
+            Tier::OptimizedFromRegisters if !free.is_empty() => Operand::Register(free.remove(0)),
+            Tier::OptimizedFromConstants if is_immediate && !is_result => Operand::Constant(word),
+            _ => Operand::Slot(slot_of(index)),
+        }
+    };
     let displaced = Displaced {
         places: named
             .iter()
             .zip(0u16..)
-            .map(|(register, index)| {
-                let place = match (tier, free.is_empty()) {
-                    (Tier::OptimizedFromRegisters, false) => Operand::Register(free.remove(0)),
-                    _ => Operand::Slot(slot_of(index)),
-                };
-                (*register, place)
-            })
+            .map(|(register, index)| (*register, displaced_to(*register, index)))
             .collect(),
     };
     let shift = if tier == Tier::Baseline { 0 } else { SCOPE };
@@ -782,6 +791,7 @@ fn run_first_in_machine_code(
         .places
         .iter()
         .map(|(_, operand)| match operand {
+            Operand::Constant(word) => *word,
             Operand::Slot(slot) => mutator.heap.physical_word(activation, slot.0),
             Operand::Register(register) => {
                 mutator.jit.block.get(SavedRegisters::word_of(register.0))
@@ -1870,6 +1880,7 @@ fn the_first_future_is_the_leafs_and_goes_where_the_template_says() {
         Tier::Baseline,
         Tier::OptimizedFromSlots,
         Tier::OptimizedFromRegisters,
+        Tier::OptimizedFromConstants,
     ] {
         let mut subject = Subject::new();
         let case = Case {
@@ -2222,7 +2233,7 @@ fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
               | round ::= 0. |
               [round < {ROUNDS}] whileTrue: [
                 self {}.
-                self store: round.
+                self store: round + 1.
                 round:: round + 1.
               ].
               ^{{a. b}}
@@ -2274,7 +2285,7 @@ fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
     );
     assert_eq!(
         run_with_inlined_register_operands(&mut interpreter, &instance),
-        format!("[1 {}]", ROUNDS - 1),
+        format!("[1 {ROUNDS}]"),
         "a store left its class's own slots"
     );
 }

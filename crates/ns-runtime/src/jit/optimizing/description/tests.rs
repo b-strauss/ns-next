@@ -18,7 +18,7 @@ use crate::jit::optimizing::Speculation;
 use crate::jit::optimizing::allocate::{Allocation, Location, allocate};
 use crate::jit::optimizing::emit::OptimizedBody;
 use crate::jit::optimizing::graph::{Graph, Node, ScopeId};
-use crate::jit::optimizing::liveness::{Intervals, block_order, intervals_knowing};
+use crate::jit::optimizing::liveness::{Intervals, block_order, intervals};
 use crate::jit::optimizing::metadata::{Metadata, metadata, verify_allocation};
 use crate::jit::optimizing::plan::EliminatedId;
 use crate::jit::optimizing::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
@@ -796,7 +796,7 @@ impl Replayed {
             .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         crate::jit::optimizing::represent::choose_representations(&mut graph, speculation);
         assert!(graph.scopes.iter().all(|scope| scope.evidence.is_some()));
-        let lives = intervals_knowing(&graph, &block_order(&graph));
+        let lives = intervals(&graph, &block_order(&graph));
         let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::host()));
         let right = metadata(&graph, &allocation);
         let argument_count = tree.root.facts.argument_count;
@@ -826,7 +826,7 @@ impl Replayed {
         let mut graph = self.graph.clone();
         graph.scopes[scope.0 as usize].eliminated_before[program_counter as usize]
             .push((register, block));
-        let lives = intervals_knowing(&graph, &block_order(&graph));
+        let lives = intervals(&graph, &block_order(&graph));
         let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::host()));
         let wrong = metadata(&graph, &allocation);
         verify_allocation(&graph, &allocation, &wrong, &lives)
@@ -839,11 +839,8 @@ impl Replayed {
 
     fn written(&self, number: usize) -> Written {
         let mut unplaced = self.header.clone();
-        if let Some(dirty) = self.allocation.dirty_at.get(number) {
-            unplaced.extend(crate::jit::optimizing::metadata::word_slots(
-                &self.graph,
-                dirty,
-            ));
+        if let Some(point) = self.allocation.points.get(number) {
+            unplaced.extend(&point.word_slots);
         }
         let point = |way| self.right.descriptions.point(number, way);
         (
@@ -1255,9 +1252,21 @@ fn the_replay_refuses_a_map_without_a_cached_word() {
     let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
     let replayed = Replayed::of_tree(&tree);
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
-    let raw_start = replayed.graph.raw_start;
-    replayed.refuses("a cached word's slot", &|(_, _, unplaced)| {
-        unplaced.retain(|slot| u32::from(slot.0) < raw_start);
+    let header = &replayed.header;
+    // A slot a place names too is in the map all the same.
+    replayed.refuses("a cached word's slot", &|(again, delivered, unplaced)| {
+        let named: Vec<FrameSlot> = (std::iter::once(&*again).chain(&*delivered))
+            .flat_map(|point| &point.scopes)
+            .flat_map(|scope| {
+                let registers = scope.registers.iter().map(|(_, place)| place);
+                registers.chain([&scope.receiver])
+            })
+            .filter_map(|place| match place {
+                DescribedPlace::Tagged(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        unplaced.retain(|slot| header.contains(slot) || named.contains(slot));
     });
     // The allocation says it first, of a call, a poll and a trap alike.
     let refused = |change: &dyn Fn(&mut crate::jit::optimizing::allocate::Allocation) -> bool| {
@@ -1271,14 +1280,14 @@ fn the_replay_refuses_a_map_without_a_cached_word() {
         );
     };
     refused(&|allocation| {
-        let mut points = allocation.dirty_at.iter_mut();
+        let mut points = allocation.points.iter_mut();
         let point = points.find(|point| !point.word_slots.is_empty());
         point.is_some_and(|point| point.word_slots.pop().is_some())
     });
     refused(&|allocation| {
         let mut stops = allocation.standing_at.values_mut();
-        let stop = stops.find(|stop| !stop.raw_slots.is_empty());
-        stop.is_some_and(|stop| stop.raw_slots.pop().is_some())
+        let stop = stops.find(|stop| !stop.words.is_empty());
+        stop.is_some_and(|stop| stop.words.pop().is_some())
     });
 }
 
@@ -1295,24 +1304,25 @@ fn the_replay_refuses_a_slot_named_without_a_word() {
     let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
     let replayed = Replayed::of_tree(&tree);
     let allocation = &replayed.allocation;
-    let doubles: Vec<u16> = (0..)
+    let area = u16::try_from(allocation.area).expect("a small frame");
+    let doubles: Vec<FrameSlot> = (0..)
         .map(crate::jit::optimizing::graph::ValueId)
-        .zip(&allocation.raw_slot_of)
+        .zip(&allocation.slot_of)
         .filter(|(value, _)| replayed.graph.is_float(*value))
-        .filter_map(|(_, slot)| *slot)
+        .filter_map(|(_, slot)| slot.map(|slot| FrameSlot(area + slot)))
         .collect();
     assert!(!doubles.is_empty(), "a Float64 lies in the raw area");
     // Past the area's last slot nothing is ever stored.
-    let empty = allocation.raw_slots;
+    let empty = FrameSlot(area + allocation.slots);
     let mut refused = [0; 3];
-    for (index, point) in allocation.dirty_at.iter().enumerate() {
+    for (index, point) in allocation.points.iter().enumerate() {
         for slot in doubles.iter().copied().chain([empty]) {
             let mut changed = allocation.clone();
             let (kind, named) = match point.kind {
-                PointKind::Frame { .. } => (0, &mut changed.dirty_at[index].word_slots),
+                PointKind::Frame { .. } => (0, &mut changed.points[index].word_slots),
                 PointKind::Poll | PointKind::Trap { .. } => {
                     let standing = changed.standing_at.get_mut(&point.position);
-                    let named = &mut standing.expect("the point's words").raw_slots;
+                    let named = &mut standing.expect("the point's words").words;
                     (if point.kind == PointKind::Poll { 1 } else { 2 }, named)
                 }
             };
@@ -1325,7 +1335,7 @@ fn the_replay_refuses_a_slot_named_without_a_word() {
             assert_eq!(
                 checked,
                 Err(VerifyError::NamedWithoutWord {
-                    slot,
+                    slot: slot.0,
                     position: point.position
                 })
             );

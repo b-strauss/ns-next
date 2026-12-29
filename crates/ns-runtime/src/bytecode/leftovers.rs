@@ -186,8 +186,13 @@ type Tainted = (Vec<Vec<Range<u16>>>, bool);
 /// a debug build refuses, it answers every scratch register, what the
 /// decoder may assume.
 ///
-/// Beside the answers, whether the pass accepted the body, its inlined
-/// lifetimes, which it is not given, apart.
+/// `lifetimes` are the body's inlined lifetimes where the answers are to hold
+/// besides, precisely as control flows, the registers of each inlined block
+/// the frame stands outside of or whose evaluation has not written them yet,
+/// and none where the stretches alone are to say it
+/// (`with_ended_temporaries`).
+///
+/// Beside the answers, whether the pass accepted the body.
 ///
 /// `None` where the answers come to more than `most_ranges` ranges, which
 /// the pass counts as it reads them off, so that none past them is ever
@@ -198,6 +203,7 @@ pub(crate) fn tainted_at(
     local_count: u16,
     register_count: u16,
     program_counters: &[u32],
+    lifetimes: &[InlinedLifetime],
     most_ranges: u64,
 ) -> Option<Tainted> {
     debug_assert!(
@@ -218,7 +224,7 @@ pub(crate) fn tainted_at(
         local_count,
         register_count,
         program_counters,
-        &[],
+        lifetimes,
         most_ranges,
     ) {
         Ok(analysis) => {
@@ -327,6 +333,24 @@ impl SortedRanges {
         holds(&self.0, register)
     }
 
+    /// The registers both hold, in one walk over the two.
+    pub(crate) fn within(&self, other: &SortedRanges) -> SortedRanges {
+        let (mut own, mut others) = (self.0.iter().peekable(), other.0.iter().peekable());
+        let mut both = Vec::new();
+        while let (Some(first), Some(second)) = (own.peek(), others.peek()) {
+            let shared = first.start.max(second.start)..first.end.min(second.end);
+            if !shared.is_empty() {
+                both.push(shared);
+            }
+            if first.end <= second.end {
+                own.next();
+            } else {
+                others.next();
+            }
+        }
+        SortedRanges(both)
+    }
+
     /// The registers of `within` in none of the ranges, ascending.
     pub(crate) fn outside(&self, within: Range<u16>) -> impl Iterator<Item = u16> + '_ {
         let first = self.0.partition_point(|range| range.end <= within.start);
@@ -369,7 +393,8 @@ pub(crate) fn holds(ranges: &[Range<u16>], register: u16) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Asked {
     /// Those no instruction reads before it writes them because a callee, a
-    /// popped frame or an ended evaluation left something there, and no
+    /// popped frame or an ended evaluation left something there, or because
+    /// the evaluation of an inlined block has not written them yet, and no
     /// more: every variable is kept to its method's end, for a debugger
     /// (`Heap::keeps_every_variable`).
     Tainted,
@@ -857,14 +882,23 @@ pub(crate) fn answer_all(
         .map(|(program_counter, _)| *program_counter)
         .collect();
     program_counters.dedup();
+    let wants_needs = asks.iter().any(|(_, asked)| *asked != Asked::Tainted);
+    // What nothing needs covers a block's temporary its evaluation has not
+    // written yet. Where every variable is kept, the forward pass alone can
+    // say that it holds none of the evaluation's values.
+    let followed: &[InlinedLifetime] = if wants_needs {
+        &[]
+    } else {
+        &code.inlined_lifetimes
+    };
     let (forward, accepted) = tainted_at(
         instructions,
         code.local_count,
         code.register_count,
         &program_counters,
+        followed,
         most.tainted,
     )?;
-    let wants_needs = asks.iter().any(|(_, asked)| *asked != Asked::Tainted);
     let needs = if !wants_needs || past_the_bound.get() {
         None
     } else {

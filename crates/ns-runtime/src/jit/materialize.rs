@@ -231,8 +231,17 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     {
         let entered_by_call = mutator.jit.block.get(BlockWord::EnteredByCall.index()) != 0;
         let walked = mutator.jit.raw_walk.frames.iter();
-        let registers = std::iter::once(innermost)
-            .chain(walked.map(|frame| frame.registers))
+        let registers = std::iter::once((innermost, None))
+            .chain(walked.map(|frame| {
+                let address = return_address_of(frame.return_address);
+                let installed = mutator.jit.body_at_code_address(address);
+                let past_the_area =
+                    installed.and_then(|installed| installed.layout.callee_past_the_raw_area());
+                (
+                    frame.registers,
+                    past_the_area.map(|register| frame.registers.register(register)),
+                )
+            }))
             .collect();
         super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
     }
@@ -497,7 +506,7 @@ enum Found {
 
 /// Where the double of a `Float64` lies, by which its value is known among
 /// a point's places: one value has one, however many registers are bound
-/// to it (`allocate::DirtyPoint::raw_registers`).
+/// to it (`allocate::PointPlaces::registers`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DoubleAt {
     Slot(u16),

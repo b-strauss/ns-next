@@ -210,12 +210,12 @@ frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
 frame where the copy makes its frame's object ("Optimized code makes its own
 frame's object"). Its fifth stage, unboxed floats, is built (2026-12-08;
-"Numbers"): a `Float64` in a float register between interrupt points and in the
-frame's raw area across them, tagged only where a use needs its word, the word
-made of it kept as a cache; measured -8.82% on the geometric mean against
-`master`, Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2
-to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and its
-steady state level ("What unboxed floats moved").
+"Numbers"): a `Float64` in a float register and, across a call, in a slot of the
+frame's area, tagged only where a use needs its word, the word made of it kept
+as a cache; measured -8.82% on the geometric mean against `master`, Mandelbrot
+74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2 to +1.3% by the
+sitting, its compiles 1.0% shorter than `master`'s and its steady state level
+("What unboxed floats moved").
 
 The step of standing optimized frames (above) that lets a block escape
 from an inlined method is road step 9's **fourth stage, inlined

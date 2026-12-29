@@ -235,7 +235,7 @@ copy.
 | [45](0045-the-jits-third-stage-left-four-smaller-costs.md) | The JIT's third stage left four smaller costs | performance | jit, interpreter, memory | P3 |
 | [51](0051-optimized-code-takes-no-immediate-literal-as-an.md) | Optimized code takes no immediate literal as an operand | performance | jit | P3 |
 | [52](0052-optimized-code-does-not-fuse-a-smallinteger-comparison.md) | Optimized code does not fuse a `SmallInteger` comparison with the branch that tests it | performance | jit | P3 |
-| [53](0053-a-fast-paths-merge-writes-back-and-reloads.md) | A fast path's merge writes back and reloads every dirty binding on its fallback way | performance | jit | P3 |
+| [53](0053-a-fast-paths-merge-writes-back-and-reloads.md) | A fast path's merge has its registers loaded again on its fallback way | performance | jit | P3 |
 | [54](0054-the-optimizing-tiers-first-stage-left-three-unmeasured.md) | The optimizing tier's first stage left three unmeasured costs | performance | jit | P3 |
 | [55](0055-two-rules-of-optimized-codes-emission-are-not.md) | Two rules of optimized code's emission are not checked by a debug build | code-quality | jit | P3 |
 | [57](0057-the-recompilee-walk-never-takes-a-home-with.md) | The recompilee walk never takes a home with a loop of its own | performance | jit | P3 |

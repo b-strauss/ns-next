@@ -5,13 +5,22 @@
 //! after every instruction that jumps or stops, and a phi where blocks
 //! meet that disagree on a register.
 //!
+//! A register keeps its value until an instruction writes it, whatever
+//! runs between: a send leaves every register but its destination as it
+//! is, so the graph reads a value again nowhere (`allocate` says where it
+//! lies meanwhile). The one exception is a register a block names by
+//! reference (`Graph::shared`), which a send may write: each assignment
+//! stores it into its own frame word at once (`Node::StoreShared`), so that
+//! the word is current everywhere, and past a frame node or a merge the
+//! register is read from there again (`Node::FrameRead`). No merge takes a
+//! phi for one.
+//!
 //! Two facts about the body are found before the pass, both from the
-//! instructions alone: which registers are live at each block's top, so
-//! that a phi is made only for a register some path still reads -- and no
-//! frame word is ever read that the interpreter would not read, since a
-//! dead register's word may be one a callee left -- and which registers a
-//! loop may change, so that its head takes a phi for each of those it
-//! needs before its back edges are seen.
+//! instructions alone: which registers a description names at each block's
+//! top (`graph::unnamed_at`), which are all that anything past it reads, so
+//! that a phi is made only for one of those, and which registers a loop
+//! writes, so that its head takes a phi for each of those it needs before
+//! its back edges are seen.
 //!
 //! **Inlined scopes.** A compile that inlines (`build_inlined`) lays its
 //! scopes' instructions out as one body before the pass (`Flat`): at a
@@ -59,8 +68,8 @@ use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
     StringPrimitive, ValuePrimitive,
 };
-use crate::bytecode::IntegerOperation;
 use crate::bytecode::leftovers::SortedRanges;
+use crate::bytecode::{HEADER_REGISTERS, IntegerOperation};
 use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::Refusal;
 use crate::jit::arrivals::{Arrived, LoopArrivals};
@@ -72,11 +81,11 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, Graph, GraphScope,
-    HeaderBinding, IndexedKind, KeptRegisters, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind,
-    StepStarts, ValueId, ValueKind, dead_at,
+    HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind, Standing,
+    StepStarts, ValueId, ValueKind, unnamed_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
-use super::snapshot::{Snapshot, SnapshotInstruction};
+use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
 use super::tree::SnapshotTree;
 use super::verify::immediate_dominators;
 
@@ -89,10 +98,9 @@ const UNFILLED: ValueId = ValueId(u32::MAX);
 const FIXED_FIELD_LIMIT: u32 = 1 << 24;
 
 /// The most registers times steps a graph may have. Each pass keeps
-/// something of every register at many of the steps -- a block's top and
-/// each way out what the register is bound to (`liveness::Binding`), an
-/// interrupt point where the register is and what is stored there
-/// (`metadata::ScopeAtPoint`, `allocate::DirtyPoint`) -- and nothing else
+/// something of every register at many of the steps -- a block's top what
+/// the register is bound to (`liveness::Bindings`), an interrupt point
+/// where the register is (`metadata::ScopeAtPoint`) -- and nothing else
 /// bounds the product: a body may have 65,535 of either. Counted with the
 /// graph's highest register at every step, since a block's top has room for
 /// all of them whatever scope it lies in.
@@ -109,14 +117,6 @@ pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
 /// instruction heads a loop is given an entry block of its own, with no
 /// instruction, so that the head's phis have an input for the entry.
 ///
-/// The head of a loop of the program's leaves a register its frame word,
-/// with no phi, wherever every way in from before the loop brings a value
-/// that frame word holds, or the loop may change it; the back edges, built later, must bring one, and
-/// a head one refutes is built again with the phi (`Builder::forced_phis`),
-/// until none does. The rule decides what the code loads and stores, never
-/// what it computes: a way that brings a value its frame word does not hold
-/// writes it back on its way in (`liveness::join`).
-///
 /// Under `Speculation::Traps` a site the feedback says never ran is a
 /// guard (`Guard`): an integer fast path whose fallback never ran has no
 /// fallback, a conditional whose non-Boolean way never ran no third way,
@@ -132,20 +132,27 @@ pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
 #[cfg(test)]
 pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
     let mut flat = Flat::of_snapshot(snapshot);
-    let graph = build_flat(&flat, speculation);
+    let name_registers = |flat: &mut Flat<'_>, retaining| {
+        (flat.name_registers(retaining, RangesLeft::of_a_compile()))
+            .expect("a hand-made body has few registers");
+    };
+    name_registers(&mut flat, false);
+    let mut graph = build_flat(&flat, speculation);
+    graph.raw_start = snapshot.facts.window_end().into();
     let (reifying, retaining) = graph.makes_own_block();
     if !reifying {
         return graph;
     }
     let named = super::tree::named_of_snapshot(snapshot);
     flat.reifying = true;
-    flat.shares = retaining && !named.is_empty();
-    let mut graph = build_flat(&flat, speculation);
-    (graph.reifying, graph.retaining) = (true, retaining);
-    if flat.shares {
-        graph.shared = named;
+    if retaining {
+        flat.shared = named;
+        name_registers(&mut flat, true);
     }
-    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
+    let mut graph = build_flat(&flat, speculation);
+    graph.raw_start = snapshot.facts.window_end().into();
+    graph.retaining = retaining;
+    graph.takes_kept_blocks = !graph.shared.is_empty() && takes_kept_blocks(&graph);
     graph
 }
 
@@ -237,13 +244,17 @@ pub(crate) fn build_inlined_copy(
                 .all(|site| site.fall_through != FallThrough::Trap),
         "internal: a copy that speculates nothing is planned with no trap"
     );
-    let mut flat = Flat::of_plan(tree, plan, speculation)?;
-    let notes_retained = flat.graph_scopes[0].notes_retained();
     let mut made = own_blocks(tree, plan, speculation);
+    let mut flat = Flat::of_plan(tree, plan, speculation, made.1)?;
+    let notes_retained = flat.graph_scopes[0].notes_retained();
     let (mut graph, retaining) = loop {
         let (reifying, retaining) = made;
         flat.reifying = reifying;
-        flat.shares = reifying && (retaining || notes_retained) && !tree.root_named.is_empty();
+        flat.shared = if reifying && (retaining || notes_retained) {
+            tree.root_named.clone()
+        } else {
+            SortedRanges::default()
+        };
         let graph = build_flat(&flat, speculation);
         let reached = graph.makes_own_block();
         if reached == made {
@@ -253,16 +264,15 @@ pub(crate) fn build_inlined_copy(
             (reifying || !reached.0) && (retaining || !reached.1),
             "internal: the graph makes a block no way the feedback leaves reaches"
         );
+        if reached.1 != retaining {
+            flat.name_registers(reached.1, tree.left.clone())?;
+        }
         made = reached;
     };
     graph.float_guard = tree.float_guard();
     graph.raw_start = plan.deepest_extent.max(tree.root.facts.window_end().into());
-    graph.reifying = flat.reifying;
     graph.retaining = retaining;
-    if flat.shares {
-        graph.shared = tree.root_named.clone();
-    }
-    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
+    graph.takes_kept_blocks = !graph.shared.is_empty() && takes_kept_blocks(&graph);
     Ok(graph)
 }
 
@@ -313,24 +323,14 @@ fn takes_kept_blocks(graph: &Graph) -> bool {
 /// The graph of `flat`, built as `build` says.
 fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
     let count = flat.steps.len();
-    let mut forced = None;
     // The conditionals built without their third way, their condition
     // being a known Boolean; and those a build refuted, which keep it.
     let mut known_boolean = vec![false; count];
     let mut refuted_boolean = vec![false; count];
     let graph = loop {
-        let mut builder = Builder::new(flat, speculation, &known_boolean);
-        if let Some(forced) = forced.take() {
-            builder.forced_phis = forced;
-        }
+        let builder = Builder::new(flat, speculation, &known_boolean);
         let guards = builder.guards.clone();
-        let mut graph = match builder.build() {
-            Ok(graph) => graph,
-            Err(more) => {
-                forced = Some(more);
-                continue;
-            }
-        };
+        let mut graph = builder.build();
         if speculation == Speculation::None {
             graph.forget_kinds();
             break graph;
@@ -350,9 +350,6 @@ fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
             known_boolean[index] = false;
             refuted_boolean[index] = true;
         }
-        // The blocks are laid out afresh, so the phis an earlier build
-        // forced name other blocks.
-        forced = None;
     };
     debug_assert!(
         super::verify::verify(&graph).is_ok(),
@@ -398,7 +395,10 @@ fn eliminated_block_read(graph: &Graph) -> Option<String> {
     }
     for (index, block) in graph.blocks.iter().enumerate() {
         for node in &block.nodes {
-            if matches!(node, Node::Copy { .. } | Node::EliminatedBlock { .. }) {
+            if matches!(
+                node,
+                Node::Copy { .. } | Node::StoreShared { .. } | Node::EliminatedBlock { .. }
+            ) {
                 continue;
             }
             if node.uses().iter().any(|value| eliminated.contains(value)) {
@@ -986,9 +986,6 @@ struct Entry {
     class_register: u16,
     /// The named temporaries, which a push fills with `nil`.
     temporaries: Range<u16>,
-    /// What the callee's frame lays over that it binds nothing in
-    /// (`Node::Overlay`).
-    overlay: Vec<Range<u16>>,
 }
 
 /// One step of a flat body (`Flat`).
@@ -1012,13 +1009,11 @@ enum Step {
     /// An inlined scope's entry; it goes on at its first instruction.
     Enter(Box<Entry>),
     /// An inlined scope's `Return`: `source`'s value bound to the send's
-    /// `destination`, the registers from `slot_end` on but that one left
-    /// to the sender as the callee leaves them, and on at `continuation`,
+    /// `destination`, and on at `continuation`,
     /// the step of the instruction after the send.
     Return {
         source: u16,
         destination: u16,
-        slot_end: u16,
         continuation: usize,
     },
     /// A callee always inlined at its sender's send: an arm of the send's
@@ -1127,9 +1122,9 @@ struct Flat<'snapshot> {
     /// Each scope's step of each of its instructions, `usize::MAX` for one
     /// not laid out.
     steps_of: Vec<Vec<usize>>,
-    /// The physical registers the frame needs no more before each
-    /// step (`graph::dead_at`).
-    dead: Vec<SortedRanges>,
+    /// The physical registers no description names before each step
+    /// (`graph::unnamed_at`).
+    unnamed: Vec<SortedRanges>,
     register_count: usize,
     /// The applications the arms always inlined were decided for
     /// (`Graph::arm_applications`).
@@ -1138,8 +1133,8 @@ struct Flat<'snapshot> {
     inlined_sites: u32,
     /// Whether the code may reify the body's own frame (`Graph::reifying`).
     reifying: bool,
-    /// Whether blocks share registers with the code (`Graph::shared`).
-    shares: bool,
+    /// The registers blocks share with the code (`Graph::shared`).
+    shared: SortedRanges,
 }
 
 impl Flat<'_> {
@@ -1154,10 +1149,9 @@ impl Flat<'_> {
     /// as a frame node: the body's own from a frame the code may have
     /// reified, and an inlined block's `^` from it -- the one return an
     /// inlined scope's instruction is laid out as (`Laying::instruction`) --
-    /// where blocks share registers with the code, whose values the node's
-    /// write-back puts into the frame before the divorce copies them.
+    /// where blocks share registers with the code.
     fn returns_by_template(&self, scope: ScopeId) -> bool {
-        self.reifies_frame_of(scope) || self.shares
+        self.reifies_frame_of(scope) || !self.shared.is_empty()
     }
 }
 
@@ -1180,6 +1174,7 @@ impl<'snapshot> Flat<'snapshot> {
             })
             .collect();
         let register_count = snapshot.register_count();
+        let graph_scopes = vec![graph_scope_of(snapshot, None, 0, None, Vec::new())];
         Flat {
             steps,
             scopes: vec![FlatScope {
@@ -1189,18 +1184,38 @@ impl<'snapshot> Flat<'snapshot> {
                     .map(|customization| customization.own_slot_base),
                 entered: None,
             }],
-            graph_scopes: vec![graph_scope_of(snapshot, None, 0, None, Vec::new())],
             steps_of: vec![(0..snapshot.instructions.len()).collect()],
-            dead: (0u32..)
-                .zip(&snapshot.instructions)
-                .map(|(index, _)| SortedRanges::from_ranges(snapshot.dead.before(index).to_vec()))
-                .collect(),
+            unnamed: Vec::new(),
+            graph_scopes,
             register_count,
             arm_applications: Vec::new(),
             inlined_sites: 0,
             reifying: false,
-            shares: false,
+            shared: SortedRanges::default(),
         }
+    }
+
+    /// Finds the registers no description names at each step (`unnamed`),
+    /// where the code makes a block of the body's own scope that names
+    /// registers by reference or makes none, as `retaining` says. Refused
+    /// where their ranges are more than `left`, what the snapshots left the
+    /// compile.
+    fn name_registers(&mut self, retaining: bool, mut left: RangesLeft) -> Result<(), Refusal> {
+        let stretches = stretches_of_chains(&self.graph_scopes);
+        self.unnamed = (self.steps.iter())
+            .map(|step| {
+                let place = stands_at_of(&self.graph_scopes, step);
+                let unnamed = unnamed_at(&self.graph_scopes, retaining, place, Standing::Before);
+                // The step's own copy, and the three the passes after the
+                // build keep at most of a block's top, one of them with the
+                // stretches that have ended.
+                let held = (unnamed.len() as u64) * 4 + stretches[place.0.0 as usize];
+                left.take(held)
+                    .then_some(unnamed)
+                    .ok_or(Refusal::TooManyDeadRegisters)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(())
     }
 
     /// The scopes of `plan` over `tree` laid out as one body: each scope's
@@ -1210,8 +1225,12 @@ impl<'snapshot> Flat<'snapshot> {
     /// send, where every return of every arm goes on. A send taken
     /// without a test lays its one callee out right where it stands.
     ///
+    /// `retaining` says whether the code may make a block of the body's own
+    /// scope that names registers by reference (`own_blocks`), and so which
+    /// registers a description may name.
+    ///
     /// Refused where its registers times its steps pass
-    /// `REGISTER_STEPS_LIMIT`, and where the registers dead before the steps
+    /// `REGISTER_STEPS_LIMIT`, and where the registers unnamed before the steps
     /// come to more ranges than the snapshots left the compile
     /// (`RangesLeft`): each step of an inlined scope repeats those of every
     /// scope it is inlined into.
@@ -1219,6 +1238,7 @@ impl<'snapshot> Flat<'snapshot> {
         tree: &'snapshot SnapshotTree,
         plan: &InliningPlan,
         speculation: Speculation,
+        retaining: bool,
     ) -> Result<Flat<'snapshot>, Refusal> {
         let snapshots: Vec<&Snapshot> = plan
             .scopes
@@ -1343,13 +1363,11 @@ impl<'snapshot> Flat<'snapshot> {
                     Pending::Return {
                         source,
                         destination,
-                        slot_end,
                         sender,
                         call,
                     } => Step::Return {
                         source,
                         destination,
-                        slot_end,
                         continuation: steps_of[sender.0 as usize][call as usize + 1],
                     },
                     Pending::Always(mut always) => {
@@ -1368,23 +1386,7 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             })
             .collect();
-        let stretches = stretches_of_chains(&graph_scopes);
-        let mut left = tree.left.clone();
-        let dead = steps
-            .iter()
-            .map(|step| {
-                let (scope, program_counter) = stands_at_of(&graph_scopes, step);
-                let dead = dead_at(&graph_scopes, scope, program_counter);
-                // The step's own copy, and the three the passes after the
-                // build keep at most of a block's top, one of them with the
-                // stretches that have ended (`liveness::TopsCache`).
-                let held = (dead.len() as u64) * 4 + stretches[scope.0 as usize];
-                left.take(held)
-                    .then_some(dead)
-                    .ok_or(Refusal::TooManyDeadRegisters)
-            })
-            .collect::<Result<_, _>>()?;
-        let flat = Flat {
+        let mut flat = Flat {
             steps,
             scopes: plan
                 .scopes
@@ -1398,13 +1400,14 @@ impl<'snapshot> Flat<'snapshot> {
                 .collect(),
             graph_scopes,
             steps_of,
-            dead,
+            unnamed: Vec::new(),
             register_count,
             arm_applications,
             inlined_sites,
             reifying: false,
-            shares: false,
+            shared: SortedRanges::default(),
         };
+        flat.name_registers(retaining, tree.left.clone())?;
         // Every instruction laid out begins at the step laid out first for
         // it, so that the one decision of the program counter's store
         // (`stores_program_counter`) meets each of them, whatever step
@@ -1530,6 +1533,7 @@ fn graph_scope_of(
         parent,
         offset,
         argument_count: snapshot.facts.argument_count,
+        copied_count: snapshot.facts.copied_count,
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
         addresses_own_slots: snapshot.facts.addresses_own_slots,
@@ -1564,7 +1568,6 @@ enum Pending {
     Return {
         source: u16,
         destination: u16,
-        slot_end: u16,
         sender: ScopeId,
         call: u32,
     },
@@ -1961,7 +1964,6 @@ impl Laying<'_, '_> {
         Pending::Return {
             source: physical(owner.offset, register),
             destination: physical(self.graph_scopes[sender.0 as usize].offset, destination),
-            slot_end: physical(owner.offset, owner.argument_count),
             sender,
             call,
         }
@@ -2026,7 +2028,6 @@ impl Laying<'_, '_> {
                         let returned = self.return_of(home, 0);
                         let Pending::Return {
                             destination,
-                            slot_end,
                             sender,
                             call,
                             ..
@@ -2037,7 +2038,6 @@ impl Laying<'_, '_> {
                         return Pending::Return {
                             source: physical(owner.offset, register),
                             destination,
-                            slot_end,
                             sender,
                             call,
                         };
@@ -2178,13 +2178,6 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: callee
-                .exit_words()
-                .into_iter()
-                .chain(std::iter::once(
-                    physical(callee.offset, named_end)..u16::MAX,
-                ))
-                .collect(),
         }
     }
 
@@ -2252,13 +2245,6 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: callee
-                .exit_words()
-                .into_iter()
-                .chain(std::iter::once(
-                    physical(callee.offset, named_end)..u16::MAX,
-                ))
-                .collect(),
         }
     }
 }
@@ -2729,16 +2715,6 @@ impl RegisterSet {
         self.words[register / 64] |= 1 << (register % 64);
     }
 
-    fn remove(&mut self, register: usize) {
-        self.words[register / 64] &= !(1 << (register % 64));
-    }
-
-    fn union_with(&mut self, other: &RegisterSet) {
-        for (word, other) in self.words.iter_mut().zip(&other.words) {
-            *word |= other;
-        }
-    }
-
     fn intersect_with(&mut self, other: &RegisterSet) {
         for (word, other) in self.words.iter_mut().zip(&other.words) {
             *word &= other;
@@ -2751,18 +2727,11 @@ impl RegisterSet {
 }
 
 /// What a pass around the loops through one head may do to the
-/// registers live at the head.
+/// registers a description names at the head.
 struct LoopFacts {
-    /// The registers live at the head that an instruction in a loop
+    /// The registers named at the head that an instruction in a loop
     /// writes.
     written: RegisterSet,
-    /// Whether a frame node lies in a loop, which leaves every register to
-    /// its frame word.
-    frame_node: bool,
-    /// Whether the head dominates every block a back edge leaves: a loop
-    /// of the program's, not the way back from a fallback laid out after
-    /// the fast path it rejoins.
-    natural: bool,
     /// What refused frames brought at the head, by its register
     /// (`Snapshot::arrivals`): nothing in a register that holds an eliminated
     /// block there, which no frame can bring, nor at the head of an inlined
@@ -2821,36 +2790,23 @@ impl Shape {
     }
 }
 
-/// The register state at a point of a path: each register's binding,
-/// `None` for a register whose value is its frame word, and the
-/// generation of its frame word on that path.
+/// The register state at a point of a path: the value each register holds,
+/// `None` for one no description names and nothing reads, and for a register
+/// blocks share whose word may have been written since
+/// (`Flat::shared`), which its next read reads again. An inlined scope's
+/// current class is bound once something needed it (`Builder::scope_class`),
+/// though no description names it.
 #[derive(Clone, Default)]
 struct State {
     bindings: Vec<Option<ValueId>>,
-    /// A simple node's write of a register begins a new generation of its
-    /// word on its own path alone, and so does a merge of paths that
-    /// disagree: a read of the word says what the word holds only where
-    /// the path's generation is the one it was made in (`is_frame_word`).
-    /// A write on another path -- an exit arm a loop never passes through
-    /// -- leaves the read the word, so the loop takes no phi for it.
-    generations: Vec<u32>,
 }
 
 impl State {
-    /// Every register its frame word, in the first generation.
+    /// No register bound.
     fn unbound(register_count: usize) -> State {
         State {
             bindings: vec![None; register_count],
-            generations: vec![0; register_count],
         }
-    }
-
-    /// Leaves every register to its frame word, for a frame node. It
-    /// begins no generation: no binding made before the node survives it,
-    /// so no read made before it is taken for the word after it, and a
-    /// read made after it reads what the node left.
-    fn unbind_all(&mut self) {
-        self.bindings.fill(None);
     }
 }
 
@@ -2889,33 +2845,22 @@ struct Builder<'flat> {
     /// Whether a node made so far may define a `Float64`
     /// (`Graph::float_candidates`).
     float_candidates: bool,
-    live_in: Vec<RegisterSet>,
+    /// For each block, the registers a description names at its top, those
+    /// blocks share and the root's own header apart, whose words are always
+    /// current.
+    named: Vec<RegisterSet>,
     /// For each loop head, what a pass around a loop through it may do
     /// to its registers.
     loops: Vec<Option<LoopFacts>>,
     /// Each built block's state where its end leaves it, and, for a block
-    /// ending in an integer fast path, the state its fallback is taken
-    /// with: the destination still unbound.
+    /// ending in an integer fast path or a mirror send, the state its
+    /// fallback or its failure is taken with: the destination as before.
     exits: Vec<State>,
     fallback_exits: Vec<Option<State>>,
-    /// A loop head's state at its top, against which its back edges are
-    /// checked.
-    head_entries: Vec<Option<State>>,
-    /// For each value that is a frame read, the register it reads and the
-    /// generation of the register's word it was made in (`State`).
-    frame_read_of: Vec<Option<(u16, u32)>>,
-    /// The last generation begun.
-    last_generation: u32,
-    /// For each loop head, the live registers it takes a phi for though
-    /// the rule of `build` would leave them their frame words: those a back
-    /// edge of an earlier build brought otherwise.
-    forced_phis: Vec<RegisterSet>,
-    /// For each loop head, the registers it left their frame words on
-    /// that rule, which its back edges must bring as such.
-    unbound_at_head: Vec<RegisterSet>,
-    /// The loop heads' registers a back edge brought as a value its frame
-    /// word does not hold, though the head left them their frame words.
-    refuted: Vec<(usize, usize)>,
+    /// How many values were made so far.
+    value_count: u32,
+    /// The root's receiver, which the entry block defines.
+    receiver: Option<ValueId>,
 }
 
 impl<'flat> Builder<'flat> {
@@ -2991,19 +2936,15 @@ impl<'flat> Builder<'flat> {
             blocks: Vec::with_capacity(block_count),
             step_starts: Vec::with_capacity(flat.steps.len()),
             float_candidates: false,
-            live_in: Vec::new(),
+            named: Vec::new(),
             loops: Vec::new(),
             exits: vec![State::default(); block_count],
             fallback_exits: vec![None; block_count],
-            head_entries: vec![None; block_count],
-            frame_read_of: Vec::new(),
-            last_generation: 0,
-            forced_phis: vec![RegisterSet::empty(register_count); block_count],
-            unbound_at_head: vec![RegisterSet::empty(register_count); block_count],
-            refuted: Vec::new(),
+            value_count: 0,
+            receiver: None,
         };
         builder.lay_out_blocks();
-        builder.live_in = builder.liveness();
+        builder.named = builder.named_at_tops();
         builder.loops = builder.loops();
         builder
     }
@@ -3030,18 +2971,9 @@ impl<'flat> Builder<'flat> {
         }
     }
 
-    /// The graph, or, when a back edge refuted a register its loop head
-    /// left its frame word, the phis to force in the next build.
-    fn build(mut self) -> Result<Graph, Vec<RegisterSet>> {
+    fn build(mut self) -> Graph {
         for block in 0..self.blocks.len() {
             self.build_block(block);
-        }
-        if !self.refuted.is_empty() {
-            let mut forced = self.forced_phis;
-            for (head, register) in self.refuted {
-                forced[head].insert(register);
-            }
-            return Err(forced);
         }
         debug_assert!(
             self.blocks
@@ -3054,6 +2986,8 @@ impl<'flat> Builder<'flat> {
             .arm_applications
             .clone_from(&self.flat.arm_applications);
         graph.inlined_sites = self.flat.inlined_sites;
+        graph.reifying = self.flat.reifying;
+        graph.shared = self.flat.shared.clone();
         if self.float_candidates {
             graph.built_step_starts = self
                 .step_starts
@@ -3069,7 +3003,7 @@ impl<'flat> Builder<'flat> {
                 .collect();
         }
         graph.float_candidates = self.float_candidates;
-        Ok(graph)
+        graph
     }
 
     /// The blocks, each with its predecessors and whether it heads a
@@ -3100,66 +3034,32 @@ impl<'flat> Builder<'flat> {
         }
     }
 
-    /// The registers live at each block's top: those some path from there
-    /// reads before it writes them. Control leaves an integer fast path
-    /// for its fallback, and a mirror send for its failure code, with the
-    /// destination possibly unwritten, so the destination is written only
-    /// on the way to the next instruction.
-    fn liveness(&self) -> Vec<RegisterSet> {
-        let count = self.shapes.len();
-        let mut live_in = vec![RegisterSet::empty(self.register_count); count];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for block in (0..count).rev() {
-                let shape = &self.shapes[block];
-                let mut live = RegisterSet::empty(self.register_count);
-                let mut instructions = shape.instructions.clone().rev();
-                match instructions.next() {
-                    None => {
-                        for successor in shape.successors() {
-                            live.union_with(&live_in[successor]);
-                        }
-                    }
-                    Some(last) => {
-                        if let Some(next) = shape.next {
-                            live.union_with(&live_in[next]);
-                        }
-                        for written in &self.written[last] {
-                            live.remove(usize::from(*written));
-                        }
-                        for other in shape.target.iter().chain(&shape.others) {
-                            live.union_with(&live_in[*other]);
-                        }
-                        self.add_reads(&mut live, last);
-                        for index in instructions {
-                            for written in &self.written[index] {
-                                live.remove(usize::from(*written));
-                            }
-                            self.add_reads(&mut live, index);
-                        }
+    /// The registers `named` says of each block.
+    fn named_at_tops(&self) -> Vec<RegisterSet> {
+        let own = &self.flat.graph_scopes[0];
+        let header = own.argument_count..physical(own.argument_count, HEADER_REGISTERS);
+        let end = u16::try_from(self.register_count).unwrap_or(u16::MAX);
+        self.shapes
+            .iter()
+            .map(|shape| {
+                let mut named = RegisterSet::empty(self.register_count);
+                for register in self.flat.unnamed[shape.top].outside(0..end) {
+                    if !header.contains(&register) && !self.flat.shared.contains(register) {
+                        named.insert(usize::from(register));
                     }
                 }
-                if live != live_in[block] {
-                    live_in[block] = live;
-                    changed = true;
-                }
-            }
-        }
-        live_in
-    }
-
-    fn add_reads(&self, live: &mut RegisterSet, index: usize) {
-        for register in &self.reads[index] {
-            live.insert(usize::from(*register));
-        }
+                named
+            })
+            .collect()
     }
 
     /// For each loop head, what a pass around a loop through it may do to
     /// its registers. A head that does not dominate every block a back
     /// edge leaves is entered elsewhere too, and what those other ways
-    /// bring is not known before they are built, so every register live
-    /// there counts as written.
+    /// bring is not known before they are built, so every register
+    /// named there counts as written, there and in every loop around it, whose
+    /// back edge brings the phis it takes. A head's loop is walked by its own
+    /// blocks alone.
     fn loops(&self) -> Vec<Option<LoopFacts>> {
         let successors: Vec<Vec<usize>> = self.shapes.iter().map(Shape::successors).collect();
         let dominators = immediate_dominators(&successors);
@@ -3176,57 +3076,48 @@ impl<'flat> Builder<'flat> {
             }
         };
         let arrivals = self.arrivals();
+        let back_edges = |head: usize| {
+            (self.blocks[head].predecessors.iter())
+                .map(|predecessor| predecessor.index())
+                .filter(move |predecessor| *predecessor >= head)
+        };
+        // Whether each block is a head some of whose back edges it does not
+        // dominate.
+        let entered_elsewhere: Vec<bool> = (0..self.blocks.len())
+            .map(|head| !back_edges(head).all(|predecessor| dominates(head, predecessor)))
+            .collect();
+        // The last head whose loop each block was found in.
+        let mut found_in = vec![None; self.blocks.len()];
         let mut loops = Vec::with_capacity(self.blocks.len());
         for (head, block) in self.blocks.iter().enumerate() {
             if !block.loop_head {
                 loops.push(None);
                 continue;
             }
-            let back_edges: Vec<usize> = block
-                .predecessors
-                .iter()
-                .map(|predecessor| predecessor.index())
-                .filter(|predecessor| *predecessor >= head)
-                .collect();
-            let natural = back_edges
-                .iter()
-                .all(|predecessor| dominates(head, *predecessor));
             let mut facts = LoopFacts {
                 written: RegisterSet::empty(self.register_count),
-                frame_node: false,
-                natural,
                 arrives: arrivals[head].clone(),
                 arrives_within: RegisterSet::empty(self.register_count),
             };
-            if natural {
-                // The loop's body: the head, every block a back edge
-                // leaves from, and every block that reaches one without
-                // passing the head.
-                let mut in_loop = vec![false; self.blocks.len()];
-                in_loop[head] = true;
-                let mut pending = back_edges;
-                while let Some(member) = pending.pop() {
-                    if std::mem::replace(&mut in_loop[member], true) {
-                        continue;
-                    }
-                    pending.extend(
-                        self.blocks[member]
-                            .predecessors
-                            .iter()
-                            .map(|predecessor| predecessor.index()),
-                    );
+            // The loop's body: the head, every block a back edge leaves from,
+            // and every block that reaches one without passing the head.
+            let mut members = vec![head];
+            found_in[head] = Some(head);
+            let mut pending: Vec<usize> = back_edges(head).collect();
+            while let Some(member) = pending.pop().filter(|_| !entered_elsewhere[head]) {
+                if found_in[member].replace(head) == Some(head) {
+                    continue;
                 }
-                for (member, inside) in in_loop.iter().enumerate() {
-                    if !inside {
-                        continue;
-                    }
+                members.push(member);
+                let predecessors = &self.blocks[member].predecessors;
+                pending.extend(predecessors.iter().map(|predecessor| predecessor.index()));
+            }
+            if !members.iter().any(|member| entered_elsewhere[*member]) {
+                for member in members {
                     for register in arrivals[member].keys() {
                         facts.arrives_within.insert(*register);
                     }
                     for index in self.shapes[member].instructions.clone() {
-                        if matches!(self.kind(index), Kind::Frame) {
-                            facts.frame_node = true;
-                        }
                         for written in &self.written[index] {
                             facts.written.insert(usize::from(*written));
                         }
@@ -3236,7 +3127,7 @@ impl<'flat> Builder<'flat> {
                 facts.written = RegisterSet::full(self.register_count);
                 facts.arrives_within = RegisterSet::full(self.register_count);
             }
-            facts.written.intersect_with(&self.live_in[head]);
+            facts.written.intersect_with(&self.named[head]);
             loops.push(Some(facts));
         }
         loops
@@ -3269,67 +3160,23 @@ impl<'flat> Builder<'flat> {
             .collect()
     }
 
-    /// A value, a read of `frame_read`'s register's word in its generation
-    /// if it is one.
-    fn new_value(&mut self, frame_read: Option<(u16, u32)>) -> ValueId {
-        let value = ValueId(
-            u32::try_from(self.frame_read_of.len())
-                .expect("internal: a body defines fewer than 2^32 values"),
-        );
-        self.frame_read_of.push(frame_read);
+    fn new_value(&mut self) -> ValueId {
+        let value = ValueId(self.value_count);
+        self.value_count = (self.value_count.checked_add(1))
+            .expect("internal: a body defines fewer than 2^32 values");
         value
     }
 
-    fn new_generation(&mut self) -> u32 {
-        self.last_generation = self
-            .last_generation
-            .checked_add(1)
-            .expect("internal: a body begins fewer than 2^32 generations");
-        self.last_generation
-    }
-
-    /// Binds `destination` to `value`, which a simple node wrote, and
-    /// begins a new generation of the register's word on this path: every
-    /// read of the word made earlier on it stops saying what the word
-    /// holds. The allocator may store the binding the node made, or a
-    /// later one, into the word -- a spill writes the bound value back --
-    /// so a register bound again to such a read, `t := x. x := 0. ...
-    /// x := t`, is bound to a value the word may no longer hold, and a
-    /// merge or a loop's head that took it for the word would read the
-    /// word instead of the value. A path that never passes the write
-    /// keeps its generation, and its reads stay the word's.
-    fn bind(&mut self, state: &mut State, destination: u16, value: ValueId) {
-        let register = usize::from(destination);
-        state.generations[register] = self.new_generation();
-        state[register] = Some(value);
-    }
-
-    /// Ends the bindings of the registers `ranges` names, past which their
-    /// words are an inlined callee's (`Node::Overlay`), and begins a new
-    /// generation of each: what the callee writes there is no read made
-    /// before.
-    fn overlay(&mut self, block: usize, state: &mut State, ranges: Vec<Range<u16>>) {
-        for range in &ranges {
-            let end = usize::from(range.end).min(self.register_count);
-            for register in usize::from(range.start)..end {
-                state[register] = None;
-                state.generations[register] = self.new_generation();
-            }
+    /// Binds `destination` to `value`, which a node just laid wrote, and
+    /// stores it into the word of a register blocks share.
+    fn bind(&mut self, block: usize, state: &mut State, destination: u16, value: ValueId) {
+        state[usize::from(destination)] = Some(value);
+        if self.flat.shared.contains(destination) {
+            self.blocks[block].nodes.push(Node::StoreShared {
+                register: destination,
+                source: value,
+            });
         }
-        self.blocks[block].nodes.push(Node::Overlay { ranges });
-    }
-
-    /// Whether `binding` of `register`, on a path in `generation` of the
-    /// register's word, says what that word holds: no value, or a read of
-    /// that very word made in that generation, which nothing on the path
-    /// has written since -- a frame node would have unbound the register,
-    /// and a write back stores the value it is bound to.
-    fn is_frame_word(&self, binding: Option<ValueId>, register: usize, generation: u32) -> bool {
-        binding.is_none_or(|value| {
-            self.frame_read_of[value.index()].is_some_and(|(read, made_in)| {
-                usize::from(read) == register && made_in == generation
-            })
-        })
     }
 
     /// The state control leaves `predecessor` for `block` with.
@@ -3340,49 +3187,69 @@ impl<'flat> Builder<'flat> {
         }
     }
 
-    /// What `register` is bound to where control leaves `predecessor`
-    /// for `block`.
-    fn edge_binding(&self, predecessor: usize, block: usize, register: usize) -> Option<ValueId> {
-        self.edge_state(predecessor, block)[register]
+    /// The value `register`, one named at the top of `block`, holds where
+    /// control leaves `predecessor` for it.
+    fn edge_value(&self, predecessor: usize, block: usize, register: usize) -> ValueId {
+        self.edge_state(predecessor, block)[register].unwrap_or_else(|| {
+            panic!(
+                "internal: register {register}, which a description at {:?} names, is written on \
+                 the way from {predecessor}, at {:?}",
+                self.blocks[block].stands_at, self.blocks[predecessor].stands_at
+            )
+        })
     }
 
-    /// Whether `register` is its frame word where control leaves
-    /// `predecessor` for `block`.
-    fn edge_is_frame_word(&self, predecessor: usize, block: usize, register: usize) -> bool {
-        let state = self.edge_state(predecessor, block);
-        self.is_frame_word(state[register], register, state.generations[register])
-    }
-
-    /// A value for `register` where control leaves `predecessor` for
-    /// `block`: its binding, or a read of its frame word at the end of
-    /// `predecessor`. Every edge that may need such a read leaves a block
-    /// with that one way out (`shapes_of` gives the others a block of
-    /// their own), so the read runs only on its way to `block`, where the
-    /// register is live: a word the interpreter would not read -- one a
-    /// callee left, or a debug build's poison -- is never read.
-    fn edge_value(&mut self, predecessor: usize, block: usize, register: usize) -> ValueId {
-        if let Some(value) = self.edge_binding(predecessor, block, register) {
-            return value;
+    /// The state the body is entered with: each argument its caller's word,
+    /// each value a block copied the word its call wrote it into past the
+    /// header, and each other register named there the `nil` a push fills it with.
+    fn entry(&mut self) -> State {
+        let mut state = State::unbound(self.register_count);
+        let receiver = self.new_value();
+        self.receiver = Some(receiver);
+        self.blocks[0]
+            .nodes
+            .push(Node::Receiver { value: receiver });
+        let flat = self.flat;
+        let own = &flat.graph_scopes[0];
+        let named: Vec<usize> = self.named[0].registers().collect();
+        let (written, others): (Vec<usize>, Vec<usize>) = named
+            .into_iter()
+            .partition(|register| own.is_entered_with(register_number(*register)));
+        let from_own_class = |scope: &GraphScope| {
+            scope
+                .class
+                .is_some_and(|recipe| recipe.from == Some(ScopeId::ROOT))
+        };
+        let class = (flat.graph_scopes.iter().any(from_own_class))
+            .then(|| usize::from(own.header_register(HeaderBinding::CurrentClass)));
+        for register in written.into_iter().chain(class) {
+            let value = self.new_value();
+            self.blocks[0].nodes.push(Node::FrameRead {
+                register: register_number(register),
+                value,
+            });
+            state[register] = Some(value);
         }
-        assert!(
-            self.shapes[predecessor].successors().len() == 1,
-            "internal: a frame read for one way out is placed in a block with that way alone"
-        );
-        let register_number =
-            u16::try_from(register).expect("internal: a register number fits a u16");
-        let generation = self.edge_state(predecessor, block).generations[register];
-        let value = self.new_value(Some((register_number, generation)));
-        self.blocks[predecessor].nodes.push(Node::FrameRead {
-            register: register_number,
-            value,
-        });
-        self.exits[predecessor][register] = Some(value);
-        value
+        if !others.is_empty() {
+            let nil = self.new_value();
+            self.blocks[0].nodes.push(Node::Constant {
+                value: nil,
+                word: Immediate::NIL.bits(),
+            });
+            for register in others {
+                self.blocks[0].nodes.push(Node::Copy {
+                    destination_register: register_number(register),
+                    source: nil,
+                });
+                state[register] = Some(nil);
+            }
+        }
+        state
     }
 
     /// The state at `block`'s top, from its predecessors already built,
-    /// with a phi for each live register they disagree on and for each a
-    /// loop through the block may change.
+    /// with a phi for each register named there that they disagree on and
+    /// for each a loop through the block may change.
     fn merge(&mut self, block: usize) -> State {
         let mut state = State::unbound(self.register_count);
         let predecessors: Vec<usize> = self.blocks[block]
@@ -3395,102 +3262,42 @@ impl<'flat> Builder<'flat> {
             .copied()
             .filter(|predecessor| *predecessor < block)
             .collect();
-        // A register's word keeps its generation where every way in agrees
-        // on it and no pass around a loop through the block writes it;
-        // elsewhere a read made before the block is not the word after it.
-        for (register, word_generation) in state
-            .generations
-            .iter_mut()
-            .enumerate()
-            .take(self.register_count)
-        {
-            let mut generations = forward
+        // A class once computed, the root's among them, is that of the
+        // scope's one activation here, which no loop inside the scope
+        // changes.
+        let mut next = Some(self.blocks[block].stands_at.0);
+        while let Some(scope) = next {
+            let scope = &self.flat.graph_scopes[scope.0 as usize];
+            let class = usize::from(scope.header_register(HeaderBinding::CurrentClass));
+            let mut classes = forward
                 .iter()
-                .map(|predecessor| self.edge_state(*predecessor, block).generations[register]);
-            let first = generations.next();
-            let agreed = first.filter(|first| generations.all(|generation| generation == *first));
-            let written_around = self.loops[block]
-                .as_ref()
-                .is_some_and(|facts| facts.written.contains(register));
-            *word_generation = match agreed {
-                Some(generation) if !written_around => generation,
-                _ => self.new_generation(),
-            };
+                .map(|predecessor| self.edge_state(*predecessor, block)[class]);
+            let first = classes.next().flatten();
+            state[class] = first.filter(|_| classes.all(|class| class == first));
+            next = scope.parent.map(|(sender, _)| sender);
         }
-        let live: Vec<usize> = self.live_in[block].registers().collect();
-        let loop_head = self.loops[block].is_some();
-        let flat = self.flat;
-        let dead_here = &flat.dead[self.shapes[block].top];
-        for register in live {
-            let bindings: Vec<Option<ValueId>> = forward
-                .iter()
-                .map(|predecessor| self.edge_binding(*predecessor, block, register))
-                .collect();
-            let frame_words = !bindings.is_empty()
-                && forward
-                    .iter()
-                    .all(|predecessor| self.edge_is_frame_word(*predecessor, block, register));
-            // A register that is its frame word on every way in is read
-            // again at its next use, with no phi and nothing reloaded or
-            // stored on the way in: a read made before the block does not
-            // survive a frame node on a later pass around a loop through
-            // it, nor any other way that reaches its use through one.
-            if frame_words && !loop_head {
-                continue;
-            }
-            // Around a loop, a register changes if the loop writes it, or
-            // if a frame node in it leaves the register to its frame word
-            // and the register came in bound to anything else.
-            let loop_changes = self.loops[block].as_ref().is_some_and(|facts| {
-                facts.written.contains(register) || (facts.frame_node && !frame_words)
-            });
-            // The head of a loop of the program's leaves such a register
-            // its frame word too, and so one the loop changes, which a way
-            // in from before the loop may bring bound to a value the frame
-            // word does not hold yet: that way writes it back once, on its
-            // way in (`liveness::join`), rather than every pass around the
-            // loop storing and reloading a phi. The back edges must bring
-            // the frame word's value, which `fill_back_edge` checks; a head
-            // one refutes takes its phi in the next build. Where a fallback
-            // rejoins its fast path from behind, the way in is the fast
-            // path, the one the program takes, and every live register
-            // keeps its phi, which only the fallback's way loads.
-            let natural = self.loops[block]
-                .as_ref()
-                .is_some_and(|facts| facts.natural);
-            // A register the frame needs no more at the head may hold
-            // a word no way in writes back (`Binding::STALE`), so it keeps
-            // its phi.
-            let dead = u16::try_from(register).is_ok_and(|register| dead_here.contains(register));
-            if natural
-                && (frame_words || loop_changes)
-                && !dead
-                && !self.forced_phis[block].contains(register)
-            {
-                self.unbound_at_head[block].insert(register);
-                continue;
-            }
+        let named: Vec<usize> = self.named[block].registers().collect();
+        for register in named {
             // What refused frames brought there is one more way in, which
             // agrees with no other: the register takes its phi, and so it
             // does at the head of every loop around that one, whose back edge
-            // brings it. A register left its frame word above takes whatever a
-            // frame brings.
+            // brings it.
             let facts = self.loops[block].as_ref();
             let arrives = facts.and_then(|facts| facts.arrives.get(&register).copied());
-            let arrives_within = facts.is_some_and(|facts| facts.arrives_within.contains(register));
-            // A register a back edge of an earlier build refuted takes its
-            // phi though every way in agrees: the back edge brings another
-            // value.
-            if !loop_changes
-                && !arrives_within
-                && !self.forced_phis[block].contains(register)
-                && let Some(first) = bindings.first()
-                && bindings.iter().all(|binding| binding == first)
+            let changes = facts.is_some_and(|facts| {
+                facts.written.contains(register) || facts.arrives_within.contains(register)
+            });
+            let mut values = forward
+                .iter()
+                .map(|predecessor| self.edge_value(*predecessor, block, register));
+            let first = values.next();
+            if !changes
+                && let Some(first) = first
+                && values.all(|value| value == first)
             {
-                state[register] = *first;
+                state[register] = Some(first);
                 continue;
             }
-            let value = self.new_value(None);
             let inputs = predecessors
                 .iter()
                 .map(|predecessor| {
@@ -3501,10 +3308,9 @@ impl<'flat> Builder<'flat> {
                     }
                 })
                 .collect();
+            let value = self.new_value();
             self.blocks[block].phis.push(Phi {
-                register: Some(
-                    u16::try_from(register).expect("internal: a register number fits a u16"),
-                ),
+                register: Some(register_number(register)),
                 value,
                 inputs,
                 arrives,
@@ -3529,49 +3335,21 @@ impl<'flat> Builder<'flat> {
             let value = self.edge_value(predecessor, head, usize::from(register));
             self.blocks[head].phis[phi].inputs[position] = value;
         }
-        // A register the head left its frame word must come back as its
-        // frame word's value, or the head is built again with its phi.
-        let unbound: Vec<usize> = self.unbound_at_head[head].registers().collect();
-        for register in unbound {
-            if !self.edge_is_frame_word(predecessor, head, register) {
-                self.refuted.push((head, register));
-            }
-        }
-        if cfg!(debug_assertions) {
-            // Any other live register the head took no phi for is one no
-            // pass around the loop changes: it entered bound to a value no
-            // frame node in the loop can reach, which the back edge brings
-            // again, or it entered as its frame word, which the back edge
-            // may bring as a read of that word.
-            let entry = self.head_entries[head]
-                .as_ref()
-                .expect("internal: a loop head records its state");
-            for register in self.live_in[head].registers() {
-                let has_phi = self.blocks[head]
-                    .phis
-                    .iter()
-                    .any(|phi| phi.register.map(usize::from) == Some(register));
-                let binding = self.edge_binding(predecessor, head, register);
-                debug_assert!(
-                    has_phi
-                        || self.unbound_at_head[head].contains(register)
-                        || (entry[register].is_none()
-                            && self.edge_is_frame_word(predecessor, head, register))
-                        || (entry[register].is_some() && binding == entry[register]),
-                    "internal: register {register} changes around a loop without a phi"
-                );
-            }
-        }
     }
 
-    /// The value `register` holds at this point of the block, read from
-    /// its frame word if it is bound to none.
+    /// The value `register` holds at this point of the block: what it is
+    /// bound to, or, for a register blocks share whose word may have been
+    /// written since, what that word holds.
     fn read(&mut self, block: usize, state: &mut State, register: u16) -> ValueId {
         let index = usize::from(register);
         if let Some(value) = state[index] {
             return value;
         }
-        let value = self.new_value(Some((register, state.generations[index])));
+        assert!(
+            self.flat.shared.contains(register),
+            "internal: register {register} is read before anything wrote it"
+        );
+        let value = self.new_value();
         self.blocks[block]
             .nodes
             .push(Node::FrameRead { register, value });
@@ -3579,13 +3357,13 @@ impl<'flat> Builder<'flat> {
         value
     }
 
-    /// The receiver of `scope` at this point of the block: the root's read
-    /// from its frame's header, an inlined scope's its header binding.
+    /// The receiver of `scope` at this point of the block: the root's, or an
+    /// inlined scope's header binding.
     fn receiver_of(&mut self, block: usize, state: &mut State, scope: ScopeId) -> ValueId {
         if scope == ScopeId::ROOT {
-            let value = self.new_value(None);
-            self.blocks[block].nodes.push(Node::Receiver { value });
-            return value;
+            return self
+                .receiver
+                .expect("internal: the entry block reads the receiver");
         }
         let register =
             self.flat.graph_scopes[scope.0 as usize].header_register(HeaderBinding::Receiver);
@@ -3610,7 +3388,7 @@ impl<'flat> Builder<'flat> {
         absolute_index: u32,
     ) -> ValueId {
         let receiver = self.receiver_of(block, state, scope);
-        let value = self.new_value(None);
+        let value = self.new_value();
         self.blocks[block].nodes.push(Node::OwnSlotLoad {
             value,
             receiver,
@@ -3621,13 +3399,10 @@ impl<'flat> Builder<'flat> {
 
     fn build_block(&mut self, block: usize) {
         let mut state = if block == 0 {
-            State::unbound(self.register_count)
+            self.entry()
         } else {
             self.merge(block)
         };
-        if self.blocks[block].loop_head {
-            self.head_entries[block] = Some(state.clone());
-        }
         let shape = &self.shapes[block];
         let next = shape.next.map(BlockId::of_index);
         let target = shape.target.map(BlockId::of_index);
@@ -3675,14 +3450,14 @@ impl<'flat> Builder<'flat> {
         match kind {
             Kind::Constant { destination, word } => {
                 self.float_candidates |= Immediate::small_float_bits(word).is_some();
-                let value = self.new_value(None);
+                let value = self.new_value();
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::Constant { value, word });
                 nodes.push(Node::Copy {
                     destination_register: destination,
                     source: value,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 None
             }
             Kind::Receiver { destination } => {
@@ -3691,7 +3466,7 @@ impl<'flat> Builder<'flat> {
                     destination_register: destination,
                     source: value,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 None
             }
             Kind::Copy {
@@ -3703,7 +3478,7 @@ impl<'flat> Builder<'flat> {
                     destination_register: destination,
                     source: value,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 None
             }
             Kind::IntegerBinary {
@@ -3723,7 +3498,7 @@ impl<'flat> Builder<'flat> {
                     self.fallback_exits[block] = Some(state.clone());
                     Some(target.expect("internal: a fast path has its fallback"))
                 };
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IntegerBinary {
                     operation: operation.into(),
                     program_counter,
@@ -3734,7 +3509,7 @@ impl<'flat> Builder<'flat> {
                     fallback,
                     mixed: None,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 None
             }
             Kind::Return { register } => {
@@ -3750,7 +3525,7 @@ impl<'flat> Builder<'flat> {
                     destination_register: destination,
                     source: value,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 None
             }
             Kind::ReturnUnlessNil { absolute_index } => {
@@ -3789,19 +3564,6 @@ impl<'flat> Builder<'flat> {
                 let Step::Instruction { physical, original } = &step.step else {
                     unreachable!("internal: only an instruction is a frame node");
                 };
-                // A template may read its frame's current class: an inlined
-                // scope's is computed before each of its frame nodes, and
-                // written back with the others.
-                if scope != ScopeId::ROOT {
-                    let class = self.scope_class(block, state, scope);
-                    let register = self.flat.graph_scopes[scope.0 as usize]
-                        .header_register(HeaderBinding::CurrentClass);
-                    self.blocks[block].nodes.push(Node::Copy {
-                        destination_register: register,
-                        source: class,
-                    });
-                    self.bind(state, register, class);
-                }
                 // What the class's computation reads is no read of the
                 // instruction's, which its frame node names.
                 let own = physical.registers_read();
@@ -3810,23 +3572,49 @@ impl<'flat> Builder<'flat> {
                     .copied()
                     .filter(|register| own.contains(register))
                     .collect();
-                let reads: Box<[(u16, ValueId)]> = registers
+                let mut reads: Vec<(u16, ValueId)> = registers
                     .into_iter()
                     .map(|register| (register, self.read(block, state, register)))
                     .collect();
+                // The header words an inlined scope's template reads hold
+                // nothing: it is handed their values like its registers'.
+                if scope != ScopeId::ROOT {
+                    let header = physical.header_read();
+                    let owner = &self.flat.graph_scopes[scope.0 as usize];
+                    let receiver = owner.header_register(HeaderBinding::Receiver);
+                    let class = owner.header_register(HeaderBinding::CurrentClass);
+                    if header.receiver {
+                        reads.push((receiver, self.read(block, state, receiver)));
+                    }
+                    if header.current_class {
+                        reads.push((class, self.scope_class(block, state, scope)));
+                    }
+                }
                 let falls_through = physical.falls_through();
+                let written = self.written[index].first().copied();
+                let written = written.map(|register| (register, self.new_value()));
                 self.blocks[block].nodes.push(Node::Frame {
                     scope,
                     program_counter,
                     instruction: original.clone(),
-                    reads,
-                    written: self.written[index].first().copied(),
-                    kept: KeptRegisters::default(),
+                    reads: reads.into(),
+                    written,
                 });
-                // What the instruction ran may have written any of the
-                // frame's registers by reference, or moved what a value
-                // names: every register is its frame word again.
-                state.unbind_all();
+                // What the instruction ran may have written any register a
+                // block shares.
+                for range in self.flat.shared.iter() {
+                    let end = usize::from(range.end).min(self.register_count);
+                    for register in usize::from(range.start)..end {
+                        state[register] = None;
+                    }
+                }
+                // A mirror send's failure leaves with the destination as before.
+                if falls_through && physical.jump_target().is_some() && next != target {
+                    self.fallback_exits[block] = Some(state.clone());
+                }
+                if let Some((register, value)) = written {
+                    self.bind(block, state, register, value);
+                }
                 match (falls_through, next, target) {
                     (false, _, _) => Some(End::Frame),
                     (true, Some(next), Some(target)) if next != target => {
@@ -3870,7 +3658,6 @@ impl<'flat> Builder<'flat> {
                 let Step::Return {
                     source,
                     destination,
-                    slot_end,
                     ..
                 } = &step.step
                 else {
@@ -3881,18 +3668,7 @@ impl<'flat> Builder<'flat> {
                     destination_register: *destination,
                     source: value,
                 });
-                self.bind(state, *destination, value);
-                // What the callee left past its slots is the sender's to
-                // write before it reads it, the destination apart.
-                let mut ranges = Vec::with_capacity(2);
-                if destination >= slot_end {
-                    ranges.push(*slot_end..*destination);
-                    ranges.push(destination + 1..u16::MAX);
-                } else {
-                    ranges.push(*slot_end..u16::MAX);
-                }
-                ranges.retain(|range| !range.is_empty());
-                self.overlay(block, state, ranges);
+                self.bind(block, state, *destination, value);
                 None
             }
             Kind::Always => {
@@ -3906,7 +3682,7 @@ impl<'flat> Builder<'flat> {
                 destination,
                 block: eliminated,
             } => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::EliminatedBlock {
                     value,
@@ -3916,7 +3692,7 @@ impl<'flat> Builder<'flat> {
                     destination_register: destination,
                     source: value,
                 });
-                self.bind(state, destination, value);
+                self.bind(block, state, destination, value);
                 let scope = step.scope;
                 let retains = self.flat.graph_scopes[scope.0 as usize]
                     .makes
@@ -3957,7 +3733,7 @@ impl<'flat> Builder<'flat> {
         let mut store = None;
         let answer = match always.expressed {
             Expressed::FieldLoad { field } => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::FieldLoad {
                     value,
                     object: receiver,
@@ -3966,7 +3742,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::LazyGetter { field } => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::FieldLoad {
                     value,
@@ -3989,7 +3765,7 @@ impl<'flat> Builder<'flat> {
             }
             Expressed::Constant(word) => {
                 self.float_candidates |= Immediate::small_float_bits(word).is_some();
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block]
                     .nodes
                     .push(Node::Constant { value, word });
@@ -3998,7 +3774,7 @@ impl<'flat> Builder<'flat> {
             Expressed::Receiver => receiver,
             Expressed::Parameter(position) => argument(position),
             Expressed::Identity | Expressed::ConstantIdentity => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IdentityCompare {
                     value,
                     left: receiver,
@@ -4009,7 +3785,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::ClassOf => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::ClassOf {
                     value,
                     object: receiver,
@@ -4023,14 +3799,14 @@ impl<'flat> Builder<'flat> {
                     !matches!(class, BuiltinClass::VmMirror | BuiltinClass::Top),
                     "internal: no accessor answers the mirror's class or Top"
                 );
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block]
                     .nodes
                     .push(Node::BuiltinClass { value, class });
                 value
             }
             Expressed::IndexedLoad(kind) => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IndexedLoad {
                     kind,
                     value,
@@ -4041,7 +3817,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::IndexedSize(kind) => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IndexedSize {
                     kind,
                     value,
@@ -4061,7 +3837,7 @@ impl<'flat> Builder<'flat> {
                 argument(1)
             }
             Expressed::NewArray => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::NewArray {
                     program_counter,
                     destination_register: always.destination,
@@ -4072,7 +3848,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::Integer(operation) => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IntegerBinary {
                     operation: operation.into(),
                     program_counter,
@@ -4086,7 +3862,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::IntegerRow(operation) => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IntegerBinary {
                     operation: SmallIntegerOperation::Row(operation),
                     program_counter,
@@ -4100,7 +3876,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::IntegerOrMixedFloat { integer, float } => {
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::IntegerBinary {
                     operation: integer.into(),
                     program_counter,
@@ -4115,7 +3891,7 @@ impl<'flat> Builder<'flat> {
             }
             Expressed::Float(operation) => {
                 self.float_candidates |= operation.answers_float();
-                let value = self.new_value(None);
+                let value = self.new_value();
                 self.blocks[block].nodes.push(Node::FloatOperation {
                     operation,
                     program_counter,
@@ -4138,13 +3914,8 @@ impl<'flat> Builder<'flat> {
                 destination_register: register,
                 source: value,
             });
-            self.bind(state, register, value);
+            self.bind(block, state, register, value);
         }
-        // A store with no check may follow the bindings, no interrupt point
-        // between: so the receiver it answers -- a value of the header,
-        // bound to no register before -- crosses the barrier's leaf call
-        // bound to the destination, whose frame word the allocation can
-        // keep it in if no register that survives the call is free.
         if let Some(store) = store {
             self.blocks[block].nodes.push(store);
         }
@@ -4152,8 +3923,9 @@ impl<'flat> Builder<'flat> {
 
     /// An inlined scope's entry (`Entry`): the values its sender hands it
     /// read first, then bound to its parameters, its header's receiver and
-    /// current class and its named temporaries, and the rest of what its
-    /// frame lays over left unbound.
+    /// its named temporaries. Its current class is computed where something
+    /// reads it (`Builder::scope_class`), an earlier activation's bound no
+    /// more.
     fn enter(&mut self, block: usize, state: &mut State, entry: &Entry) {
         let receiver = self.receiver_value(block, state, entry.receiver);
         let arguments: Vec<(u16, ValueId)> = entry
@@ -4168,10 +3940,11 @@ impl<'flat> Builder<'flat> {
                 retained: false,
             });
         }
+        state[usize::from(entry.class_register)] = None;
         let mut bindings = arguments;
         bindings.push((entry.receiver_register, receiver));
         if !entry.temporaries.is_empty() {
-            let nil = self.new_value(None);
+            let nil = self.new_value();
             self.blocks[block].nodes.push(Node::Constant {
                 value: nil,
                 word: Immediate::NIL.bits(),
@@ -4183,7 +3956,7 @@ impl<'flat> Builder<'flat> {
                 destination_register: register,
                 source: value,
             });
-            self.bind(state, register, value);
+            self.bind(block, state, register, value);
         }
         if self.flat.graph_scopes[scope.0 as usize].addresses_own_slots {
             let level = match self.flat.scope(scope).entered {
@@ -4194,18 +3967,19 @@ impl<'flat> Builder<'flat> {
                 .nodes
                 .push(Node::EnterOwnSlotLevel { level });
         }
-        // The current class is computed where a frame node reads it
-        // (`Builder::scope_class`): until then its header word is the
-        // exit's to write, among the overlaid words.
-        self.overlay(block, state, entry.overlay.clone());
     }
 
-    /// `scope`'s current class, an inlined scope's, computed as a compiled
-    /// call computes its callee's: from the scope's receiver, or from the
-    /// current class of the scope its recipe names, that one's computed
-    /// in turn unless it is the root's, which its frame's header holds.
+    /// `scope`'s current class, an inlined scope's, computed at its first
+    /// use on a path as a compiled call computes its callee's: from the
+    /// scope's receiver, or from the current class of the scope its recipe
+    /// names, that one's computed in turn unless it is the root's, which its
+    /// frame's header holds.
     fn scope_class(&mut self, block: usize, state: &mut State, scope: ScopeId) -> ValueId {
         let graph_scope = &self.flat.graph_scopes[scope.0 as usize];
+        let register = usize::from(graph_scope.header_register(HeaderBinding::CurrentClass));
+        if let Some(class) = state[register] {
+            return class;
+        }
         let recipe = graph_scope
             .class
             .expect("internal: an inlined scope has its class's recipe");
@@ -4219,15 +3993,20 @@ impl<'flat> Builder<'flat> {
             }
             Some(source) => self.scope_class(block, state, source),
         };
-        let value = self.new_value(None);
+        let value = self.new_value();
         self.blocks[block].nodes.push(Node::CurrentClass {
             value,
             from,
             start: recipe.start,
             steps: recipe.steps,
         });
+        state[register] = Some(value);
         value
     }
+}
+
+fn register_number(register: usize) -> u16 {
+    u16::try_from(register).expect("internal: a register number fits a u16")
 }
 
 /// The physical registers the step reads, as the builder's liveness
@@ -4637,14 +4416,14 @@ mod tests {
     use crate::mixin::DispatchId;
 
     /// The snapshot of a method of `instructions`, none of which makes a
-    /// closure, with registers to spare. Nothing runs it, so its registers
-    /// are numbers alone, the header's among them.
+    /// closure, with registers to spare: the numbers up to 13 are its
+    /// arguments, which its caller wrote, and those from 28 on its own.
     fn snapshot_of(instructions: Vec<Instruction>) -> Snapshot {
         let code = CompiledCode::new(
             CodeKind::Method,
             instructions,
-            0,
-            30,
+            14,
+            32,
             0,
             Vec::new(),
             Span::new(0, 0),
@@ -4681,11 +4460,15 @@ mod tests {
         }
     }
 
+    /// Where a send of these bodies places its arguments: past every register
+    /// one names, which a callee's frame leaves as they were.
+    const PLACED: u16 = 30;
+
     fn send(receiver: u16, argument: u16, destination: u16) -> Instruction {
         Instruction::SendPublic {
             selector: Symbol::NEW,
             receiver_register: receiver,
-            argument_base: argument,
+            argument_base: PLACED,
             argument_sources: vec![argument],
             destination,
             call_site: CallSite { number: 0 },
@@ -4813,10 +4596,7 @@ mod tests {
     }
 
     /// `r5 := 1. r6 := r3 new: r5. [r3 := r3 new: r5. r3 < r5] whileTrue.
-    /// ^r3`: the send before the loop and the one in it leave r3 and r5
-    /// their frame words on every way into the head, the back edge
-    /// included, so the head takes no phi for either, though the loop
-    /// writes r3.
+    /// ^r3`.
     fn a_loop_that_writes_a_register_only_by_a_send() -> Vec<Instruction> {
         vec![
             Instruction::LoadLiteral {
@@ -4843,15 +4623,21 @@ mod tests {
         ]
     }
 
+    // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
-    fn a_loop_head_takes_no_phi_for_a_register_every_way_brings_as_its_frame_word() {
+    fn a_loop_head_takes_a_phi_for_what_its_body_writes_and_a_description_names() {
         let graph = build(&snapshot_of(a_loop_that_writes_a_register_only_by_a_send()));
         assert_eq!(verify(&graph), Ok(()));
         let head = graph.loop_heads().next().expect("the body loops");
         assert_eq!(graph.block(head).program_counter, 2);
-        assert!(graph.block(head).phis.is_empty());
+        // The loop's send writes r3. It writes r4 too, which nothing reads
+        // before the next pass writes it again, and r5 is what it was.
+        let taken: Vec<_> = (graph.block(head).phis.iter())
+            .map(|phi| phi.register)
+            .collect();
+        assert_eq!(taken, [Some(3)]);
         // Where the fast path and its fallback meet, only the destination
-        // the branch reads takes a phi: r3 and r5 are frame words there.
+        // the branch reads takes a phi: both ways bring one r3 and one r5.
         let merge = graph
             .blocks
             .iter()
@@ -4861,83 +4647,13 @@ mod tests {
         assert_eq!(registers, vec![4]);
     }
 
-    /// `r5 := 1. r6 := r3 new: r5. [r3 := r3 + r5. r3 < r5] whileTrue.
-    /// ^r3`: every way into the head seen before the loop brings r3 and r5
-    /// as their frame words, so the first build leaves both so; the back
-    /// edge brings r3 bound to the fast path's result, which refutes it,
-    /// and the second build forces r3's phi alone.
-    #[test]
-    fn a_back_edge_bringing_another_value_forces_the_head_s_phi() {
-        let graph = build(&snapshot_of(vec![
-            Instruction::LoadLiteral {
-                destination: 5,
-                literal: Literal::SmallInteger(1),
-            },
-            send(3, 5, 6),
-            // 2: the loop's head.
-            Instruction::IntegerBinary {
-                operation: IntegerOperation::Add,
-                destination: 3,
-                left: 3,
-                right: 5,
-                target: 4,
-            },
-            Instruction::Jump { target: 5 },
-            send(3, 5, 3),
-            Instruction::IntegerBinary {
-                operation: IntegerOperation::Less,
-                destination: 4,
-                left: 3,
-                right: 5,
-                target: 7,
-            },
-            Instruction::Jump { target: 8 },
-            send(3, 5, 4),
-            Instruction::BranchIfTrue {
-                register: 4,
-                target: 2,
-            },
-            Instruction::Return { register: 3 },
-        ]));
-        assert_eq!(verify(&graph), Ok(()));
-        let head = graph.loop_heads().next().expect("the body loops");
-        assert_eq!(graph.block(head).program_counter, 2);
-        let registers: Vec<u16> = graph
-            .block(head)
-            .phis
-            .iter()
-            .filter_map(|phi| phi.register)
-            .collect();
-        assert_eq!(registers, vec![3]);
-    }
-
-    /// `a_loop_that_writes_a_register_only_by_a_send` with r3 dead at
-    /// the head: its word may be one no way in writes back, so the head
-    /// takes r3's phi, and leaves r5, which is not, its frame word.
-    #[test]
-    fn a_register_dead_at_a_loop_head_keeps_its_phi() {
-        let mut snapshot = snapshot_of(a_loop_that_writes_a_register_only_by_a_send());
-        std::sync::Arc::make_mut(&mut snapshot.dead).set_before(2, std::iter::once(3..4).collect());
-        let graph = build(&snapshot);
-        assert_eq!(verify(&graph), Ok(()));
-        let head = graph.loop_heads().next().expect("the body loops");
-        assert_eq!(graph.block(head).program_counter, 2);
-        let registers: Vec<u16> = graph
-            .block(head)
-            .phis
-            .iter()
-            .filter_map(|phi| phi.register)
-            .collect();
-        assert_eq!(registers, vec![3]);
-    }
-
     /// `r5 := 1. r4 := r3 + r5. ^r3`, the addition's fallback send laid
     /// out after the return and jumping back to it: the return's block is
-    /// a loop head that does not dominate its back edge, so the rule that
-    /// leaves a natural head's registers their frame words does not hold
-    /// there, and r3 -- its frame word on both ways in -- keeps its phi.
+    /// a loop head that does not dominate its back edge, so that what comes
+    /// in from behind is not known where the head is built, and every register
+    /// named there takes a phi, r3 among them.
     #[test]
-    fn a_head_a_fallback_rejoins_from_behind_keeps_its_phis() {
+    fn a_head_a_fallback_rejoins_from_behind_takes_every_phi() {
         let graph = build(&snapshot_of(vec![
             Instruction::LoadLiteral {
                 destination: 5,
@@ -4968,18 +4684,17 @@ mod tests {
             .iter()
             .filter_map(|phi| phi.register)
             .collect();
-        assert_eq!(registers, vec![3]);
+        assert!(registers.contains(&3), "{registers:?}");
     }
 
     /// `t := r1. r1 := 0. r1 := t. r2 ifTrue: [...]. ^r1`: r1 is bound
-    /// again to the read of its frame word made before the `0` was
-    /// written, which the allocator may have stored into the word since,
-    /// so where the ways meet r1 is that read's value, not its frame word.
+    /// again to what it held before the `0` was written, so that where the ways
+    /// meet it is that value, and takes no phi.
     #[test]
-    fn a_register_bound_again_to_a_read_made_before_its_write_is_not_its_frame_word() {
+    fn a_register_bound_again_to_what_it_held_before_is_that_value() {
         let graph = build(&snapshot_of(vec![
             Instruction::Move {
-                destination: 20,
+                destination: 28,
                 source: 1,
             },
             Instruction::LoadLiteral {
@@ -4988,7 +4703,7 @@ mod tests {
             },
             Instruction::Move {
                 destination: 1,
-                source: 20,
+                source: 28,
             },
             Instruction::BranchIfTrue {
                 register: 2,
@@ -5017,16 +4732,15 @@ mod tests {
             ),
             "the read made at the start"
         );
-        assert!(merge.nodes.is_empty(), "r1's word is not read again");
+        assert!(merge.nodes.is_empty(), "r1 is not read again");
     }
 
     /// `r6 := r3 new. [r1 ifTrue: [r1 := 0. ^r1]. r2 := r1. r2] whileTrue.
-    /// ^r2`: the loop reads r1 from its frame word, and only the exit arm,
-    /// laid out before the back edge, writes it. The arm's write is on no
-    /// path around the loop, so the back edge brings r1 as its frame word
-    /// and the head takes no phi for it.
+    /// ^r2`: the loop reads r1, and only the exit arm, laid out before the back
+    /// edge, writes it. The arm's write is on no path around the loop, so the
+    /// head takes no phi for it.
     #[test]
-    fn a_write_in_a_loop_s_exit_arm_leaves_the_loop_s_read_its_frame_word() {
+    fn a_write_in_a_loop_s_exit_arm_takes_no_phi_at_its_head() {
         let graph = build(&snapshot_of(vec![
             unary_send(3, 6),
             // 1: the loop's head.
@@ -5059,10 +4773,9 @@ mod tests {
     /// ^r3`, the addition's fallback send laid out after the return and
     /// jumping back into the loop: the block it rejoins does not dominate
     /// its back edge, so it takes r3's phi, which the loop's back edge
-    /// brings. The loop's head, refuted, takes r3's phi in the next build,
-    /// though every way into it brings r3 as its frame word.
+    /// brings: the loop's head takes one for r3 too, though nothing writes it.
     #[test]
-    fn a_head_a_back_edge_refuted_takes_its_phi_though_every_way_in_agrees() {
+    fn a_head_around_one_entered_from_behind_takes_the_phis_it_brings() {
         let graph = build(&snapshot_of(vec![
             unary_send(3, 6),
             // 1: the loop's head.
@@ -5103,7 +4816,7 @@ mod tests {
             .iter()
             .filter_map(|phi| phi.register)
             .collect();
-        assert_eq!(registers, vec![3]);
+        assert!(registers.contains(&3), "{registers:?}");
     }
 
     #[test]
@@ -5112,8 +4825,8 @@ mod tests {
             send(3, 5, 6),
             Instruction::Return { register: 6 },
         ]));
-        let Node::Frame { reads, written, .. } = &graph.blocks[0].nodes[2] else {
-            panic!("the third node is the send");
+        let Some(Node::Frame { reads, written, .. }) = graph.blocks[0].nodes.last() else {
+            panic!("the block ends with the send");
         };
         assert_eq!(
             reads
@@ -5122,7 +4835,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![3, 5]
         );
-        assert_eq!(*written, Some(6));
+        assert!(matches!(written, Some((6, _))));
     }
 
     #[test]
@@ -5141,7 +4854,7 @@ mod tests {
             .iter()
             .map(|input| match graph.definition(*input) {
                 Definition::Node(Node::IntegerBinary { .. }) => "fast path",
-                Definition::Node(Node::FrameRead { register: 6, .. }) => "result of the send",
+                Definition::Node(Node::Frame { .. }) => "result of the send",
                 _ => "other",
             })
             .collect();
@@ -5193,7 +4906,17 @@ mod tests {
             },
             Instruction::Return { register: 4 },
         ]));
-        assert!(graph.blocks[0].nodes.is_empty());
+        // What the body is entered with, and no instruction.
+        let entered_with = |node: &Node| {
+            matches!(
+                node,
+                Node::Receiver { .. }
+                    | Node::FrameRead { .. }
+                    | Node::Constant { .. }
+                    | Node::Copy { .. }
+            )
+        };
+        assert!(graph.blocks[0].nodes.iter().all(entered_with));
         assert!(!graph.blocks[0].loop_head);
         assert_eq!(graph.blocks[0].end, End::Jump(BlockId(1)));
         assert!(graph.blocks[1].loop_head);
@@ -5204,8 +4927,11 @@ mod tests {
         assert_eq!(graph.blocks[2].end, End::Jump(BlockId(1)));
     }
 
+    /// A value lives on across a frame node: what is read after it is what
+    /// was bound before, read from nowhere.
+    // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
-    fn a_frame_node_leaves_every_register_to_its_frame_word() {
+    fn a_value_lives_on_across_a_frame_node() {
         let graph = build(&snapshot_of(vec![
             Instruction::LoadSelf { destination: 3 },
             send(3, 5, 6),
@@ -5216,16 +4942,15 @@ mod tests {
         };
         assert!(matches!(
             graph.definition(value),
-            Definition::Node(Node::FrameRead { register: 3, .. })
+            Definition::Node(Node::Receiver { .. })
         ));
     }
 
     #[test]
     fn a_mirror_send_s_way_into_a_merge_gets_a_block_of_its_own() {
         use crate::builtins::primitive::MirrorPrimitive;
-        let mut snapshot = snapshot_of(vec![Instruction::Return { register: 3 }]);
-        snapshot.instructions = vec![
-            SnapshotInstruction::SendMirror {
+        let snapshot = snapshot_of(vec![
+            Instruction::SendMirror {
                 primitive: MirrorPrimitive::from_index(0),
                 mirror_register: 3,
                 subject_register: 4,
@@ -5234,27 +4959,24 @@ mod tests {
                 destination: 6,
                 failure: 2,
             },
-            SnapshotInstruction::LoadLiteral {
+            Instruction::LoadLiteral {
                 destination: 6,
                 literal: Literal::SmallInteger(1),
             },
-            SnapshotInstruction::Return { register: 6 },
-        ];
+            Instruction::Return { register: 3 },
+        ]);
         let graph = build(&snapshot);
         verify(&graph).expect("the graph verifies");
         let End::FrameJump { next, target } = graph.blocks[0].end else {
             panic!("the mirror send ends its block");
         };
         assert_eq!(graph.block(next).program_counter, 1);
-        // The failure's way: a block of its own, reading the frame word
-        // the phi at the merge takes.
+        // The failure's way: a block of its own, bringing the phi at the
+        // merge what the register held before the send.
         let edge = graph.block(target);
         assert_eq!(edge.program_counter, 2);
-        assert!(matches!(
-            edge.nodes.as_slice(),
-            [Node::FrameRead { register: 6, .. }]
-        ));
-        assert!(matches!(edge.end, End::Jump(merge) if graph.block(merge).phis.len() == 1));
+        assert!(edge.nodes.is_empty());
+        assert!(matches!(edge.end, End::Jump(merge) if graph.block(merge).phis.is_empty()));
     }
 
     /// A send with no argument.
@@ -5262,7 +4984,7 @@ mod tests {
         Instruction::SendPublic {
             selector: Symbol::NEW,
             receiver_register: receiver,
-            argument_base: destination,
+            argument_base: PLACED,
             argument_sources: vec![],
             destination,
             call_site: CallSite { number: 0 },
@@ -5270,7 +4992,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_before_a_loop_is_not_reused_after_the_loop_s_frame_node() {
+    fn a_value_made_before_a_loop_is_read_after_the_loop_s_sends() {
         let graph = build(&snapshot_of(vec![
             unary_send(2, 3),
             Instruction::Move {
@@ -5295,71 +5017,36 @@ mod tests {
         else {
             panic!("the head sends");
         };
-        // The receiver is read from its frame word on each pass, after
-        // the previous pass's send.
+        // The receiver is the first send's answer on each pass, whatever the
+        // previous pass sent.
         let (register, receiver) = reads[0];
         assert_eq!(register, 3);
-        assert_eq!(graph.values[receiver.index()].block, head);
+        let definition = graph.values[receiver.index()];
+        assert_ne!(definition.block, head);
         assert!(matches!(
             graph.definition(receiver),
-            Definition::Node(Node::FrameRead { register: 3, .. })
+            Definition::Node(Node::Frame { .. })
         ));
-    }
-
-    #[test]
-    fn a_frame_read_for_one_way_out_runs_on_that_way_alone() {
-        // On the way to 1 the register 4 is dead: 1 writes it before
-        // anything reads it. Only the way to 3 reads it from its frame
-        // word, for the phi at 3.
-        let graph = build(&snapshot_of(vec![
-            Instruction::BranchIfTrue {
-                register: 3,
-                target: 3,
-            },
-            Instruction::LoadLiteral {
-                destination: 4,
-                literal: Literal::SmallInteger(1),
-            },
-            Instruction::Jump { target: 3 },
-            Instruction::Return { register: 4 },
-        ]));
-        verify(&graph).expect("the graph verifies");
-        let frame_reads_of_4 = |block: &crate::jit::optimizing::graph::Block| {
-            block
-                .nodes
-                .iter()
-                .filter(|node| matches!(node, Node::FrameRead { register: 4, .. }))
-                .count()
-        };
-        assert_eq!(frame_reads_of_4(&graph.blocks[0]), 0);
-        let End::Branch { if_true, .. } = graph.blocks[0].end else {
-            panic!("the body branches");
-        };
-        let edge = graph.block(if_true);
-        assert_eq!(edge.program_counter, 3);
-        assert_eq!(frame_reads_of_4(edge), 1);
-        assert!(matches!(edge.end, End::Jump(_)));
     }
 
     #[test]
     fn a_mirror_send_s_way_back_to_a_block_only_it_enters_gets_a_block_of_its_own() {
         use crate::builtins::primitive::MirrorPrimitive;
-        let mut snapshot = snapshot_of(vec![Instruction::Return { register: 3 }]);
-        snapshot.instructions = vec![
-            SnapshotInstruction::Jump { target: 2 },
+        let snapshot = snapshot_of(vec![
+            Instruction::Jump { target: 2 },
             // 1: entered only by the failure of the send at 2.
-            SnapshotInstruction::Return { register: 4 },
-            SnapshotInstruction::SendMirror {
+            Instruction::Return { register: 4 },
+            Instruction::SendMirror {
                 primitive: MirrorPrimitive::from_index(0),
                 mirror_register: 3,
                 subject_register: 5,
                 argument_base: 6,
                 argument_sources: vec![],
-                destination: 4,
+                destination: 28,
                 failure: 1,
             },
-            SnapshotInstruction::Return { register: 4 },
-        ];
+            Instruction::Return { register: 4 },
+        ]);
         let graph = build(&snapshot);
         verify(&graph).expect("the graph verifies");
         let mirror_send = graph
@@ -5371,11 +5058,7 @@ mod tests {
             unreachable!("matched above");
         };
         let edge = graph.block(target);
-        assert!(
-            edge.nodes
-                .iter()
-                .all(|node| matches!(node, Node::FrameRead { .. }))
-        );
+        assert!(edge.nodes.is_empty());
         assert!(
             matches!(edge.end, End::Jump(failure) if graph.block(failure).program_counter == 1)
         );
@@ -5535,7 +5218,7 @@ mod tests {
     fn a_shared_lazy_getter_keeps_its_template() {
         let graph = build(&snapshot_of(lazy_getter()));
         assert!(matches!(
-            graph.blocks[0].nodes.first(),
+            (graph.blocks[0].nodes.iter()).find(|node| matches!(node, Node::Frame { .. })),
             Some(Node::Frame {
                 instruction: SnapshotInstruction::ReturnSlotIfFilled { .. },
                 ..
@@ -6142,9 +5825,12 @@ pub(crate) mod inlining_tests {
         )
     }
 
-    /// The most ranges dead before a step of `flat`.
-    fn most_dead(flat: &super::Flat<'_>) -> usize {
-        flat.dead.iter().map(|dead| dead.len()).max().unwrap_or(0)
+    /// The most ranges no description names before a step of `flat`.
+    fn most_unnamed(flat: &super::Flat<'_>) -> usize {
+        (flat.unnamed.iter())
+            .map(|unnamed| unnamed.len())
+            .max()
+            .unwrap_or(0)
     }
 
     /// What a compile of `tree` compares to find registers among ranges of
@@ -6155,18 +5841,18 @@ pub(crate) mod inlining_tests {
         use crate::bytecode::leftovers::tests::COMPARED;
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::allocate;
-        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::liveness::{block_order, intervals};
         use crate::jit::optimizing::metadata::metadata;
 
         let plan = plan(tree, Speculation::Traps);
-        let flat = super::Flat::of_plan(tree, &plan, Speculation::Traps).expect("it fits");
-        assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+        let flat = super::Flat::of_plan(tree, &plan, Speculation::Traps, false).expect("it fits");
+        assert!(most_unnamed(&flat) >= 250, "{} ranges", most_unnamed(&flat));
         let asked = (flat.steps.len() * flat.register_count) as u64;
         let before = COMPARED.get();
         let graph = build_inlined(tree, &plan, Speculation::Traps);
         let allocation = allocate(
             &graph,
-            &intervals_knowing(&graph, &block_order(&graph)),
+            &intervals(&graph, &block_order(&graph)),
             &Roles::of_abi(Abi::Windows64),
         );
         assert!(!metadata(&graph, &allocation).points.is_empty());
@@ -6227,15 +5913,18 @@ pub(crate) mod inlining_tests {
         let plan = plan(&tree, Speculation::Traps);
         assert!(plan.scopes.len() > 40, "each send's callee is inlined");
         let held: u64 = {
-            let flat = Flat::of_plan(&tree, &plan, Speculation::Traps).expect("it fits");
-            assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+            let flat = Flat::of_plan(&tree, &plan, Speculation::Traps, false).expect("it fits");
+            assert!(most_unnamed(&flat) >= 250, "{} ranges", most_unnamed(&flat));
             let stretches: u64 = stretches_of_chains(&flat.graph_scopes).iter().sum();
             assert_eq!(stretches, 0, "no block is inlined as control flow");
-            flat.dead.iter().map(|dead| 4 * dead.len() as u64).sum()
+            flat.unnamed
+                .iter()
+                .map(|unnamed| 4 * unnamed.len() as u64)
+                .sum()
         };
         for (left, fits) in [(held, true), (held - 1, false)] {
             tree.left = RangesLeft::with(left);
-            let refusal = Flat::of_plan(&tree, &plan, Speculation::Traps).err();
+            let refusal = Flat::of_plan(&tree, &plan, Speculation::Traps, false).err();
             assert_eq!(
                 refusal,
                 (!fits).then_some(Refusal::TooManyDeadRegisters),
@@ -6258,7 +5947,7 @@ pub(crate) mod inlining_tests {
         const REGISTERS: u16 = 1 << 12;
         let laid_out = |tree: &SnapshotTree| {
             let plan = plan(tree, Speculation::Traps);
-            Flat::of_plan(tree, &plan, Speculation::Traps)
+            Flat::of_plan(tree, &plan, Speculation::Traps, false)
                 .map(|flat| (flat.register_count, flat.steps.len()))
         };
         let most =
@@ -6305,86 +5994,54 @@ pub(crate) mod inlining_tests {
         }
     }
 
-    /// `r15 := 2. r26 := 7. r22 := r14 foo: 5`, the argument laid at
-    /// r21, `r16 := r15. r17 := r26. ^r22`: the callee answers its
-    /// argument. No compiler reads r26 after the send -- the frame no
-    /// longer needs any register past the send's slots there, and a
-    /// send's slots keep the arguments, which the callee never writes -- so
-    /// the body is one no lowering makes, written to pin what the builder
-    /// does with the sender's registers the callee's frame lays over: it
-    /// forgets them, where a register below the slots keeps its value.
+    /// `r15 := 2. r22 := r14 foo: 5`, the argument laid at r21,
+    /// `r16 := r15. ^r22`: the callee answers its argument, and the sender's
+    /// value is the same past its send.
     #[test]
-    fn an_inlined_callee_overlays_the_caller_s_scratch_registers_only() {
+    fn a_value_of_the_sender_lives_on_past_an_inlined_send() {
         let root = method(
             0,
             0,
             vec![
                 Instruction::LoadSelf { destination: 14 },
                 literal(15, 2),
-                literal(26, 7),
                 literal(21, 5),
                 send("foo:", 14, 21, vec![21], 22),
                 Instruction::Move {
                     destination: 16,
                     source: 15,
                 },
-                Instruction::Move {
-                    destination: 17,
-                    source: 26,
-                },
                 Instruction::Return { register: 22 },
             ],
         );
         let callee = method(1, 1, vec![Instruction::Return { register: 0 }]);
-        let tree = monomorphic(root, 4, callee, 0);
+        let tree = monomorphic(root, 3, callee, 0);
         let (plan, graph) = built(&tree);
         assert_eq!(plan.scopes[1].offset, 21);
-        let copied = |register: u16| {
-            graph
-                .blocks
-                .iter()
-                .filter(|block| block.scope == ScopeId::ROOT)
-                .flat_map(|block| &block.nodes)
-                .find_map(|node| match node {
-                    Node::Copy {
-                        destination_register,
-                        source,
-                    } if *destination_register == register => Some(*source),
-                    _ => None,
-                })
-                .expect("the copy")
-        };
-        // Below the send's argument base the caller's binding holds across.
+        let copied = graph
+            .blocks
+            .iter()
+            .filter(|block| block.scope == ScopeId::ROOT)
+            .flat_map(|block| &block.nodes)
+            .find_map(|node| match node {
+                Node::Copy {
+                    destination_register: 16,
+                    source,
+                } => Some(*source),
+                _ => None,
+            })
+            .expect("the copy");
         assert!(matches!(
-            graph.definition(copied(16)),
+            graph.definition(copied),
             Definition::Node(Node::Constant { word, .. })
                 if *word == Immediate::small_integer(2).expect("small").bits()
         ));
-        // At or above it the callee's frame lay: the caller's 7 is gone,
-        // and its register is read again from its word.
-        assert!(matches!(
-            graph.definition(copied(17)),
-            Definition::Node(Node::FrameRead { register: 26, .. })
-        ));
-        // The callee's argument, which it answers, is the caller's 5.
+        // The callee's argument, which it answers, is the sender's 5.
         assert!(matches!(
             graph.definition(returned(&graph)),
             Definition::Node(Node::Constant { word, .. })
                 if *word == Immediate::small_integer(5).expect("small").bits()
         ));
-        let overlays: Vec<&Node> = graph
-            .blocks
-            .iter()
-            .flat_map(|block| &block.nodes)
-            .filter(|node| matches!(node, Node::Overlay { .. }))
-            .collect();
-        assert_eq!(overlays.len(), 2, "one at the entry, one at the return");
-        for overlay in overlays {
-            let Node::Overlay { ranges } = overlay else {
-                unreachable!();
-            };
-            assert!(ranges.iter().all(|range| range.start >= 22));
-        }
     }
 
     const POLYMORPHIC: &str = indoc! {"
@@ -6573,7 +6230,7 @@ pub(crate) mod inlining_tests {
         );
         assert_eq!(reads.len(), 1);
         assert_eq!(reads[0].0, 21);
-        assert_eq!(*written, Some(36));
+        assert!(matches!(written, Some((36, _))));
         assert!(matches!(
             graph.definition(reads[0].1),
             Definition::Node(Node::Constant { .. })
@@ -6720,11 +6377,7 @@ pub(crate) mod inlining_tests {
             .map(BlockId::of_index)
             .filter(|block| {
                 let block = graph.block(*block);
-                block.scope == ScopeId(1)
-                    && block
-                        .nodes
-                        .iter()
-                        .any(|node| matches!(node, Node::Overlay { .. }))
+                block.scope == ScopeId(1) && block.stands_at.0 == ScopeId::ROOT
             })
             .collect();
         let [entry] = entries[..] else {

@@ -7,7 +7,6 @@ use std::rc::{Rc, Weak};
 use indoc::indoc;
 
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
-use super::optimizing::graph::ScopeId;
 use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Ran, Subject, a_stress_mode_is_on, expect_ok};
 use super::{BodyState, Tier};
@@ -2616,10 +2615,9 @@ fn for_blocks_alone() -> String {
 crate::for_each_lowering! {
     /// A register that only a block naming it by reference may still read
     /// keeps no `Float` for a frame that made no such block: the collector
-    /// drops its word under the standing frame, and optimized code tests the
-    /// frame's note before it reads the word, at the frame's return and on
-    /// each way into a merge. A frame that made the block keeps the `Float`
-    /// there, which the collection moved.
+    /// drops its word under the standing frame, and the frame returns and goes
+    /// on through merges without it. A frame that made the block keeps the
+    /// `Float` there, which the collection moved.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.float-shadow
     fn a_word_only_a_block_reads_is_read_only_where_one_was_made(lowering) {
@@ -2638,18 +2636,6 @@ crate::for_each_lowering! {
             }
         }
     }
-}
-
-thread_local! {
-    /// The scopes of each `Node::FloatForBlocks` this thread emitted.
-    static FLOATS_FOR_BLOCKS: std::cell::RefCell<Vec<ScopeId>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Records that a compile emitted a `Node::FloatForBlocks` for the blocks of
-/// the scopes `noted`.
-pub(crate) fn record_float_for_blocks(noted: &[ScopeId]) {
-    FLOATS_FOR_BLOCKS.with_borrow_mut(|recorded| recorded.extend(noted));
 }
 
 /// `help:k:a:b:`, whose two block arguments raise the limit under which it is
@@ -2713,13 +2699,13 @@ fn for_blocks_alone_inlined() -> String {
 
 crate::for_each_lowering! {
     /// An inlined scope notes the blocks it made in a flags word of its own,
-    /// at its own offset, cleared where the scope is entered: the code tests
-    /// that one before it reads a word only such a block reads.
+    /// at its own offset, cleared where the scope is entered: its calls'
+    /// descriptions name that one for the words only such a block reads, which
+    /// the collection keeps or drops by it.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.float-shadow
     fn a_word_only_a_block_reads_is_read_by_an_inlined_scopes_own_note(lowering) {
         for moves in [false, true] {
-            FLOATS_FOR_BLOCKS.with_borrow_mut(Vec::clear);
             let mut subject = Subject::new(&for_blocks_alone_inlined(), lowering, true);
             subject.interpreter.set_stress(StressMode::MoveObjects, moves);
             subject.warm("run:", 1, 3);
@@ -2728,11 +2714,20 @@ crate::for_each_lowering! {
             if a_stress_mode_is_on() || lowering == Lowering::Reference {
                 continue;
             }
-            let noted = FLOATS_FOR_BLOCKS.with_borrow(Clone::clone);
-            assert!(
-                noted.iter().any(|scope| *scope != ScopeId::ROOT),
-                "no inlined scope's note was tested: {noted:?}"
-            );
+            assert!(ran.after.stands > ran.before.stands, "{:?}", ran.after);
+            let noted = subject.interpreter.enter(|mutator| {
+                let copies = mutator.jit.bodies.iter();
+                copies
+                    .filter_map(|body| Some((&body.map.returns, body.metadata.as_ref()?)))
+                    .flat_map(|(calls, metadata)| {
+                        calls.iter().filter_map(|call| {
+                            metadata.descriptions.point(call.machine_offset)
+                        })
+                    })
+                    .flat_map(|point| point.scopes)
+                    .any(|scope| scope.scope != 0 && scope.retained.is_some())
+            });
+            assert!(noted, "no call names an inlined scope's own note");
         }
     }
 }

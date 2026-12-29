@@ -208,6 +208,10 @@ impl Interpreter {
             .take_if(|(_, after_a_scavenge)| asked.0 || *after_a_scavenge && asked.1)
         {
             let remote = self.attach_debugger();
+            // Before the program goes on: a host attaches where no frame has
+            // dropped a variable yet, and code compiled for the debugger would
+            // take one that did for a frame holding every variable.
+            remote.pause();
             remotes
                 .send(remote)
                 .expect("the test waits for the remote it asked for");
@@ -770,7 +774,7 @@ impl Interpreter {
     }
 
     /// Attaches a debugger in the middle of a run, right after the next
-    /// full collection the program asks for, and sends its remote to
+    /// full collection the program asks for, pauses it and sends its remote to
     /// `remotes`. For tests: a host attaches between two runs, where no
     /// frame has dropped a variable yet, and what attaching finds in a
     /// frame that did is decided whichever way it comes to be attached.

@@ -1969,61 +1969,69 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// A frame of nearly as many registers as a body may have is optimized
-/// without cached words, whose raw slots no map could name: a loop that
-/// stores one unchanged `Float64` makes a `Float` a turn there, and answers
-/// the value. The bound itself is `represent`'s
-/// `a_frame_too_wide_for_a_map_to_name_a_word_goes_without_the_cache`; this
-/// runs one program past it, in the optimized lowering alone, since the
+/// A loop that stores one unchanged `Float64` makes one `Float` of it in a
+/// frame of nearly as many registers as a body may have, while the slots past
+/// them still have numbers a map can name; a frame with no such room is not
+/// optimized and answers the value from its baseline code. The
+/// bound itself is `represent`'s
+/// `a_frame_too_wide_for_a_map_to_name_a_word_is_refused`; this runs one
+/// program on either side of it, in the optimized lowering alone, since the
 /// reference lowering makes a loop of sends to blocks, each a body of its own.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-shadow
 // spec: vm.machine.raw-area
 #[test]
-fn a_frame_too_wide_for_cached_words_makes_a_float_a_turn() {
-    let locals: Vec<String> = (0..65_450).map(|index| format!("local{index}")).collect();
-    let source = formatdoc! {"
-        class Subject = Object new (
-          |
-            store = Array new: 1.
-          |
-        ) (
-          scaled: turns = (
-            ^(turns * 1.0e300) + 1.0
-          )
-          public unchanged: turns = (
-            | large = self scaled: turns. turn ::= 0. {declared} |
-            [turn < turns] whileTrue: [
-              store at: 1 put: large.
-              turn:: turn + 1.
-            ].
-            ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
-          )
-        ) : ()
-    ", declared = locals.join(" ")};
-    let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
-    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress(StressMode::CompileEarly, true);
-    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    for _ in 0..4 {
+fn a_frame_too_wide_for_its_slots_goes_on_unoptimized() {
+    for (locals, fits) in [(65_450, true), (65_508, false)] {
+        let declared: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
+        let source = formatdoc! {"
+            class Subject = Object new (
+              |
+                store = Array new: 1.
+              |
+            ) (
+              scaled: turns = (
+                ^(turns * 1.0e300) + 1.0
+              )
+              public down: count = (
+                ^count = 0 ifTrue: [0] ifFalse: [self down: count - 1]
+              )
+              public unchanged: turns = (
+                | large = self scaled: turns. turn ::= 0. {declared} |
+                [turn < turns] whileTrue: [
+                  store at: 1 put: large.
+                  self down: 1.
+                  turn:: turn + 1.
+                ].
+                ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+              )
+            ) : ()
+        ", declared = declared.join(" ")};
+        let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..4 {
+            assert_eq!(
+                send_integer(&mut interpreter, &subject, "unchanged:", 2_000),
+                1
+            );
+        }
+        interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.scavenge_now();
+        let before = interpreter.collector_statistics().scavenges;
+        // One `Float` a turn would fill the threshold several times.
         assert_eq!(
-            send_integer(&mut interpreter, &subject, "unchanged:", 2_000),
+            send_integer(&mut interpreter, &subject, "unchanged:", 20_000),
             1
         );
-    }
-    let optimized = interpreter.jit_statistics().optimized_bodies;
-    interpreter.set_scavenge_threshold(64 * 1024);
-    interpreter.scavenge_now();
-    let before = interpreter.collector_statistics().scavenges;
-    // One `Float` a turn fills the threshold several times.
-    assert_eq!(
-        send_integer(&mut interpreter, &subject, "unchanged:", 20_000),
-        1
-    );
-    let scavenges = interpreter.collector_statistics().scavenges - before;
-    if pins_the_tiers(Lowering::Optimized) {
-        assert!(optimized > 0, "the wide frame is optimized");
-        assert!(scavenges > 0, "a `Float` a turn is made");
+        let scavenges = interpreter.collector_statistics().scavenges - before;
+        if pins_the_tiers(Lowering::Optimized) {
+            let statistics = interpreter.jit_statistics();
+            assert_eq!(scavenges, 0, "{locals} locals");
+            let refused = statistics.optimization_requests - statistics.optimized_bodies;
+            assert_eq!(refused == 0, fits, "{statistics:?}");
+        }
     }
 }
 
@@ -3433,6 +3441,55 @@ ns_runtime::for_each_lowering! {
         interpreter.set_stress(StressMode::OptimizeEarly, true);
         interpreter.set_stress(StressMode::CollectHeap, true);
         assert_eq!(run(&mut interpreter, &class), 820);
+    }
+}
+
+/// `first` and `second` are one value, and past the conditional nothing reads
+/// either but the block in it, which the copy eliminates and its frame is
+/// marked for: at the loop's head the value lies in both words where the
+/// frame was marked, and in neither for certain.
+const TWO_NAMES_ONLY_A_BLOCK_READS: &str = indoc! {"
+    class Subject = Object new () (
+      class Runner = () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      run: count from: start = (
+        |
+          runner = Runner new.
+          first
+          second
+          sum ::= 0.
+          index ::= 0.
+        |
+        first:: start + 1.
+        second:: first.
+        runner ifTrue: [sum:: first + second].
+        [index < count] whileTrue: [index:: index + 1].
+        ^sum + index
+      )
+      public run = (
+        |
+          sum ::= 0.
+        |
+        1 to: 40 do: [:start | sum:: sum + (self run: 20 from: start)].
+        ^sum + (self run: 2000 from: 0)
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop's head brings a value two registers hold for a block alone from
+    /// whichever of them the frame still keeps it in, and the copy is not
+    /// refused for it.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_loop_head_s_entry_brings_a_value_two_registers_keep_for_a_block(lowering) {
+        let (mut interpreter, class) = load_with(TWO_NAMES_ONLY_A_BLOCK_READS, lowering);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        // Twice the sum of 2 to 41 and twenty turns each, then two and 2,000.
+        assert_eq!(run(&mut interpreter, &class), 1720 + 800 + 2002);
+        assert_eq!(interpreter.jit_statistics().internal_refusals, 0);
     }
 }
 

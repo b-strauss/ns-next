@@ -114,6 +114,14 @@ impl BodyFacts {
     }
 }
 
+/// Which header words an instruction's template reads
+/// (`SnapshotInstruction::header_read`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderRead {
+    pub(crate) receiver: bool,
+    pub(crate) current_class: bool,
+}
+
 /// One instruction of a body, in the form the optimizing compiler reads:
 /// an `Instruction` with the same fields but for `MakeClosure`, whose
 /// block is named by its code id (and its parameters by their count, the
@@ -668,6 +676,59 @@ impl SnapshotInstruction {
         matches!(self, SnapshotInstruction::MakeClosure { retains: true, .. })
     }
 
+    /// The header words of its frame the instruction's template reads
+    /// beside its registers (`jit::baseline::lower`), which an inlined
+    /// scope's frame node is handed as operands, since no one writes them.
+    /// The recorded guard and the entered level are none of these: the
+    /// scope's entry writes those (`Node::EnterOwnSlotLevel`). No `_` arm, so
+    /// that a new instruction cannot read a word nobody wrote.
+    pub(crate) fn header_read(&self) -> HeaderRead {
+        let (receiver, current_class) = match self {
+            SnapshotInstruction::SendLexical { .. }
+            | SnapshotInstruction::SendSuper { .. }
+            | SnapshotInstruction::InitializeSuperclass { .. }
+            | SnapshotInstruction::InitializeAppliedLevel { .. }
+            | SnapshotInstruction::LoadEnclosingObject { .. } => (true, true),
+            SnapshotInstruction::CheckAppliedClause { .. } => (false, true),
+            SnapshotInstruction::LoadSelf { .. }
+            | SnapshotInstruction::InitializeInstance { .. }
+            | SnapshotInstruction::InitializeSlot { .. }
+            | SnapshotInstruction::InitializeSlotProvisionally { .. }
+            | SnapshotInstruction::LoadOwnSlot { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            | SnapshotInstruction::AllocateInstance { .. } => (true, false),
+            SnapshotInstruction::SendPublic { .. }
+            | SnapshotInstruction::ResolveFuture { .. }
+            | SnapshotInstruction::SendInlinable { .. }
+            | SnapshotInstruction::SendMirror { .. }
+            | SnapshotInstruction::MakeClosure { .. }
+            | SnapshotInstruction::LoadLiteral { .. }
+            | SnapshotInstruction::Move { .. }
+            | SnapshotInstruction::StoreLocal { .. }
+            | SnapshotInstruction::LoadOuterLocal { .. }
+            | SnapshotInstruction::StoreOuterLocal { .. }
+            | SnapshotInstruction::MakeArray { .. }
+            | SnapshotInstruction::MakeVector { .. }
+            | SnapshotInstruction::LoadVector { .. }
+            | SnapshotInstruction::StoreVector { .. }
+            | SnapshotInstruction::MakeFuture { .. }
+            | SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::NonLocalReturn { .. }
+            | SnapshotInstruction::SignalNonBoolean { .. }
+            | SnapshotInstruction::Jump { .. }
+            | SnapshotInstruction::JumpIfNotBoolean { .. }
+            | SnapshotInstruction::BranchIfFalse { .. }
+            | SnapshotInstruction::BranchIfTrue { .. }
+            | SnapshotInstruction::IntegerBinary { .. }
+            | SnapshotInstruction::CompleteInstance { .. } => (false, false),
+        };
+        HeaderRead {
+            receiver,
+            current_class,
+        }
+    }
+
     /// What the instruction lays arguments out for or pushes above the
     /// frame, which every list of the instructions that call is read off:
     /// `calls`, the call's slots (`sends::call_slots_of`) and the dead
@@ -1208,9 +1269,9 @@ pub(crate) struct Snapshot {
     pub(crate) instructions: Vec<SnapshotInstruction>,
     /// For each instruction, the registers a frame stopped there needs no
     /// more (`DeadSets`), in the form for a frame that retains its registers
-    /// if the body makes a block that names some by reference: an interrupt
-    /// point owes the frame word of every other register its value
-    /// (`metadata::verify_allocation`).
+    /// if the body makes a block that names some by reference: a description
+    /// owes every other register its value, but for what `nilled` holds
+    /// where no such block was made (`metadata::verify_allocation`).
     pub(crate) dead: Arc<DeadSets>,
     /// Those the collector's pre-pass may drop in a frame that made no such
     /// block, where they are more than `dead` says; `None` where they are
@@ -1396,11 +1457,6 @@ impl DeadSets {
         for end in &mut self.ends[set..] {
             *end = u32::try_from(*end as usize + more - fewer).expect("a test's ranges are few");
         }
-    }
-
-    /// How many instructions the sets name.
-    pub(crate) fn instruction_count(&self) -> usize {
-        self.ends.len() / 2
     }
 
     /// How many ranges the sets hold together.

@@ -265,13 +265,14 @@ pub(super) struct BodyAssembler {
     /// by the baseline from its body's range and by optimized code from the
     /// scope's snapshot (`Snapshot::literal_rows`).
     pub(super) literal_row: Option<u32>,
-    /// For optimized code, the registers whose values the instruction being
-    /// lowered finds in machine registers, each one an operand may lie in
-    /// (`Roles::takes_operand`). They are numbered as the physical frame's,
-    /// not as the inlined scope's the instruction may belong to. Set by the
-    /// emitter for each frame node, and empty for baseline code, which holds
-    /// no value in a register between two instructions (`operand`).
-    pub(super) operands_in_registers: Vec<(u16, Register)>,
+    /// For optimized code, where the instruction being lowered finds the
+    /// values of the registers it reads, and where the one it writes goes:
+    /// numbered as the physical frame's registers, not as the inlined scope's
+    /// the instruction may belong to. Set by the emitter for each frame node;
+    /// empty for baseline code, which finds every one in the register's own
+    /// word (`operand`).
+    pub(super) operands: Vec<(u16, Operand)>,
+    pub(super) result: Option<(u16, Operand)>,
     /// Where a test has the instruction find its operands instead
     /// (`operand_tests`).
     #[cfg(test)]
@@ -428,7 +429,8 @@ impl BodyAssembler {
             inlined_depth: 0,
             deepest_chain: 0,
             literal_row: None,
-            operands_in_registers: Vec::new(),
+            operands: Vec::new(),
+            result: None,
             #[cfg(test)]
             displaced: None,
             #[cfg(all(test, debug_assertions))]
@@ -584,35 +586,51 @@ impl BodyAssembler {
     }
 
     /// Where the instruction being lowered finds the value of the frame's
-    /// register `register`, or puts its result there: the frame's word, or
-    /// the machine register optimized code holds the value in there
-    /// (`operands_in_registers`).
+    /// register `register`: where optimized code keeps it (`operands`), or
+    /// the register's own word -- which optimized code reads of the frame's
+    /// header and of its own arguments alone.
     pub(super) fn operand(&self, register: u16) -> Operand {
         #[cfg(test)]
         if let Some(displaced) = &self.displaced {
             return displaced.operand(register);
         }
         let slot = self.macro_assembler.frame_operand_slot(register);
-        self.operands_in_registers
-            .iter()
-            .find(|(held, _)| *held == slot.0)
-            .map_or(Operand::Slot(slot), |(_, machine)| {
-                #[cfg(test)]
-                if slot.0 != register {
-                    super::operand_tests::note_inlined_register_operand();
-                }
-                Operand::Register(*machine)
-            })
+        let held = self.operands.iter().find(|(held, _)| *held == slot.0);
+        let Some((_, operand)) = held else {
+            debug_assert!(
+                !self.optimized || slot.0 < self.argument_count + crate::bytecode::HEADER_REGISTERS,
+                "internal: optimized code reads register {} where no operand names it",
+                slot.0
+            );
+            return Operand::Slot(slot);
+        };
+        #[cfg(test)]
+        if slot.0 != register && matches!(operand, Operand::Register(_)) {
+            super::operand_tests::note_inlined_register_operand();
+        }
+        *operand
     }
 
     /// Where the instruction being lowered puts its result, the frame's
-    /// register `register`: its word, whatever holds the value there now.
+    /// register `register`: where optimized code keeps the value (`result`),
+    /// or the register's own word.
     pub(super) fn result_operand(&self, register: u16) -> Operand {
         #[cfg(test)]
         if let Some(displaced) = &self.displaced {
             return displaced.operand(register);
         }
-        Operand::Slot(self.macro_assembler.frame_operand_slot(register))
+        let slot = self.macro_assembler.frame_operand_slot(register);
+        match self.result {
+            Some((written, place)) if written == slot.0 => place,
+            _ => {
+                debug_assert!(
+                    !self.optimized,
+                    "internal: optimized code writes register {} where no result names it",
+                    slot.0
+                );
+                Operand::Slot(slot)
+            }
+        }
     }
 
     /// The receiver of the code being lowered: its frame's header word.
@@ -655,10 +673,12 @@ impl BodyAssembler {
             first_spare: registers.second,
             second_spare: registers.third,
         };
+        let (left, right) = (self.operand(left), self.operand(right));
+        let destination = self.result_operand(destination);
         self.macro_assembler
-            .load_frame_register(integer_registers.left, left);
+            .load_operand(integer_registers.left, left);
         self.macro_assembler
-            .load_frame_register(integer_registers.right, right);
+            .load_operand(integer_registers.right, right);
         let BodyAssembler {
             macro_assembler,
             starts,
@@ -679,8 +699,7 @@ impl BodyAssembler {
             KnownSmallIntegers::default(),
             &mut |macro_assembler, condition| branches.jump_if(macro_assembler, condition, target),
         );
-        self.macro_assembler
-            .store_frame_register(destination, result);
+        self.macro_assembler.store_operand(destination, result);
     }
 
     /// `BranchIfFalse` and `BranchIfTrue`: to `target` when the frame's
@@ -689,7 +708,8 @@ impl BodyAssembler {
     /// (`vm::run_stretch`'s arms over `boolean_in`).
     fn branch_if(&mut self, register: u16, boolean: bool, target: u32) {
         let value = self.registers().first;
-        self.macro_assembler.load_frame_register(value, register);
+        let register = self.operand(register);
+        self.macro_assembler.load_operand(value, register);
         self.macro_assembler
             .assembler()
             .compare_immediate(value, boolean_word(boolean));
@@ -701,7 +721,8 @@ impl BodyAssembler {
     /// signalled.
     fn jump_if_not_boolean(&mut self, register: u16, target: u32) {
         let value = self.registers().first;
-        self.macro_assembler.load_frame_register(value, register);
+        let register = self.operand(register);
+        self.macro_assembler.load_operand(value, register);
         let assembler = self.macro_assembler.assembler();
         let boolean = assembler.label();
         assembler.compare_immediate(value, boolean_word(true));
@@ -714,9 +735,9 @@ impl BodyAssembler {
     /// The frame's `destination :=` its `source`: `copy_register`.
     fn copy(&mut self, destination: u16, source: u16) {
         let value = self.registers().first;
-        self.macro_assembler.load_frame_register(value, source);
-        self.macro_assembler
-            .store_frame_register(destination, value);
+        let (source, destination) = (self.operand(source), self.result_operand(destination));
+        self.macro_assembler.load_operand(value, source);
+        self.macro_assembler.store_operand(destination, value);
     }
 
     /// The frame's `destination :=` `immediate`: `load_literal_into` for a
@@ -725,17 +746,16 @@ impl BodyAssembler {
         let value = self.registers().first;
         self.macro_assembler
             .load_immediate_word(value, immediate.bits());
-        self.macro_assembler
-            .store_frame_register(destination, value);
+        let destination = self.result_operand(destination);
+        self.macro_assembler.store_operand(destination, value);
     }
 
     /// The frame's `destination :=` its receiver: `load_self_into`.
     fn load_self(&mut self, destination: u16) {
         let value = self.registers().first;
-        self.macro_assembler
-            .load_receiver(value, self.argument_count);
-        self.macro_assembler
-            .store_frame_register(destination, value);
+        let (receiver, destination) = (self.receiver_operand(), self.result_operand(destination));
+        self.macro_assembler.load_operand(value, receiver);
+        self.macro_assembler.store_operand(destination, value);
     }
 
     /// `MakeVector`: `make_vector_into`'s `Array` of `size` nils, bumped
@@ -1433,7 +1453,8 @@ pub(crate) fn compile(
         inlined_depth: 0,
         deepest_chain: 0,
         literal_row: None,
-        operands_in_registers: Vec::new(),
+        operands: Vec::new(),
+        result: None,
         #[cfg(test)]
         displaced: None,
         #[cfg(all(test, debug_assertions))]
@@ -2314,7 +2335,8 @@ mod tests {
             inlined_depth: 0,
             deepest_chain: 0,
             literal_row: None,
-            operands_in_registers: Vec::new(),
+            operands: Vec::new(),
+            result: None,
             displaced: None,
             #[cfg(debug_assertions)]
             transfers_as_released: false,

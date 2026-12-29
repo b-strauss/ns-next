@@ -135,19 +135,21 @@ pub(crate) struct SnapshotTree {
     pub(crate) root_receiver: Option<ReceiverFacts>,
     pub(crate) root_entered: Option<ReceiverFacts>,
     /// The registers of the root's frame a block the root makes anywhere
-    /// names by reference (`leftovers::named_by_any_block`): memory such a
-    /// block shares with the copy (`Graph::shared`).
+    /// names by reference (`leftovers::named_by_any_block`), and every
+    /// variable of a root that makes one while a debugger keeps them
+    /// (`Heap::keeps_every_variable`): memory such a block shares with the
+    /// copy (`Graph::shared`).
     pub(crate) root_named: SortedRanges,
     /// What the snapshots left of the ranges the compile may hold.
     pub(crate) left: RangesLeft,
 }
 
 /// The registers a snapshot made without its body's code says a block may
-/// name: every one, where it makes a block that names any.
+/// name: every variable, where it makes a block that names any register.
 #[cfg(test)]
 pub(crate) fn named_of_snapshot(root: &Snapshot) -> SortedRanges {
     let end = if root.instructions.iter().any(SnapshotInstruction::retains) {
-        u16::try_from(root.register_count()).expect("a hand-made body has few registers")
+        root.facts.local_count
     } else {
         0
     };
@@ -279,7 +281,17 @@ impl SnapshotTree {
         let root_weight = cached_weight(caches, &root);
         #[cfg(ns_jit)]
         let root_named = if root.instructions.iter().any(SnapshotInstruction::retains) {
-            crate::bytecode::leftovers::named_by_any_block(code)
+            let named = crate::bytecode::leftovers::named_by_any_block(code);
+            if heap.keeps_every_variable() {
+                // An evaluation in such a block reads any of them, and the
+                // frame's return keeps them all (`Heap::keep_registers`).
+                let first = code.argument_count.saturating_add(HEADER_REGISTERS);
+                let variables = first..code.local_count.max(first);
+                let named = named.iter().cloned();
+                SortedRanges::from_ranges(named.chain([variables]).collect())
+            } else {
+                named
+            }
         } else {
             SortedRanges::default()
         };

@@ -1686,7 +1686,7 @@ mod tests {
                 macro_assembler
                     .assembler()
                     .move_immediate(roles.idiom_scratch, double(register.0).to_bits());
-                macro_assembler.store_raw_word(0, roles.idiom_scratch);
+                macro_assembler.store_physical_register(2, roles.idiom_scratch);
                 macro_assembler.load_float_raw(*register, 0);
             }
             for register in roles.allocatable {

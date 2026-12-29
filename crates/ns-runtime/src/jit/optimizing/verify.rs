@@ -5,7 +5,10 @@
 //! block never runs.
 use std::collections::{HashMap, HashSet};
 
-use super::graph::{Block, BlockId, End, Graph, Node, Place, Representation, ValueId, ValueKind};
+use super::graph::{
+    Block, BlockId, End, Graph, HeaderBinding, Node, Place, Representation, ScopeId, ValueId,
+    ValueKind,
+};
 use crate::heap::Immediate;
 
 /// What `verify` refuses in a graph.
@@ -31,26 +34,27 @@ pub(crate) enum VerifyError {
     /// The phi defining `value` in `block` has not one input per
     /// predecessor.
     PhiInputs { block: BlockId, value: ValueId },
-    /// `value`, read in `block`, may be reached from its definition
-    /// through a frame node, after which the value no longer holds: the
-    /// frame node may have run code that wrote the register by reference
-    /// or moved the object the value names.
-    AcrossFrame { value: ValueId, block: BlockId },
+    /// `register`, which a description may name at the top of `block`, is
+    /// bound to one value there and to another on a way in, or a way brings a
+    /// phi of it other than what the register holds on that way: the compile
+    /// would describe a value the interpreter does not hold.
+    BindingDisagrees { register: u16, block: BlockId },
     /// A use, a move or a store at `position` does not find `value` where
     /// the allocation says it is (`metadata::verify_allocation`).
     Misplaced { value: ValueId, position: u32 },
-    /// The interrupt point at `position` names the raw slot `slot` to the
+    /// The interrupt point at `position` names the frame word `slot` to the
     /// collector, which holds no tagged word there the code goes on with:
     /// a `Float64`'s bits, a word an earlier collection left as it was, or
     /// nothing. The collector would take it for a value and trace it.
     NamedWithoutWord { slot: u16, position: u32 },
-    /// A frame read or a reload at `position` reads `register`'s frame
-    /// word where it does not hold the value it is taken for.
+    /// At `position`, the code reads `register`'s own frame word where it does
+    /// not hold the register's value, or stores into it another than the
+    /// register's, or into that of a register no block shares.
     StaleFrameWord { register: u16, position: u32 },
-    /// At the interrupt point at `program_counter`, `register`, which the
-    /// frame still needs, does not hold in its frame word
-    /// what the interpreter's frame would, after the write-back.
-    NotWrittenBack { register: u16, program_counter: u32 },
+    /// The interrupt point at `program_counter` does not find `register`'s
+    /// value, or the block the compile eliminated it holds, where its metadata
+    /// says.
+    Unplaced { register: u16, program_counter: u32 },
     /// The metadata of the interrupt point at `program_counter` is not
     /// what the allocation leaves there.
     MetadataDisagrees { program_counter: u32 },
@@ -82,21 +86,12 @@ pub(crate) enum VerifyError {
     /// with the frame register at the scope's register 0, would read
     /// another frame word than the graph bound.
     OutOfScope { block: BlockId },
-    /// A frame node of `block` keeps `register` where it may not: the node, or
-    /// a block that names the register, may write its frame word
-    /// (`represent::keeps`), or the register is bound to no `Float64` there.
-    KeptAmiss { register: u16, block: BlockId },
     /// The graph makes a block of the body's own scope, or one that names
     /// registers by reference, and does not say that it may
     /// (`Graph::reifying`, `Graph::retaining`): its returns would leave an
     /// object married to a frame that is gone, or drop the registers a block
     /// still reads.
     OwnBlockUndeclared,
-    /// At the frame node at `position`, `register` is bound to a
-    /// `Float64` its frame word does not hold, and the node does not keep
-    /// it: the instruction would read, or leave behind, a word the value
-    /// never reached (`represent::tag_write_backs`).
-    FloatNotWrittenBack { register: u16, position: u32 },
     /// `value`, a cached word (`Graph::float_words`), may be the word of
     /// another value than its `Float64`, or `nil` though it is said to be the
     /// word on every way, or is a phi of no register and no cached word: a
@@ -124,14 +119,11 @@ pub(crate) enum Stage {
     /// The float operations and the `Float` constants are `Float64`s, the
     /// phis not chosen yet, or no longer: a fold or the repair changed
     /// their inputs, and they are chosen again next. A use may still read
-    /// a `Float64` that needs it tagged, and a frame node's `kept` may be
-    /// stale: a fold changes what a register is bound to, and only the
-    /// repair decides every `kept` afresh.
+    /// a `Float64` that needs it tagged.
     PhisPending,
     /// As `PhisPending`, the phis chosen: a `Float64` phi's every input is
     /// one, but on a way into a loop from before it, which its entry
     /// converts, and a tagged phi may take one, tagged on its way later.
-    /// A `kept` a fold made stale stays so until the repair runs again.
     PhisChosen,
     /// Every way into a `Float64` phi brings a `Float64`; a use may still
     /// read one that needs it tagged.
@@ -142,8 +134,8 @@ pub(crate) enum Stage {
 }
 
 /// Checks that every value is defined once, every use is dominated by its
-/// definition and reached from it through no frame node, every phi has one
-/// input per predecessor and every block reachable from block 0 ends as its
+/// definition, every way into a block brings each register the value the
+/// block's top binds it to, every phi has one input per predecessor and every block reachable from block 0 ends as its
 /// nodes allow, its edges naming blocks that exist and its predecessors
 /// those with an edge to it.
 pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
@@ -260,129 +252,74 @@ pub(crate) fn verify_at(graph: &Graph, stage: Stage) -> Result<(), VerifyError> 
     }
     check_kinds(graph, &reachable)?;
     check_representations(graph, &reachable, stage)?;
-    check_float_words(graph, &dominators)?;
+    let float_words = FloatWords::of_graph(graph);
+    check_float_words(graph, &float_words)?;
     check_scopes(graph, &reachable)?;
-    let kept = check_kept(
-        graph,
-        &reachable,
-        matches!(stage, Stage::PhisPending | Stage::PhisChosen),
-    )?;
-    check_frame_lifetimes(graph, &reachable, &kept)
+    check_bindings(graph, &float_words)
 }
 
-/// The `Float64` the frame node at `position` of `block` keeps in
-/// `register`, which is bound to `bound` at the node: the value itself, or,
-/// for a register the node reads, bound to the value's tagging before it
-/// (`represent::tag_float_uses`), the `Float64` the register is bound to
-/// again right after the node. `None` where the register keeps no
-/// `Float64`.
-pub(crate) fn kept_float(
-    graph: &Graph,
-    block: &Block,
-    position: usize,
-    register: u16,
-    bound: Option<ValueId>,
-) -> Option<ValueId> {
-    if let Some(value) = bound
-        && graph.is_float(value)
-    {
-        return Some(value);
-    }
-    block.nodes[position + 1..]
-        .iter()
-        .map_while(|node| match node {
-            Node::Copy {
-                destination_register,
-                source,
-            } => Some((*destination_register, *source)),
-            _ => None,
-        })
-        .find(|(destination, _)| *destination == register)
-        .map(|(_, source)| source)
-        .filter(|source| graph.is_float(*source))
-}
-
-/// The values each frame node keeps, by block and node: the `Float64`s
-/// bound to the registers of its `kept` (`Node::Frame::kept`), each one
-/// the node keeps by the very rule the representations pass decided it by
-/// (`represent::keeps`).
-type KeptValues = HashMap<(usize, usize), ValueSet>;
-
-/// The values each frame node keeps, each register of its `kept` bound to
-/// a `Float64` the node may keep. Where `stale` says -- while the phis
-/// are chosen, folded and repaired, before the last repair decided every
-/// node's `kept` afresh -- a register a node keeps that is no longer bound
-/// to a `Float64` it may keep is no error but keeps nothing, so that a use
-/// reading past the node what it no longer keeps is refused as one read
-/// across it.
-fn check_kept(
-    graph: &Graph,
-    reachable: &dyn Fn(usize) -> bool,
-    stale: bool,
-) -> Result<KeptValues, VerifyError> {
-    let mut kept_values = KeptValues::new();
-    let keeps_any = graph.blocks.iter().enumerate().any(|(index, block)| {
-        reachable(index)
-            && block
-                .nodes
-                .iter()
-                .any(|node| matches!(node, Node::Frame { kept, .. } if !kept.is_empty()))
-    });
-    if !keeps_any {
-        return Ok(kept_values);
-    }
+/// Every way into a block, a way back into a loop's head among them, brings
+/// each register the value the block's top binds it to
+/// (`liveness::entry_bindings`), a phi's register the phi's input, or the
+/// `Float64` that input is the word of: what every description from there on
+/// names of the register.
+fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), VerifyError> {
     let order = super::liveness::block_order(graph);
     let positions = super::liveness::Positions::of_graph(graph, &order);
     let register_count = super::liveness::named_registers(graph);
-    let entries = super::liveness::entry_bindings(
-        graph,
-        &positions,
-        register_count,
-        true,
-        &super::liveness::TopsCache::default(),
-    );
-    let words = graph.values.len().div_ceil(64);
-    for block_id in &order {
-        let index = block_id.index();
-        let Some(mut bindings) = entries[index].clone() else {
+    let entries = super::liveness::entry_bindings(graph, &positions, register_count);
+    let enters = |bindings: &super::liveness::Bindings, from: BlockId, into: BlockId| {
+        let block = graph.block(into);
+        let Some(way) = (block.predecessors.iter()).position(|each| *each == from) else {
+            return Err(VerifyError::PredecessorsDisagree { block: into });
+        };
+        let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
+            .map(|phi| (phi.value, phi.inputs[way]))
+            .collect();
+        let entry = entries[into.index()].iter().flatten();
+        for (register, (assumed, brought)) in (0..).zip(entry.zip(bindings)) {
+            let expected = assumed.map(|value| inputs.get(&value).copied().unwrap_or(value));
+            let agrees = match (expected, *brought) {
+                (None, _) => true,
+                (Some(expected), Some(brought)) => {
+                    brought == expected || float_words.is_word_of(expected, brought)
+                }
+                (Some(_), None) => false,
+            };
+            if !agrees {
+                return Err(VerifyError::BindingDisagrees {
+                    register,
+                    block: into,
+                });
+            }
+        }
+        Ok(())
+    };
+    for id in &order {
+        let Some(mut bindings) = entries[id.index()].clone() else {
             continue;
         };
-        for (position, node) in graph.blocks[index].nodes.iter().enumerate() {
-            if let Node::Frame { kept, .. } = node
-                && !kept.is_empty()
+        let block = graph.block(*id);
+        for (position, node) in block.nodes.iter().enumerate() {
+            if let Some(fallback) = node.fallback()
+                && block.exit_position(fallback) == Some(position)
             {
-                let mut values: ValueSet = vec![0; words];
-                for register in kept {
-                    let amiss = VerifyError::KeptAmiss {
-                        register: *register,
-                        block: *block_id,
-                    };
-                    let bound = bindings
-                        .get(usize::from(*register))
-                        .and_then(|binding| binding.value);
-                    let float = if super::represent::keeps(graph, node, *register) {
-                        kept_float(graph, &graph.blocks[index], position, *register, bound)
-                    } else {
-                        None
-                    };
-                    match float {
-                        Some(value) => insert(&mut values, value),
-                        None if stale => {}
-                        None => return Err(amiss),
-                    }
-                }
-                kept_values.insert((index, position), values);
+                enters(&bindings, *id, fallback)?;
             }
-            super::liveness::bind(&mut bindings, node);
+            super::liveness::bind(&mut bindings, node, &graph.shared);
+        }
+        for successor in block.end.successors() {
+            enters(&bindings, *id, successor)?;
         }
     }
-    Ok(kept_values)
+    Ok(())
 }
 
 /// Every frame node of a graph that knows its scopes belongs to its
 /// block's scope and reads and writes its own instruction's registers
 /// where that scope lies, each within the registers the scope's body
-/// names.
+/// names, and, in an inlined scope, whose header nobody writes, the header
+/// words its template reads (`SnapshotInstruction::header_read`).
 fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
     if graph.scopes.is_empty() {
         return Ok(());
@@ -403,14 +340,12 @@ fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), 
                 instruction,
                 reads,
                 written,
-                kept,
                 ..
             } = node
             else {
                 continue;
             };
-            // A register the node keeps is none it writes.
-            if *scope != block.scope || written.is_some_and(|written| kept.contains(&written)) {
+            if *scope != block.scope {
                 return Err(out_of_scope);
             }
             let owner = graph.scope(*scope);
@@ -419,14 +354,25 @@ fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), 
                     .checked_add(owner.offset)
                     .filter(|physical| *physical < owner.top())
             };
-            let expected: Option<Vec<u16>> = instruction
+            let mut expected: Option<Vec<u16>> = instruction
                 .registers_read()
                 .into_iter()
                 .map(physical)
                 .collect();
+            if *scope != ScopeId::ROOT
+                && let Some(expected) = &mut expected
+            {
+                let header = instruction.header_read();
+                let receiver = owner.header_register(HeaderBinding::Receiver);
+                expected.extend(header.receiver.then_some(receiver));
+                let class = owner.header_register(HeaderBinding::CurrentClass);
+                expected.extend(header.current_class.then_some(class));
+            }
             let read: Vec<u16> = reads.iter().map(|(register, _)| *register).collect();
             let expected_written = instruction.register_written().map(physical);
-            if expected != Some(read) || expected_written.flatten() != *written {
+            if expected != Some(read)
+                || expected_written.flatten() != written.map(|(register, _)| register)
+            {
                 return Err(out_of_scope);
             }
         }
@@ -553,8 +499,7 @@ fn check_representations(
             ) && !matches!(node, Node::TaggedToFloat { .. });
             let misread = match node {
                 Node::FloatOperation { .. } | Node::Copy { .. } => None,
-                Node::FloatToTagged { input, cached, .. }
-                | Node::FloatForBlocks { input, cached, .. } => (!float(*input))
+                Node::FloatToTagged { input, cached, .. } => (!float(*input))
                     .then_some(*input)
                     .or(cached.filter(|cached| float(*cached))),
                 _ if tagged_later => None,
@@ -574,87 +519,119 @@ fn check_representations(
     Ok(())
 }
 
-/// Every cached word is its `Float64`'s: the word a conversion of that value
+/// Which tagged words are a `Float64`'s: the one a conversion of that value
 /// answers or one read, a `Float` constant's, or a phi of such words of what
-/// each way brings, `nil` where it brings none -- and the word on every way
-/// where it is said to be (`Graph::float_words`). A pair of a word and a
-/// value is asked once, a loop's phis taken for right until one is refuted.
-fn check_float_words(graph: &Graph, blocks: &[Option<usize>]) -> Result<(), VerifyError> {
-    let phi_of = |value: ValueId| {
-        let block = graph.values[value.index()].block;
-        let phis = &graph.blocks.get(block.index())?.phis;
+/// each way brings, `nil` where it brings none.
+#[derive(Debug)]
+pub(crate) struct FloatWords<'graph> {
+    graph: &'graph Graph,
+    /// Each block's immediate dominator.
+    dominators: Vec<Option<usize>>,
+}
+
+impl<'graph> FloatWords<'graph> {
+    pub(crate) fn of_graph(graph: &'graph Graph) -> FloatWords<'graph> {
+        let successors: Vec<Vec<usize>> = (graph.blocks.iter())
+            .map(|block| block.successors().into_iter().map(BlockId::index).collect())
+            .collect();
+        FloatWords {
+            graph,
+            dominators: immediate_dominators(&successors),
+        }
+    }
+
+    fn phi_of(&self, value: ValueId) -> Option<(BlockId, &'graph super::graph::Phi)> {
+        let block = self.graph.values[value.index()].block;
+        let phis = &self.graph.blocks.get(block.index())?.phis;
         Some((block, phis.iter().find(|phi| phi.value == value)?))
-    };
-    // Whether the block `above` is `below` or dominates it.
-    let dominates = |above: BlockId, below: BlockId| {
+    }
+
+    /// Whether the block `above` is `below` or dominates it.
+    fn dominates(&self, above: BlockId, below: BlockId) -> bool {
         let mut block = below.index();
         loop {
             if block == above.index() {
                 return true;
             }
-            match blocks[block] {
+            match self.dominators.get(block).copied().flatten() {
                 Some(parent) if parent != block => block = parent,
                 _ => return false,
             }
         }
-    };
+    }
+
+    /// Whether `word` is `nil` or the tagged word of the `Float64` `float`.
+    pub(crate) fn is_word_of(&self, word: ValueId, float: ValueId) -> bool {
+        self.graph.is_float(float) && self.amiss(vec![(word, float)]).is_none()
+    }
+
+    /// The first word of the pairs `pending`, each with the value it is said
+    /// to be the word of, that is another's. A pair is asked once, a loop's
+    /// phis taken for right until one is refuted.
+    fn amiss(&self, mut pending: Vec<(ValueId, ValueId)>) -> Option<ValueId> {
+        let graph = self.graph;
+        let mut asked: HashSet<(ValueId, ValueId)> = HashSet::new();
+        while let Some((word, float)) = pending.pop() {
+            if !asked.insert((word, float))
+                || graph.constant_word(word) == Some(Immediate::NIL.bits())
+            {
+                continue;
+            }
+            let words = self.phi_of(word).filter(|(_, phi)| phi.register.is_none());
+            let floats = self.phi_of(float);
+            match (words, floats) {
+                (Some((block, words)), Some((there, floats))) if block == there => {
+                    let floats = floats.inputs.iter().copied();
+                    pending.extend(words.inputs.iter().copied().zip(floats));
+                }
+                (Some((block, words)), _)
+                    if self.dominates(graph.values[float.index()].block, block) =>
+                {
+                    pending.extend(words.inputs.iter().map(|word| (*word, float)));
+                }
+                (None, _)
+                    if matches!(graph.defining_node(word),
+                        Some(Node::FloatToTagged { input, .. }) if *input == float) => {}
+                (_, Some((_, floats))) => {
+                    pending.extend(floats.inputs.iter().map(|float| (word, *float)));
+                }
+                (_, None) => {
+                    let is_its = match graph.defining_node(float) {
+                        Some(Node::TaggedToFloat { input, .. }) => *input == word,
+                        Some(Node::FloatConstant { bits, .. }) => {
+                            let of_constant = Immediate::small_float(f64::from_bits(*bits));
+                            graph.constant_word(word) == of_constant.map(Immediate::bits)
+                        }
+                        _ => false,
+                    };
+                    if !is_its {
+                        return Some(word);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Every cached word is its `Float64`'s (`FloatWords`), and the word on every
+/// way where it is said to be (`Graph::float_words`).
+fn check_float_words(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), VerifyError> {
+    let phi_of = |value: ValueId| float_words.phi_of(value);
     let conversions = graph.blocks.iter().flat_map(|block| &block.nodes);
     let cached = conversions.filter_map(|node| match node {
-        Node::FloatToTagged { input, cached, .. } | Node::FloatForBlocks { input, cached, .. } => {
-            Some(((*cached)?, *input))
-        }
+        Node::FloatToTagged { input, cached, .. } => Some(((*cached)?, *input)),
         _ => None,
     });
-    let mut pending: Vec<(ValueId, ValueId)> = cached.collect();
-    pending.extend(
+    let mut pairs: Vec<(ValueId, ValueId)> = cached.collect();
+    pairs.extend(
         graph
             .float_words
             .iter()
             .map(|(word, known)| (*word, known.float)),
     );
-    let mut asked: HashSet<(ValueId, ValueId)> = HashSet::new();
-    while let Some((word, float)) = pending.pop() {
-        if !asked.insert((word, float)) || graph.constant_word(word) == Some(Immediate::NIL.bits())
-        {
-            continue;
-        }
-        let amiss = Err(VerifyError::CachedWordAmiss { value: word });
-        let words = phi_of(word).filter(|(_, phi)| phi.register.is_none());
-        let floats = phi_of(float);
-        match (words, floats) {
-            (Some((block, words)), Some((there, floats))) if block == there => {
-                pending.extend(
-                    words
-                        .inputs
-                        .iter()
-                        .copied()
-                        .zip(floats.inputs.iter().copied()),
-                );
-            }
-            (Some((block, words)), _) if dominates(graph.values[float.index()].block, block) => {
-                pending.extend(words.inputs.iter().map(|word| (*word, float)));
-            }
-            (None, _)
-                if matches!(graph.defining_node(word), Some(
-                Node::FloatToTagged { input, .. } | Node::FloatForBlocks { input, .. }
-            ) if *input == float) => {}
-            (_, Some((_, floats))) => {
-                pending.extend(floats.inputs.iter().map(|float| (word, *float)));
-            }
-            (_, None) => {
-                let is_its = match graph.defining_node(float) {
-                    Some(Node::TaggedToFloat { input, .. }) => *input == word,
-                    Some(Node::FloatConstant { bits, .. }) => {
-                        let of_constant = Immediate::small_float(f64::from_bits(*bits));
-                        graph.constant_word(word) == of_constant.map(Immediate::bits)
-                    }
-                    _ => false,
-                };
-                if !is_its {
-                    return amiss;
-                }
-            }
-        }
+    if let Some(value) = float_words.amiss(pairs) {
+        return Err(VerifyError::CachedWordAmiss { value });
     }
     for (word, known) in graph.float_words.iter().filter(|(_, known)| known.certain) {
         let may_be_absent = |value: &ValueId| match graph.float_words.get(value) {
@@ -673,10 +650,6 @@ fn check_float_words(graph: &Graph, blocks: &[Option<usize>]) -> Result<(), Veri
                     Some(Node::TaggedToFloat { input, .. }) if input == word
                 );
                 !decoded && graph.constant_word(*word) == Some(Immediate::NIL.bits())
-                    || matches!(
-                        graph.defining_node(*word),
-                        Some(Node::FloatForBlocks { .. })
-                    )
             }
         };
         if absent {
@@ -691,173 +664,6 @@ fn check_float_words(graph: &Graph, blocks: &[Option<usize>]) -> Result<(), Veri
         Some(phi) => Err(VerifyError::CachedWordAmiss { value: phi.value }),
         None => Ok(()),
     }
-}
-
-/// A set of values, one bit each.
-type ValueSet = Vec<u64>;
-
-fn contains(set: &ValueSet, value: ValueId) -> bool {
-    set.get(value.index() / 64)
-        .is_some_and(|word| word & (1 << (value.index() % 64)) != 0)
-}
-
-fn insert(set: &mut ValueSet, value: ValueId) {
-    if let Some(word) = set.get_mut(value.index() / 64) {
-        *word |= 1 << (value.index() % 64);
-    }
-}
-
-/// A value lives in a machine register only between two frame nodes
-/// (`graph.rs`), but a `Float64` the node keeps and a cached word
-/// (`Graph::float_words`), which the frame's raw area holds across it
-/// (`r[vm.machine.raw-area]`): every other use, a
-/// phi's input included, is reached from its definition on every way
-/// through no frame node. The values that are so at each block's top are
-/// found as a must-set, met over the ways in; a frame node empties the
-/// set of all but those, a definition adds to it.
-/// The uses are known to be dominated by their definitions when this
-/// runs.
-fn check_frame_lifetimes(
-    graph: &Graph,
-    reachable: &dyn Fn(usize) -> bool,
-    kept: &KeptValues,
-) -> Result<(), VerifyError> {
-    let words = graph.values.len().div_ceil(64);
-    let count = graph.blocks.len();
-    let mut cached: ValueSet = vec![0; words];
-    for word in graph.float_words.keys() {
-        insert(&mut cached, *word);
-    }
-    // `None` for a block no way into has been met yet.
-    let mut tops: Vec<Option<ValueSet>> = vec![None; count];
-    tops[0] = Some(vec![0; words]);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for index in 0..count {
-            if !reachable(index) {
-                continue;
-            }
-            let Some(top) = tops[index].clone() else {
-                continue;
-            };
-            for (successor, out) in leaving_sets(&graph.blocks[index], index, top, (kept, &cached))
-            {
-                let successor = successor.index();
-                match &mut tops[successor] {
-                    None => {
-                        tops[successor] = Some(out);
-                        changed = true;
-                    }
-                    Some(existing) => {
-                        for (word, other) in existing.iter_mut().zip(&out) {
-                            let met = *word & other;
-                            if met != *word {
-                                *word = met;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for (index, block) in graph.blocks.iter().enumerate() {
-        if !reachable(index) {
-            continue;
-        }
-        let block_id = BlockId::of_index(index);
-        let across = |value: ValueId| VerifyError::AcrossFrame {
-            value,
-            block: block_id,
-        };
-        let mut set = tops[index]
-            .clone()
-            .expect("internal: a reachable block is entered");
-        for phi in &block.phis {
-            insert(&mut set, phi.value);
-        }
-        // A phi's input is read where its way leaves this block.
-        let check_inputs = |set: &ValueSet, successor: BlockId| -> Result<(), VerifyError> {
-            let entered = graph.block(successor);
-            let position = entered
-                .predecessors
-                .iter()
-                .position(|predecessor| *predecessor == block_id)
-                .expect("internal: the predecessors were checked against the edges");
-            for phi in &entered.phis {
-                if !contains(set, phi.inputs[position]) {
-                    return Err(across(phi.inputs[position]));
-                }
-            }
-            Ok(())
-        };
-        let ends = block.end.successors();
-        for (position, node) in block.nodes.iter().enumerate() {
-            if let Some(fallback) = node.fallback()
-                && !ends.contains(&fallback)
-            {
-                check_inputs(&set, fallback)?;
-            }
-            for value in node.uses() {
-                if !contains(&set, value) {
-                    return Err(across(value));
-                }
-            }
-            apply(node, &mut set, (kept.get(&(index, position)), &cached));
-        }
-        if let Some(value) = block.end.uses()
-            && !contains(&set, value)
-        {
-            return Err(across(value));
-        }
-        for successor in ends {
-            check_inputs(&set, successor)?;
-        }
-    }
-    Ok(())
-}
-
-/// What a node does to the set of values that hold: a frame node ends
-/// them all but `kept`, the values it keeps, and the cached words, a
-/// definition adds its value.
-fn apply(node: &Node, set: &mut ValueSet, (kept, cached): (Option<&ValueSet>, &ValueSet)) {
-    if matches!(node, Node::Frame { .. }) {
-        for (index, (word, cached)) in set.iter_mut().zip(cached).enumerate() {
-            *word &= cached | kept.map_or(0, |kept| kept[index]);
-        }
-    } else if let Some(value) = node.defined() {
-        insert(set, value);
-    }
-}
-
-/// The set of values that hold on each way out of `block`, the block at
-/// `index`, from `top`, the set at its top: an integer fast path's
-/// fallback is left before the fast path.
-fn leaving_sets(
-    block: &Block,
-    index: usize,
-    top: ValueSet,
-    (kept, cached): (&KeptValues, &ValueSet),
-) -> Vec<(BlockId, ValueSet)> {
-    let mut set = top;
-    for phi in &block.phis {
-        insert(&mut set, phi.value);
-    }
-    let ends = block.end.successors();
-    let mut leaving = Vec::new();
-    for (position, node) in block.nodes.iter().enumerate() {
-        if let Some(fallback) = node.fallback()
-            && !ends.contains(&fallback)
-        {
-            leaving.push((fallback, set.clone()));
-        }
-        apply(node, &mut set, (kept.get(&(index, position)), cached));
-    }
-    for successor in ends {
-        leaving.push((successor, set.clone()));
-    }
-    leaving
 }
 
 /// Each reachable block's predecessors are exactly the reachable blocks
@@ -1289,40 +1095,6 @@ mod tests {
             immediate_dominators(&successors),
             vec![Some(0), Some(0), Some(1), Some(1), Some(0), None]
         );
-    }
-
-    #[test]
-    fn a_value_read_after_a_frame_node_is_refused() {
-        use crate::jit::optimizing::snapshot::SnapshotInstruction;
-        let graph = Graph::from_blocks(vec![block(
-            0,
-            vec![
-                Node::Constant {
-                    value: ValueId(0),
-                    word: 0,
-                },
-                Node::Frame {
-                    scope: crate::jit::optimizing::graph::ScopeId::ROOT,
-                    program_counter: 0,
-                    instruction: SnapshotInstruction::LoadOwnSlot {
-                        destination: 3,
-                        own_index: 0,
-                    },
-                    reads: Box::new([]),
-                    written: Some(3),
-                    kept: crate::jit::optimizing::graph::KeptRegisters::default(),
-                },
-            ],
-            End::Return {
-                value: ValueId(0),
-                register: 0,
-            },
-            vec![],
-        )]);
-        assert!(matches!(
-            verify(&graph),
-            Err(VerifyError::AcrossFrame { .. })
-        ));
     }
 
     #[test]

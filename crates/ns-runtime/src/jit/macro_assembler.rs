@@ -430,11 +430,10 @@ pub(crate) struct Roles {
     /// preserves first. Every one but the first two is a scratch register
     /// some role above takes, which is sound because a role is played
     /// only inside a frame node's template, and every frame node clobbers
-    /// every allocatable register: what optimized code holds there it has
-    /// written back before, and it reads every register from its frame
-    /// word after. So nothing optimized code emits between two frame
-    /// nodes -- a simple node's code, a write-back, a reload, a phi's move
-    /// -- may take one of them as a temporary: only `idiom_scratch`,
+    /// every allocatable register: what the code goes on with lies in a slot
+    /// of the frame by then, and it reads it there after. So nothing
+    /// optimized code emits between two frame nodes -- a simple node's code,
+    /// a store, a reload, a phi's move -- may take one of them as a temporary: only `idiom_scratch`,
     /// `dividend`, `remainder`, `leaf_result` and the other registers no
     /// value is allocated to. `MacroAssembler::hold_values` lets a debug
     /// build refuse a temporary or a leaf call that breaks it.
@@ -843,6 +842,9 @@ pub(crate) enum Operand {
     /// template writes one but as its result, so that an exit past a
     /// decline finds the value where the point's description says it is.
     Register(Register),
+    /// Nowhere: the word the value is, made where the template reads it. No
+    /// result's place.
+    Constant(u64),
 }
 
 /// The operands of the instruction a template lowers: the values it reads,
@@ -1363,16 +1365,17 @@ impl MacroAssembler {
                 self.check_operand_register(register);
                 self.assembler.move_register(target, register);
             }
+            Operand::Constant(word) => self.load_immediate_word(target, word),
         }
     }
 
     /// The register `operand` is in: its own, or `through`, into which a
-    /// slot's word is loaded (`load_operand`). For a template that keeps the
+    /// slot's word or a constant is loaded (`load_operand`). For a template that keeps the
     /// register as it is, since the operand's own must outlast every
     /// decline (`Operand::Register`).
     pub(crate) fn operand_in_register(&mut self, operand: Operand, through: Register) -> Register {
         match operand {
-            Operand::Slot(_) => {
+            Operand::Slot(_) | Operand::Constant(_) => {
                 self.load_operand(through, operand);
                 through
             }
@@ -1392,6 +1395,7 @@ impl MacroAssembler {
                 self.check_operand_register(register);
                 self.assembler.move_register(register, source);
             }
+            Operand::Constant(_) => unreachable!("internal: a constant is no result's place"),
         }
     }
 
@@ -1408,6 +1412,7 @@ impl MacroAssembler {
                 self.assembler
                     .move_immediate(register, crate::heap::Immediate::NIL.bits());
             }
+            Operand::Constant(_) => unreachable!("internal: a constant is no result's place"),
         }
     }
 
@@ -1435,18 +1440,36 @@ impl MacroAssembler {
     }
 
     /// `target :=` the frame word of the physical frame's register
-    /// `physical`, which may be dead: a loop's head reads one only a block
-    /// may still read, and takes a `Float`'s word alone
-    /// (`optimizing::metadata::HeadSource::Retained`). Wherever the frame
-    /// register stands. Keeps the flags.
+    /// `physical`, which may be dead -- a loop's head reads one only a block
+    /// may still read (`optimizing::metadata::HeadSource::Retained`) -- or
+    /// which is read while the idiom scratch register, which the check of
+    /// `load_physical_register` computes in, holds the value a cycle of moves
+    /// saved. Wherever the frame register stands. Keeps the flags and every
+    /// scratch register.
     pub(crate) fn load_physical_unchecked_word(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
     }
 
+    /// Goes to `dropped` where `word` is what stands in the frame word of a
+    /// register its frame needs no more: what the collector's pre-pass and an
+    /// exit write there, or the `nil` of a register nothing was assigned to.
+    /// Computes in the idiom scratch register alone.
+    pub(crate) fn jump_if_dropped(&mut self, word: Register, dropped: Label) {
+        let scratch = self.roles.idiom_scratch;
+        for left in [
+            crate::heap::Word::DEAD_REGISTER_BITS,
+            crate::heap::Immediate::NIL.bits(),
+        ] {
+            self.assembler.move_immediate(scratch, left);
+            self.assembler.compare(word, scratch);
+            self.assembler.jump_if(Condition::Equal, dropped);
+        }
+    }
+
     /// `target :=` the 64 bits of the frame word of the physical frame's
-    /// register `physical`, unchanged: a tagged word on its way into the raw
-    /// area where no general register is free for it. The word is never a dead
+    /// register `physical`, unchanged: a tagged word on its way into another
+    /// where no general register is free for it. The word is never a dead
     /// register's: the allocation's replay holds every move to reading a word
     /// that holds its value. Wherever the frame register stands. Keeps the flags.
     #[cfg_attr(
@@ -1459,6 +1482,31 @@ impl MacroAssembler {
     pub(crate) fn load_physical_raw(&mut self, target: FloatRegister, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load_float(target, slot);
+    }
+
+    /// The physical frame's word `physical :=` the 64 bits in `source`, as
+    /// `load_physical_raw` read them. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn store_physical_raw(&mut self, physical: u16, source: FloatRegister) {
+        let slot = self.physical_slot(physical);
+        self.assembler.store_float(slot, source);
+    }
+
+    /// The physical frame's word `physical := word`, any word. Clobbers the
+    /// idiom scratch register. Keeps the flags.
+    pub(crate) fn store_physical_word(&mut self, physical: u16, word: u64) {
+        if let Ok(word) = i32::try_from(word) {
+            return self.store_physical_immediate(physical, word);
+        }
+        let scratch = self.roles.idiom_scratch;
+        self.assembler.move_immediate(scratch, word);
+        self.store_physical_register(physical, scratch);
     }
 
     /// `target :=` the physical frame's header word `physical`, which is
@@ -1514,8 +1562,8 @@ impl MacroAssembler {
     /// them `Roles::allocatable`, and `Float64`s in `floats`, all of them
     /// `Roles::float_allocatable`, where the code emitted next runs, until
     /// the next `hold_values`; the baseline holds none, and a frame node's
-    /// template is emitted after `hold_values(&[], &[])`, since every value is
-    /// written back before it. A cold path queued meanwhile keeps the set
+    /// template is emitted after `hold_values(&[], &[])`, since every value the
+    /// code goes on with lies in the frame by then. A cold path queued meanwhile keeps the set
     /// held where it was queued. Only a debug build keeps it, to refuse
     /// what would clobber one of them -- and only at the entry points that
     /// check it: `temporary`, `call_leaf`, and the out-of-line leaf calls
@@ -2171,14 +2219,6 @@ impl MacroAssembler {
         }
         #[cfg(not(debug_assertions))]
         let _ = physical;
-    }
-
-    /// `target :=` the receiver of a frame whose code takes
-    /// `argument_count` arguments: a header word, which is never dead, so
-    /// nothing is checked. Keeps the flags.
-    pub(crate) fn load_receiver(&mut self, target: Register, argument_count: u16) {
-        let slot = self.frame_slot(crate::heap::Heap::receiver_register(argument_count));
-        self.assembler.load(Width::Word64, target, slot);
     }
 
     /// `target :=` field `index` of the object `object` names, with no
@@ -3606,38 +3646,6 @@ impl MacroAssembler {
     pub(crate) fn load_float_raw(&mut self, target: FloatRegister, slot: u16) {
         let slot = self.raw_slot(slot);
         self.assembler.load_float(target, slot);
-    }
-
-    /// The raw area's word `slot` := the word in `source`: a value bound to no
-    /// frame register, kept there while no register is free for it. The
-    /// collector reads the word only where the code may stop with a tagged
-    /// value in it, which the exit there names (`allocate`'s "Where a value
-    /// is").
-    /// `source` is kept; keeps the flags.
-    #[cfg_attr(
-        not(any(ns_jit, test)),
-        expect(
-            dead_code,
-            reason = "without a JIT only the optimizing compiler's tests build a graph"
-        )
-    )]
-    pub(crate) fn store_raw_word(&mut self, slot: u16, source: Register) {
-        let slot = self.raw_slot(slot);
-        self.assembler.store(Width::Word64, slot, source);
-    }
-
-    /// `target :=` the word `store_raw_word` stored in the raw area's word
-    /// `slot`. Keeps the flags.
-    #[cfg_attr(
-        not(any(ns_jit, test)),
-        expect(
-            dead_code,
-            reason = "without a JIT only the optimizing compiler's tests build a graph"
-        )
-    )]
-    pub(crate) fn load_raw_word(&mut self, target: Register, slot: u16) {
-        let slot = self.raw_slot(slot);
-        self.assembler.load(Width::Word64, target, slot);
     }
 
     /// The raw area's word `slot`, wherever the frame register stands.
@@ -6210,9 +6218,8 @@ impl MacroAssembler {
     /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown:
     /// one taken off `MachineWord::DeoptCountdown`, and the exit that
     /// re-executes the instruction at `program_counter`, out of line, when
-    /// that brought it to zero, so that the frame -- written back, as at
-    /// every interrupt point -- goes on interpreted there as at any of the
-    /// point's own exits. Emits nothing outside the mode. Clobbers the
+    /// that brought it to zero, so that the frame, described there as at any
+    /// of the point's own exits, goes on interpreted. Emits nothing outside the mode. Clobbers the
     /// flags and the idiom scratch register.
     pub(crate) fn count_down_to_deoptimize(&mut self, program_counter: u32) {
         if !self.deoptimize_by_countdown {
@@ -8319,7 +8326,7 @@ mod tests {
                 macro_assembler.assembler().label(),
             );
             let words = macro_assembler.own_slot_words(0);
-            macro_assembler.load_receiver(first, 0);
+            macro_assembler.load_frame_register(first, crate::heap::Heap::receiver_register(0));
             macro_assembler.check_own_slot_guard(words, first, second, cold);
             macro_assembler.load_own_slot_address(words, own_index, first, third, second, failed);
             macro_assembler.assembler().load(

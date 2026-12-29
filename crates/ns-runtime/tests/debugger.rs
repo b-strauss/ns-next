@@ -2410,7 +2410,6 @@ fn attached_after_the_collection(
     interpreter.attach_debugger_after_a_collection(remotes);
     let agent = thread::spawn(move || {
         let remote = attached.recv().expect("the collection attaches");
-        remote.pause();
         let answer = panic::catch_unwind(AssertUnwindSafe(|| {
             expect_paused(&remote);
             dropping_shows(&remote)
@@ -15577,6 +15576,78 @@ mod evaluation {
             });
             // 40 for 1, 5000 for 1000 and 7 for 1.
             assert_eq!(answer, 4022 + 39 + 4000 + 6);
+        }
+    }
+
+    /// `home:` hands the block of a conditional whose receiver is no Boolean,
+    /// which names `seen` of its frame by reference, to one that keeps it, and
+    /// returns; the block runs later. `unread` is a variable of the frame no
+    /// block names, written after the block was made.
+    const RETURNED_HOME: &str = indoc! {"
+        class Returned = Object new (
+          | keeper = Keeper new. stops ::= 0. |
+        ) (
+          class Keeper = Object new (| public kept ::= nil. |) (
+            public ifTrue: block = (
+              kept:: block
+            )
+          )
+          pause = (
+            stops:: stops + 1
+          )
+          sink: value = (
+            0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+            0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+            ^value
+          )
+          home: value = (
+            | seen ::= value. unread |
+            keeper ifTrue: [
+              self pause.
+              seen:: seen + 1].
+            unread:: self sink: value * 7.
+            self sink: value.
+            ^value
+          )
+          public run = (
+            30 timesRepeat: [self home: 3].
+            self home: 6.
+            ^keeper kept value
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A frame of optimized code that returned, whose block goes on, holds
+        /// every variable where a debugger may ask for one: an evaluation in
+        /// the block reads the one no block names as the frame last wrote it.
+        // spec: vm.activation.debugger-reads-no-dead-register
+        // spec: vm.activation.divorce-on-pop
+        fn an_evaluation_reads_a_variable_no_block_names_of_a_home_that_returned(lowering) {
+            let (mut interpreter, instance, _) = compiled(RETURNED_HOME, lowering);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
+            let before = interpreter.jit_statistics().optimized_bodies;
+            let offset = line_start(RETURNED_HOME, "stops:: stops + 1");
+            let ((unread, seen), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Returned", vec![offset]),
+                |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "Returned"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let read = (value_label(remote, 1, "unread"), value_label(remote, 1, "seen"));
+                    set_breakpoints(remote, "Returned", Vec::new());
+                    expect_breakpoints(remote, "Returned");
+                    continue_stopped(remote);
+                    read
+                },
+            );
+            assert_eq!((unread.as_str(), seen.as_str()), ("42", "6"));
+            assert_eq!(answered(&mut interpreter, result), 7);
+            if runs_in_machine_code(lowering) {
+                assert!(interpreter.jit_statistics().optimized_bodies > before);
+            }
         }
     }
 

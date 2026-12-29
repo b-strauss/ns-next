@@ -1666,7 +1666,9 @@ pub(crate) enum Refusal {
     TooManyDeadRegisters,
     /// The registers of an optimizing compile's graph times its steps are
     /// more than it may hold something of
-    /// (`optimizing::build::REGISTER_STEPS_LIMIT`), and for good.
+    /// (`optimizing::build::REGISTER_STEPS_LIMIT`), or the values it keeps in
+    /// slots reach past the last word of a frame a description names
+    /// (`optimizing::allocate::Allocation::too_wide`); and for good.
     TooManyRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions answers with a refusal rather than a
@@ -3074,8 +3076,8 @@ impl JitState {
     }
 
     /// The scope an address inside optimized code belongs to -- an address
-    /// `body_of` takes, or a call's return address --, where an exit there
-    /// writes more than its frame's header
+    /// `body_of` takes, or a call's return address --, where the frame there
+    /// stands for more than its body's activation
     /// (`OptimizedMetadata::by_address`): what the cut asks of a caller it
     /// would pop. Out of line, and asked only of optimized code.
     #[cfg(ns_jit)]
@@ -3951,10 +3953,10 @@ impl InlinedAt {
 #[cfg(ns_jit)]
 pub(crate) struct OptimizedMetadata {
     pub(crate) descriptions: optimizing::description::Descriptions,
-    /// The innermost scope of every address an exit at which writes more
-    /// than the frame's header: one in an inlined scope, and one of the
-    /// body's own where a block the compile eliminated is live or a raw
-    /// slot holds a value (`InterruptPoint::needs_a_walk`). An exit's, a
+    /// The innermost scope of every address where the frame stands for more
+    /// than its body's activation: one in an inlined scope, and one of the
+    /// body's own where a block the compile eliminated is live
+    /// (`InterruptPoint::stands_for_more_than_its_activation`). An exit's, a
     /// leaf call's and a call's return address, by its offset from the
     /// copy's start, which a compaction keeps. Asked where a description
     /// would be decoded for one number: by a leaf called in a scope, whose
@@ -8689,7 +8691,7 @@ fn optimized_metadata(
             // interpreter's.
             let point = optimized.metadata.points.get(*point as usize)?;
             point
-                .needs_a_walk()
+                .stands_for_more_than_its_activation()
                 .then(|| (*offset, point.scopes[0].scope))
         })
         .collect();

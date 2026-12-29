@@ -308,8 +308,10 @@ fn compile_planned(
         arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
     });
-    let (allocation, mut metadata) = metadata::allocate_and_describe(&graph, &roles);
-    let layout = frame_layout(graph.raw_start, allocation.raw_slots, || {
+    let Some((allocation, mut metadata)) = metadata::allocate_and_describe(&graph, &roles) else {
+        return Err(Refusal::TooManyRegisters);
+    };
+    let layout = frame_layout(graph.raw_start, allocation.slots, || {
         most_arguments_of_a_call(&graph, snapshot, tree)
     });
     body.macro_assembler.set_frame_layout(layout);
@@ -413,22 +415,14 @@ fn compile_planned(
             let words = values
                 .words
                 .iter()
-                .filter(|register| listed.binary_search(register).is_err())
-                .map(|register| u32::from(*register))
-                .chain(
-                    values
-                        .raw_slots
-                        .iter()
-                        .map(|slot| layout.raw_start + u32::from(*slot)),
-                )
+                .filter(|slot| listed.binary_search(&slot.0).is_err())
+                .map(|slot| u32::from(slot.0))
                 .collect();
             emit::StandingExit {
                 exit: bound(stand.exit),
                 resume: bound(stand.resume),
                 registers: values.registers,
                 words,
-                #[cfg(debug_assertions)]
-                unwritten: values.unwritten.as_slice().into(),
             }
         })
         .collect();
@@ -455,8 +449,6 @@ fn compile_planned(
                 let described = &metadata.points[poll.point as usize];
                 metadata::entry_facts(&graph, &allocation, described, poll.head, &known).into()
             })),
-            #[cfg(test)]
-            rewrites_lost_words: poll.rewrites_lost_words,
             #[cfg(test)]
             machine_sources: poll.machine_sources,
         })
@@ -741,12 +733,16 @@ fn relied_on(
 
 /// The snapshot of a method of `instructions`, none of which makes a
 /// closure, with registers to spare: the hand-written bodies the passes'
-/// tests compile. A body that no test runs may name the header's numbers
-/// too, which a pass takes as it takes any other register.
+/// tests compile. Its own registers begin at 14, past its header.
 #[cfg(test)]
 pub(crate) fn test_snapshot(instructions: Vec<crate::bytecode::Instruction>) -> snapshot::Snapshot {
     test_snapshot_with_arguments(instructions, 0)
 }
+
+/// How many arguments a hand-written body takes that numbers its registers
+/// from 0 on: below the header, where its caller wrote each one it reads.
+#[cfg(test)]
+pub(crate) const LOW: u16 = 14;
 
 /// `test_snapshot` of a method taking `argument_count` arguments.
 #[cfg(test)]
@@ -858,9 +854,21 @@ pub(crate) fn unrun_site(snapshot: &mut snapshot::Snapshot, index: usize, site: 
 }
 
 /// `receiver new: argument` into `destination`, a send for the passes'
-/// tests.
+/// tests, its argument placed past every register they name, which the
+/// callee's frame leaves as they were.
 #[cfg(test)]
 pub(crate) fn test_send(
+    receiver: u16,
+    argument: u16,
+    destination: u16,
+) -> crate::bytecode::Instruction {
+    test_send_placed(28, receiver, argument, destination)
+}
+
+/// `test_send` with its argument placed at `placed`.
+#[cfg(test)]
+pub(crate) fn test_send_placed(
+    placed: u16,
     receiver: u16,
     argument: u16,
     destination: u16,
@@ -868,7 +876,7 @@ pub(crate) fn test_send(
     crate::bytecode::Instruction::SendPublic {
         selector: crate::Symbol::NEW,
         receiver_register: receiver,
-        argument_base: argument,
+        argument_base: placed,
         argument_sources: vec![argument],
         destination,
         call_site: crate::bytecode::CallSite { number: 0 },
@@ -1456,11 +1464,10 @@ mod tests {
     "};
 
     /// With the caches' feedback of a run, every float operation of the
-    /// escape loop is its send alone, and the loop's locals are never
-    /// reloaded on a way into a block nor written back but where the
-    /// interpreter's instructions write them: each operation costs its
-    /// send and nothing around it, where before each send stored and
-    /// reloaded every local the loop carries.
+    /// escape loop is its send alone: no value is read again from its slot but
+    /// on the way back from one of the counter's fallbacks, and each is stored
+    /// once at most, however many sends it lives across.
+    // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn the_escape_loop_sends_its_float_operations_with_nothing_stored_or_reloaded_around_them() {
         let module = ns_syntax::parse(ESCAPE).expect("parse");
@@ -1521,15 +1528,8 @@ mod tests {
         assert_eq!(integer_paths, 2, "`iteration < 50` and `iteration + 1`");
         let roles =
             crate::jit::macro_assembler::Roles::of_abi(crate::jit::macro_assembler::Abi::host());
-        let (allocation, _) = super::metadata::allocate_and_describe(&graph, &roles);
-        // The four locals the float operations write: each is stored once
-        // before the loop, on its way in, and once in the loop, right where
-        // the interpreter's `StoreLocal` writes it, and reloaded only on
-        // the way back from the counter's two fallbacks.
-        let floats = 14..=17;
-        let before_the_loop = allocation
-            .positions
-            .end_definition(super::graph::BlockId::of_index(0));
+        let (allocation, _) =
+            super::metadata::allocate_and_describe(&graph, &roles).expect("a map names every slot");
         let fallback_ways: Vec<u32> = graph
             .blocks
             .iter()
@@ -1542,43 +1542,31 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let last_send = (allocation.points.iter())
+            .filter(|point| matches!(point.kind, super::allocate::PointKind::Frame { .. }))
+            .map(|point| point.position)
+            .max()
+            .expect("the loop sends");
+        // Every operand of a send but the counter's lies in its slot or is a
+        // constant, where the send's template reads it.
+        let mut stored: std::collections::HashMap<super::graph::ValueId, usize> =
+            std::collections::HashMap::new();
         for (position, moves) in &allocation.moves {
             for each in moves {
                 match each {
-                    Move::Load { register, .. } => assert!(
-                        !floats.contains(register) || fallback_ways.contains(position),
-                        "a float local is reloaded at {position}: {each:?}"
+                    // Past the sends the counter is stepped in a machine
+                    // register, and the flag goes round the loop through a
+                    // merge.
+                    Move::LoadWord { .. } => assert!(
+                        fallback_ways.contains(position) || *position > last_send,
+                        "a value is read again at {position}: {each:?}"
                     ),
-                    Move::Store { register, .. } => assert!(
-                        !floats.contains(register) || *position == before_the_loop,
-                        "a float local is stored on a way in at {position}: {each:?}"
-                    ),
-                    Move::Transfer { .. }
-                    | Move::StoreRaw { .. }
-                    | Move::LoadRaw { .. }
-                    | Move::CopyRaw { .. }
-                    | Move::StoreWordRaw { .. }
-                    | Move::CopyWordRaw { .. }
-                    | Move::LoadWordRaw { .. }
-                    | Move::TransferFloat { .. } => {}
+                    Move::StoreWord { value, .. } => *stored.entry(*value).or_default() += 1,
+                    _ => {}
                 }
             }
         }
-        for register in floats {
-            let write_backs = allocation
-                .dirty_at
-                .iter()
-                // A trap stores nothing.
-                .filter(|point| !matches!(point.kind, super::allocate::PointKind::Trap { .. }))
-                .filter(|point| {
-                    point
-                        .stores
-                        .iter()
-                        .any(|(stored, _, _)| *stored == register)
-                })
-                .count();
-            assert_eq!(write_backs, 1, "r{register} is written back once a pass");
-        }
+        assert!(stored.values().all(|times| *times == 1), "{stored:?}");
     }
 
     /// The role a body's own frame is compiled in, by its kind.
@@ -1610,7 +1598,8 @@ mod tests {
             .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         super::represent::choose_representations(&mut graph, super::Speculation::Traps);
         let (allocation, metadata) =
-            super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()));
+            super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()))
+                .expect("a map names every slot");
         let entries = super::metadata::entries_where_two_scopes_retain_a_float(
             &graph,
             &allocation,
@@ -1758,6 +1747,14 @@ mod tests {
             [turn < turns] whileTrue: [turn:: turn + 1].
             ^3.
           )
+          public middle: value turns: turns = (
+            | z ::= value. |
+            keeper ifTrue: [
+              z:: value.
+              z
+            ].
+            ^self inner: z turns: turns.
+          )
           public run: count = (
             |
               x ::= 0.5.
@@ -1765,15 +1762,11 @@ mod tests {
               sum ::= 0.
               index ::= 0.
             |
-            keeper ifTrue: [
-              x:: x + 0.0.
-              (x * 2.0) asInteger
-            ].
             [index < count] whileTrue: [
               index:: index + 1.
               base:: base + 1.0.
               x:: base * 2.0.
-              sum:: sum + (self inner: x turns: 4).
+              sum:: sum + (self middle: x turns: 4).
             ].
             ^sum.
           )

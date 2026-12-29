@@ -2,10 +2,10 @@
 //! (`docs/design/execution.md`, "One tier, an SSA graph, the macro
 //! assembler"): the baseline's prologue, then each block in the
 //! allocation's order -- its moves, its simple nodes on the registers the
-//! allocation chose, and each frame node, after the write-back of every
-//! value its frame word does not hold yet, by the very template function
-//! the baseline's arm for its instruction calls (`baseline::lower`). So at
-//! every interrupt point the description says where each value of the
+//! allocation chose, and each frame node, by the very template function the
+//! baseline's arm for its instruction calls (`baseline::lower`), handed the
+//! places its operands lie in and its result goes to. So at every interrupt
+//! point the description says where each value of the
 //! interpreter's frame is (`description`), and a frame that leaves
 //! optimized code there, rebuilt from it, goes on in baseline code or the
 //! interpreter at its program counter.
@@ -15,8 +15,8 @@
 //! its frame nodes the frame register moves to the scope's register 0
 //! (`MacroAssembler::shift_frame`), and the template runs there with the
 //! scope's facts (`BodyAssembler::enter_scope`), so that it is the
-//! template the scope's own baseline code runs. Every simple node, move
-//! and write-back addresses the physical frame wherever the frame register
+//! template the scope's own baseline code runs. Every simple node and
+//! move addresses the physical frame wherever the frame register
 //! stands; every block is entered with it at the physical register 0, and
 //! every way out of optimized code -- an exit, a trap, a poll's -- moves it
 //! back there from where the code before it left it, for the exit stub and
@@ -31,9 +31,9 @@
 //! instruction again in the interpreter: its way out, laid out after the
 //! body (`emit_traps`), stores nothing, and neither does a guard that
 //! holds, since the exit reads each value where the trap left it, in a
-//! machine register or a frame word (`jit::materialize::rebuild`); a poll's
-//! write-back lies on its way out alone. A send never executed traps
-//! where it would be made. A value of a known kind (`ValueKind`) is tested
+//! machine register or a frame word (`jit::materialize::rebuild`), and a
+//! poll's way out stores nothing either. A send never executed traps where it
+//! would be made. A value of a known kind (`ValueKind`) is tested
 //! for nothing it is known to be.
 //!
 //! Between two frame nodes nothing is written into a register a value is
@@ -47,14 +47,14 @@ use std::collections::HashMap;
 
 use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
-use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, RawSpot, Spot};
+use super::allocate::{Allocation, Location, Move, PointKind, PointPlaces, SlotSpot, Spot};
 use super::description::Descriptions;
 use super::graph::{
     BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind,
     ValueId, ValueKind,
 };
 use super::liveness::poll_target;
-use super::metadata::{HeadPlace, HeadSource, Metadata};
+use super::metadata::{HeadSlot, HeadSource, Metadata};
 use super::snapshot::{Snapshot, SnapshotInstruction};
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
@@ -62,7 +62,7 @@ use crate::jit::FrameLayout;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
-use crate::jit::macro_assembler::{KnownSmallIntegers, MacroAssembler, Site};
+use crate::jit::macro_assembler::{KnownSmallIntegers, MacroAssembler, Operand, Site};
 use crate::jit::site_places::SitePlace;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
@@ -91,9 +91,9 @@ pub(crate) struct OptimizedBody {
     /// (`graph::Graph::takes_kept_blocks`).
     pub(crate) reifies: bool,
     pub(crate) takes_kept_blocks: bool,
-    /// The interrupt points: the install keeps them for code with one the
-    /// exit's walk writes more than the frame's header at
-    /// (`InterruptPoint::needs_a_walk`, `jit::materialize`).
+    /// The interrupt points, of which the install keeps those the frame
+    /// stands for more than its body's activation at
+    /// (`InterruptPoint::stands_for_more_than_its_activation`).
     pub(crate) metadata: Metadata,
     /// What the code's frame is at every address of `sites`.
     pub(crate) descriptions: Descriptions,
@@ -166,10 +166,6 @@ pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
     pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
-    /// Whether the entry writes a value into a frame word the collector's
-    /// pre-pass may have dropped, which the tests read.
-    #[cfg(test)]
-    pub(crate) rewrites_lost_words: bool,
     /// The frame words the entry loads values into machine registers
     /// from, which the tests read before and after the safepoint.
     #[cfg(test)]
@@ -189,14 +185,9 @@ pub(crate) struct StandingExit {
     /// The machine registers that hold a tagged word, a bit a register's
     /// number.
     pub(crate) registers: u32,
-    /// The tagged words no description lists: frame words, numbered as
-    /// registers of the physical frame, the raw area's among them, which
-    /// lie past every register.
+    /// The tagged words no description lists, numbered as words of the
+    /// physical frame.
     pub(crate) words: Box<[u32]>,
-    /// The registers of the physical frame whose values the exit left in
-    /// machine registers, ascending (`StandingValues::unwritten`).
-    #[cfg(debug_assertions)]
-    pub(crate) unwritten: Box<[u16]>,
 }
 
 /// A `StandingExit` as the emitter lays it out, before the code's offsets
@@ -218,8 +209,6 @@ pub(crate) struct EmittedPoll {
     pub(crate) point: u32,
     /// The loop's head.
     pub(crate) head: BlockId,
-    #[cfg(test)]
-    pub(crate) rewrites_lost_words: bool,
     #[cfg(test)]
     pub(crate) machine_sources: Vec<u16>,
 }
@@ -337,7 +326,7 @@ pub(in crate::jit) fn emit(
             .map(|_| body.macro_assembler.assembler().label())
             .collect(),
         points: allocation
-            .dirty_at
+            .points
             .iter()
             .enumerate()
             .map(|(index, point)| (point.position, (index, point)))
@@ -392,11 +381,10 @@ pub(in crate::jit) fn emit(
 
 /// The index of the last of the `count` nodes of the root's run of
 /// `CheckAppliedClause` that the entry block `entry` opens with, where the
-/// allocation makes no move and writes no value back into the frame from
-/// the block's top to the run's end: a jump from the prologue there finds
-/// the frame and the registers as the run leaves them, where a skipped
-/// write-back would leave a frame word stale that every later frame node
-/// takes as written. `None` for a body without the run, or one laid out
+/// allocation makes no move from the block's top to the run's end: a jump
+/// from the prologue there finds the frame and the registers as the run
+/// leaves them, where a skipped store would leave a slot stale that every
+/// later frame node takes as written. `None` for a body without the run, or one laid out
 /// otherwise.
 fn clause_checks_end(
     graph: &Graph,
@@ -425,12 +413,7 @@ fn clause_checks_end(
                 )
             });
     let unmoved = positions.entry(entry)..=positions.node_use(entry, count - 1) + 1;
-    let written_back = allocation.dirty_at.iter().any(|point| {
-        unmoved.contains(&point.position)
-            && !(point.stores.is_empty() && point.raw_stores.is_empty())
-    });
     (opens_with_the_run
-        && !written_back
         && unmoved
             .into_iter()
             .all(|position| allocation.moves_at(position).is_empty()))
@@ -474,9 +457,6 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::FloatToTagged {
             program_counter, ..
         }
-        | Node::FloatForBlocks {
-            program_counter, ..
-        }
         | Node::TaggedToFloat {
             program_counter, ..
         } => Some((scope, *program_counter)),
@@ -489,7 +469,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::EnterOwnSlotLevel { .. }
         | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
-        | Node::Overlay { .. }
+        | Node::StoreShared { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
         | Node::ClassOf { .. }
@@ -561,15 +541,13 @@ pub(crate) struct Emitted {
 /// `None` for code out of the straight line.
 pub(crate) type EmittedPosition = Option<(ScopeId, u32)>;
 
-/// A back edge's poll, out of line: the label its test jumps to, the
-/// stores it owes the frame there, its interrupt point, whose innermost
+/// A back edge's poll, out of line: the label its test jumps to, its
+/// interrupt point, whose innermost
 /// scope it exits in, at the loop head's program counter, its position,
 /// the label past its test, where a frame that stood there goes on, and the
 /// loop's head.
 struct Poll {
     label: Label,
-    stores: Vec<(u16, Register)>,
-    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
     position: u32,
     resume: Label,
@@ -635,8 +613,8 @@ struct Emitter<'graph> {
     scopes: &'graph [EmittedScope<'graph>],
     /// Each block's label, by its index.
     labels: Vec<Label>,
-    /// Each interrupt point's index and write-back, by its position.
-    points: HashMap<u32, (usize, &'graph DirtyPoint)>,
+    /// Each interrupt point's index and places, by its position.
+    points: HashMap<u32, (usize, &'graph PointPlaces)>,
     polls: Vec<Poll>,
     /// Each poll's exit and entry, once laid out (`emit_polls`).
     poll_entries: Vec<EmittedPoll>,
@@ -667,7 +645,8 @@ impl Emitter<'_> {
     fn register_of(&self, value: ValueId, position: u32) -> Register {
         match self.allocation.location_of(value, position) {
             Location::Register(register) => register,
-            Location::FrameWord
+            Location::Slot(_)
+            | Location::Constant(_)
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
             | Location::RawSlot(_) => {
@@ -676,26 +655,16 @@ impl Emitter<'_> {
         }
     }
 
-    /// The physical registers of `reads`, a frame node's at `position`, whose
-    /// values machine registers an operand may lie in hold there.
-    fn operands_in_registers(
-        &self,
-        roles: crate::jit::macro_assembler::Roles,
-        reads: &[(u16, ValueId)],
-        position: u32,
-    ) -> Vec<(u16, Register)> {
-        reads
-            .iter()
-            .filter_map(|(register, value)| {
-                let machine = self.allocation.register_holding(*value, position)?;
-                #[cfg(debug_assertions)]
-                debug_assert!(
-                    self.held.held_at(position).contains(&machine),
-                    "internal: a value a frame node reads is in the register it is said to be in"
-                );
-                roles.takes_operand(machine).then_some((*register, machine))
-            })
-            .collect()
+    /// The operand a tagged value at `location` is handed to a template as.
+    fn operand_at(location: Location) -> Operand {
+        match location {
+            Location::Register(register) => Operand::Register(register),
+            Location::Slot(slot) => Operand::Slot(slot),
+            Location::Constant(word) => Operand::Constant(word),
+            Location::EliminatedBlock(_) | Location::FloatRegister(_) | Location::RawSlot(_) => {
+                panic!("internal: a template takes a tagged word, none at {location:?}")
+            }
+        }
     }
 
     /// The float register the `Float64` `value` is in at `position`, which
@@ -862,18 +831,34 @@ impl Emitter<'_> {
             Spot::Machine(register) => register,
             Spot::Scratch => scratch,
         };
+        // Whether the scratch register holds the value a cycle of moves saved.
+        let mut saved = false;
         for each in self.allocation.moves_at(position) {
             match *each {
-                Move::Store { from, register, .. } => {
-                    macro_assembler.store_physical_register(register, from);
+                Move::StoreWord { from, slot, .. } => {
+                    saved &= !matches!(from, Spot::Scratch);
+                    macro_assembler.store_physical_register(slot.0, spot(from));
                 }
-                // The frame word was written by this code, or is one the
-                // interpreter reads there: never a dead register's, which
-                // a debug build's check would refuse.
-                Move::Load { register, into, .. } => {
-                    macro_assembler.load_physical_register(into, register);
+                // The word was written by this code, or its caller: never a
+                // dead register's, which a debug build's check refuses. The
+                // check computes in the scratch register.
+                Move::LoadWord { slot, into, .. } if saved => {
+                    macro_assembler.load_physical_unchecked_word(into, slot.0);
+                }
+                Move::LoadWord { slot, into, .. } => {
+                    macro_assembler.load_physical_register(into, slot.0);
+                }
+                Move::LoadConstant { word, into, .. } => {
+                    macro_assembler.load_immediate_word(into, word);
+                }
+                // The constants come last (`allocate::parallel`), when the
+                // idioms' scratch register holds no value of a cycle.
+                Move::StoreConstant { word, slot, .. } => {
+                    macro_assembler.store_physical_word(slot.0, word);
                 }
                 Move::Transfer { from, into, .. } => {
+                    saved =
+                        matches!(into, Spot::Scratch) || saved && !matches!(from, Spot::Scratch);
                     let target = match into {
                         Spot::Machine(register) => register,
                         Spot::Scratch => macro_assembler.temporary(scratch),
@@ -884,36 +869,41 @@ impl Emitter<'_> {
                 Move::LoadRaw { slot, into, .. } => macro_assembler.load_float_raw(into, slot),
                 // A slot's word goes through the first float scratch
                 // register; the second holds a cycle's saved slot
-                // (`RawSpot::Scratch`) while the cycle's copies are made.
+                // (`SlotSpot::Scratch`) while the cycle's copies are made.
                 Move::CopyRaw { from, into, .. } => {
                     let [copied, saved, _] = macro_assembler.roles().float_scratch;
-                    match (from, into) {
-                        (RawSpot::Slot(from), RawSpot::Slot(into)) => {
-                            macro_assembler.load_float_raw(copied, from);
-                            macro_assembler.store_float(into, copied);
+                    let through = match from {
+                        SlotSpot::Slot(from) => {
+                            let through = match into {
+                                SlotSpot::Slot(_) => copied,
+                                SlotSpot::Scratch => saved,
+                            };
+                            macro_assembler.load_float_raw(through, from);
+                            through
                         }
-                        (RawSpot::Slot(from), RawSpot::Scratch) => {
-                            macro_assembler.load_float_raw(saved, from);
-                        }
-                        (RawSpot::Scratch, RawSpot::Slot(into)) => {
-                            macro_assembler.store_float(into, saved);
-                        }
-                        (RawSpot::Scratch, RawSpot::Scratch) => {
-                            unreachable!("internal: a raw copy reads another place than it writes")
-                        }
+                        SlotSpot::Scratch => saved,
+                    };
+                    if let SlotSpot::Slot(into) = into {
+                        macro_assembler.store_float(into, through);
                     }
                 }
-                Move::StoreWordRaw { from, slot, .. } => {
-                    macro_assembler.store_raw_word(slot, spot(from));
+                Move::CopyWord { from, into, .. } => {
+                    let [copied, saved, _] = macro_assembler.roles().float_scratch;
+                    let through = match from {
+                        SlotSpot::Slot(from) => {
+                            let through = match into {
+                                SlotSpot::Slot(_) => copied,
+                                SlotSpot::Scratch => saved,
+                            };
+                            macro_assembler.load_physical_raw(through, from.0);
+                            through
+                        }
+                        SlotSpot::Scratch => saved,
+                    };
+                    if let SlotSpot::Slot(into) = into {
+                        macro_assembler.store_physical_raw(into.0, through);
+                    }
                 }
-                // Through the register a raw copy goes through, which holds
-                // nothing between two moves.
-                Move::CopyWordRaw { register, slot, .. } => {
-                    let [copied, ..] = macro_assembler.roles().float_scratch;
-                    macro_assembler.load_physical_raw(copied, register);
-                    macro_assembler.store_float(slot, copied);
-                }
-                Move::LoadWordRaw { slot, into, .. } => macro_assembler.load_raw_word(into, slot),
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);
                 }
@@ -932,14 +922,15 @@ impl Emitter<'_> {
         let definition = use_position + 1;
         let defined_in = |value: ValueId| match self.allocation.location_of(value, definition) {
             Location::Register(register) => Some(register),
-            Location::FrameWord
+            Location::Slot(_)
+            | Location::Constant(_)
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
             | Location::RawSlot(_) => None,
         };
         match node {
-            // A read only a frame node takes is not loaded: the frame
-            // word holds it.
+            // A read only a frame node takes is not loaded: the frame's
+            // word holds it, and the template is handed that.
             Node::FrameRead { register, value } => {
                 if let Some(target) = defined_in(*value) {
                     body.macro_assembler
@@ -952,8 +943,7 @@ impl Emitter<'_> {
                 }
             }
             // The block is made by the exit that finds it live; until then
-            // every frame word bound to it holds `nil`, a word the
-            // collector may trace.
+            // the code takes it for `nil`.
             Node::EliminatedBlock { value, .. } => {
                 if let Some(target) = defined_in(*value) {
                     body.macro_assembler
@@ -968,8 +958,14 @@ impl Emitter<'_> {
                     body.macro_assembler.load_physical_header(target, receiver);
                 }
             }
-            // A binding, which the write-backs store.
+            // A binding, which the descriptions name.
             Node::Copy { .. } => {}
+            // Where the blocks that name the register read it.
+            Node::StoreShared { register, source } => {
+                let source = self.register_of(*source, use_position);
+                body.macro_assembler
+                    .store_physical_register(*register, source);
+            }
             Node::OwnSlotLoad {
                 value,
                 receiver,
@@ -1164,9 +1160,6 @@ impl Emitter<'_> {
                     Self::new_array(body, class, size, defined_in(*value), (declined, eden_full));
                 }
             }
-            // Its registers are the callee's: what the sender held there
-            // is never stored.
-            Node::Overlay { .. } => {}
             Node::EnterOwnSlotLevel { level } => {
                 self.enter_own_slot_level(body, block_id, *level, use_position);
             }
@@ -1506,28 +1499,11 @@ impl Emitter<'_> {
                     macro_assembler.move_register(target, result);
                 }
             }
-            Node::FloatForBlocks {
-                program_counter,
-                value,
-                input,
-                cached,
-                noted,
-            } => {
-                let scope = self.graph.block(block_id).scope;
-                let target = defined_in(*value);
-                self.float_for_blocks(
-                    body,
-                    (scope, *program_counter),
-                    (*input, *cached, noted),
-                    target,
-                    use_position,
-                );
-            }
             Node::Frame {
                 scope,
                 program_counter,
                 instruction,
-                reads,
+                written,
                 ..
             } => self.frame_node(
                 body,
@@ -1536,7 +1512,7 @@ impl Emitter<'_> {
                 *scope,
                 *program_counter,
                 instruction,
-                reads,
+                *written,
                 use_position,
             ),
         }
@@ -1553,55 +1529,6 @@ impl Emitter<'_> {
         let assembler = macro_assembler.assembler();
         assembler.compare_immediate(result, Heap::machine_layout().nil_word);
         assembler.jump_if(Condition::NotEqual, taken);
-    }
-
-    /// `Node::FloatForBlocks` of `input` for the blocks of the scopes
-    /// `noted`: `cached` where it is a word, a `Float` made where one of the
-    /// scopes made such a block, whose flags are tested, and `nil`. A full
-    /// eden exits as a tagging's does.
-    fn float_for_blocks(
-        &mut self,
-        body: &mut BodyAssembler,
-        (scope, program_counter): (ScopeId, u32),
-        (input, cached, noted): (ValueId, Option<ValueId>, &[ScopeId]),
-        target: Option<Register>,
-        use_position: u32,
-    ) {
-        #[cfg(all(test, debug_assertions))]
-        crate::jit::leaving_tests::record_float_for_blocks(noted);
-        let float = self.float_register_of(input, use_position);
-        let cached = cached.map(|cached| self.register_of(cached, use_position));
-        let eden_full = self.eden_full_out_of_line(body, use_position, program_counter, scope);
-        let macro_assembler = &mut body.macro_assembler;
-        let temporaries = macro_assembler.roles().integer_temporaries();
-        let (result, scratch) = (
-            macro_assembler.temporary(temporaries.left),
-            macro_assembler.temporary(temporaries.right),
-        );
-        let (made, done) = {
-            let assembler = macro_assembler.assembler();
-            (assembler.label(), assembler.label())
-        };
-        if let Some(cached) = cached {
-            Self::take_cached(macro_assembler, cached, result, done);
-        }
-        for scope in noted {
-            let scope = self.scope(*scope);
-            let divorce = Heap::machine_divorce(scope.facts.argument_count);
-            macro_assembler.load_physical_header(result, scope.offset + divorce.flags_register);
-            let assembler = macro_assembler.assembler();
-            assembler.test_immediate(result, divorce.retains_registers_bit);
-            assembler.jump_if(Condition::NotEqual, made);
-        }
-        let assembler = macro_assembler.assembler();
-        assembler.move_immediate(result, crate::heap::Immediate::NIL.bits());
-        assembler.jump(done);
-        assembler.bind(made);
-        macro_assembler.float_result(float, result, scratch, eden_full);
-        macro_assembler.assembler().bind(done);
-        if let Some(target) = target {
-            macro_assembler.move_register(target, result);
-        }
     }
 
     /// `operation` of the operands in `receiver` and `argument`, which it
@@ -1877,12 +1804,17 @@ impl Emitter<'_> {
 
     /// The `^` at `register` of an inlined block whose home is the body's own
     /// scope, as the frame node it is where blocks share registers with the
-    /// code (`build::build_inlined_copy`): with every register such a block
-    /// names in its frame word, the frame is divorced and the value taken
-    /// from the word the node's write-back left it in, which the divorce
-    /// reads at most. The frame register stands at the inlined scope's
+    /// code (`build::build_inlined_copy`): the value kept in the scope's own
+    /// register, which no block names, while the leaf divorces the frame. The
+    /// frame register stands at the inlined scope's
     /// register 0, from where it moves back.
     fn return_from_block(body: &mut BodyAssembler, own: &ScopeFacts, register: u16) -> Lowering {
+        let value = body.operand(register);
+        let through = body.macro_assembler.roles().leaf_result;
+        let register = body.macro_assembler.frame_operand_slot(register).0;
+        let value = body.macro_assembler.operand_in_register(value, through);
+        body.macro_assembler
+            .store_physical_register(register, value);
         Self::shift_to(body, 0);
         body.enter_scope(own);
         // The leaf ends the frame: nothing goes on in it or reads its
@@ -1897,13 +1829,10 @@ impl Emitter<'_> {
         Lowering::Transfer
     }
 
-    /// A frame node: the write-back the allocation owes the frame there,
-    /// then the instruction by the template the baseline's arm for it
-    /// emits, with nothing held, the frame register at the register 0 of
-    /// the node's scope and the scope's facts. What the instruction reads
-    /// from its frame lies in the frame's words then, and a value a machine
-    /// register holds as well is handed over there, where an operand may
-    /// lie in it (`BodyAssembler::operands_in_registers`).
+    /// A frame node: the instruction by the template the baseline's arm for
+    /// it emits, with nothing held, the frame register at the register 0 of
+    /// the node's scope and the scope's facts, handed where each value it
+    /// reads lies and where its result goes (`BodyAssembler::operands`).
     #[expect(
         clippy::too_many_arguments,
         reason = "the node's fields, as the block's walk hands them over"
@@ -1916,28 +1845,16 @@ impl Emitter<'_> {
         scope: ScopeId,
         program_counter: u32,
         instruction: &SnapshotInstruction,
-        reads: &[(u16, ValueId)],
+        written: Option<(u16, ValueId)>,
         use_position: u32,
     ) {
         let (point_index, point) = self.points[&use_position];
         debug_assert_eq!(
             (point.block, point.kind),
             (block_id, PointKind::Frame { node: index }),
-            "internal: a frame node's write-back is its own"
+            "internal: a frame node's places are its own"
         );
-        // The write-back belongs to the instruction: it is what the frame
-        // owes the template.
         self.record_position(body, Some((scope, program_counter)));
-        for (_, from, slot) in &point.raw_stores {
-            body.macro_assembler.store_float(*slot, *from);
-        }
-        for (register, _, location) in &point.stores {
-            let Location::Register(from) = location else {
-                panic!("internal: a value not in its frame word is in a register");
-            };
-            body.macro_assembler
-                .store_physical_register(*register, *from);
-        }
         body.macro_assembler.hold_values(&[], &[]);
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
@@ -1945,8 +1862,13 @@ impl Emitter<'_> {
         body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
-        body.operands_in_registers =
-            self.operands_in_registers(body.macro_assembler.roles(), reads, use_position);
+        body.operands = (point.operands.iter())
+            .map(|(register, place)| (*register, Self::operand_at(*place)))
+            .collect();
+        body.result = written.map(|(register, value)| {
+            let place = self.allocation.location_of(value, use_position + 1);
+            (register, Self::operand_at(place))
+        });
         body.literal_row = emitted
             .snapshot
             .literal_rows
@@ -1955,8 +1877,7 @@ impl Emitter<'_> {
             .flatten();
         body.macro_assembler.set_program_counter(program_counter);
         // Under the stress mode `FORCE_DEOPTS` the point may hand its
-        // instruction to the interpreter here, after the write-back and before
-        // the template, exactly where the template's own exits leave.
+        // instruction to the interpreter here, before the template, exactly where the template's own exits leave.
         body.macro_assembler
             .count_down_to_deoptimize(program_counter);
         // A template's own jump goes where the graph says: a mirror send's
@@ -2002,8 +1923,9 @@ impl Emitter<'_> {
         // the block's code. In the body's own scope the block is made over
         // the frame, whose object it names, which its first block makes and
         // every later one shares (`closures::make_closure`): every register
-        // it copies or names is in its frame word, since the plan lets no
-        // block it eliminates lie in one of them. In an inlined scope,
+        // it names is in its frame word (`Node::StoreShared`), and one it
+        // copies is an operand, since the plan lets no block it eliminates
+        // lie in one of them. In an inlined scope,
         // which has no frame of its own to reify, the interpreter makes it,
         // once the exit has materialized the scopes.
         let lowering = match instruction {
@@ -2031,7 +1953,7 @@ impl Emitter<'_> {
             }
             // An inlined block's `^` from the body's own frame.
             SnapshotInstruction::NonLocalReturn { register } if inlined => {
-                Self::return_from_block(body, &own, offset + register)
+                Self::return_from_block(body, &own, *register)
             }
             other => lower(
                 &other
@@ -2041,7 +1963,8 @@ impl Emitter<'_> {
             ),
         };
         body.finish_lowering(lowering);
-        body.operands_in_registers.clear();
+        body.operands.clear();
+        body.result = None;
         body.macro_assembler.assembler().bind(after);
         body.enter_scope(&own);
         body.macro_assembler.set_site(Site::Undescribed);
@@ -2190,9 +2113,9 @@ impl Emitter<'_> {
             End::FrameJump {
                 next: fall_through, ..
             } => {
-                // The frame node it ends with holds no value past it, so no
-                // way out owes a move: one set of moves here would serve
-                // the template's jump and the fall-through alike.
+                // Neither way enters a merge, so none owes a move: one set
+                // of moves here would serve the template's jump and the
+                // fall-through alike.
                 debug_assert!(
                     self.allocation.moves_at(end_definition).is_empty(),
                     "internal: a frame jump's ways out move nothing"
@@ -2244,9 +2167,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// A back edge's count and poll, whose write-back lies on the way to
-    /// its exit alone: a loop that finds no safepoint requested stores
-    /// nothing.
+    /// A back edge's count and poll, whose exit lies out of line.
     fn back_edge(
         &mut self,
         body: &mut BodyAssembler,
@@ -2258,43 +2179,22 @@ impl Emitter<'_> {
         debug_assert_eq!(
             (point.block, point.kind),
             (block_id, PointKind::Poll),
-            "internal: a back edge's write-back is its poll's"
+            "internal: a back edge's places are its poll's"
         );
         debug_assert!(
             self.metadata.points[point_index].scopes[0].program_counter
                 == self.graph.block(head).stands_at.1,
             "internal: a poll exits at its loop head"
         );
-        let stores = point
-            .stores
-            .iter()
-            .map(|(register, _, location)| match location {
-                Location::Register(from) => (*register, *from),
-                Location::FrameWord
-                | Location::EliminatedBlock(_)
-                | Location::FloatRegister(_)
-                | Location::RawSlot(_) => {
-                    panic!("internal: a value not in its frame word is in a register")
-                }
-            })
-            .collect();
-        let raw_stores = point
-            .raw_stores
-            .iter()
-            .map(|(_, from, slot)| (*from, *slot))
-            .collect();
         let label = body.macro_assembler.assembler().label();
         body.macro_assembler.count_back_edge();
-        // `FORCE_DEOPTS`'s exit at a back edge is the poll's own,
-        // whose write-back lies on its way alone.
+        // `FORCE_DEOPTS`'s exit at a back edge is the poll's own.
         body.macro_assembler.count_down_to(label);
         body.macro_assembler.poll_to(label);
         let resume = body.macro_assembler.assembler().label();
         body.macro_assembler.assembler().bind(resume);
         self.polls.push(Poll {
             label,
-            stores,
-            raw_stores,
             point: point_index,
             position: end_use,
             resume,
@@ -2426,8 +2326,8 @@ impl Emitter<'_> {
         }
     }
 
-    /// Each back edge's way to its exit: the write-back, then the exit at
-    /// the loop's head, where the interpreter takes the safepoint; and past
+    /// Each back edge's way to its exit at the loop's head, where the
+    /// interpreter takes the safepoint; and past
     /// all of them each head's entry (`emit_head_entries`).
     fn emit_polls(&mut self, body: &mut BodyAssembler) {
         let mut exits = Vec::new();
@@ -2439,12 +2339,6 @@ impl Emitter<'_> {
             let position = Some((innermost.scope, innermost.program_counter));
             self.record_position(body, position);
             body.macro_assembler.assume_frame_shift(0);
-            for (from, slot) in poll.raw_stores {
-                body.macro_assembler.store_float(slot, from);
-            }
-            for (register, from) in poll.stores {
-                body.macro_assembler.store_physical_register(register, from);
-            }
             body.macro_assembler.set_site(Self::site_of(poll.point));
             let program_counter = self.metadata.points[poll.point].scopes[0].program_counter;
             let exit = body
@@ -2473,7 +2367,6 @@ impl Emitter<'_> {
     /// it brings (`metadata::head_restores`), then the jump to the head. The
     /// head's own label takes the frame as the back edge leaves it.
     fn emit_head_entries(&mut self, body: &mut BodyAssembler, exits: Vec<(BlockId, Label, usize)>) {
-        let reads = super::metadata::ReadsOn::of_graph(self.graph);
         let mut heads: std::collections::BTreeMap<BlockId, Vec<(Label, usize)>> =
             std::collections::BTreeMap::new();
         for (head, exit, point) in exits {
@@ -2482,13 +2375,9 @@ impl Emitter<'_> {
         for (head, polls) in heads {
             // Every poll of a head stands where the head does.
             let described = &self.metadata.points[polls[0].1];
-            let Some(restores) = super::metadata::head_restores(
-                self.graph,
-                self.allocation,
-                described,
-                head,
-                &reads,
-            ) else {
+            let Some(restores) =
+                super::metadata::head_restores(self.graph, self.allocation, described, head)
+            else {
                 continue;
             };
             let innermost = &described.scopes[0];
@@ -2501,13 +2390,11 @@ impl Emitter<'_> {
             // them, are no temporary's.
             self.hold(body, self.allocation.positions.phi_definition(head));
             #[cfg(test)]
-            let rewrites_lost_words = restores.iter().any(|restore| !restore.lost.is_empty());
-            #[cfg(test)]
             let machine_sources: Vec<u16> = restores
                 .iter()
-                .filter(|restore| matches!(restore.place, HeadPlace::Machine(_)))
-                .filter_map(|restore| match restore.source {
-                    HeadSource::Frame(register) => Some(register),
+                .filter(|restore| restore.register.is_some())
+                .filter_map(|restore| match &restore.source {
+                    HeadSource::Frame(register) => Some(*register),
                     HeadSource::Retained(_) | HeadSource::Word(_) => None,
                 })
                 .collect();
@@ -2525,8 +2412,6 @@ impl Emitter<'_> {
                         .expect("internal: a body's points are numbered in 32 bits"),
                     head,
                     #[cfg(test)]
-                    rewrites_lost_words,
-                    #[cfg(test)]
                     machine_sources: machine_sources.clone(),
                 });
             }
@@ -2534,38 +2419,47 @@ impl Emitter<'_> {
     }
 
     /// Emits `restore`: its word from the frame or its constant into the
-    /// machine register the head holds the value in, or into a temporary,
-    /// then into each frame word lost; a `Float64`'s, decoded as a float
-    /// operation decodes an operand, into its raw slot. The decode cannot
-    /// decline (`HeadPlace::Raw`): a decline is a defect, which stops the
-    /// program -- but of a word kept for a block alone, which the frame may
-    /// have dropped (`HeadSource::Retained`) and is not brought then.
+    /// machine register and the slot the head holds the value in; a
+    /// `Float64`'s, decoded as a float operation decodes an operand, into its
+    /// slot. The decode cannot decline (`HeadSlot::Raw`): a decline is a
+    /// defect, which stops the program -- but of a word kept for a block
+    /// alone, which the frame may have dropped (`HeadSource::Retained`) and is
+    /// not brought then. Of several such words the last the frame still keeps
+    /// is brought: each scope's register holds the value where that scope made
+    /// a block, and what a collection left otherwise.
     fn restore(body: &mut BodyAssembler, restore: &super::metadata::HeadRestore) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
-        let word = match restore.place {
-            HeadPlace::Machine(register) => register,
-            HeadPlace::Raw(_) | HeadPlace::WordSlot(_) | HeadPlace::Words => {
-                macro_assembler.temporary(temporaries.left)
-            }
-        };
-        match restore.source {
-            HeadSource::Frame(register) => macro_assembler.load_physical_register(word, register),
-            HeadSource::Retained(register) => {
-                macro_assembler.load_physical_unchecked_word(word, register);
-            }
-            HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
-        }
-        for register in &restore.lost {
-            macro_assembler.store_physical_register(*register, word);
-        }
-        if let HeadPlace::WordSlot(slot) = restore.place {
-            macro_assembler.store_raw_word(slot, word);
-        }
-        let HeadPlace::Raw(slot) = restore.place else {
-            return;
+        let word = match restore.register {
+            Some(register) => register,
+            None => macro_assembler.temporary(temporaries.left),
         };
         let scratch = macro_assembler.temporary(temporaries.right);
+        match &restore.source {
+            HeadSource::Frame(register) => macro_assembler.load_physical_register(word, *register),
+            HeadSource::Retained(registers) => {
+                let (first, others) = registers
+                    .split_first()
+                    .expect("internal: a value kept for blocks is in one's register");
+                macro_assembler.load_physical_unchecked_word(word, *first);
+                for register in others {
+                    macro_assembler.load_physical_unchecked_word(scratch, *register);
+                    let dropped = macro_assembler.assembler().label();
+                    macro_assembler.jump_if_dropped(scratch, dropped);
+                    macro_assembler.move_register(word, scratch);
+                    macro_assembler.assembler().bind(dropped);
+                }
+            }
+            HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, *bits),
+        }
+        let slot = match restore.slot {
+            None => return,
+            Some(HeadSlot::Word(slot)) => {
+                macro_assembler.store_physical_register(slot.0, word);
+                return;
+            }
+            Some(HeadSlot::Raw(slot)) => slot,
+        };
         let double = macro_assembler.roles().float_scratch[0];
         let (declined, decoded) = (
             macro_assembler.assembler().label(),
@@ -2670,17 +2564,19 @@ mod tests {
         machine.run(entry, frame, 0, false, &mut (), &[]).0
     }
 
-    /// `run` of `snapshot`, which traps, and what the description of the
-    /// trap says each register of its frame holds, each place read as the
-    /// exit reads it: a frame word, a constant or a machine register the
-    /// exit stub saved.
-    fn run_to_a_trap(snapshot: &Snapshot, frame: &mut [u64]) -> (MachineExit, Vec<(u16, u64)>) {
-        use crate::jit::optimizing::description::DescribedPlace;
-        use crate::jit::stubs::{BlockWord, SavedRegisters};
-
+    /// `run` of `snapshot`, which leaves its code, and what the description of
+    /// the address it left at says each register of its frame holds
+    /// (`held_at`).
+    fn run_described(
+        snapshot: &Snapshot,
+        frame: &mut [u64],
+        exit_at_every_poll: bool,
+    ) -> (MachineExit, Vec<(u16, u64)>) {
+        let mut macro_assembler = MacroAssembler::new(Abi::host());
+        macro_assembler.set_exit_at_every_poll(exit_at_every_poll);
         let optimized = compile(
             snapshot,
-            MacroAssembler::new(Abi::host()),
+            macro_assembler,
             BodyRole::Method,
             false,
             Speculation::Traps,
@@ -2691,29 +2587,46 @@ mod tests {
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
         machine.lay_frames(snapshot.facts.argument_count, optimized.layout.extent);
         let (exit, block) = machine.run(entry, frame, 0, false, &mut (), &[]);
-        let offset = block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+        let left_at = block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+        let held = held_at(&optimized, left_at, |word| block[word], frame);
+        (exit, held)
+    }
+
+    /// What the description of `optimized`'s code at `left_at` says each
+    /// register of the body's frame holds, each place read as the exit reads
+    /// it: a frame word, a constant or a machine register the exit stub saved
+    /// in the block.
+    fn held_at(
+        optimized: &crate::jit::optimizing::emit::OptimizedBody,
+        left_at: u64,
+        block: impl Fn(usize) -> u64,
+        frame: &[u64],
+    ) -> Vec<(u16, u64)> {
+        use crate::jit::optimizing::description::DescribedPlace;
+        use crate::jit::stubs::SavedRegisters;
+
         let point = optimized
             .descriptions
-            .point(u32::try_from(offset).expect("inside the body"))
-            .expect("a trap is described");
-        let held = point.scopes[0]
+            .point(u32::try_from(left_at).expect("inside the body"))
+            .expect("every address the code is left at is described");
+        point.scopes[0]
             .registers
             .iter()
             .map(|(register, place)| {
                 let bits = match place {
                     DescribedPlace::Tagged(slot) => frame[usize::from(slot.0)],
                     DescribedPlace::Constant(bits) => *bits,
-                    DescribedPlace::Register(number) => block[SavedRegisters::word_of(*number)],
+                    DescribedPlace::Register(number) => block(SavedRegisters::word_of(*number)),
                     other => panic!("no float is here: {other:?}"),
                 };
                 (*register, bits)
             })
-            .collect();
-        (exit, held)
+            .collect()
     }
 
     /// `r14 := 0; loop: r14 := r14 + 1; r15 := r14 < 1000; BranchIfTrue
-    /// r15 loop; Return r14`, each fast path's fallback an uncached send.
+    /// r15 loop; Return r14`, each fast path's fallback an uncached send laid
+    /// out beside it, as the compiler lays one.
     /// Registers 14 on are a method's locals past its header.
     fn counting_loop() -> Snapshot {
         test_snapshot_with_arguments(
@@ -2726,24 +2639,24 @@ mod tests {
                     destination: 14,
                     left: 14,
                     right: 16,
-                    target: 7,
+                    target: 5,
                 },
+                Instruction::Jump { target: 6 },
+                test_send(14, 16, 14),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
                     destination: 15,
                     left: 14,
                     right: 17,
-                    target: 9,
+                    target: 8,
                 },
+                Instruction::Jump { target: 9 },
+                test_send(14, 17, 15),
                 Instruction::BranchIfTrue {
                     register: 15,
                     target: 3,
                 },
                 Instruction::Return { register: 14 },
-                test_send(14, 16, 14),
-                Instruction::Jump { target: 4 },
-                test_send(14, 17, 15),
-                Instruction::Jump { target: 5 },
             ],
             0,
         )
@@ -2760,19 +2673,21 @@ mod tests {
         );
     }
 
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_optimized_loop_writes_its_counter_back_before_its_poll_exits() {
+    fn an_optimized_loop_s_poll_says_where_its_counter_is() {
         let mut frame = [0u64; 64];
-        assert_eq!(
-            run(&counting_loop(), &mut frame, true),
-            MachineExit::Safepoint { program_counter: 3 }
-        );
-        assert_eq!(frame[14], small_integer(1), "written back");
-        assert_eq!(frame[15], boolean(true), "written back");
+        let (exit, held) = run_described(&counting_loop(), &mut frame, true);
+        assert_eq!(exit, MachineExit::Safepoint { program_counter: 3 });
+        assert!(held.contains(&(14, small_integer(1))), "{held:x?}");
+        // The condition is read before the poll and not again.
+        assert!(held.iter().all(|(register, _)| *register != 15));
+        assert_eq!(frame[14], 0, "the counter is stored nowhere");
     }
 
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_overflow_takes_the_fallback_send_with_the_operands_in_their_frame_words() {
+    fn an_overflow_takes_the_fallback_send_which_says_where_its_operands_are() {
         let snapshot = test_snapshot_with_arguments(
             vec![
                 literal(14, SMALL_INTEGER_MAX),
@@ -2791,19 +2706,19 @@ mod tests {
         );
         let mut frame = [0u64; 64];
         frame[15] = 0x5A5A;
-        assert_eq!(
-            run(&snapshot, &mut frame, false),
-            MachineExit::Reexecute { program_counter: 3 }
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
+        assert_eq!(exit, MachineExit::Reexecute { program_counter: 3 });
+        assert!(
+            held.contains(&(14, small_integer(SMALL_INTEGER_MAX))),
+            "{held:x?}"
         );
-        assert_eq!(frame[14], small_integer(SMALL_INTEGER_MAX));
         assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
     }
 
     /// An operation whose fallback is the way the program takes is its
     /// send alone: on operands its fast path would answer, the code goes
     /// to the send at the fallback's own program counter, the operand
-    /// written back and the destination untouched, as the interpreter's
-    /// failing instruction leaves the frame there.
+    /// where the send's description says and the destination untouched.
     #[test]
     fn a_taken_fallback_is_sent_at_its_own_program_counter_without_the_fast_path() {
         let mut snapshot = test_snapshot_with_arguments(
@@ -2825,11 +2740,9 @@ mod tests {
         snapshot.fallback_taken[1] = true;
         let mut frame = [0u64; 64];
         frame[15] = 0x5A5A;
-        assert_eq!(
-            run(&snapshot, &mut frame, false),
-            MachineExit::Reexecute { program_counter: 3 }
-        );
-        assert_eq!(frame[14], small_integer(1), "written back for the send");
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
+        assert_eq!(exit, MachineExit::Reexecute { program_counter: 3 });
+        assert!(held.contains(&(14, small_integer(1))), "{held:x?}");
         assert_eq!(frame[15], 0x5A5A, "no fast path wrote it");
     }
 
@@ -2979,8 +2892,9 @@ mod tests {
     }
 
     /// `customized_lazy_getter` run on a receiver whose field 4 holds
-    /// `slot`, in an object space of its own.
-    fn run_lazy_getter(slot: u64) -> (MachineExit, [u64; 64]) {
+    /// `slot`, in an object space of its own: the exit and what each register
+    /// holds there (`held_at`), none where the code returned.
+    fn run_lazy_getter(slot: u64) -> (MachineExit, Vec<(u16, u64)>) {
         let optimized = compile(
             &customized_lazy_getter(),
             MacroAssembler::new(Abi::host()),
@@ -3005,8 +2919,15 @@ mod tests {
         let mut frame = [0u64; 64];
         frame[usize::from(crate::heap::Heap::receiver_register(0))] =
             u64::try_from(receiver).expect("small");
-        let exit = machine.run(entry, &mut frame, 0, false, &mut (), &[]).0;
-        (exit, frame)
+        let (exit, block) = machine.run(entry, &mut frame, 0, false, &mut (), &[]);
+        let held = if matches!(exit, MachineExit::Returned { .. }) {
+            Vec::new()
+        } else {
+            let left_at =
+                block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+            held_at(&optimized, left_at, |word| block[word], &frame)
+        };
+        (exit, held)
     }
 
     /// A copy's lazy getter reads its slot at the fixed field its key's
@@ -3020,9 +2941,9 @@ mod tests {
                 value: small_integer(42)
             }
         );
-        let (exit, frame) = run_lazy_getter(Immediate::NIL.bits());
+        let (exit, held) = run_lazy_getter(Immediate::NIL.bits());
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 2 });
-        assert_eq!(frame[14], 64, "the receiver, written back for the send");
+        assert!(held.contains(&(14, 64)), "the receiver: {held:x?}");
     }
 
     /// Every body of the corpus and of the shipped library that reads an
@@ -3306,8 +3227,10 @@ mod tests {
                     destination: 17,
                     left: 0,
                     right: 1,
-                    target: 3,
+                    target: 2,
                 },
+                Instruction::Jump { target: 3 },
+                test_send(0, 1, 17),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
                     destination: 18,
@@ -3315,9 +3238,7 @@ mod tests {
                     right: 2,
                     target: 5,
                 },
-                Instruction::Return { register: 18 },
-                test_send(0, 1, 17),
-                Instruction::Jump { target: 1 },
+                Instruction::Jump { target: 6 },
                 test_send(17, 2, 18),
                 Instruction::Return { register: 18 },
             ],
@@ -3325,7 +3246,7 @@ mod tests {
         );
         if unrun {
             unrun_site(&mut snapshot, 0, 0);
-            unrun_site(&mut snapshot, 1, 1);
+            unrun_site(&mut snapshot, 3, 1);
         }
         snapshot
     }
@@ -3384,7 +3305,7 @@ mod tests {
         frame[receiver] = 0x40;
         frame[16] = 0x5A5A;
         frame[14] = 0x5A5A;
-        let (exit, held) = run_to_a_trap(&snapshot, &mut frame);
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
         assert_eq!(
             exit,
             MachineExit::Trap {
@@ -3470,7 +3391,7 @@ mod tests {
         );
         unrun_site(&mut snapshot, 1, 2);
         let mut frame = [0u64; 64];
-        let (exit, held) = run_to_a_trap(&snapshot, &mut frame);
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
         assert_eq!(
             exit,
             MachineExit::Trap {

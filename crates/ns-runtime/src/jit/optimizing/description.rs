@@ -31,7 +31,7 @@ use crate::heap::walk::{PhysicalFrame, StackPosition};
 /// 0. A type of its own beside `StackPosition`, which counts from the
 /// stack's outermost end: a description is one a copy and does not know
 /// where a frame of it stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FrameSlot(pub(crate) u16);
 
 impl FrameSlot {
@@ -162,48 +162,54 @@ pub(crate) struct Point {
     pub(crate) objects: Vec<VirtualObject>,
 }
 
-/// Adds to `map` the tagged words `places` name, those of each block they
-/// name among `objects` and of the blocks it copied with them.
-fn add_tagged_words(
-    map: &mut Vec<u64>,
+/// Hands `visit` each of `places` but the blocks among `objects` they name,
+/// and for those the places of what they copied.
+fn each_place(
     places: impl Iterator<Item = DescribedPlace>,
     objects: &[VirtualObject],
+    mut visit: impl FnMut(DescribedPlace),
 ) {
     let mut followed = vec![false; objects.len()];
     // The blocks named and not followed yet.
     let mut pending: Vec<u16> = Vec::new();
+    let mut meet = |pending: &mut Vec<u16>, place: DescribedPlace| match place {
+        DescribedPlace::Virtual(number) => pending.push(number),
+        place => visit(place),
+    };
     for place in places {
-        add_tagged_word(map, &mut pending, place);
+        meet(&mut pending, place);
     }
     while let Some(number) = pending.pop() {
         let number = usize::from(number);
         if !std::mem::replace(&mut followed[number], true) {
             let VirtualObject::Block { copied, .. } = &objects[number];
             for (_, place) in copied {
-                add_tagged_word(map, &mut pending, *place);
+                meet(&mut pending, *place);
             }
         }
     }
 }
 
-/// Adds the tagged word `place` names to `map`, or the block it names to
-/// `pending`.
-fn add_tagged_word(map: &mut Vec<u64>, pending: &mut Vec<u16>, place: DescribedPlace) {
-    match place {
-        DescribedPlace::Tagged(slot) => add_slot(map, slot),
-        DescribedPlace::Virtual(number) => pending.push(number),
-        DescribedPlace::Raw(_)
-        | DescribedPlace::Constant(_)
-        | DescribedPlace::Register(_)
-        | DescribedPlace::FloatRegister(_) => {}
-    }
+/// The map of the tagged words of the frame that `places` and the blocks
+/// among `objects` they name lie in.
+fn tagged_words_of(
+    places: impl Iterator<Item = DescribedPlace>,
+    objects: &[VirtualObject],
+) -> Vec<u64> {
+    let mut map = Vec::new();
+    each_place(places, objects, |place| {
+        if let DescribedPlace::Tagged(slot) = place {
+            add_slot(&mut map, slot);
+        }
+    });
+    map
 }
 
 impl Point {
-    /// The map of every tagged word of the frame a place of the point
-    /// names, but for those only a retaining scope needs.
-    fn tagged_words(&self) -> Vec<u64> {
-        let places = self.scopes.iter().flat_map(|scope| {
+    /// Every place the point names, but for those only a retaining scope
+    /// needs.
+    fn places(&self) -> impl Iterator<Item = DescribedPlace> + '_ {
+        self.scopes.iter().flat_map(|scope| {
             std::iter::once(scope.receiver)
                 .chain(scope.runs)
                 .chain(scope.registers.iter().map(|(_, place)| *place))
@@ -213,10 +219,13 @@ impl Point {
                         .iter()
                         .map(|(_, slot)| DescribedPlace::Tagged(*slot))
                 }))
-        });
-        let mut map = Vec::new();
-        add_tagged_words(&mut map, places, &self.objects);
-        map
+        })
+    }
+
+    /// The map of every tagged word of the frame a place of the point
+    /// names, but for those only a retaining scope needs.
+    fn tagged_words(&self) -> Vec<u64> {
+        tagged_words_of(self.places(), &self.objects)
     }
 
     /// For each scope whose run decides whether it retains its registers,
@@ -227,9 +236,7 @@ impl Point {
             .filter_map(|scope| scope.retained.as_ref())
             .map(|retained| {
                 let places = retained.registers.iter().map(|(_, place)| *place);
-                let mut map = Vec::new();
-                add_tagged_words(&mut map, places, &self.objects);
-                (retained.noted, map)
+                (retained.noted, tagged_words_of(places, &self.objects))
             })
     }
 }
@@ -252,6 +259,26 @@ impl Point {
                 visit_all(&words);
             }
         }
+    }
+
+    /// Hands `visit` every machine register a place of the point names a
+    /// tagged word in, as `each_tagged_word` does the words of the frame:
+    /// what a frame node's template takes an operand in, which only its exits
+    /// and a refused call find there.
+    pub(crate) fn each_tagged_register(
+        &self,
+        holds: impl Fn(NotedWord) -> bool,
+        mut visit: impl FnMut(u8),
+    ) {
+        let retained = (self.scopes.iter())
+            .filter_map(|scope| scope.retained.as_ref())
+            .filter(|retained| holds(retained.noted))
+            .flat_map(|retained| retained.registers.iter().map(|(_, place)| *place));
+        each_place(self.places().chain(retained), &self.objects, |place| {
+            if let DescribedPlace::Register(number) = place {
+                visit(number);
+            }
+        });
     }
 }
 
