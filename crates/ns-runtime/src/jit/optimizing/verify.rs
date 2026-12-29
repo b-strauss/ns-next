@@ -276,8 +276,8 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
         let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
             .map(|phi| (phi.value, phi.inputs[way]))
             .collect();
-        let entry = entries[into.index()].iter().flatten();
-        for (register, (assumed, brought)) in (0..).zip(entry.zip(bindings)) {
+        let entry = entries.all_at(into).unwrap_or_default();
+        for (register, (assumed, brought)) in (0..).zip(entry.into_iter().zip(bindings)) {
             let expected = assumed.map(|value| inputs.get(&value).copied().unwrap_or(value));
             let agrees = match (expected, *brought) {
                 (None, _) => true,
@@ -296,7 +296,7 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
         Ok(())
     };
     for id in &order {
-        let Some(mut bindings) = entries[id.index()].clone() else {
+        let Some(mut bindings) = entries.all_at(*id) else {
             continue;
         };
         let block = graph.block(*id);

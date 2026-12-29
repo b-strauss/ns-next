@@ -64,8 +64,11 @@ use ns_assembler::{FloatRegister, Register};
 use super::description::FrameSlot;
 use super::graph::HeaderBinding;
 use super::graph::{Block, BlockId, Graph, Node, Phi, Representation, ScopeId, ValueId};
-use super::liveness::{Bindings, Intervals, PointKind, Positions, UnnamedThere, bind, poll_target};
+use super::liveness::{
+    BoundRegisters, EntryBindings, Intervals, PointKind, Positions, UnnamedThere, poll_target,
+};
 use super::plan::EliminatedId;
+use super::tries::{ValueSet, ValueSets};
 use crate::heap::Immediate;
 use crate::jit::macro_assembler::Roles;
 
@@ -186,9 +189,9 @@ pub(crate) struct Entry {
     pub(crate) machine: Vec<(Register, ValueId)>,
     /// The `Float64`s in float registers.
     pub(crate) floats: Vec<(FloatRegister, ValueId)>,
-    /// The values that lie elsewhere, in a register besides or not, and
-    /// where: in a slot, in a caller's word, or as a constant.
-    pub(crate) stable: Vec<(ValueId, Location)>,
+    /// The values that lie elsewhere, in a register besides or not: in a slot,
+    /// in a caller's word, or as a constant (`Allocation::stored_at`).
+    pub(crate) stored: ValueSet,
 }
 
 /// Where an interrupt point finds what its description names and its template
@@ -253,9 +256,16 @@ pub(crate) struct Allocation {
     /// The allocatable registers a frame node's template and the call it makes
     /// leave alone until neither can refuse (`Roles::takes_operand`).
     pub(crate) operand_registers: Vec<Register>,
-    /// Which value each register is bound to at each block's top, none for a
-    /// block not in the order (`liveness::entry_bindings`).
-    pub(crate) bindings_at: Vec<Bindings>,
+    /// Where each value lies without a machine register, by its id: in its
+    /// slot, in its caller's word, or as a constant. A property of the value,
+    /// so that a block's top need only say which values lie there
+    /// (`Entry::stored`). `None` for one never stored.
+    lies: Vec<Option<Location>>,
+    /// What keeps `Entry::stored`, and what two of them share once.
+    sets: ValueSets,
+    /// Which value each register is bound to at each block's top
+    /// (`liveness::entry_bindings`).
+    pub(crate) bindings_at: Rc<EntryBindings>,
     ranges: Vec<Vec<(u32, u32)>>,
     /// `Intervals::needed_at`'s.
     needed: Option<Vec<Vec<(u32, u32)>>>,
@@ -476,6 +486,17 @@ impl Allocation {
         held
     }
 
+    /// The values `entry` holds without a machine register, ascending, and
+    /// where each lies.
+    pub(crate) fn stored_at(&self, entry: &Entry) -> impl Iterator<Item = (ValueId, Location)> {
+        (self.sets.values(entry.stored).into_iter()).map(|value| (value, self.lies_at(value)))
+    }
+
+    /// Where `value`, stored before, lies without a machine register.
+    fn lies_at(&self, value: ValueId) -> Location {
+        self.lies[value.index()].expect("internal: a value stored lies somewhere")
+    }
+
     /// The moves at `position`.
     pub(crate) fn moves_at(&self, position: u32) -> &[Move] {
         self.moves.get(&position).map_or(&[], Vec::as_slice)
@@ -524,6 +545,7 @@ fn allocate_with<const FLOATS: bool>(
     } else {
         graph.raw_start
     };
+    let without_slot = without_slot(graph);
     let mut allocator = Allocator::<FLOATS> {
         graph,
         intervals,
@@ -540,10 +562,12 @@ fn allocate_with<const FLOATS: bool>(
         doubles: SlotPool::default(),
         slots: 0,
         flows_into: flows_into(graph),
-        without_slot: without_slot(graph),
-        expiring: BinaryHeap::new(),
+        without_slot: without_slot.clone(),
+        ending: Ending::of_ranges(&intervals.ranges),
+        next_uses: NextUses::of_intervals(intervals, |value| FLOATS && graph.is_float(value)),
+        recorded_in_registers: ValueSet::default(),
         state: State::empty(roles.allocatable.len(), float_allocatable.len()),
-        bindings: vec![None; intervals.register_count],
+        bindings: BoundRegisters::new(intervals.register_count),
         exits: BTreeMap::new(),
         allocation: Allocation {
             positions: intervals.positions.clone(),
@@ -563,9 +587,9 @@ fn allocate_with<const FLOATS: bool>(
             operand_registers: (roles.allocatable.iter().copied())
                 .filter(|register| roles.takes_operand(*register))
                 .collect(),
-            bindings_at: (intervals.entry_bindings.iter())
-                .map(|bindings| bindings.clone().unwrap_or_default())
-                .collect(),
+            lies: without_slot,
+            sets: intervals.sets.clone(),
+            bindings_at: Rc::clone(&intervals.entry_bindings),
             ranges: intervals.ranges.clone(),
             needed: intervals.needed.clone(),
         },
@@ -627,10 +651,9 @@ struct State {
     machine: Vec<Option<ValueId>>,
     /// The `Float64` in each of `Roles::float_allocatable`, by its index.
     floats: Vec<Option<ValueId>>,
-    /// Where each value lies that is found without a machine register: in
-    /// its slot, in its caller's word, or as a constant. A value in a register
-    /// may be here besides.
-    stable: BTreeMap<ValueId, Location>,
+    /// The values found without a machine register, where `Allocation::lies`
+    /// says. A value in a register may be here besides.
+    stored: ValueSet,
 }
 
 impl State {
@@ -638,7 +661,7 @@ impl State {
         State {
             machine: vec![None; registers],
             floats: vec![None; float_registers],
-            stable: BTreeMap::new(),
+            stored: ValueSet::default(),
         }
     }
 
@@ -650,13 +673,6 @@ impl State {
     /// The index of the float register that holds `value`.
     fn float_register_of(&self, value: ValueId) -> Option<usize> {
         self.floats.iter().position(|held| *held == Some(value))
-    }
-
-    fn keep_live(&mut self, intervals: &Intervals, position: u32) {
-        free_dead_slots(&mut self.machine, intervals, position);
-        free_dead_slots(&mut self.floats, intervals, position);
-        self.stable
-            .retain(|value, _| intervals.live_at(*value, position));
     }
 }
 
@@ -683,14 +699,18 @@ struct Allocator<'graph, const FLOATS: bool> {
     flows_into: Vec<Option<ValueId>>,
     /// Where each value lies that needs no slot (`without_slot`).
     without_slot: Vec<Option<Location>>,
-    /// Where the range each placed value lives in ends, the next to end
-    /// first, so that a node looks at the values that die there and at no
-    /// other. Made afresh at each block's top: within a block a value's range
-    /// has no hole.
-    expiring: BinaryHeap<Reverse<(u32, ValueId)>>,
+    /// Where the values' ranges end, so that a node looks at the values that
+    /// die there and at no other.
+    ending: Ending,
+    /// Which values are read next in a register, for the heads of loops.
+    next_uses: NextUses,
+    /// The values whose last record (`Allocation::location_at`) places them
+    /// in a machine register: of those a block is entered with elsewhere, the
+    /// ones recorded there.
+    recorded_in_registers: ValueSet,
     state: State,
     /// Which value each bytecode register is bound to here.
-    bindings: Bindings,
+    bindings: BoundRegisters,
     /// The state each way into a block not yet entered leaves with, by
     /// the way's block and the block entered.
     exits: BTreeMap<(BlockId, BlockId), State>,
@@ -708,14 +728,21 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         FLOATS && self.graph.is_float(value)
     }
 
-    /// Notes where the range `value`, placed at `position`, lives in there
-    /// ends.
-    fn expires(&mut self, value: ValueId, position: u32) {
-        let end = self
-            .intervals
-            .range_end(value, position)
-            .unwrap_or(position);
-        self.expiring.push(Reverse((end, value)));
+    /// Where `value` lies without a machine register in `state`, if it does.
+    fn stored_in(&self, state: &State, value: ValueId) -> Option<Location> {
+        (self.allocation.sets)
+            .contains(state.stored, value)
+            .then(|| self.allocation.lies_at(value))
+    }
+
+    /// Where `value` lies here without a machine register, if it does.
+    fn stored(&self, value: ValueId) -> Option<Location> {
+        self.stored_in(&self.state, value)
+    }
+
+    /// Notes that `value` lies from here on where `Allocation::lies` says.
+    fn note_stored(&mut self, value: ValueId) {
+        (self.allocation.sets).insert(&mut self.state.stored, value);
     }
 
     /// Records that `value` is at `location` from `position` on, unless the
@@ -727,6 +754,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             #[cfg(test)]
             tests::count_steps(1);
             records.push((position, location));
+            let sets = &mut self.allocation.sets;
+            match location {
+                Location::Register(_) | Location::FloatRegister(_) => {
+                    sets.insert(&mut self.recorded_in_registers, value);
+                }
+                Location::Slot(_)
+                | Location::RawSlot(_)
+                | Location::Constant(_)
+                | Location::EliminatedBlock(_) => {
+                    sets.remove(&mut self.recorded_in_registers, value);
+                }
+            }
         }
     }
 
@@ -767,11 +806,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
 
     fn block(&mut self, block: BlockId) {
         self.enter(block);
-        self.bindings.clone_from(
-            self.intervals.entry_bindings[block.index()]
-                .as_ref()
-                .expect("internal: a block in the order has its bindings"),
-        );
+        self.bindings.enter(&self.intervals.entry_bindings, block);
         let node_count = self.graph.block(block).nodes.len();
         for index in 0..node_count {
             self.node(block, index);
@@ -793,19 +828,24 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 .exits
                 .remove(&(predecessors[0], block))
                 .expect("internal: a block's one way in comes before it");
-            state.keep_live(self.intervals, entry);
+            free_dead_slots(&mut state.machine, self.intervals, entry);
+            free_dead_slots(&mut state.floats, self.intervals, entry);
+            let live = self.intervals.live_in[block.index()];
+            state.stored = self.allocation.sets.intersection(state.stored, live);
             self.state = state;
         } else {
             self.merge(block);
         }
         let found = self.entry_of_state();
-        self.expiring.clear();
-        // A phi lives from its definition on, past the block's entry.
-        let defined = self.positions().phi_definition(block);
-        // What is in a register is there; the rest where it lies without.
-        for (value, location) in &found.stable {
-            if self.state.register_of(*value).is_none() {
-                self.record(*value, entry, *location);
+        // What is in a register is there; the rest where it lies without. A
+        // value stays recorded where it was, and a phi is recorded first here.
+        let moved = (self.allocation.sets).common(found.stored, self.recorded_in_registers);
+        let phis = (self.graph.block(block).phis.iter()).map(|phi| phi.value);
+        for value in phis.chain(moved) {
+            if self.state.register_of(value).is_none()
+                && let Some(location) = self.stored(value)
+            {
+                self.record(value, entry, location);
             }
         }
         for (register, value) in &found.machine {
@@ -814,17 +854,15 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         for (register, value) in &found.floats {
             self.record(*value, entry, Location::FloatRegister(*register));
         }
-        let placed = (found.stable.iter().map(|(value, _)| *value))
-            .chain(found.machine.iter().map(|(_, value)| *value))
-            .chain(found.floats.iter().map(|(_, value)| *value));
-        for value in placed {
-            self.expires(value, defined);
-        }
         self.allocation.entries[block.index()] = Some(found);
     }
 
     /// Decides the state at the top of `merge`, reached first now, from
     /// the ways in already taken, and gives each of them its moves.
+    ///
+    /// It looks at the phis, at the values some way has in a register alone,
+    /// and at those the code past the merge reads in one soonest. Every other
+    /// value lies where it lay on every way, and goes on there.
     fn merge(&mut self, merge: BlockId) {
         let graph = self.graph;
         let intervals = self.intervals;
@@ -843,31 +881,51 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             "internal: a merge is reached after a way into it"
         );
         let heads_a_loop = taken.len() < block.predecessors.len();
+        // What lies without a register on every way goes on so, and a value
+        // live here that does not lies in one on the way that lacks it.
+        let mut stored = intervals.live_in[merge.index()];
+        for (_, predecessor) in &taken {
+            #[cfg(test)]
+            tests::count_steps(1);
+            let exit = self.exits[&(*predecessor, merge)].stored;
+            stored = self.allocation.sets.intersection(stored, exit);
+        }
         // Whether each way taken has what it brings of a value in its slot:
         // on all of them, and on any.
         let in_slot = |brought: &dyn Fn(usize) -> ValueId| {
             let mut ways = taken.iter().map(|(way, predecessor)| {
                 let exit = &self.exits[&(*predecessor, merge)];
                 matches!(
-                    exit.stable.get(&brought(*way)),
+                    self.stored_in(exit, brought(*way)),
                     Some(Location::Slot(_) | Location::RawSlot(_))
                 )
             });
             let first = ways.next().unwrap_or(false);
             ways.fold((first, first), |(all, any), way| (all && way, any || way))
         };
+        let sets = &self.allocation.sets;
+        let in_registers = |predecessor: &BlockId| {
+            let exit = &self.exits[&(*predecessor, merge)];
+            (exit.machine.iter().chain(&exit.floats)).filter_map(|value| *value)
+        };
+        let mut unstored: Vec<ValueId> = (taken.iter())
+            .flat_map(|(_, predecessor)| in_registers(predecessor))
+            .filter(|value| {
+                sets.contains(intervals.live_in[merge.index()], *value)
+                    && !sets.contains(stored, *value)
+            })
+            .collect();
+        unstored.sort_unstable();
+        unstored.dedup();
         // Each value live at the top that must be in a slot, and each that
-        // may enter in a register, with whether it lies nowhere else.
+        // may enter in a register: where it is read next in one, its place
+        // among those read there, and whether it lies nowhere else.
         let mut slotted: Vec<ValueId> = Vec::new();
-        let mut stable: BTreeMap<ValueId, Location> = BTreeMap::new();
-        let mut registered: Vec<(u32, ValueId, bool)> = Vec::new();
-        let entering = (block.phis.iter()).map(|phi| (phi.value, Some(phi))).chain(
-            intervals.live_in[merge.index()]
-                .iter()
-                .filter(|value| intervals.live_at(**value, entry))
-                .map(|value| (*value, None)),
-        );
-        for (value, phi) in entering {
+        let mut registered: Vec<(u32, (bool, u32), ValueId, bool)> = Vec::new();
+        let entering = (block.phis.iter())
+            .map(|phi| (phi.value, Some(phi)))
+            .chain(unstored.into_iter().map(|value| (value, None)));
+        for (place, (value, phi)) in (0..).zip(entering) {
             #[cfg(test)]
             tests::count_steps(1);
             if self.is_float(value) {
@@ -898,21 +956,13 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         all || any && crosses
                     }
                 }
+                // Some way lacks it.
                 None => {
-                    if let Some(location) = self.without_slot[value.index()] {
-                        stable.insert(value, location);
-                        true
-                    } else {
-                        let (all, any) = in_slot(&|_| value);
-                        let lies = for_a_block || all || crosses && (any || heads_a_loop);
-                        if lies {
-                            slotted.push(value);
-                        }
-                        lies
-                    }
+                    let (_, any) = in_slot(&|_| value);
+                    for_a_block || crosses && (any || heads_a_loop)
                 }
             };
-            if lies && phi.is_some() {
+            if lies {
                 slotted.push(value);
             }
             let brought_in_a_register = || {
@@ -928,11 +978,40 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     && (heads_a_loop || brought_in_a_register())
             {
                 let next = intervals.next_register_use(value, defined);
-                registered.push((next, value, lies));
+                // The phis come first, and then the others by their ids.
+                let place = (phi.is_none(), phi.map_or(value.0, |_| place));
+                registered.push((next, place, value, lies));
             }
         }
-        registered.sort_by_key(|(next, _, _)| *next);
+        // Of the values stored on every way, those read in a register before
+        // the next frame node, which some way has in one or, at a loop's head,
+        // the turns would load again: no more than there are registers.
         let capacity = self.allocatable.len();
+        let loaded: Vec<ValueId> = if heads_a_loop {
+            let before = self.next_frame(defined);
+            let (sets, next_uses) = (&self.allocation.sets, &mut self.next_uses);
+            next_uses.soonest(defined, before, capacity, |value| {
+                sets.contains(stored, value)
+            })
+        } else {
+            let mut held: Vec<ValueId> = (taken.iter())
+                .flat_map(|(_, predecessor)| in_registers(predecessor))
+                .filter(|value| {
+                    sets.contains(stored, *value)
+                        && !self.is_float(*value)
+                        && intervals.needed_at(*value, defined)
+                        && self.is_read_soon(*value, defined)
+                })
+                .collect();
+            held.sort_unstable();
+            held.dedup();
+            held
+        };
+        for value in loaded {
+            let next = intervals.next_register_use(value, defined);
+            registered.push((next, (true, value.0), value, true));
+        }
+        registered.sort_unstable();
         // The values used soonest take the registers, each where the first
         // way in has it if that one is free.
         let mut machine: Vec<Option<ValueId>> = vec![None; capacity];
@@ -940,7 +1019,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             (block.phis.iter()).map(|phi| (phi.value, phi)).collect();
         let (first_way, first) = taken[0];
         let mut unplaced = Vec::new();
-        for (place, (_, value, lies)) in registered.into_iter().enumerate() {
+        for (place, (_, _, value, lies)) in registered.into_iter().enumerate() {
             if place >= capacity {
                 if !lies {
                     slotted.push(value);
@@ -964,13 +1043,13 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             machine[index] = Some(value);
         }
         for value in slotted {
-            let slot = self.slot_for(value, entry);
-            stable.insert(value, slot);
+            self.slot_for(value, entry);
+            self.allocation.sets.insert(&mut stored, value);
         }
         self.state = State {
             machine,
             floats: vec![None; self.float_allocatable.len()],
-            stable,
+            stored,
         };
         // Recorded now, so that the ways in see it.
         self.allocation.entries[merge.index()] = Some(self.entry_of_state());
@@ -1003,7 +1082,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// to the state `merge` is entered with: each value into the register it
     /// enters in and into the slot it enters in, all of them one parallel move
     /// (`parallel`), since a loop phi's old value, which its slot or register
-    /// holds on the back edge, may be another phi's input there.
+    /// holds on the back edge, may be another phi's input there. A value that
+    /// lies where the merge has it, and is no phi's, is not looked at.
     ///
     /// Every place a way may bring a value in has a move into every place the
     /// merge may ask it in. A phi's inputs are of its representation, so that
@@ -1017,7 +1097,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .iter()
             .position(|each| *each == predecessor)
             .expect("internal: a way into the merge");
-        // Every value the merge holds is looked up in it.
         let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
             .map(|phi| (phi.value, phi.inputs[way]))
             .collect();
@@ -1042,23 +1121,32 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 }
                 continue;
             }
-            match exit.stable.get(&value) {
-                Some(location) => moves.push(load(value, *location, *into)),
+            match self.stored_in(exit, value) {
+                Some(location) => moves.push(load(value, location, *into)),
                 None => unplaced(value),
             }
         }
-        for (value, location) in &entry.stable {
-            let source = brought(*value);
-            let held = exit.stable.get(&source);
-            // What lies there already, a value the merge changes nothing of
-            // among it.
+        let sets = &self.allocation.sets;
+        let phis = (block.phis.iter())
+            .map(|phi| phi.value)
+            .filter(|value| sets.contains(entry.stored, *value));
+        let mut placed: Vec<ValueId> = sets.beyond(entry.stored, exit.stored);
+        placed.extend(phis);
+        placed.sort_unstable();
+        placed.dedup();
+        for value in placed {
+            #[cfg(test)]
+            tests::count_steps(1);
+            let location = self.allocation.lies_at(value);
+            let source = brought(value);
+            let held = self.stored_in(exit, source);
             if held == Some(location) {
                 continue;
             }
             let register = (exit.register_of(source)).map(|index| self.allocatable[index]);
             let double =
                 (exit.float_register_of(source)).map(|index| self.float_allocatable[index]);
-            moves.push(match (*location, held, register, double) {
+            moves.push(match (location, held, register, double) {
                 (Location::RawSlot(slot), _, _, Some(from)) => Move::StoreRaw {
                     value: source,
                     from,
@@ -1066,13 +1154,13 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 },
                 (Location::RawSlot(slot), Some(Location::RawSlot(from)), _, _) => Move::CopyRaw {
                     value: source,
-                    from: SlotSpot::Slot(*from),
+                    from: SlotSpot::Slot(from),
                     into: SlotSpot::Slot(slot),
                 },
                 (Location::Slot(slot), Some(Location::Constant(word)), _, _) => {
                     Move::StoreConstant {
                         value: source,
-                        word: *word,
+                        word,
                         slot,
                     }
                 }
@@ -1083,7 +1171,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 },
                 (Location::Slot(slot), Some(Location::Slot(from)), _, _) => Move::CopyWord {
                     value: source,
-                    from: SlotSpot::Slot(*from),
+                    from: SlotSpot::Slot(from),
                     into: SlotSpot::Slot(slot),
                 },
                 _ => unplaced(source),
@@ -1097,13 +1185,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let intervals = self.intervals;
         free_dead_slots(&mut self.state.machine, intervals, position);
         free_dead_slots(&mut self.state.floats, intervals, position);
-        while let Some(Reverse((end, value))) = self.expiring.peek().copied()
-            && end <= position
-        {
+        while let Some(value) = self.ending.next_until(position) {
             #[cfg(test)]
             tests::count_steps(1);
-            self.expiring.pop();
-            self.state.stable.remove(&value);
+            // It may have come to live again at a block's top since.
+            if !intervals.live_at(value, position) {
+                self.allocation.sets.remove(&mut self.state.stored, value);
+            }
+            let ranges = &intervals.ranges[value.index()];
+            if ranges.last().is_some_and(|(_, end)| *end <= position) {
+                let recorded = &mut self.recorded_in_registers;
+                self.allocation.sets.remove(recorded, value);
+            }
         }
     }
 
@@ -1155,8 +1248,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// its slot at `position` unless it lies somewhere already.
     fn store_word(&mut self, index: usize, position: u32, moves: &mut Vec<Move>) -> Location {
         let value = self.state.machine[index].expect("internal: a register stored holds a value");
-        if let Some(location) = self.state.stable.get(&value) {
-            return *location;
+        if let Some(location) = self.stored(value) {
+            return location;
         }
         let location = self.slot_for(value, position);
         let Location::Slot(slot) = location else {
@@ -1167,7 +1260,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             from: Spot::Machine(self.allocatable[index]),
             slot,
         });
-        self.state.stable.insert(value, location);
+        self.note_stored(value);
         location
     }
 
@@ -1183,7 +1276,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         if self.state.register_of(value).is_some() {
             return;
         }
-        let location = *(self.state.stable.get(&value))
+        let location = (self.stored(value))
             .unwrap_or_else(|| panic!("internal: {value:?} is used where it is not placed"));
         let index = self.take_register(position, position, protected, moves);
         let into = self.allocatable[index];
@@ -1202,20 +1295,10 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// each taking the slot of the next phi alone, would take each other's
     /// and be exchanged on the way back.
     fn slot_for(&mut self, value: ValueId, position: u32) -> Location {
-        let double = self.is_float(value);
-        let place = |number: u16| {
-            if double {
-                Location::RawSlot(number)
-            } else {
-                // Past the last word a description names, the compile is
-                // refused (`Allocation::too_wide`).
-                let word = self.allocation.area + u32::from(number);
-                Location::Slot(FrameSlot(u16::try_from(word).unwrap_or(u16::MAX)))
-            }
-        };
-        if let Some(slot) = self.allocation.slot_of[value.index()] {
-            return place(slot);
+        if let Some(location) = self.allocation.lies[value.index()] {
+            return location;
         }
+        let double = self.is_float(value);
         let brought = phi_of(self.graph, value).map(|(_, phi)| phi.inputs.as_slice());
         let onward = std::iter::successors(self.flows_into[value.index()], |phi| {
             self.flows_into[phi.index()]
@@ -1243,7 +1326,16 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         {
             self.allocation.too_wide = true;
         }
-        place(slot)
+        let location = if double {
+            Location::RawSlot(slot)
+        } else {
+            // Past the last word a description names, the compile is refused
+            // (`Allocation::too_wide`).
+            let word = self.allocation.area + u32::from(slot);
+            Location::Slot(FrameSlot(u16::try_from(word).unwrap_or(u16::MAX)))
+        };
+        self.allocation.lies[value.index()] = Some(location);
+        location
     }
 
     /// Where the `Float64` in the float register at `index` lies without it,
@@ -1251,8 +1343,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     fn store_double(&mut self, index: usize, position: u32, moves: &mut Vec<Move>) -> Location {
         let value =
             self.state.floats[index].expect("internal: a float register stored holds a value");
-        if let Some(location) = self.state.stable.get(&value) {
-            return *location;
+        if let Some(location) = self.stored(value) {
+            return location;
         }
         let location = self.slot_for(value, position);
         let Location::RawSlot(slot) = location else {
@@ -1263,7 +1355,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             from: self.float_allocatable[index],
             slot,
         });
-        self.state.stable.insert(value, location);
+        self.note_stored(value);
         location
     }
 
@@ -1273,19 +1365,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .filter_map(|(value, register)| Some((*register, (*value)?)));
         let floats = (self.state.floats.iter().zip(self.float_allocatable))
             .filter_map(|(value, register)| Some((*register, (*value)?)));
-        let stable = (self.state.stable.iter()).map(|(value, location)| (*value, *location));
         Entry {
             machine: machine.collect(),
             floats: floats.collect(),
-            stable: stable.collect(),
+            stored: self.state.stored,
         }
     }
 
     /// Where `value` is here: where it lies without a register, or else the
     /// register that holds it.
     fn place_of(&self, value: ValueId) -> Location {
-        if let Some(location) = self.state.stable.get(&value) {
-            return *location;
+        if let Some(location) = self.stored(value) {
+            return location;
         }
         if let Some(index) = self.state.register_of(value) {
             return Location::Register(self.allocatable[index]);
@@ -1300,10 +1391,10 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     fn point(&mut self, position: u32, block: BlockId, kind: PointKind) {
         let unnamed = Rc::clone(&self.intervals.unnamed[self.allocation.points.len()]);
         let shared = &self.graph.shared;
-        let end = u16::try_from(self.bindings.len()).unwrap_or(u16::MAX);
+        let end = u16::try_from(self.intervals.register_count).unwrap_or(u16::MAX);
         let registers = (unnamed.on_every_way().outside(0..end))
             .filter(|register| !shared.contains(*register))
-            .filter_map(|register| Some((register, self.bindings[usize::from(register)]?)))
+            .filter_map(|register| Some((register, self.bindings.get(register)?)))
             .map(|(register, value)| (register, value, self.place_of(value)))
             .collect();
         self.allocation.points.push(PointPlaces {
@@ -1352,9 +1443,9 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// The words of the frame the tagged values lie in that are needed at
     /// `position` (`Intervals::needed_at`).
     fn words_live_at(&self, position: u32) -> Vec<FrameSlot> {
-        (self.state.stable.iter())
-            .filter_map(|(value, location)| match location {
-                Location::Slot(slot) if self.intervals.needed_at(*value, position) => Some(*slot),
+        (self.allocation.sets.values(self.state.stored).into_iter())
+            .filter_map(|value| match self.allocation.lies_at(value) {
+                Location::Slot(slot) if self.intervals.needed_at(value, position) => Some(slot),
                 _ => None,
             })
             .collect()
@@ -1409,7 +1500,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         if self.state.float_register_of(value).is_some() {
             return;
         }
-        let Some(Location::RawSlot(slot)) = self.state.stable.get(&value).copied() else {
+        let Some(Location::RawSlot(slot)) = self.stored(value) else {
             panic!("internal: the Float64 {value:?} is used where it is not placed");
         };
         let index = self.take_float_register(position, position, protected, moves);
@@ -1424,7 +1515,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let node = &graph.block(block).nodes[index];
         // A `Copy` says which value a register is bound to and does nothing.
         if let Node::Copy { .. } = node {
-            bind(&mut self.bindings, node, &graph.shared);
+            self.bindings.bind(node, &graph.shared);
             return;
         }
         let use_position = self.positions().node_use(block, index);
@@ -1432,7 +1523,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         self.free_dead(use_position);
         if let Node::Frame { .. } = node {
             self.frame_node(block, index, use_position);
-            bind(&mut self.bindings, node, &graph.shared);
+            self.bindings.bind(node, &graph.shared);
             return;
         }
         let mut moves = Vec::new();
@@ -1482,8 +1573,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             self.clobber_after_leaf_call(definition);
         }
         if let Some(value) = defined {
-            if let Some(location) = self.without_slot[value.index()] {
-                self.state.stable.insert(value, location);
+            if self.without_slot[value.index()].is_some() {
+                self.note_stored(value);
             }
             let location = match (float_target, target) {
                 (Some(index), _) => {
@@ -1494,12 +1585,11 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     self.state.machine[index] = Some(value);
                     Location::Register(self.allocatable[index])
                 }
-                (None, None) => self.state.stable[&value],
+                (None, None) => self.allocation.lies_at(value),
             };
-            self.expires(value, definition);
             self.record(value, definition, location);
         }
-        bind(&mut self.bindings, node, &graph.shared);
+        self.bindings.bind(node, &graph.shared);
     }
 
     /// The frame node at `index` of `block`: every value that lives past it
@@ -1525,7 +1615,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             };
             if intervals.live_at(value, definition) {
                 self.store_word(register, use_position, &mut moves);
-            } else if !self.takes_operand[register] && !self.state.stable.contains_key(&value) {
+            } else if !self.takes_operand[register] && self.stored(value).is_none() {
                 let free = (0..self.state.machine.len())
                     .find(|free| self.takes_operand[*free] && self.state.machine[*free].is_none());
                 let Some(free) = free else {
@@ -1575,7 +1665,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             if let Some(value) = self.state.machine[register].take()
                 && intervals.live_at(value, definition)
             {
-                let location = self.state.stable[&value];
+                let location = self.allocation.lies_at(value);
                 self.record(value, definition, location);
             }
         }
@@ -1583,7 +1673,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             if let Some(value) = self.state.floats[register].take()
                 && intervals.live_at(value, definition)
             {
-                let location = self.state.stable[&value];
+                let location = self.allocation.lies_at(value);
                 self.record(value, definition, location);
             }
         }
@@ -1599,11 +1689,10 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 }
                 _ => {
                     let slot = self.slot_for(*value, definition);
-                    self.state.stable.insert(*value, slot);
+                    self.note_stored(*value);
                     slot
                 }
             };
-            self.expires(*value, definition);
             self.record(*value, definition, location);
         }
     }
@@ -1675,7 +1764,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let lost: Vec<ValueId> = doubles.chain(words).filter_map(Option::take).collect();
         for value in lost {
             if self.intervals.live_at(value, definition) {
-                let location = self.state.stable[&value];
+                let location = self.allocation.lies_at(value);
                 self.record(value, definition, location);
             }
         }
@@ -1827,6 +1916,115 @@ impl SlotPool {
             // ends last of those.
             (taken.range(..*end).next_back()).is_none_or(|(_, until)| until <= start)
         })
+    }
+}
+
+/// Where the values' ranges end, in the order of the positions.
+struct Ending {
+    /// Each range's end and its value, the last first.
+    ranges: Vec<(u32, ValueId)>,
+}
+
+impl Ending {
+    fn of_ranges(ranges: &[Vec<(u32, u32)>]) -> Ending {
+        let mut ending: Vec<(u32, ValueId)> = ((0..).map(ValueId).zip(ranges))
+            .flat_map(|(value, ranges)| ranges.iter().map(move |(_, end)| (*end, value)))
+            .collect();
+        ending.sort_unstable_by(|one, other| other.cmp(one));
+        Ending { ranges: ending }
+    }
+
+    /// The next value one of whose ranges ends at `position` or before it.
+    fn next_until(&mut self, position: u32) -> Option<ValueId> {
+        self.ranges
+            .pop_if(|(end, _)| *end <= position)
+            .map(|(_, value)| value)
+    }
+}
+
+/// Which values the code goes on to read in a machine register, the one read
+/// soonest first, at positions asked for one after another in the scan's
+/// order: a loop's head asks for as many as there are registers, and not at
+/// every value live there.
+struct NextUses {
+    /// The stretches over which a value is needed and one position is the
+    /// next that reads it in a register: where the stretch begins, where it
+    /// ended, that position and the value. The last to begin first.
+    stretches: Vec<(u32, u32, u32, ValueId)>,
+    /// Those begun at the position asked for last, by the position that reads
+    /// the value, with where they end; some of them ended.
+    begun: BTreeSet<(u32, ValueId, u32)>,
+}
+
+impl NextUses {
+    /// Of every tagged value but those only a block may need: no register
+    /// takes one (`Allocator::store_retained`). None where no way leads back.
+    fn of_intervals(intervals: &Intervals, is_float: impl Fn(ValueId) -> bool) -> NextUses {
+        let mut stretches = Vec::new();
+        let needed = intervals.needed.as_ref().unwrap_or(&intervals.ranges);
+        let values = (0..).map(ValueId).zip(&intervals.register_uses).zip(needed);
+        for ((value, uses), ranges) in values {
+            if intervals.polls.is_empty() || uses.is_empty() || is_float(value) {
+                continue;
+            }
+            let mut uses = uses.iter().copied().peekable();
+            for (start, end) in ranges {
+                let mut from = *start;
+                while from < *end {
+                    while uses.next_if(|used| *used < from).is_some() {}
+                    let Some(used) = uses.peek().copied() else {
+                        break;
+                    };
+                    let until = (*end).min(used + 1);
+                    stretches.push((from, until, used, value));
+                    from = until;
+                }
+            }
+        }
+        stretches.sort_unstable_by(|one, other| other.cmp(one));
+        NextUses {
+            stretches,
+            begun: BTreeSet::new(),
+        }
+    }
+
+    /// The first `count` values that `wanted` holds of, needed at `position`
+    /// and read next in a register before the position `before`, by where that
+    /// is and then by their ids.
+    fn soonest(
+        &mut self,
+        position: u32,
+        before: u32,
+        count: usize,
+        wanted: impl Fn(ValueId) -> bool,
+    ) -> Vec<ValueId> {
+        while let Some((_, until, used, value)) =
+            (self.stretches).pop_if(|(from, _, _, _)| *from <= position)
+        {
+            #[cfg(test)]
+            tests::count_steps(1);
+            if until > position {
+                self.begun.insert((used, value, until));
+            }
+        }
+        let mut found = Vec::new();
+        let mut ended = Vec::new();
+        for (used, value, until) in &self.begun {
+            if *used >= before || found.len() == count {
+                break;
+            }
+            #[cfg(test)]
+            tests::count_steps(1);
+            if *until <= position {
+                ended.push((*used, *value, *until));
+            } else if wanted(*value) {
+                found.push(*value);
+            }
+        }
+        for each in ended {
+            self.begun.remove(&each);
+        }
+        found
     }
 }
 

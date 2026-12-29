@@ -13604,9 +13604,10 @@ compiled with their home, the exit that writes the scopes, the recompilee walk
 and the way back in at a poll. **Code:** `crates/ns-runtime/src/jit/optimizing/`
 -- `snapshot.rs` (the snapshot and `BodyFacts`), `graph.rs` (the graph),
 `build.rs` (its builder), `verify.rs` (the graph's checks), `liveness.rs` (the
-block order, the positions, the live ranges and the bindings), `allocate.rs`
-(the linear scan and the slots), `metadata.rs` (the interrupt points' metadata
-and the allocation's verifier), `emit.rs` (the code) and `mod.rs`
+block order, the positions, the live ranges and the bindings), `tries.rs` (the
+sets and maps the blocks' tops share), `allocate.rs` (the linear scan and the
+slots), `metadata.rs` (the interrupt points' metadata and the allocation's
+verifier), `emit.rs` (the code) and `mod.rs`
 (`optimizing::compile`) -- `heap/optimization_budgets.rs` (the budget rows),
 `jit/budgets.rs` (their one writer), and in `jit/mod.rs` the budget leaf's work,
 the request, the compile and install at the safepoint, the entries and
@@ -13865,7 +13866,9 @@ allocation `StandingValues`), and no other.
 **At a merge** every way brings a value to the same places. It enters in its
 slot where every way has it there, or where one has and a frame node past the
 merge needs it there; and in a machine register where it is read in one before
-the next frame node, or lies nowhere else.
+the next frame node, or lies nowhere else. A value that lies in its place on
+every way goes on there and is not looked at ("A block's top costs what changes
+there").
 
 **A block that reads its frame by reference splits the dead set.** Which
 registers a frame needs depends on whether it made such a block
@@ -13935,26 +13938,26 @@ abandonment or a compaction that freed it, arms a full budget, whose spend then
 parks the row again and requests nothing.
 
 **The registers and steps of a compile.** The passes keep something of every
-register at many of a graph's steps: a block's top and each way out of it what
-the register is bound to (`liveness::Bindings`), an interrupt point where the
-register is (`metadata::ScopeAtPoint`). A body may have 65,535 registers and as
-many instructions, and plain source reaches such a product: a method of 50,000
-live locals with 10,000 sends would take over 8 GiB to compile. So
-`Flat::of_plan` refuses a graph whose highest register times its steps passes
-`REGISTER_STEPS_LIMIT`, 2^23, as soon as the steps are laid out and before a
-pass over the graph keeps anything of a register (`Refusal::TooManyRegisters`,
-traced as `too-many-registers`), and the body stays in baseline code. The
-highest register counts at every step, whatever scope the step lies in, since a
-block's top has room for all of them: a small method that inlines one callee of
-60,000 locals is refused for the callee's. A unit took at most 40 bytes in the
-bodies measured, a float operation's among many live registers, so a compile
-holds at most about 320 MiB of them. The most any body of the suites and the
-benchmark programs comes to is 264,384, about a thirty-second of the limit. The
-plan is made before the steps are laid out, so the limit does not cover it: for
-each instruction it keeps the registers that hold a block made in the compile
-(`plan::holdings_of`), and goes over them once a block to decide which escape
-(`Planner::escapes`), so a body of 1,000 locals that each hold a block, with
-1,000 sends, takes 17 s to plan.
+register at many of a graph's steps: an interrupt point where the register is
+(`metadata::ScopeAtPoint`), a block's top what the register is bound to, where
+that is not what another top has ("A block's top costs what changes there"). A
+body may have 65,535 registers and as many instructions, and plain source
+reaches such a product: a method of 50,000 live locals with 10,000 sends would
+take over 8 GiB to compile. So `Flat::of_plan` refuses a graph whose highest
+register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as the
+steps are laid out and before a pass over the graph keeps anything of a register
+(`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the body
+stays in baseline code. The highest register counts at every step, whatever
+scope the step lies in, the most there can be, asked before any is kept: a small
+method that inlines one callee of 60,000 locals is refused for the callee's. A
+unit took at most 40 bytes in the bodies measured, a float operation's among
+many live registers, so a compile holds at most about 320 MiB of them. The most
+any body of the suites and the benchmark programs comes to is 264,384, about a
+thirty-second of the limit. The plan is made before the steps are laid out, so
+the limit does not cover it: for each instruction it keeps the registers that
+hold a block made in the compile (`plan::holdings_of`), and goes over them once
+a block to decide which escape (`Planner::escapes`), so a body of 1,000 locals
+that each hold a block, with 1,000 sends, takes 17 s to plan.
 
 **An internal failure refuses the copy in a release build** (decided with the
 user on 2026-12-08). A check the optimizing pipeline makes of itself -- the
@@ -17647,20 +17650,33 @@ level over sixteen; where their code lies it cost calls of one and three
 arguments 2 to 3% and the loop of lists 4%. Against the groundwork CD is 0.6%
 slower over the same eight shifts, 234.4 against 233.0 ms.
 
-**The live values of a long body cost what lives in it.** Each block's top lists
-the values live there, found by a walk from each value's reads back to its
-definition (`liveness::live_into_blocks`). A body of 1,000, 2,000, 4,000 and
-8,000 statements `sum:: sum + (value max: 1).`, each with a constant of its own,
-takes 1,001, 2,001, 4,001 and 8,001 steps, each a look at one block for one
-value, and 1.2 MB for the longest, whose 8,001 blocks hold 40,001 values. What
-lives at a top is bound to a register but for the few values one statement hands
-on, so `REGISTER_STEPS_LIMIT` bounds these lists as it bounds the bindings
-beside them, for the body the compile is for as well. The cached words of
-`Float64`s ("Numbers") are the exception: no register is bound to one, and the
-limit does not count them. A description costs a step for each register it
-names, so a body that keeps *n* values over *n* calls names *n*² in all, which
-the same limit bounds; where a value lies is recorded where it changes alone,
-and grows with the body's length.
+**A block's top costs what changes there.** Three things are kept of every
+block's top: the values live there (`Intervals::live_in`), those of them stored
+where the code enters it (`allocate::Entry`) and what each register is bound to
+(`liveness::EntryBindings`). Listed, each is the blocks times the values, though
+one top differs from the next in a few. So each is a binary trie whose equal
+subtrees are kept once (`tries.rs`): two tops share what they have in common,
+and joining, meeting or comparing two costs what differs between them and a path
+to it, a factor of the logarithm of the values. Where a stored value lies is a
+property of the value and kept once for all of them (`Allocation::stored_at`).
+
+The live values are found from each block's successors in a walk from the last
+block to the first, and in a second one that knows what each loop's head brings
+back (`liveness::live_into_blocks`); only a graph with a loop entered beside its
+head may need more. The live ranges are found in one walk that opens and closes
+a range where two neighbouring blocks' sets differ. A merge looks at its phis,
+at the values some way has in a register, and at a loop's head at as many of the
+values read soonest as there are registers (`allocate::NextUses`). Counted in
+looks and in what is kept, twice the loops in a row, in one another, ways into a
+merge, sends or scopes inlined in one another beside twice the values living
+through them take twice as much, and in nodes of the tries 2.2 to 2.5 times
+(`a_block_s_top_costs_what_changes_there`).
+
+Two products stay. A value has a range for each trap at the end of the order
+that names it, no more than the names there. A description costs a step for each
+register it names, so a body that keeps *n* values over *n* calls names *n*² in
+all, which the same limit bounds; where a value lies is recorded where it
+changes alone, and grows with the body's length.
 
 **A slot is found without a look at the values beside it.** Each slot keeps the
 ranges it is taken over, in order, and the allocator the slots free where it
@@ -17669,9 +17685,9 @@ whether one is free over the ranges it still has, and takes a new one otherwise.
 It asks first for the slot of the phi it flows into, or of what a way brings it,
 so that the way moves nothing. The holes between a value's ranges are free to
 others: with a slot held over them the frame of CD's `isInVoxel:motion:` was
-thirteen words larger. The values that die at a node come from a heap ordered by
-where they end. 20, 40 and 80 `Float64`s kept across two sends take 392, 732 and
-1,412 steps, and ten of them across 40 and 80 sends 450 and 690.
+thirteen words larger. The values that die at a node come from one list of the
+ranges' ends. 20, 40 and 80 `Float64`s kept across two sends take 505, 945 and
+1,825 steps, and ten of them across 40 and 80 sends 589 and 909.
 
 **A body that makes many blocks is optimized in time quadratic in their
 number**, on `master` as here. A method that hands on 200, 400 and 800 blocks

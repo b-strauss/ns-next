@@ -32,6 +32,7 @@ use super::liveness::{
     Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target,
 };
 use super::plan::EliminatedId;
+use super::tries::ValueSet;
 use super::verify::{FloatWords, VerifyError};
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
@@ -778,13 +779,11 @@ fn replay(
         let Some(entry) = &allocation.entries[block.index()] else {
             return Err(VerifyError::Unaligned);
         };
-        let bindings = lives.entry_bindings[block.index()]
-            .as_ref()
-            .ok_or(VerifyError::Unaligned)?;
+        let bindings = (lives.entry_bindings.all_at(*block)).ok_or(VerifyError::Unaligned)?;
         if block.index() == 0
             && (!entry.machine.is_empty()
                 || !entry.floats.is_empty()
-                || !entry.stable.is_empty()
+                || entry.stored != ValueSet::default()
                 || bindings.iter().any(Option::is_some))
         {
             return Err(VerifyError::EdgeDisagrees {
@@ -795,15 +794,15 @@ fn replay(
         replay.keep_nothing();
         replay.words.clear();
         replay.raw.clear();
-        replay.interpreter.clone_from(bindings);
+        replay.interpreter = bindings;
         for (register, value) in &entry.machine {
             replay.place(*value, Location::Register(*register));
         }
         for (register, value) in &entry.floats {
             replay.place(*value, Location::FloatRegister(*register));
         }
-        for (value, location) in &entry.stable {
-            replay.place(*value, *location);
+        for (value, location) in allocation.stored_at(entry) {
+            replay.place(value, location);
         }
         let nodes = &graph.block(*block).nodes;
         let mut noted = noted_at_tops[block.index()].clone();
@@ -1362,16 +1361,16 @@ fn values_at_head(graph: &Graph, allocation: &Allocation, head: BlockId) -> Opti
     );
     let defined = allocation.positions.phi_definition(head);
     let mut places: BTreeMap<ValueId, (Option<Register>, Option<Location>)> = BTreeMap::new();
-    for (value, location) in &entry.stable {
-        places.entry(*value).or_default().1 = Some(*location);
+    for (value, location) in allocation.stored_at(entry) {
+        places.entry(value).or_default().1 = Some(location);
     }
     for (register, value) in &entry.machine {
         places.entry(*value).or_default().0 = Some(*register);
     }
     let mut bound: HashMap<ValueId, Vec<u16>> = HashMap::new();
-    for (register, value) in (0..).zip(&allocation.bindings_at[head.index()]) {
+    for (register, value) in (0..).zip(allocation.bindings_at.all_at(head)?) {
         if let Some(value) = value {
-            bound.entry(*value).or_default().push(register);
+            bound.entry(value).or_default().push(register);
         }
     }
     let values = places
@@ -1673,13 +1672,13 @@ pub(crate) fn entry_facts(
     let mut words = Vec::new();
     let values = values_at_head(graph, allocation, head).unwrap_or_default();
     let listed: HashSet<ValueId> = values.iter().map(|each| each.value).collect();
-    let bindings = &allocation.bindings_at[head.index()];
     for each in values {
         // A cached word no register is bound to is the frame's word of its
         // `Float64`, whose facts are asked for that value where it lives. One
         // that is a register's own value besides is held to what any is.
-        let own = (each.bound.first())
-            .is_some_and(|register| bindings[usize::from(*register)] == Some(each.value));
+        let own = (each.bound.first()).is_some_and(|register| {
+            allocation.bindings_at.value_at(head, *register) == Some(each.value)
+        });
         let word_of = graph.float_words.get(&each.value).filter(|_| !own);
         if word_of.is_some_and(|word| listed.contains(&word.float)) {
             continue;
@@ -1760,7 +1759,6 @@ fn replay_head_entry(
         .map(|(register, _)| register)
         .collect();
     let values = values_at_head(graph, allocation, head).ok_or(VerifyError::Unaligned)?;
-    let bindings = &allocation.bindings_at[head.index()];
     let root = graph.scope(ScopeId::ROOT);
     // What a word of the frame is known to hold, the body's own receiver being
     // bound to no register.
@@ -1772,7 +1770,7 @@ fn replay_head_entry(
                 _ => None,
             });
         }
-        bindings.get(usize::from(register)).copied().flatten()
+        allocation.bindings_at.value_at(head, register)
     };
     // What a register bound to the value, or to the `Float64` it is the
     // cached word of, holds.
@@ -2608,7 +2606,7 @@ fn enters(
     };
     let (Some(entry), Some(bindings)) = (
         &allocation.entries[successor.index()],
-        &lives.entry_bindings[successor.index()],
+        lives.entry_bindings.all_at(successor),
     ) else {
         return Err(disagrees);
     };
@@ -2629,7 +2627,7 @@ fn enters(
         (entry.floats.iter()).map(|(held, value)| (*value, Location::FloatRegister(*held)));
     let all_there = machine
         .chain(floats)
-        .chain(entry.stable.iter().copied())
+        .chain(allocation.stored_at(entry))
         .all(|(value, location)| replay.holds(location, brought(value)));
     let all_bound = (bindings.iter().zip(&replay.interpreter)).all(|(assumed, bound)| {
         assumed

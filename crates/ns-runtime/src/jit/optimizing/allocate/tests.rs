@@ -561,8 +561,9 @@ fn a_value_live_across_a_leaf_call_leaves_the_registers_it_clobbers() {
 }
 
 thread_local! {
-    /// The values merges have looked at, the places recorded, the values that
-    /// died, the slots taken and tried, and the moves of edges put in order.
+    /// The values and the ways merges have looked at, the places recorded, the
+    /// values that died, those asked for by their next use, the slots taken and
+    /// tried, and the moves of edges put in order.
     static STEPS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -644,6 +645,7 @@ fn a_merge_looks_at_each_live_value_once() {
         let intervals = intervals(&graph, &block_order(&graph));
         let across = (graph.blocks.iter().zip(&intervals.live_in))
             .filter(|(block, live)| {
+                let live = intervals.sets.values(**live);
                 block.predecessors.len() > 1 && live.len() >= usize::from(values)
             })
             .count();
@@ -1344,7 +1346,7 @@ fn a_loop_head_s_entry_leaves_a_dead_register_as_it_stands() {
     let snapshot = a_send_result_kept_in_a_dead_register();
     let (graph, allocation) = allocated(&snapshot, Abi::Windows64);
     let head = graph.loop_heads().next().expect("the body loops");
-    assert_eq!(allocation.bindings_at[head.index()][21], None);
+    assert_eq!(allocation.bindings_at.value_at(head, 21), None);
     assert_eq!(verified(&graph, &allocation), Ok(()));
     let mut brought = Vec::new();
     let checked = verify_head_entry_with(
@@ -2261,6 +2263,264 @@ fn a_body_s_values_grow_with_its_length_alone() {
             .collect();
         for pair in counted.windows(2) {
             assert!(pair[1] <= 2 * pair[0], "{counted:?}, shares: {shares}");
+        }
+    }
+}
+
+/// What a body grown for the steps' test holds beside its variables.
+#[derive(Default)]
+struct Grown {
+    /// Declarations of variables nothing reads after the body.
+    counters: String,
+    /// Other methods of its class.
+    helper: String,
+    /// What the program runs once before, so that no branch the body inlines
+    /// is one that never ran.
+    warming: String,
+    body: String,
+}
+
+/// The graph of `run:`, which declares `count` variables beside those of
+/// `grown` and reads them all after its body, planned with room for `count`
+/// scopes in one another.
+fn graph_around(count: usize, grown: &Grown) -> Graph {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::build::build_represented;
+    use crate::jit::optimizing::plan::{Limits, plan_with};
+
+    let Grown {
+        counters,
+        helper,
+        warming,
+        body,
+    } = grown;
+    // `keep:` weighs more than a plan inlines, so that its sends stay calls.
+    let weight = 100 * u32::try_from(count).expect("a small count");
+    let source = indoc::formatdoc! {"
+        class Growing = Object new (| store = Holder new. |) (
+          class Holder = Object new (| last ::= 0. |) (
+            public keep: value = ( last:: value. {heavy} ^self )
+          )
+          {helper}
+          run: flag = (
+            | sum ::= 0. {declared} {counters} |
+            {body}
+            {read}
+            ^sum
+          )
+          public run = (
+            {warming} run: 1. run: 1.
+            ^run: 1
+          )
+        )
+    ",
+        heavy = "0. ".repeat(weight as usize),
+        declared = numbered(count, &|index| format!("local{index} ::= flag + {index}.")),
+        read = numbered(count, &|index| format!("sum:: sum + local{index}.")),
+    };
+    let limits = Limits {
+        method: weight / 2,
+        compile: 1_000_000,
+        recursion: 1_000,
+        ..Limits::STANDARD
+    };
+    let tree = crate::jit::optimizing::tree_of_run_within(&source, "run:", &limits);
+    let plan = plan_with(&tree, &limits, Speculation::Traps);
+    build_represented(&tree, &plan, Speculation::Traps)
+}
+
+/// What `write` answers for each number below `count`, one after another.
+fn numbered(count: usize, write: &dyn Fn(usize) -> String) -> String {
+    (0..count).map(write).collect::<Vec<_>>().join(" ")
+}
+
+/// Makes a graph of a size.
+type Shape<'shape> = &'shape dyn Fn(usize) -> Graph;
+
+/// How a count may grow with the size of a body.
+#[derive(Debug, Clone, Copy)]
+enum Growth {
+    Linear,
+    /// With the length of a path through a tree besides, its logarithm.
+    ByAPath,
+}
+
+/// A block's top costs what changes there, in looks and in what is kept of it:
+/// each count of the liveness, the bindings and the allocation, every entry
+/// kept among them, is little more than twice as high for twice the loops in a row, twice
+/// the loops in one another, twice the ways into a merge, twice the sends and
+/// twice the scopes inlined in one another, each beside twice the values
+/// living through them all. The names in the points' descriptions, points
+/// times values, are not counted.
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn a_block_s_top_costs_what_changes_there() {
+    use crate::jit::optimizing::liveness::tests as liveness;
+    use crate::jit::optimizing::tries::tests as tries;
+
+    let widest = |graph: &Graph| {
+        let ways = graph.blocks.iter().map(|block| block.predecessors.len());
+        ways.max().expect("a graph has a block")
+    };
+    let heads = |graph: &Graph| {
+        let order = block_order(graph);
+        let polls = (order.iter()).filter(|block| {
+            crate::jit::optimizing::liveness::poll_target(graph, **block).is_some()
+        });
+        polls.count()
+    };
+    let sends = |graph: &Graph| {
+        (graph.blocks.iter().flat_map(|block| &block.nodes))
+            .filter(|node| matches!(node, Node::Frame { .. }))
+            .count()
+    };
+    let body_of = |body| Grown {
+        body,
+        ..Grown::default()
+    };
+    let in_a_row = |count| {
+        let written = numbered(count, &|index| {
+            format!(
+                "local{index}:: 0. [local{index} < flag] whileTrue: \
+                 [store keep: flag. local{index}:: local{index} + 1]."
+            )
+        });
+        let graph = graph_around(count, &body_of(written));
+        assert!(heads(&graph) >= count);
+        graph
+    };
+    // No call between the loops: every value may stay in a register.
+    let without_a_send = |count| {
+        let written = numbered(count, &|index| {
+            format!(
+                "local{index}:: 0. [local{index} < flag] whileTrue: [local{index}:: local{index} + 1]."
+            )
+        });
+        let graph = graph_around(count, &body_of(written));
+        assert!(heads(&graph) >= count);
+        graph
+    };
+    let nested = |count| {
+        let turns = numbered(count, &|level| format!("turn{level} ::= 0."));
+        let opened = numbered(count, &|level| {
+            format!("turn{level}:: 0. [turn{level} < flag] whileTrue: [")
+        });
+        let closed = numbered(count, &|level| {
+            let level = count - 1 - level;
+            format!("turn{level}:: turn{level} + 1 ].")
+        });
+        let grown = Grown {
+            counters: turns,
+            ..body_of(format!("{opened} store keep: flag. {closed}"))
+        };
+        let graph = graph_around(count, &grown);
+        assert!(heads(&graph) >= count, "{}", heads(&graph));
+        graph
+    };
+    let wide = |count| {
+        let returned = numbered(count, &|index| {
+            format!("key = {index} ifTrue: [^key + {index}].")
+        });
+        let helper = format!("pick: key = ( {returned} ^0 )");
+        let grown = Grown {
+            helper,
+            warming: numbered(count + 1, &|index| format!("pick: {index}.")),
+            ..body_of("sum:: pick: flag. store keep: flag.".into())
+        };
+        let graph = graph_around(count, &grown);
+        assert!(widest(&graph) >= count, "{}", widest(&graph));
+        graph
+    };
+    let across_sends = |count| {
+        let written = numbered(count, &|_| "store keep: flag.".into());
+        let graph = graph_around(count, &body_of(written));
+        assert!(sends(&graph) >= count);
+        graph
+    };
+    let deep = |count| {
+        let levels = numbered(count, &|level| {
+            format!(
+                "level{level}: given = ( | own ::= given + {level}. below ::= level{}: own. | \
+                 ^own + below )",
+                level + 1
+            )
+        });
+        let helper = format!("{levels} level{count}: given = ( store keep: given. ^given )");
+        let grown = Grown {
+            helper,
+            ..body_of("sum:: level0: flag.".into())
+        };
+        let graph = graph_around(count, &grown);
+        assert!(graph.scopes.len() > count, "{}", graph.scopes.len());
+        graph
+    };
+    // Each count held on its own: in a sum the large ones hide a square.
+    let taken = |graph: &Graph, abi: Abi| {
+        let order = block_order(graph);
+        for reset in [STEPS.take(), liveness::taken_steps(), tries::taken_steps()] {
+            let _ = reset;
+        }
+        let intervals = intervals(graph, &order);
+        let in_liveness = tries::taken_steps();
+        let allocation = allocate(graph, &intervals, &Roles::of_abi(abi));
+        let in_registers = (allocation.entries.iter().flatten())
+            .map(|entry| entry.machine.len() + entry.floats.len())
+            .sum();
+        [
+            ("the scan's looks", STEPS.take(), Growth::Linear),
+            (
+                "the liveness's looks",
+                liveness::taken_steps(),
+                Growth::Linear,
+            ),
+            (
+                "the ranges",
+                intervals.ranges.iter().map(Vec::len).sum(),
+                Growth::Linear,
+            ),
+            (
+                "the places recorded",
+                allocation.location_at.iter().map(Vec::len).sum(),
+                Growth::Linear,
+            ),
+            ("the registers at the tops", in_registers, Growth::Linear),
+            (
+                "the liveness's nodes looked at and kept",
+                in_liveness,
+                Growth::ByAPath,
+            ),
+            (
+                "the scan's nodes looked at and kept",
+                tries::taken_steps(),
+                Growth::ByAPath,
+            ),
+        ]
+    };
+    // The sizes are those at which a square outgrows a path's logarithm; loops
+    // nest no deeper than the parser lets them.
+    let shapes: [(&str, usize, Shape); 6] = [
+        ("loops in a row", 120, &in_a_row),
+        ("loops in a row without a send", 120, &without_a_send),
+        ("nested loops", 60, &nested),
+        ("a wide merge", 120, &wide),
+        ("values across sends", 120, &across_sends),
+        ("deep inlining", 60, &deep),
+    ];
+    for (shape, count, graph_of) in shapes {
+        let (few, many) = (graph_of(count), graph_of(2 * count));
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            for (few, many) in taken(&few, abi).into_iter().zip(taken(&many, abi)) {
+                let ((what, few, growth), (_, many, _)) = (few, many);
+                assert!(few > 0, "{what} are counted in {shape}");
+                let more = match growth {
+                    Growth::Linear => few / 10,
+                    Growth::ByAPath => few / 2,
+                };
+                assert!(
+                    many <= 2 * few + more,
+                    "{shape}: {many} for twice the size of {few} under {abi:?}, {what}"
+                );
+            }
         }
     }
 }

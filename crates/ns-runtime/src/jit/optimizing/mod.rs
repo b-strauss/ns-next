@@ -24,6 +24,7 @@ pub(crate) mod plan;
 pub(crate) mod represent;
 pub(crate) mod snapshot;
 pub(crate) mod tree;
+pub(crate) mod tries;
 pub(crate) mod verify;
 
 #[cfg(ns_jit)]
@@ -971,6 +972,16 @@ pub(crate) fn test_tree(
 /// caches hold that run's feedback.
 #[cfg(test)]
 pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
+    tree_of_run_within(source, selector, &plan::Limits::STANDARD)
+}
+
+/// `tree_of_run`, holding the callees `limits` lets a plan inline.
+#[cfg(test)]
+pub(crate) fn tree_of_run_within(
+    source: &str,
+    selector: &str,
+    limits: &plan::Limits,
+) -> tree::SnapshotTree {
     use crate::interpreter::inline_cache::MethodSide;
     use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
@@ -1021,7 +1032,7 @@ pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
             &mutator.caches,
             base,
             None,
-            &plan::Limits::STANDARD,
+            limits,
         )
         .expect("a compiled body is snapshotted")
     })

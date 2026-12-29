@@ -97,13 +97,13 @@ const UNFILLED: ValueId = ValueId(u32::MAX);
 /// fit a load's, and the template, which computes the address, reads it.
 const FIXED_FIELD_LIMIT: u32 = 1 << 24;
 
-/// The most registers times steps a graph may have. Each pass keeps
-/// something of every register at many of the steps -- a block's top what
-/// the register is bound to (`liveness::Bindings`), an interrupt point
-/// where the register is (`metadata::ScopeAtPoint`) -- and nothing else
-/// bounds the product: a body may have 65,535 of either. Counted with the
-/// graph's highest register at every step, since a block's top has room for
-/// all of them whatever scope it lies in.
+/// The most registers times steps a graph may have. The passes keep
+/// something of every register at many of the steps -- an interrupt point
+/// where the register is (`metadata::ScopeAtPoint`), a block's top what it
+/// binds otherwise than others do (`liveness::EntryBindings`) -- and
+/// nothing else bounds the product: a body may have 65,535 of either.
+/// Counted with the graph's highest register at every step, whatever scope
+/// it lies in: the most there can be, asked before any is kept.
 ///
 /// A unit took at most 40 bytes in the bodies measured, float operations
 /// among many live registers the most, so one compile holds at most about
