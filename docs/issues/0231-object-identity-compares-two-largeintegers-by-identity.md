@@ -29,6 +29,9 @@ identical to the leaf either. Noted 2026-10-02.
 Whether a `LargeInteger` pair should compare by state in the leaf too is open.
 Its counterpart, giving the boxed float's bit identity up so that `==` reads no
 heap, is [issue 124](0124-object-reads-heap-for-every-two-distinct-objects.md).
+Optimized code rests on that bit identity: it makes a second box of one double
+wherever that is cheaper (`r[vm.machine.float-shadow]`), so a leaf that told two
+boxes apart would show a program which tier ran it.
 
 ### Where
 

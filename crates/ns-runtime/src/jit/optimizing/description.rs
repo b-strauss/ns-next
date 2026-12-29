@@ -60,9 +60,6 @@ pub(crate) enum DescribedPlace {
     Tagged(FrameSlot),
     /// In the raw word, a `Float64`'s bits.
     Raw(RawSlot),
-    /// In the tagged word where that holds a value, else in the raw word
-    /// (`r[vm.machine.float-shadow]`).
-    ShadowOrRaw { tagged: FrameSlot, raw: RawSlot },
     /// Nowhere: its value is always the word of these bits, which names no
     /// object.
     Constant(u64),
@@ -70,9 +67,6 @@ pub(crate) enum DescribedPlace {
     Register(u8),
     /// In the float register of this number.
     FloatRegister(u8),
-    /// In the tagged word where that holds a value, else in the float
-    /// register of this number (`r[vm.machine.float-shadow]`).
-    ShadowOrFloatRegister { tagged: FrameSlot, register: u8 },
     /// Nowhere: its value is the point's object of this number, which the
     /// code has not made.
     Virtual(u16),
@@ -196,9 +190,7 @@ fn add_tagged_words(
 /// `pending`.
 fn add_tagged_word(map: &mut Vec<u64>, pending: &mut Vec<u16>, place: DescribedPlace) {
     match place {
-        DescribedPlace::Tagged(slot)
-        | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
-        | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => add_slot(map, slot),
+        DescribedPlace::Tagged(slot) => add_slot(map, slot),
         DescribedPlace::Virtual(number) => pending.push(number),
         DescribedPlace::Raw(_)
         | DescribedPlace::Constant(_)
@@ -497,12 +489,10 @@ const KIND_BITS: u32 = 3;
 mod kind {
     pub(super) const TAGGED: u64 = 0;
     pub(super) const RAW: u64 = 1;
-    pub(super) const SHADOW_OR_RAW: u64 = 2;
-    pub(super) const CONSTANT: u64 = 3;
-    pub(super) const REGISTER: u64 = 4;
-    pub(super) const FLOAT_REGISTER: u64 = 5;
-    pub(super) const VIRTUAL: u64 = 6;
-    pub(super) const SHADOW_OR_FLOAT_REGISTER: u64 = 7;
+    pub(super) const CONSTANT: u64 = 2;
+    pub(super) const REGISTER: u64 = 3;
+    pub(super) const FLOAT_REGISTER: u64 = 4;
+    pub(super) const VIRTUAL: u64 = 5;
 }
 
 /// The bits of a scope record's flags.
@@ -551,12 +541,10 @@ fn kind_of(place: DescribedPlace) -> u64 {
     match place {
         DescribedPlace::Tagged(_) => kind::TAGGED,
         DescribedPlace::Raw(_) => kind::RAW,
-        DescribedPlace::ShadowOrRaw { .. } => kind::SHADOW_OR_RAW,
         DescribedPlace::Constant(_) => kind::CONSTANT,
         DescribedPlace::Register(_) => kind::REGISTER,
         DescribedPlace::FloatRegister(_) => kind::FLOAT_REGISTER,
         DescribedPlace::Virtual(_) => kind::VIRTUAL,
-        DescribedPlace::ShadowOrFloatRegister { .. } => kind::SHADOW_OR_FLOAT_REGISTER,
     }
 }
 
@@ -565,20 +553,9 @@ fn write_place(into: &mut Vec<u8>, place: DescribedPlace, register: u16) {
     match place {
         DescribedPlace::Tagged(slot) => write_distance(into, slot, register),
         DescribedPlace::Raw(raw) => write_number(into, u64::from(raw.0)),
-        DescribedPlace::ShadowOrRaw { tagged, raw } => {
-            write_distance(into, tagged, register);
-            write_number(into, u64::from(raw.0));
-        }
         DescribedPlace::Constant(bits) => write_number(into, bits),
         DescribedPlace::Register(number) | DescribedPlace::FloatRegister(number) => {
             into.push(number);
-        }
-        DescribedPlace::ShadowOrFloatRegister {
-            tagged,
-            register: held,
-        } => {
-            write_distance(into, tagged, register);
-            into.push(held);
         }
         DescribedPlace::Virtual(number) => write_number(into, u64::from(number)),
     }
@@ -753,12 +730,13 @@ const STREAM_BOUND: &str =
 
 impl DescriptionWriter {
     /// Adds the next point, as its instruction runs again, and as the value
-    /// of the call it makes is delivered, if it makes one. `header` names
-    /// the tagged words of the body's own header that no place names and
-    /// the code reads.
-    pub(crate) fn add(&mut self, again: &Point, delivered: Option<&Point>, header: &[FrameSlot]) {
-        let again = self.describe(again, header);
-        let delivered = delivered.map(|point| self.describe(point, header));
+    /// of the call it makes is delivered, if it makes one. `unplaced` names
+    /// the tagged words the code reads that no place names: those of the
+    /// body's own header, and the `Float64`s' cached words
+    /// (`Graph::float_words`).
+    pub(crate) fn add(&mut self, again: &Point, delivered: Option<&Point>, unplaced: &[FrameSlot]) {
+        let again = self.describe(again, unplaced);
+        let delivered = delivered.map(|point| self.describe(point, unplaced));
         self.written.points.push((again, delivered));
     }
 
@@ -766,8 +744,8 @@ impl DescriptionWriter {
         self.written
     }
 
-    fn describe(&mut self, point: &Point, header: &[FrameSlot]) -> Described {
-        let map = self.maps(point, header);
+    fn describe(&mut self, point: &Point, unplaced: &[FrameSlot]) -> Described {
+        let map = self.maps(point, unplaced);
         // Outermost first: a scope's record names the one it is inlined
         // into, so that two points inside one send name one record of it.
         let mut sender = 0;
@@ -799,12 +777,12 @@ impl DescriptionWriter {
     }
 
     /// Where the maps of `point` begin in the pool: that of the words the
-    /// frame always holds, `header` among them, then for each scope whose
+    /// frame always holds, `unplaced` among them, then for each scope whose
     /// run decides whether it retains its registers that of the words it
     /// then holds beside those, left out where there is none.
-    fn maps(&mut self, point: &Point, header: &[FrameSlot]) -> u32 {
+    fn maps(&mut self, point: &Point, unplaced: &[FrameSlot]) -> u32 {
         let mut always = point.tagged_words();
-        for slot in header {
+        for slot in unplaced {
             add_slot(&mut always, *slot);
         }
         let retained: Vec<(NotedWord, Vec<u64>)> = point
@@ -971,18 +949,10 @@ impl Reader<'_> {
         match kind {
             kind::TAGGED => DescribedPlace::Tagged(self.slot(register)),
             kind::RAW => DescribedPlace::Raw(RawSlot(self.narrow())),
-            kind::SHADOW_OR_RAW => DescribedPlace::ShadowOrRaw {
-                tagged: self.slot(register),
-                raw: RawSlot(self.narrow()),
-            },
             kind::CONSTANT => DescribedPlace::Constant(self.number()),
             kind::REGISTER => DescribedPlace::Register(self.byte()),
             kind::FLOAT_REGISTER => DescribedPlace::FloatRegister(self.byte()),
             kind::VIRTUAL => DescribedPlace::Virtual(self.narrow()),
-            kind::SHADOW_OR_FLOAT_REGISTER => DescribedPlace::ShadowOrFloatRegister {
-                tagged: self.slot(register),
-                register: self.byte(),
-            },
             _ => panic!("{AS_WRITTEN}"),
         }
     }

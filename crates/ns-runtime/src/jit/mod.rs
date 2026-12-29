@@ -9726,6 +9726,15 @@ fn failed_words<'mutator>(
         let (base, register) = position(register);
         heap.frame_word_is_float(base, register)
     };
+    // Two boxes of one double are one value, which an exit may have boxed
+    // twice (`r[vm.machine.float-shadow]`).
+    let same_float = move |register, other| {
+        let bits_of = |register| {
+            let (base, register) = position(register);
+            heap.frame_word_float(base, register).map(f64::to_bits)
+        };
+        bits_of(register).is_some_and(|bits| bits_of(other) == Some(bits))
+    };
     let is_boolean = |bits: u64| {
         bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits()
     };
@@ -9755,7 +9764,8 @@ fn failed_words<'mutator>(
             Holds::Float => (is_float(fact.register), OptimizedSwitchRefusal::ValueKind),
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
             Holds::SameAs(other) => (
-                !failed.contains(&key(other)) && bits == word(other),
+                !failed.contains(&key(other))
+                    && (bits == word(other) || same_float(fact.register, other)),
                 OptimizedSwitchRefusal::SharedValue,
             ),
         };

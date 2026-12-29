@@ -14,6 +14,7 @@
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -131,6 +132,24 @@ pub(crate) struct Graph {
     /// whose representations the pass then chooses without a walk of its
     /// nodes or values (`represent::choose_representations`).
     pub(crate) float_candidates: bool,
+    /// The tagged words the code goes on with rather than make another
+    /// (`represent::cache_words`), each with a `Float64` it is the word of:
+    /// the only tagged values that live across a frame node, in a slot of
+    /// the frame's raw area while it stands
+    /// (`r[vm.machine.float-shadow]`).
+    pub(crate) float_words: BTreeMap<ValueId, FloatWord>,
+    /// Where the raw area of the copy's frame begins: past the registers of
+    /// every scope and the callees' the plan lays there. 0 for a graph made
+    /// by hand, whose frame nobody describes.
+    pub(crate) raw_start: u32,
+}
+
+/// What a cached tagged word stands for (`Graph::float_words`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FloatWord {
+    pub(crate) float: ValueId,
+    /// Whether it is the word on every way, and `nil` on none.
+    pub(crate) certain: bool,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -508,7 +527,10 @@ pub(crate) struct Block {
 /// one input per predecessor, in the order of `Block::predecessors`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Phi {
-    pub(crate) register: u16,
+    /// The register the value is bound to at the block's top; none for a
+    /// `Float64`'s cached word (`Graph::float_words`), which no register
+    /// of the interpreter's holds.
+    pub(crate) register: Option<u16>,
     pub(crate) value: ValueId,
     pub(crate) inputs: Vec<ValueId>,
     /// What frames an earlier copy refused brought in the register at the
@@ -831,15 +853,16 @@ pub(crate) enum Node {
         program_counter: u32,
     },
     /// The tagged word of the `Float64` value `input`, made where a use
-    /// needs one -- a send, a store, a return, a test of its class -- once
-    /// for every use it dominates (`represent`), as Maglev's
-    /// `GetTaggedValue` caches its conversion: the value's shadow, the
-    /// tagged word a frame word of a register bound to it holds
-    /// (`r[vm.machine.float-shadow]`; `allocate::Tagging`), and otherwise a
-    /// `SmallFloat64`'s word, or a `Float` boxed in eden, which becomes the
-    /// shadow. A box that finds eden without room under
-    /// its limit takes the exit for a full eden, which runs the
-    /// instruction at `program_counter` -- the use's -- again, as a float
+    /// needs one -- a send, a store, a return, a test of its class -- and no
+    /// word made of it before is known to reach the use
+    /// (`represent::cache_words`): a `SmallFloat64`'s word, or a `Float`
+    /// boxed in eden. `cached` is the word one of the ways to the use may
+    /// have made, `nil` on the others: answered where it is not `nil`, so
+    /// that a loop tagging one unchanged value makes one box
+    /// (`r[vm.machine.float-shadow]`). A box that finds eden
+    /// without room under its limit takes the exit for a full eden, which
+    /// runs the instruction at `program_counter` -- the use's -- again, as a
+    /// float
     /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
     #[cfg_attr(
         not(any(ns_jit, test)),
@@ -852,17 +875,15 @@ pub(crate) enum Node {
         program_counter: u32,
         value: ValueId,
         input: ValueId,
+        cached: Option<ValueId>,
     },
     /// The word a register keeps of the `Float64` value `input` where only
     /// a block naming the register by reference still reads it: `input`'s
-    /// tagged word, found or made as a tagging's (`FloatToTagged`), where the
+    /// tagged word, `cached` or made as a tagging's (`FloatToTagged`), where the
     /// frame of one of the scopes `noted` made such a block, which the
     /// `retains_registers` flag of its header says (`NoteRetained`), and
-    /// `nil`, which nobody reads, where none did. Without such a block the
-    /// collector neither traces nor rewrites the register's frame word while
-    /// the frame stands (`r[vm.machine.standing-frames]`), so the word is no
-    /// shadow then, and the code reads it only past the test
-    /// (`allocate::ForBlocks`). `noted` names a scope at least: where the
+    /// `nil`, which nobody reads, where none did and none is cached.
+    /// `noted` names a scope at least: where the
     /// run decides nothing, no such block is ever made, and the register is
     /// bound to `nil` alone (`represent::BlocksAlone`). Full eden as a
     /// tagging's.
@@ -877,6 +898,7 @@ pub(crate) enum Node {
         program_counter: u32,
         value: ValueId,
         input: ValueId,
+        cached: Option<ValueId>,
         noted: Box<[ScopeId]>,
     },
     /// The double of the tagged value `input`, on the edge into a loop
@@ -1240,9 +1262,11 @@ impl Node {
             | Node::ClassOf { object: source, .. }
             | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. }
-            | Node::FloatToTagged { input: source, .. }
-            | Node::FloatForBlocks { input: source, .. }
             | Node::TaggedToFloat { input: source, .. } => vec![*source],
+            Node::FloatToTagged { input, cached, .. }
+            | Node::FloatForBlocks { input, cached, .. } => {
+                [Some(*input), *cached].into_iter().flatten().collect()
+            }
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
             Node::IntegerBinary { left, right, .. } => {
                 [Some(*left), *right].into_iter().flatten().collect()
@@ -1289,12 +1313,15 @@ impl Node {
             | Node::ClassOf { object: source, .. }
             | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. }
-            | Node::FloatToTagged { input: source, .. }
-            | Node::FloatForBlocks { input: source, .. }
             | Node::TaggedToFloat { input: source, .. }
             | Node::OwnSlotLoad {
                 receiver: source, ..
             } => vec![source],
+            Node::FloatToTagged { input, cached, .. }
+            | Node::FloatForBlocks { input, cached, .. } => [Some(input), cached.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
             Node::IntegerBinary { left, right, .. } => {
                 [Some(left), right.as_mut()].into_iter().flatten().collect()
             }
@@ -1529,6 +1556,8 @@ impl Graph {
             takes_kept_blocks: false,
             built_step_starts: Vec::new(),
             float_candidates: true,
+            float_words: BTreeMap::new(),
+            raw_start: 0,
         };
         graph.find_phi_kinds();
         graph
@@ -1674,12 +1703,6 @@ impl Graph {
             }
         }
         made
-    }
-
-    /// `lost_at` at the top of `block`, at its `stands_at`.
-    pub(crate) fn lost_at_top(&self, block: BlockId) -> SortedRanges {
-        let (scope, program_counter) = self.block(block).stands_at;
-        self.lost_at(scope, program_counter, Standing::Before)
     }
 
     /// `nilled_at` at the top of `block`, at its `stands_at`.

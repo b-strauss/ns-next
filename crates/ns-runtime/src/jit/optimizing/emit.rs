@@ -62,7 +62,7 @@ use crate::jit::FrameLayout;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
-use crate::jit::macro_assembler::{KnownSmallIntegers, Site};
+use crate::jit::macro_assembler::{KnownSmallIntegers, MacroAssembler, Site};
 use crate::jit::site_places::SitePlace;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
@@ -437,14 +437,6 @@ fn clause_checks_end(
     .then_some(count - 1)
 }
 
-/// The mark a frame word holds for a `Float64` that has no shadow yet
-/// (`crate::heap::Word::NO_SHADOW_BITS`), as the immediate a store and a
-/// compare take.
-fn no_shadow_mark() -> i32 {
-    i32::try_from(crate::heap::Word::NO_SHADOW_BITS)
-        .expect("internal: the mark fits a sign-extended 32-bit immediate")
-}
-
 /// The instruction a node of a block of `scope` lowers, if it lowers one
 /// of its own -- a fast path, an inlined callee's check, a frame node --
 /// rather than a part of the instruction before it.
@@ -678,9 +670,7 @@ impl Emitter<'_> {
             Location::FrameWord
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_)
-            | Location::ShadowOrFloatRegister(_) => {
+            | Location::RawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
         }
@@ -868,6 +858,10 @@ impl Emitter<'_> {
     fn moves(&self, body: &mut BodyAssembler, position: u32) {
         let macro_assembler = &mut body.macro_assembler;
         let scratch = macro_assembler.roles().idiom_scratch;
+        let spot = |spot: Spot| match spot {
+            Spot::Machine(register) => register,
+            Spot::Scratch => scratch,
+        };
         for each in self.allocation.moves_at(position) {
             match *each {
                 Move::Store { from, register, .. } => {
@@ -880,10 +874,6 @@ impl Emitter<'_> {
                     macro_assembler.load_physical_register(into, register);
                 }
                 Move::Transfer { from, into, .. } => {
-                    let spot = |spot: Spot| match spot {
-                        Spot::Machine(register) => register,
-                        Spot::Scratch => scratch,
-                    };
                     let target = match into {
                         Spot::Machine(register) => register,
                         Spot::Scratch => macro_assembler.temporary(scratch),
@@ -913,18 +903,12 @@ impl Emitter<'_> {
                         }
                     }
                 }
-                Move::StoreWordRaw { from, slot, .. } => macro_assembler.store_raw_word(slot, from),
+                Move::StoreWordRaw { from, slot, .. } => {
+                    macro_assembler.store_raw_word(slot, spot(from));
+                }
                 Move::LoadWordRaw { slot, into, .. } => macro_assembler.load_raw_word(into, slot),
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);
-                }
-                Move::Mark { register } => {
-                    macro_assembler.store_physical_immediate(register, no_shadow_mark());
-                }
-                Move::CopyWord { from, into, .. } => {
-                    let word = macro_assembler.temporary(scratch);
-                    macro_assembler.load_physical_written_word(word, from);
-                    macro_assembler.store_physical_register(into, word);
                 }
             }
         }
@@ -944,9 +928,7 @@ impl Emitter<'_> {
             Location::FrameWord
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_)
-            | Location::ShadowOrFloatRegister(_) => None,
+            | Location::RawSlot(_) => None,
         };
         match node {
             // A read only a frame node takes is not loaded: the frame
@@ -1489,33 +1471,18 @@ impl Emitter<'_> {
             // Tagged, or boxed in eden; a full eden exits, running the
             // instruction the conversion was placed for again, nothing
             // counted against the copy.
-            // The input's shadow where a frame word holds it -- one that
-            // holds the shadow or the mark tested for the mark -- and a box
-            // made otherwise, then stored into every register bound to the
-            // input whose word did not hold the shadow for certain, so that
-            // it is the input's shadow from then on
-            // (`r[vm.machine.float-shadow]`).
+            // A word one of the ways here made is answered instead.
             Node::FloatToTagged {
                 program_counter,
                 value,
                 input,
+                cached,
             } => {
-                let tagging = self
-                    .allocation
-                    .taggings
-                    .get(&use_position)
-                    .expect("internal: every tagging is allocated its source and stores");
                 let float = self.float_register_of(*input, use_position);
+                let cached = cached.map(|cached| self.register_of(cached, use_position));
                 let scope = self.graph.block(block_id).scope;
-                let eden_full = match tagging.source {
-                    Some(source) if source.certain => None,
-                    _ => Some(self.eden_full_out_of_line(
-                        body,
-                        use_position,
-                        *program_counter,
-                        scope,
-                    )),
-                };
+                let eden_full =
+                    self.eden_full_out_of_line(body, use_position, *program_counter, scope);
                 let macro_assembler = &mut body.macro_assembler;
                 let temporaries = macro_assembler.roles().integer_temporaries();
                 let (result, scratch) = (
@@ -1523,21 +1490,11 @@ impl Emitter<'_> {
                     macro_assembler.temporary(temporaries.right),
                 );
                 let taken = macro_assembler.assembler().label();
-                if let Some(source) = tagging.source {
-                    macro_assembler.load_physical_register(result, source.register);
-                    if !source.certain {
-                        let assembler = macro_assembler.assembler();
-                        assembler.compare_immediate(result, no_shadow_mark());
-                        assembler.jump_if(Condition::NotEqual, taken);
-                    }
+                if let Some(cached) = cached {
+                    Self::take_cached(macro_assembler, cached, result, taken);
                 }
-                if let Some(eden_full) = eden_full {
-                    macro_assembler.float_result(float, result, scratch, eden_full);
-                }
+                macro_assembler.float_result(float, result, scratch, eden_full);
                 macro_assembler.assembler().bind(taken);
-                for register in &tagging.stores {
-                    macro_assembler.store_physical_register(*register, result);
-                }
                 if let Some(target) = defined_in(*value) {
                     macro_assembler.move_register(target, result);
                 }
@@ -1546,6 +1503,7 @@ impl Emitter<'_> {
                 program_counter,
                 value,
                 input,
+                cached,
                 noted,
             } => {
                 let scope = self.graph.block(block_id).scope;
@@ -1553,7 +1511,7 @@ impl Emitter<'_> {
                 self.float_for_blocks(
                     body,
                     (scope, *program_counter),
-                    (*input, noted),
+                    (*input, *cached, noted),
                     target,
                     use_position,
                 );
@@ -1577,40 +1535,49 @@ impl Emitter<'_> {
         }
     }
 
+    /// `result := cached`, and the jump to `taken` where that is no `nil`.
+    fn take_cached(
+        macro_assembler: &mut MacroAssembler,
+        cached: Register,
+        result: Register,
+        taken: Label,
+    ) {
+        macro_assembler.move_register(result, cached);
+        let assembler = macro_assembler.assembler();
+        assembler.compare_immediate(result, Heap::machine_layout().nil_word);
+        assembler.jump_if(Condition::NotEqual, taken);
+    }
+
     /// `Node::FloatForBlocks` of `input` for the blocks of the scopes
-    /// `noted`: the flags of each scope's frame tested first, so that no
-    /// frame word is read where the frame made no such block, whose word the
-    /// collector may have left behind (`allocate::ForBlocks`). A full eden
-    /// exits as a tagging's does.
+    /// `noted`: `cached` where it is a word, a `Float` made where one of the
+    /// scopes made such a block, whose flags are tested, and `nil`. A full
+    /// eden exits as a tagging's does.
     fn float_for_blocks(
         &mut self,
         body: &mut BodyAssembler,
         (scope, program_counter): (ScopeId, u32),
-        (input, noted): (ValueId, &[ScopeId]),
+        (input, cached, noted): (ValueId, Option<ValueId>, &[ScopeId]),
         target: Option<Register>,
         use_position: u32,
     ) {
-        let for_blocks = self
-            .allocation
-            .for_blocks
-            .get(&use_position)
-            .expect("internal: every word for a block is allocated its sources and stores");
         #[cfg(all(test, debug_assertions))]
         crate::jit::leaving_tests::record_float_for_blocks(noted);
         let float = self.float_register_of(input, use_position);
-        let certain = for_blocks.sources.iter().any(|source| source.certain);
-        let eden_full = (!certain)
-            .then(|| self.eden_full_out_of_line(body, use_position, program_counter, scope));
+        let cached = cached.map(|cached| self.register_of(cached, use_position));
+        let eden_full = self.eden_full_out_of_line(body, use_position, program_counter, scope);
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
         let (result, scratch) = (
             macro_assembler.temporary(temporaries.left),
             macro_assembler.temporary(temporaries.right),
         );
-        let (made, taken, done) = {
+        let (made, done) = {
             let assembler = macro_assembler.assembler();
-            (assembler.label(), assembler.label(), assembler.label())
+            (assembler.label(), assembler.label())
         };
+        if let Some(cached) = cached {
+            Self::take_cached(macro_assembler, cached, result, done);
+        }
         for scope in noted {
             let scope = self.scope(*scope);
             let divorce = Heap::machine_divorce(scope.facts.argument_count);
@@ -1619,28 +1586,11 @@ impl Emitter<'_> {
             assembler.test_immediate(result, divorce.retains_registers_bit);
             assembler.jump_if(Condition::NotEqual, made);
         }
-        for register in &for_blocks.marks {
-            macro_assembler.store_physical_immediate(*register, no_shadow_mark());
-        }
         let assembler = macro_assembler.assembler();
         assembler.move_immediate(result, crate::heap::Immediate::NIL.bits());
         assembler.jump(done);
         assembler.bind(made);
-        for source in &for_blocks.sources {
-            macro_assembler.load_physical_register(result, source.register);
-            if !source.certain {
-                let assembler = macro_assembler.assembler();
-                assembler.compare_immediate(result, no_shadow_mark());
-                assembler.jump_if(Condition::NotEqual, taken);
-            }
-        }
-        if let Some(eden_full) = eden_full {
-            macro_assembler.float_result(float, result, scratch, eden_full);
-        }
-        macro_assembler.assembler().bind(taken);
-        for register in &for_blocks.stores {
-            macro_assembler.store_physical_register(*register, result);
-        }
+        macro_assembler.float_result(float, result, scratch, eden_full);
         macro_assembler.assembler().bind(done);
         if let Some(target) = target {
             macro_assembler.move_register(target, result);
@@ -2316,9 +2266,7 @@ impl Emitter<'_> {
                 Location::FrameWord
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
-                | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_)
-                | Location::ShadowOrFloatRegister(_) => {
+                | Location::RawSlot(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })
@@ -2553,7 +2501,7 @@ impl Emitter<'_> {
                 .filter(|restore| matches!(restore.place, HeadPlace::Machine(_)))
                 .filter_map(|restore| match restore.source {
                     HeadSource::Frame(register) => Some(register),
-                    HeadSource::Word(_) => None,
+                    HeadSource::Retained(_) | HeadSource::Word(_) => None,
                 })
                 .collect();
             for restore in restores {
@@ -2583,20 +2531,29 @@ impl Emitter<'_> {
     /// then into each frame word lost; a `Float64`'s, decoded as a float
     /// operation decodes an operand, into its raw slot. The decode cannot
     /// decline (`HeadPlace::Raw`): a decline is a defect, which stops the
-    /// program.
+    /// program -- but of a word kept for a block alone, which the frame may
+    /// have dropped (`HeadSource::Retained`) and is not brought then.
     fn restore(body: &mut BodyAssembler, restore: &super::metadata::HeadRestore) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
         let word = match restore.place {
             HeadPlace::Machine(register) => register,
-            HeadPlace::Raw(_) | HeadPlace::Words => macro_assembler.temporary(temporaries.left),
+            HeadPlace::Raw(_) | HeadPlace::WordSlot(_) | HeadPlace::Words => {
+                macro_assembler.temporary(temporaries.left)
+            }
         };
         match restore.source {
             HeadSource::Frame(register) => macro_assembler.load_physical_register(word, register),
+            HeadSource::Retained(register) => {
+                macro_assembler.load_physical_unchecked_word(word, register);
+            }
             HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
         }
         for register in &restore.lost {
             macro_assembler.store_physical_register(*register, word);
+        }
+        if let HeadPlace::WordSlot(slot) = restore.place {
+            macro_assembler.store_raw_word(slot, word);
         }
         let HeadPlace::Raw(slot) = restore.place else {
             return;
@@ -2616,9 +2573,13 @@ impl Emitter<'_> {
         );
         macro_assembler.store_float(slot, double);
         let assembler = macro_assembler.assembler();
-        assembler.jump(decoded);
-        assembler.bind(declined);
-        assembler.trap();
+        if matches!(restore.source, HeadSource::Retained(_)) {
+            assembler.bind(declined);
+        } else {
+            assembler.jump(decoded);
+            assembler.bind(declined);
+            assembler.trap();
+        }
         assembler.bind(decoded);
     }
 

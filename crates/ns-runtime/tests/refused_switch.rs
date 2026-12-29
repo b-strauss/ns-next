@@ -675,7 +675,6 @@ ns_runtime::for_each_lowering! {
     /// is its frame word from the head on, though every way in keeps the same
     /// `Float64` in it: the frame that switches in brings another.
     // spec: vm.machine.refusal-is-feedback
-    // spec: vm.machine.float-shadow
     fn a_register_a_refused_frame_brought_is_read_from_the_frame(lowering) {
         let mut subject = Subject::new(A_SUM_KEPT_OVER_A_LOOP, lowering);
         assert_eq!(subject.send("run", &[]), ["7", "2.0"]);

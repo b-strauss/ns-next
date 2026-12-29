@@ -57,6 +57,12 @@ known (a String's, a Symbol's), the node's value carries it, so a later
 send's receiver guard is folded: a `size` or `at:` of a String literal
 needs no class check.
 
+A boxed `Float` literal needs no row in optimized code at all. No program tells
+two boxes of one double apart (`r[vm.machine.float-shadow]`), so it can be a
+`Node::FloatConstant` as a `SmallFloat64` literal is, boxed only where a use
+needs its word; today a constant's word is an immediate wherever one is read
+(`metadata::float_constant_word`).
+
 ### Where
 
 `crates/ns-runtime/src/jit/optimizing/build.rs` (`Kind::Frame` for a

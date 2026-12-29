@@ -1342,10 +1342,8 @@ fn a_read_past_a_merge_a_fold_left_one_way_in_takes_its_binding() {
 #[test]
 fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
     // The accumulator, a `Float64` a mixed phi takes tagged, is stored
-    // into the array, whose barrier calls a leaf: its tagging, bound to
-    // no register, is made again for the back edge past the call, where
-    // it takes the shadow the first stored into the accumulator's
-    // register.
+    // into the array, whose barrier calls a leaf: the word stored is taken
+    // for the back edge too, past the call.
     prints_alike(
         indoc! {"
             | store = Array new: 3. accumulator ::= 0. turn ::= 0. |
@@ -1362,7 +1360,7 @@ fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
 
 mod support;
 
-// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
 // spec: vm.machine.exit-writes-every-scope
 #[test]
 fn an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit() {

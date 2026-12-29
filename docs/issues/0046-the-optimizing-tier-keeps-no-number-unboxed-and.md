@@ -156,10 +156,10 @@ optimizing JIT", "Numbers", which describes it:
   (`r[vm.machine.raw-area]`), whose room the prologue checks, and every
   way out of the frame gives it back. The exit's walk copies the area,
   and `materialize_floats` boxes each value into its frame words.
-- A `Float64` keeps its tagged word as its shadow in its frame words,
-  so that no tagging and no exit boxes a `Float` the program has seen
-  twice (`r[vm.machine.float-shadow]`); the poll's entry and the switch
-  into optimized code at a loop's head decode it again.
+- The tagged word made of a `Float64` is kept as a cache, so that a loop
+  makes one `Float` of a value it does not change
+  (`r[vm.machine.float-shadow]`); the poll's entry and the switch into
+  optimized code at a loop's head decode the frame word again.
 - Every NaN a `Float` object holds is the canonical one
   ([issue 220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md),
   closed on the same branch).
@@ -171,7 +171,7 @@ optimizing JIT", "Numbers", which describes it:
   (`liveness::FixedPoint`).
 
 Pinned by `verify::check_representations` after every step of the pass,
-the allocation's replay of raw slots, shadows and marks
+the allocation's replay of raw slots and cached words
 (`metadata::verify_allocation`), the representations' and the
 allocator's unit tests, the passes held to the plain ones they replaced
 (`the_passes_are_the_reference_passes_step_by_step`), the loop-entry
@@ -270,10 +270,9 @@ graph lets no value live across a frame node, so the representations
 pass repairs it for a kept `Float64` rather than have the builder keep
 bindings whose representation it cannot know yet (2026-12-08); a
 trapped loop entry is recorded per loop so that a recompile does not
-retire every version; and the shadow (decision 8, 2026-12-08), from a
-`Float` a `WeakArray` held that optimized code boxed again and let go
--- identity is observable, so a `Float` the program has seen stays that
-object. The batch's seventh task, a known kind for a mixed
+retire every version; and the word made of a `Float64` is kept past a
+send and a store (decision 8), so that a loop allocates for a value it
+changes only. The batch's seventh task, a known kind for a mixed
 `IntegerBinary` past its merge, was dropped on 2026-12-08: its cause is
 every fast path's merge with its taken fallback, which splitting solves
 for every node after such a merge, the next work.

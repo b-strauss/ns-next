@@ -101,20 +101,6 @@ impl Word {
     #[cfg(ns_jit)]
     pub(crate) const NO_VALUE_BITS: u64 = 0b110;
 
-    /// The mark optimized code stores into the frame word of a register
-    /// bound to a `Float64` that has no shadow yet, where ways that bring
-    /// a shadow meet ways that bring none (`r[vm.machine.float-shadow]`):
-    /// a word no `Value` is in any build -- the never-made tag `0b110` over
-    /// a payload of 1, neither `NO_VALUE_BITS` nor a dead
-    /// register's -- so that no `Float` is ever taken for it, and that every
-    /// tracer passes over as a word that names no object. Only optimized
-    /// code and the exit that boxes the value in its place read it; the
-    /// exit writes a value or the dead word over every mark it finds
-    /// (`jit::materialize::rebuild`), so no reader of an interpreter's
-    /// frame finds one.
-    #[cfg(ns_jit)]
-    pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
-
     /// What the mirror leaf answers machine code for a row whose leaf
     /// declined (`jit::leaves::mirror`), beside a value and
     /// `NO_VALUE_BITS`: a word no `Value` is in any build, the never-made tag
@@ -139,8 +125,7 @@ impl Word {
     /// `DEAD_REGISTER`'s bits, which machine code compares a loaded
     /// register with, so that a compiled read of a dead register is
     /// refused as the interpreter's is (`jit::macro_assembler`'s
-    /// `load_frame_register`), and an exit a `Float64`'s frame word, which
-    /// is no shadow then (`jit::materialize`).
+    /// `load_frame_register`).
     #[cfg(ns_jit)]
     pub(crate) const DEAD_REGISTER_BITS: u64 = Word::DEAD_REGISTER.0;
 

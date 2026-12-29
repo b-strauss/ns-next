@@ -1,4 +1,4 @@
-rules = ["vm.machine.observers-after-exit", "vm.machine.float-shadow", "runtime.handler-search"]
+rules = ["vm.machine.observers-after-exit", "vm.machine.raw-area", "runtime.handler-search"]
 stress_modes = ["LEAVE_CALLERS", "OPTIMIZE_EARLY"]
 stdout = '''
 1 0.0125296875

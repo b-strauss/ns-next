@@ -157,7 +157,7 @@ fn a_loop_counter_stays_in_a_register_across_the_loop() {
     let (graph, allocation) = allocated(&snapshot, Abi::Windows64);
     let head = graph.loop_heads().next().expect("the body loops");
     let counter = &graph.block(head).phis[0];
-    assert_eq!(counter.register, 3);
+    assert_eq!(counter.register, Some(3));
     let positions = &allocation.positions;
     assert!(matches!(
         allocation.location_of(counter.value, positions.entry(head)),
@@ -448,7 +448,7 @@ fn parallel_moves_hold(
             Move::CopyRaw { value, from, into } => (value, Some(Held::Raw(from)), Held::Raw(into)),
             Move::StoreWordRaw { value, from, slot } => (
                 value,
-                Some(Held::Machine(Spot::Machine(from))),
+                Some(Held::Machine(from)),
                 Held::Raw(RawSpot::Slot(slot)),
             ),
             Move::LoadWordRaw { value, slot, into } => (
@@ -579,7 +579,7 @@ fn an_edge_s_moves_of_every_kind_are_made_at_once() {
             },
             Move::StoreWordRaw {
                 value: values[1],
-                from: second,
+                from: Spot::Machine(second),
                 slot: 2,
             },
             Move::Store {
@@ -1300,9 +1300,7 @@ fn registers_held_at(allocation: &super::Allocation, position: u32) -> Vec<ns_as
                 Location::FrameWord
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
-                | Location::RawSlot(_)
-                | Location::ShadowOrFloatRegister(_)
-                | Location::ShadowOrRawSlot(_) => None,
+                | Location::RawSlot(_) => None,
             }
         })
         .collect()
@@ -1390,9 +1388,7 @@ fn a_graph_without_a_float_is_allocated_over_no_float_register() {
                     .flatten()
                     .all(|(_, location)| !matches!(
                         location,
-                        Location::FloatRegister(_)
-                            | Location::RawSlot(_)
-                            | Location::ShadowOrRawSlot(_)
+                        Location::FloatRegister(_) | Location::RawSlot(_)
                     ))
             );
             without += 1;

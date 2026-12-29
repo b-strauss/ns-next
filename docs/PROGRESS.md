@@ -95,7 +95,7 @@ first.
 | The open work as issue files -- 408 issue files under `docs/issues/`, each an item of the former open-work list or, issues 404 to 408, one the design documents left open beside it, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, a design decided with the user but not built staying in its document and naming its issue, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
 | Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
-| Unboxed floats, road step 9's fifth stage -- every optimized value tagged or a raw `Float64`, a float operation's `Float`, a constant and a phi whose every input is one unboxed and a loop's entry checked once; `Float64` values in float registers between interrupt points and across them in the frame's raw area below its return address, each keeping its tagged word as its shadow in its frame words; the host's float registers saved at the entry into machine code; every NaN the canonical NaN -- Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% faster | Complete | 2026-12-10 | [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md) |
+| Unboxed floats, road step 9's fifth stage -- every optimized value tagged or a raw `Float64`, a float operation's `Float`, a constant and a phi whose every input is one unboxed and a loop's entry checked once; `Float64` values in float registers between interrupt points and across them in the frame's raw area below its return address, the tagged word made of one kept as a cache; the host's float registers saved at the entry into machine code; every NaN the canonical NaN -- Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% faster | Complete | 2026-12-10 | [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md) |
 | The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, every theorem on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and every text a run generates by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book found, three fixed in the lexers, and `#||`, a symbol in both lexers that the book refused, decided with the user for Bracha's `binSel`, so that the book now reads `#||` as a symbol | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
 | The formal model's second batch, the grammar -- the book's grammar over the model's tokens as a declarative relation with side conditions, the book's PEG with labeled failures as data, and its interpreter, the reference parser, proved sound and strongly complete for the relation, the grammar unambiguous, the labels changing no derivation, its refusals sound, and the lexer composed with it, 13,669 constants of the model, 6,824 of them theorems, on the standard axioms only; `ns-syntax` reading the decided grammar -- types by the canonical type grammar, the class header's two readings, structured pattern literals, vertical bars as Bracha's, a `||` selector, the dialect the language id selects -- every parser diagnostic naming its rule; `dump-syntax` and the grammar's differential run over every source, fixtures, long inputs and generated programs proved to read back as themselves; the book's grammar blocks generated from the model, each premise's predicate proved to read the same declaratively and as the PEG; a superclass clause's message without `<-:` decided with the user | Complete | 2026-12-14 | [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md) |
 ## Notes
@@ -9814,10 +9814,9 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   where it lives across a frame node; the exit's walk copies each area and
   boxes its values into the frame words; the switch at a loop's head decodes
   them again.
-- **The shadow** (decision 8): a `Float64` keeps its tagged word in its
-  frame words, so that no tagging and no exit boxes a `Float` the program
-  has seen twice -- found through a `Float` a `WeakArray` held
-  (`vm.machine.float-shadow`).
+- **The cached word** (decision 8): the tagged word made of a `Float64` is
+  kept, across sends too, so that a loop makes one `Float` of a value it
+  does not change and not one a turn (`vm.machine.float-shadow`).
 - **Differential tests** (`tests/number_differential.rs`): 240 generated
   methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
   `Float` at the representations' bounds, 60 of loop-carried `Float`s and
@@ -9870,9 +9869,7 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   stores at every leaf call, which costs the leaf shim nothing.
 - **The re-review's fixes**: a frame node of an inlined scope never keeps
   the scope's receiver or current class raw, which its template reads
-  from the header (`represent::keeps`); a copy of a loop entry's
-  decoding into a register bound to its word not yet written back
-  stores that word as the shadow (`liveness::stored_shadow`); a
+  from the header (`represent::keeps`); a
   release build refuses at the checks it makes, the allocation's replay
   a debug build's alone for its 15 to 19% of the optimizer's time.
   The second re-review's fixes: a constant's tagging after an earlier

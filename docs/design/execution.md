@@ -66,9 +66,9 @@
 > the frame object they name, itself, and takes in a frame that has its object
 > already ("Optimized code makes its own frame's object"). A `Float` a copy
 > computes stays a raw double, in a float register between interrupt points
-> and in the frame's raw area across them, its tagged word kept as its shadow,
-> so that the program sees one `Float` where the interpreter makes one
-> ("Numbers"). A debugger's breakpoint patches its body's slots in place: the
+> and in the frame's raw area across them, and the tagged word made of it is kept
+> as a cache, so that a loop makes one `Float` of an unchanged double and not one
+> a turn ("Numbers"). A debugger's breakpoint patches its body's slots in place: the
 > patch frees the body's machine code and every copy that inlined it, the
 > baseline lowers a patched slot as an exit to the interpreter's `Breakpoint`
 > arm, and the optimizing tier neither optimizes nor inlines a patched body
@@ -10256,10 +10256,8 @@ build a unless said otherwise:
   profile put the difference in the exit's walk. Since the raw areas,
   the walk runs in Rust (`materialize::walk_exit`). It looked up and
   upgraded every compiled frame's body, which the frame's
-  materialization then did again. It also cleared every materialized
-  frame of shadow marks, baseline frames included, which hold none in
-  a register they read before writing it -- a mark a popped frame left
-  is dead, dropped by the collector's pre-pass and by a divorce's copy. A
+  materialization then did again, and it cleared every materialized
+  frame, baseline frames included, of a mark only optimized code left. A
   run that signals exits through many baseline frames: about 3,800
   walks over 57,000 frames per run. The walk now finds each frame's
   call once and hands it on (`JitState::return_call`), and clears only
@@ -10348,7 +10346,7 @@ costing as much as building the graph in a graph without a single
 `Float64` -- its fixpoint, its tagged uses and its write-backs walking
 every block and register -- and the allocation's intervals 26 to 37%
 and its linear scan 44 to 50% longer, over float registers no value
-took and shadows no value had. Since every `Float64` begins at a node
+took and tagged words no value had. Since every `Float64` begins at a node
 the pass marks, a graph without one is now left as it was built and
 allocated over no float register (`a9c97356`; "Numbers", "A copy
 computing no `Float` pays nothing for the representations").
@@ -13253,8 +13251,7 @@ section are to the generated C under
   its sender's plus the send's `argument_base`. At every interrupt
   point every scope's words are the interpreter's -- but a register
   holding an unboxed float, whose word the metadata describe as a raw
-  value in a register or the raw area -- or as its frame word where that
-  word holds the value's shadow -- and which the exit writes before
+  value in a register or the raw area, and which the exit writes before
   anything reads the frame ("Numbers", under "The optimizing JIT"); its
   receiver and
   current class are written back like registers, and the exit writes
@@ -13514,8 +13511,8 @@ sees.
   a value it cannot recover becomes nil there (`runtime/vframe.cpp:525-529`).
   An unboxed `Float64` held outside its frame word across an interrupt
   point is described as a raw value in a float register or a raw slot,
-  and the exit boxes it into its frame words, reusing the value's
-  shadow where a word holds it ("Numbers", decisions 5 and 8). Not
+  and the exit boxes it into its frame words ("Numbers", decisions 5
+  and 8). Not
   built: a constant, an indirection vector or an object escape analysis
   left virtual to materialize (stage 9). Baseline code needs none of
   this: its registers are the frame's words.
@@ -13848,9 +13845,11 @@ register is free the value whose next use is farthest goes to its frame
 word -- or, bound to no register, as a tagging, a `Float` constant's
 tagged word, a constant or the receiver on its way to its `Copy` is, to
 a raw slot of its own, in a graph that holds a `Float64` and so has a raw
-area: such a value lives across no frame node, and no interrupt point's
-description names it; where one waits there at a poll or an allocation the frame
-stands at, what is recorded of the stop names its slot (`StandingExit::words`).
+area: such a value lives across no frame node, but for a `Float64`'s cached word
+("Numbers", decision 8), and no interrupt point describes it to an exit; where
+one waits there at a poll or an allocation the frame stands at, what is recorded
+of the stop names its slot (`StandingExit::words`), and at a frame node the map
+of the words the collector reads does (`DirtyPoint::word_slots`).
 A graph without a `Float64` holds none of them past its very next use, and any
 number of live taggings and `Float64`s compiles.
 
@@ -13883,8 +13882,9 @@ from the head on stays in them, dropped or not, and is not brought. Where two
 activations of the chain
 keep such a word for blocks of their own, one of them may have dropped its
 word at a collection while the other holds the object, so that no
-word stands for the value and the head has no entry; and an exit takes a
-dropped word for no `Float64`'s shadow. A word in between is written as the
+word stands for the value and the head has no entry; a `Float64` alone is
+brought from such a word where the frame kept it, and not at all where it did
+not, since nothing reads the value then (`HeadSource::Retained`). A word in between is written as the
 interpreter writes it and read by the block alone. The frame's
 `retains_registers` flag
 tells the collector which form holds, so optimized code sets it where the
@@ -14943,8 +14943,8 @@ entry block.
 (`materialize::Places`), since a value may lie in the very word another
 is written to. Then come, in this order:
 
-1. The doubles that no word shadows, each boxed once however many
-   registers name it, where no `SmallFloat64` holds it.
+1. The doubles, each boxed once however many registers name its place,
+   where no `SmallFloat64` holds it.
 2. The headers, outermost first (`write_headers`): the physical frame
    stops at the send its outermost inlined scope is inlined at, and
    every other scope's header is written in place -- its code, its
@@ -15000,8 +15000,7 @@ register not named is dead. Which are named is the rule of the
 collector's pre-pass (`r[vm.activation.dead-registers-nilled]`) for a
 frame that made no block naming its registers by reference. A place
 (`DescribedPlace`) is a tagged word of the frame, a word of its raw area,
-a tagged word that may hold the shadow with the raw word or the float
-register behind it, a constant, a machine register, a float register, or
+a constant, a machine register, a float register, or
 a block the compile eliminated, which the point lists with its body, its
 home and, for each value it copied, the home's register it was copied
 from and its place (`VirtualObject`). A register's place is its own frame
@@ -15236,8 +15235,9 @@ its own kind, and the values defined before the loop. So each loop's head has
 one entry, laid out past the body and shared by the head's polls, which brings
 every value live there -- each phi from its own register's frame word, any other
 from a word bound to it, a constant from its word -- to where the head takes it:
-a machine register; a `Float64`'s raw slot, the word decoded, which stays its
-shadow ("Numbers", decision 5); and any frame word the head reads it from that
+a machine register; a `Float64`'s raw slot, the word decoded ("Numbers",
+decision 5); the raw slot of its cached word, the word as it is (decision 8);
+and any frame word the head reads it from that
 the pre-pass may have dropped. Then it jumps to the head, past the moves and the
 marks of every back edge. The words it reads are those the frame keeps where it
 stands, which the pre-pass leaves and the collector keeps current, and the
@@ -15987,7 +15987,7 @@ float register between interrupt points and in its frame's raw area
 across them, and tags it only where a use needs its word. Stage 5,
 designed with the user on 2026-12-07 in seven decisions, after reading
 Maglev, Turbofan, HotSpot's C1 and C2, Cog's Sista and Oil cogits,
-Strongtalk, Eastasia and Eurasia for it, and an eighth on 2026-12-08,
+Strongtalk, Eastasia and Eurasia for it, and an eighth of 2026-12-29,
 built on 2026-12-08 on the branch `feature/numbers-unboxed` and measured
 in "What unboxed floats moved"
 ([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
@@ -16003,10 +16003,9 @@ value live across a frame node, so the representations pass repairs it
 for a `Float64` kept there (decision 5, second paragraph, decided with
 the user on 2026-12-08); a loop's entry check that traps is recorded on
 the body by the loop's head, so that the recompile leaves that loop's
-phis tagged rather than retire every version (decision 3); a `Float64`
-keeps its tagged word as its shadow, so that no tagging and no exit
-boxes it twice (decision 8, the eighth decision, from a `Float` a
-`WeakArray` held); and the batch's seventh task, which was to give an
+phis tagged rather than retire every version (decision 3); the tagged word
+made of a `Float64` is kept as a cache, so that a loop makes no `Float` a
+turn of a value it does not change (decision 8); and the batch's seventh task, which was to give an
 `IntegerBinary` with a mixed operation a known kind past its merge
 ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
 was dropped with the user on 2026-12-08: its cause is the merge of a
@@ -16033,7 +16032,7 @@ solves for every node after such a merge (below, and
    defines a `Float64`, and so does every `Float` constant; a use that
    needs a tagged word -- a send, a store into a slot or an array, a
    return, a type-case on an unknown value -- converts it, once a value,
-   the conversion cached, as Maglev's `GetTaggedValue` does
+   the conversion cached (decision 8), as Maglev's `GetTaggedValue` does
    (`maglev/maglev-reducer-inl.h:1474-1574`); a tagged operand of a float
    operation is checked and decoded inside it, as today (`load_float`).
    A `Float64` value's class is `Float`, so a type-case on it folds to
@@ -16091,11 +16090,8 @@ solves for every node after such a merge (below, and
    `Speculation::None`, whose copy can never trap, so its phi stays
    tagged -- and a `Float64` tagged before the first use that needs a
    word, the tagging reused wherever it dominates with no frame node and
-   no leaf call between -- bound to no register, a tagging has no frame
-   word to wait out a store's barrier call in, so it is made again past
-   the store, where it takes the value's shadow, the word the first
-   stored into the value's registers, and so answers the same `Float`
-   (decision 8) --, at the grain of the
+   no leaf call between -- past either the conversion is made again, and
+   takes the cached word where there is one (decision 8) --, at the grain of the
    segments an integer fast path's fallback cuts a block into, since the
    fallback leaves before what its block does past the fast path
    (`verify::SegmentDominators`, by which `verify` checks every use) --
@@ -16199,23 +16195,20 @@ solves for every node after such a merge (below, and
    reads of that register after the node with the value, placing phis
    where ways meet, and chooses again until nothing changes. A merge
    gets a phi only where two different `Float64`s reach it
-   (`represent::needed_references`;
-   `r[vm.machine.repaired-float-has-one-name]`). The walks that find what
-   each register holds take a merge for one too often: an outer loop's
-   phi reaches an inner loop's head from before the loop a round earlier
-   than by the back edge, which still brings the value it replaced. What
-   the walks took is therefore looked at once more when they are done, as
-   the dominator tree of a graph from each `Float64` to the phis that join
-   it: a phi right below the root joins two, every other is the `Float64`
-   at the top of its branch, also where phis join each other in a cycle.
-   A phi of one `Float64` would be a second name for it, the register
-   bound to one and the uses naming the other, whose shadow is then lost
-   at the next way into a merge. A phi a fold or this repair relied on
-   stays a `Float64` in every later choice, though a fold that drops a way
-   back takes what grounded it, and a conversion whose input became one is
-   removed (`r[vm.machine.relied-on-float-stays]`). Such a value is the one
-   kind that lives across a frame node, in its raw slot; at a merge its
-   place is its raw slot, never its frame word.
+   (`represent::needed_references`). The walks that find what each register
+   holds take a merge for one too often: an outer loop's phi reaches an inner
+   loop's head from before the loop a round earlier than by the back edge, which
+   still brings the value it replaced. What the walks took is therefore looked
+   at once more when they are done, as the dominator tree of a graph from each
+   `Float64` to the phis that join it: a phi right below the root joins two,
+   every other is the `Float64` at the top of its branch, also where phis join
+   each other in a cycle. A phi of one `Float64` would be a second name for it,
+   which costs a register, a raw slot and a move at every way in. A phi a fold
+   or this repair relied on stays a `Float64` in every later choice, though a
+   fold that drops a way back takes what grounded it, and a conversion whose
+   input became one is removed (`r[vm.machine.relied-on-float-stays]`). Such a
+   value is the one kind that lives across a frame node, in its raw slot; at a
+   merge its place is its raw slot, never its frame word.
 
    Where the graph still leaves for the frame word, a `Float64` is
    written back tagged (`tag_write_backs`): at a frame node that does
@@ -16228,7 +16221,7 @@ solves for every node after such a merge (below, and
    -- a `Node::FloatToTagged` at the end of the way's block, whose
    tagging the merge's write-back stores. A register only a block naming
    it by reference still reads there is bound to what such a block needs
-   instead ("A shadow only a block reads"). No phi repairs the merge: the
+   instead ("A `Float` only a block reads"). No phi repairs the merge: the
    builder read the register from its frame word past it because a way
    in brings no binding of it, and a phi would need a value from every
    way; the repair's phis join only the uses of a value kept across a
@@ -16260,64 +16253,54 @@ solves for every node after such a merge (below, and
    every float operation there. Built for `Mutator::new_float`, through
    `Heap::allocate_float`, and for `box_float`, both writing
    `CANONICAL_NAN_BITS` (`heap/value.rs`; "Floats in machine code").
-8. **A `Float64` keeps its tagged word as its shadow, in its frame word.** A
-   `Float` is an object: a `WeakArray`, `==` and an identity set tell one box
-   from another of the same double, so a value the program has seen as one
-   `Float` stays that `Float` in optimized code, as in the interpreter
-   (`r[vm.machine.float-shadow]`). Every `Float64` that has a tagged word keeps
-   it -- the word it was decoded from (`Node::TaggedToFloat`, a poll's decode)
-   or the one its first tagging (`Node::FloatToTagged`) answered -- and every
-   later tagging reuses it, across frame nodes and leaf calls alike; only a
-   value without one is boxed, by a tagging or an exit. The shadow lives in the
-   frame word of the registers bound to the value, a root the collector moves
-   and the frame's own, never in a machine register across a frame node
-   (`r[vm.machine.registers-held-between-frame-nodes]`): the tagging stores what
-   it answers into each of them, takes it from one where one holds it, and a
-   `Copy` copies the word (`allocate::Tagging`, `Move::CopyWord`) -- or, where
-   the register it copies into is bound to the very word not yet written back,
-   as at a loop's entry, which decodes the word a register brings, stores that
-   word (`liveness::stored_shadow`), so that an exit at the entry's next
-   conversion finds the `Float` the register held rather than box a second.
-   Where ways that bring the shadow meet ways that bring none, and where a frame
-   node keeps a register that holds nothing of its value, the word holds the
-   shadow or the mark, a word no value is (`Word::NO_SHADOW_BITS`), stored by
-   the way or before the node (`Move::Mark`), which a tagging tests before it
-   boxes. A loop's head counts a frame switching in there from the interpreter
-   as one more way in, whose frame words hold the shadows of the `Float64`s the
-   entry reads from them, so that a head no way of the code brings a shadow into
-   still takes the word for the shadow or the mark, and the switch accepts any
-   `Float` there (`Holds::Float`). A back edge stores its mark on its way into
-   the head, which the entry does not pass. A register the collector's pre-pass
-   may drop holds nothing of its value from there on; the leftover analysis does
-   not keep it alive, since every other register bound to the value keeps the
-   shadow -- the code reads a value only through a register bound to it, which
-   no pre-pass drops before that read, and takes no shadow past a frame node
-   from a register only a block still reads where another holds the value
-   (`liveness::unshadowed_past_frame`), and where none does, only once the
-   frame's note says that it made such a block (`Node::FloatForBlocks`) -- as
-   the allocation and its replay assert at every frame node
-   (`r[vm.activation.dead-registers-nilled]`). The description names a register
-   holding the shadow by its frame word, one holding the shadow or the mark by
-   that word with the raw slot or the float register behind it
-   (`DescribedPlace::ShadowOrRaw`, `ShadowOrFloatRegister`) -- and, among them,
-   every register holding the shadow of a value another register holds nothing
-   of -- and the exit boxes only a value without one, once for every register
-   its raw slot or float register stands for, and drops every register no
-   description names, a mark left in it with it
-   (`materialize::drop_unwritten_registers`), so that no reader of an
-   interpreter's frame finds a word no value is. The replay
-   (`metadata::verify_allocation`) holds the allocation to it: a tagging's
-   source holds the shadow and every tagging keeps its word in a frame word, no
-   mark goes over a shadow, and no exit boxes a value whose shadow a register
-   described by its frame word holds. Maglev keeps a value's representations
-   side by side as the alternatives of its node's information, the tagged one
-   among them, and reuses it for every later tagged use
-   (`NodeInfo::AlternativeNodes`, `maglev/maglev-known-node-aspects.h:68-84`;
-   `GetTaggedValue`, `maglev/maglev-reducer-inl.h:1474`). Decided with the user
-   on 2026-12-08, from a `Float` a `WeakArray` held that optimized code boxed
-   again and let go: rejected, tagging again past a leaf call (a second box of
-   the same double) and keeping the shadow in a machine register, which a frame
-   node's collection would leave stale.
+8. **A `Float64`'s tagged word is a cache, not its identity.** A `Float` is a
+   value: `==` compares it as `=` does, its `identityHash` is its `hash`, and a
+   `WeakArray` and an `Ephemeron`'s key refuse it
+   (`r[semantics.value.identity]`, `r[runtime.memory.weak]`), so that no program
+   tells two boxes of one double apart. Making a box, dropping one and taking
+   one for another are therefore free, and a tagged word made of a `Float64` is
+   kept for one reason, that the next use need not allocate
+   (`r[vm.machine.float-shadow]`): a loop that stores an unchanged `Float` at
+   every turn makes one object. An absent word is never wrong, a present one is
+   always the value's.
+
+   The word is an ordinary tagged value of the graph
+   (`represent::cache_words`, the pass's last step). Going back from a
+   conversion, a word an earlier conversion made, or a decoding read, on every
+   way to it stands for the conversion, which goes. One made on some ways alone
+   is joined with `nil` from the others by a phi bound to no register, and the
+   conversion answers it unless it is `nil`, and makes one otherwise
+   (`Node::FloatToTagged`'s and `Node::FloatForBlocks`' `cached`). A `Float64`
+   phi's word is the phi of its inputs' words, so that a running maximum
+   carries the word of the value it holds. A word no conversion reads is not
+   made, and a `Float64` no conversion meets twice has none.
+
+   `Graph::float_words` lists these values, the only tagged ones that live across
+   a frame node, each with its `Float64` and whether it is `nil` on some way.
+   Where no machine register holds one it lies in a raw slot of its own, and it
+   crosses a frame node there, which costs one store where it is made and a load
+   where it is used again. The collector finds the slot by the map of the frame
+   node (`DirtyPoint::word_slots`) or by what is recorded of the stop
+   (`StandingValues`), and rewrites it with the frame's other words; an entry at a
+   loop's head brings it from a frame word that holds the value's `Float`, or
+   `nil` where none does (`HeadPlace::WordSlot`). No exit reads it: the exit boxes
+   a raw double anew, once for its one place, though the cache may hold a box,
+   and the interpreter may come to hold two boxes of one double, which the entry
+   at a loop's head takes for one value (`Holds::SameAs`).
+
+   A debug build's verifier holds each cached word to its `Float64`
+   (`verify::check_float_words`), and the replay each one live past an interrupt
+   point to a slot that point names (`metadata::verify_allocation`). Maglev keeps
+   a value's representations side by side as the alternatives of its node's
+   information, the tagged one among them, and reuses it for every later tagged
+   use (`NodeInfo::AlternativeNodes`,
+   `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
+   `maglev/maglev-reducer-inl.h:1474`). Decided with the user on 2026-12-29.
+   Rejected: a box kept in the frame words of the registers bound to the value,
+   with a mark where there is none, which ties the word to the interpreter's
+   layout and has every merge, frame node and exit tell a box from a mark for an
+   identity no program sees; and no cache past a frame node, with which a loop
+   that hands an unchanged `Float` to a send allocates at every turn.
 
 **A copy computing no `Float` pays nothing for the representations.**
 Every `Float64` begins at a node the pass marks first -- a float
@@ -16327,7 +16310,7 @@ builder records whether it made such a node (`Graph::float_candidates`),
 so the pass neither walks the nodes nor scans the values to find out,
 and gives the blocks their steps' starts, which only a conversion
 needs, only then (`Block::step_starts`, one pointer, empty otherwise).
-Its liveness meets no shadow (`liveness::join`'s `floats`), its frame nodes
+Its liveness asks after no cached word, its frame nodes
 keep no register (`bind`), and it is allocated over no float register,
 with no raw area (`allocate`; `Graph::holds_float64`). Measured, the
 pass cost as much as building the graph in every compile of an integer
@@ -16360,11 +16343,11 @@ of its own, gives each way its kind
 **Verification.** `r[vm.machine.float-rows-as-leaf]`, which kept a
 double inside a node, is the rule of where a `Float64` lives -- a float
 register or a raw slot (`r[vm.machine.raw-area]`), never a frame word or
-a field -- and `r[vm.machine.float-shadow]` the rule of its tagged word.
+a field -- and `r[vm.machine.float-shadow]` the rule of its cached word.
 `verify::check_representations` holds the graph to its representations
 after every step of the pass; the allocation's replay
 (`metadata::verify_allocation`) holds the raw slots, the float registers,
-the shadows and the marks at every interrupt point; and
+and the slots of the cached words at every interrupt point; and
 `tests/number_differential.rs` runs 240 methods of generated arithmetic
 over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at
 the 61-bit, 64-bit and `SmallFloat64` bounds, optimized and interpreted,
@@ -16382,7 +16365,7 @@ arrays of every float: the shapes in which three reviews' probes found
 silent wrong results or refused allocations. Of their two modules, the
 module 95 holds an instance of each: taking out any one of the four
 fixes -- an inlined scope's header binding never kept raw across a
-frame node, a copy over a boxed `Float` storing its shadow, a value
+frame node, a copy over a boxed `Float`, a value
 bound to no register spilled to a raw slot, a block's definitions
 placed when a pass lays it again -- fails the run in a debug build, the
 first and the last also in one without debug assertions. A
@@ -16490,7 +16473,7 @@ fourth and the eleventh their form:
    home ([issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)).
 5. **Numbers**, built ("Numbers" above): `Float` values unboxed in
    float registers between interrupt points and in the raw area across
-   them, each `Float64` keeping its tagged word as its shadow, a loop's
+   them, the tagged word made of a `Float64` kept as a cache, a loop's
    entry checked against its phis' kinds, the allocator's float register
    class, the exit that boxes into the frame words, and the
    differential tests. It measured what unboxed floats move ("What
@@ -16732,10 +16715,9 @@ simple, and it costs:
   to frame. A return address leads to the body and the call's
   description; an interpreted frame describes itself by its program
   counter, as today.
-- **A raw float keeps its identity.** A `Float64` that was tagged once
-  keeps that word as its shadow (`r[vm.machine.float-shadow]`), in a
-  slot the description names as tagged; its raw value lies in a slot the
-  collector skips.
+- **A raw float is a value.** The word made of a `Float64` is a cache
+  (`r[vm.machine.float-shadow]`), in a raw slot the frame node's map names
+  to the collector, which skips the slot of a raw double.
 - **Rebuilding needs room.** An interpreted frame is larger than the
   optimized one it replaces, so a frame is rebuilt only when it is on
   top, which leaving at the return guarantees, and the entry's stack
@@ -16926,25 +16908,18 @@ register nothing reads may hold a stale one, left by a stub or the host's own
 code. On AArch64 the link register is loaded afresh from the refused call's
 word, and `x16` and `x17` hold nothing past the encoder's own sequence.
 
-**A shadow only a block reads.** A `Float64`'s shadow may lie in the frame word
-of a register that nothing but a block naming it by reference still reads. The
-collector neither traces nor rewrites that word where the frame made no such
-block, which only the run decides. So past a frame node the code takes no
-shadow from it where another register the frame needs holds the value
-(`liveness::unshadowed_past_frame`).
-
-Where no other register does, no instruction reads the value any more, and the
-code meets it only where it leaves the register its frame word: before a frame
-node that does not keep the register, a return among them, and on a way into a
-merge, for its write-back or for a tagged phi of the register
-(`represent::BlocksAlone`). Where the frame can have made no such block, the
-register is bound to `nil`: no word is read and no `Float` made. Where the run
-decides it, `Node::FloatForBlocks` tests the flags of each scope that may have
-made one first. If one did, the word is current, and it is the shadow, or a box
-of the value where the register held none, stored into every register bound to
-the value, so that the block and the code see one `Float`; if none did, the
-registers that held nothing take the mark, and the value is `nil`. An exit reads
-such a register under the same note (`description::RetainedRegisters`).
+**A `Float` only a block reads.** A register a `Float64` is bound to may be one
+that nothing but a block naming it by reference still reads. No instruction
+reads the value there, and the code meets it only where it leaves the register
+its frame word: before a frame node that does not keep the register, a return
+among them, and on a way into a merge, for its write-back or for a tagged phi of
+the register (`represent::BlocksAlone`). Where the frame can have made no such
+block, the register is bound to `nil`: no word is read and no `Float` made.
+Where the run decides it, `Node::FloatForBlocks` tests the flags of each scope
+that may have made one first: if one did, it answers the cached word or makes a
+`Float` of the value, as a tagging does, and otherwise the cached word, `nil`
+where there is none, which nobody reads. An exit reads such a register under the
+same note (`description::RetainedRegisters`).
 
 ### Code is left at the return
 
@@ -17131,8 +17106,8 @@ code's description says, one physical frame a step, the topmost first
 (`materialize::write_headers_in_place`), and a cursor walks through the stretch
 from then on (`Heap::cross_stretch`, `ScopeCursor::below`). The receiver, and
 the block a scope runs, are values of the code's, which the allocation may keep
-raw or unmade: the receiver's word then holds the mark that says so to the code
-(`r[vm.machine.float-shadow]`). So it is written only where there is an object,
+raw or unmade: the receiver's word is then left as it is, and the header notes
+that it names no object (`Heap::note_runs_on_no_object`). So it is written only where there is an object,
 and who needs one asks first (`Described::runs_on_objects`), which has the frame
 rebuilt otherwise (`held::receiver`, `held::reified`); a debug build refuses a
 read of the header without it. The registers are not moved: `held::register`

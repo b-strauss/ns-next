@@ -1,4 +1,4 @@
-rules = ["semantics.number.exact", "vm.machine.exit-writes-every-scope", "vm.machine.float-shadow"]
+rules = ["semantics.number.exact", "vm.machine.exit-writes-every-scope", "vm.machine.raw-area"]
 stress_modes = ["OPTIMIZE_EARLY", "FORCE_DEOPTS"]
 stdout = '''
 true

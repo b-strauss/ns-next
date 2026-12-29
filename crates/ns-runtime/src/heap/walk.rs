@@ -196,12 +196,6 @@ pub(crate) enum Place {
     Tagged(StackPosition),
     /// In the raw word at the position, a `Float64`'s bits.
     Raw(StackPosition),
-    /// In the tagged word at `tagged` where that holds a value, else in the
-    /// raw word at `raw`.
-    ShadowOrRaw {
-        tagged: StackPosition,
-        raw: StackPosition,
-    },
     /// Nowhere: its value is always the word of these bits.
     Constant(u64),
     /// In the machine register of this number.

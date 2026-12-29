@@ -2174,15 +2174,6 @@ fn copy_registers_out(
             }
         }
     }
-    // A mark is no value: every exit of optimized code writes a value or
-    // the dead word over each (`jit::materialize::rebuild`), so no divorce
-    // copies one into a frame object a mirror or the image encoder reads
-    // (`r[vm.machine.float-shadow]`).
-    #[cfg(all(ns_jit, debug_assertions))]
-    debug_assert!(
-        !fields.contains(&Word::NO_SHADOW_BITS),
-        "internal: a divorce copies a shadow's mark into a frame object"
-    );
     fields.iter().any(|word| {
         Word::from_bits(*word)
             .object_offset()
@@ -11863,8 +11854,15 @@ impl<'gc> Heap<'gc> {
     /// collector traces, so its word is a value.
     #[cfg(ns_jit)]
     pub(crate) fn frame_word_is_float(&self, base: RegisterBase, index: u16) -> bool {
+        self.frame_word_float(base, index).is_some()
+    }
+
+    /// The double of the `Float` the frame word at `index` holds, if it holds
+    /// one.
+    #[cfg(ns_jit)]
+    pub(crate) fn frame_word_float(&self, base: RegisterBase, index: u16) -> Option<f64> {
         let value = self.load(Word::from_bits(self.frame_word_bits(base, index)));
-        self.float_value(value).is_some()
+        self.float_value(value)
     }
 
     /// Whether `activation` delivers its value to its caller's send, as

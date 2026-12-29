@@ -1834,14 +1834,11 @@ const BOXED_FLOAT_SUM_LOOP: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A loop whose `Float` accumulator no way in brings a shadow of --
+    /// A loop whose `Float` accumulator is a raw double on every way in --
     /// `0.0` in, a computed sum on the back edge -- switches into its
     /// optimized copy all the same when its frame word holds a boxed
-    /// `Float`: the switch is a way into the loop's head whose frame word
-    /// holds the value's shadow, so the head takes the word for the
-    /// shadow or the mark and the switch accepts any `Float` there.
+    /// `Float`, which the switch decodes: it accepts any `Float` there.
     // spec: vm.machine.switch-into-optimized-code
-    // spec: vm.machine.float-shadow
     fn a_boxed_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
         let (answers, statistics, _) = run_optimizing(BOXED_FLOAT_SUM_LOOP, lowering, 1);
         assert_eq!(answers, vec![100_000]);
@@ -1849,6 +1846,174 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
             assert!(statistics.optimized_switches >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// Loops that need the word of one `Float` outside the range an immediate
+/// holds at every turn: `unchanged:` stores it into an array, `largest:` the
+/// largest of three that take turns, `passed:` hands it to a send, `kept:`
+/// keeps it across one and stores it, `swapped:` swaps two across one and
+/// stores both, and `either:` stores it on one of two ways and once more where
+/// they meet. Each answers 1 where the `Float`s are the ones it computed.
+#[cfg(debug_assertions)]
+const LOOPS_OF_ONE_FLOAT: &str = indoc! {"
+    class Subject = Object new (
+      |
+        store = Array new: 3.
+      |
+    ) (
+      scaled: turns = (
+        ^(turns * 1.0e300) + 1.0
+      )
+
+      down: count with: value = (
+        count = 0 ifTrue: [^value].
+        ^self down: count - 1 with: value
+      )
+
+      public unchanged: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          store at: 1 put: large.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+      )
+
+      public largest: turns = (
+        | large ::= self scaled: turns. largest ::= 0.0. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          large:: 9.0e304 - large.
+          large > largest ifTrue: [largest:: large].
+          store at: 1 put: largest.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (9.0e304 - (self scaled: turns)) ifTrue: [1] ifFalse: [0]
+      )
+
+      public passed: turns = (
+        | large = self scaled: turns. turn ::= 0. right ::= true. |
+        [turn < turns] whileTrue: [
+          (self down: 12 with: large) = large ifFalse: [right:: false].
+          turn:: turn + 1.
+        ].
+        ^right ifTrue: [1] ifFalse: [0]
+      )
+
+      public kept: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          self down: 12 with: turn.
+          store at: 1 put: large.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+      )
+
+      public swapped: turns = (
+        | one ::= self scaled: turns. other ::= (self scaled: turns) * 2.0. held turn ::= 0. |
+        [turn < turns] whileTrue: [
+          held:: one.
+          one:: other.
+          other:: held.
+          store at: 1 put: one.
+          self down: 12 with: turn.
+          store at: 2 put: other.
+          turn:: turn + 1.
+        ].
+        ^((store at: 1) = (self scaled: turns) and: [(store at: 2) = ((self scaled: turns) * 2.0)])
+          ifTrue: [1] ifFalse: [0]
+      )
+
+      public either: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          turn \\\\ 2 = 0 ifTrue: [store at: 1 put: large].
+          store at: 2 put: large.
+          turn:: turn + 1.
+        ].
+        ^((store at: 1) = large and: [(store at: 2) = large]) ifTrue: [1] ifFalse: [0]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code keeps the word it made of a `Float64`, across turns,
+    /// ways that meet and calls: a loop that needs the word of an unchanged
+    /// one at every turn makes one `Float`, not one a turn, and every use has
+    /// the value.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.float-shadow
+    // spec: semantics.number.exact
+    fn a_loop_makes_one_float_of_a_double_it_needs_every_turn(lowering) {
+        for loops in ["unchanged:", "largest:", "passed:", "kept:", "swapped:", "either:"] {
+            let (mut interpreter, class) = load_spending_with(LOOPS_OF_ONE_FLOAT, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for _ in 0..4 {
+                assert_eq!(send_integer(&mut interpreter, &subject, loops, 2_000), 1, "{loops}");
+            }
+            interpreter.set_scavenge_threshold(64 * 1024);
+            interpreter.scavenge_now();
+            let before = interpreter.collector_statistics().scavenges;
+            // One `Float` a turn would fill the threshold seven times.
+            let answer = send_integer(&mut interpreter, &subject, loops, 20_000);
+            assert_eq!(answer, 1, "{loops}");
+            let scavenges = interpreter.collector_statistics().scavenges - before;
+            if pins_the_tiers(lowering) {
+                assert_eq!(scavenges, 0, "{loops}");
+            }
+        }
+    }
+}
+
+/// `run:` keeps one `Float` outside an immediate's range in two locals, one of
+/// which a block it stores at every turn copies: it answers 1 where both hold
+/// what it computed.
+#[cfg(debug_assertions)]
+const A_FLOAT_A_BLOCK_COPIES: &str = indoc! {"
+    class Subject = Object new (
+      |
+        store = Array new: 1.
+      |
+    ) (
+      public run: turns = (
+        | large ::= (turns * 1.0e300) + 1.0. copied = large. sum ::= 0.0. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          store at: 1 put: [copied].
+          sum:: large - copied.
+          turn:: turn + 1.
+        ].
+        ^(sum = 0.0 and: [(store at: 1) value = large]) ifTrue: [1] ifFalse: [0]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An exit may box one double twice, for a register whose word was made
+    /// already and for one that holds it raw: the frame goes back into the code
+    /// that holds one value for both, since two boxes of one double are one
+    /// value.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.float-shadow
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_double_an_exit_boxed_twice_is_one_value_at_the_switch(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_FLOAT_A_BLOCK_COPIES, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let before = interpreter.jit_statistics();
+        for _ in 0..4 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 1);
+        }
+        assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 1);
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert!(done.forced_exits > 100 && done.optimized_switches > 10, "{done:?}");
+            assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
         }
     }
 }

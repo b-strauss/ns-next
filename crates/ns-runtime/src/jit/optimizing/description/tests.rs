@@ -72,7 +72,7 @@ impl Random {
     }
 }
 
-const KINDS: u64 = 8;
+const KINDS: u64 = 6;
 
 /// How many objects a random point has at least, any of which a place of
 /// it may name.
@@ -82,21 +82,13 @@ fn random_place(random: &mut Random, kind: u64) -> DescribedPlace {
     match kind {
         0 => DescribedPlace::Tagged(FrameSlot(random.number())),
         1 => DescribedPlace::Raw(RawSlot(random.number())),
-        2 => DescribedPlace::ShadowOrRaw {
-            tagged: FrameSlot(random.number()),
-            raw: RawSlot(random.number()),
-        },
-        3 => DescribedPlace::Constant(if random.one_in(4) {
+        2 => DescribedPlace::Constant(if random.one_in(4) {
             u64::MAX
         } else {
             random.next() >> random.below(64)
         }),
-        4 => DescribedPlace::Register(u8::try_from(random.below(256)).expect("a byte")),
-        5 => DescribedPlace::FloatRegister(u8::try_from(random.below(256)).expect("a byte")),
-        6 => DescribedPlace::ShadowOrFloatRegister {
-            tagged: FrameSlot(random.number()),
-            register: u8::try_from(random.below(256)).expect("a byte"),
-        },
+        3 => DescribedPlace::Register(u8::try_from(random.below(256)).expect("a byte")),
+        4 => DescribedPlace::FloatRegister(u8::try_from(random.below(256)).expect("a byte")),
         _ => DescribedPlace::Virtual(random.number() % OBJECTS),
     }
 }
@@ -219,9 +211,7 @@ fn reached(point: &Point, places: &[DescribedPlace]) -> BTreeSet<FrameSlot> {
     let mut pending = places.to_vec();
     while let Some(place) = pending.pop() {
         match place {
-            DescribedPlace::Tagged(slot)
-            | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
-            | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => {
+            DescribedPlace::Tagged(slot) => {
                 slots.insert(slot);
             }
             DescribedPlace::Virtual(number) if objects.insert(number) => {
@@ -848,11 +838,18 @@ impl Replayed {
     }
 
     fn written(&self, number: usize) -> Written {
+        let mut unplaced = self.header.clone();
+        if let Some(dirty) = self.allocation.dirty_at.get(number) {
+            unplaced.extend(crate::jit::optimizing::metadata::word_slots(
+                &self.graph,
+                dirty,
+            ));
+        }
         let point = |way| self.right.descriptions.point(number, way);
         (
             point(Way::Again).expect("a point"),
             point(Way::Delivered),
-            self.header.clone(),
+            unplaced,
         )
     }
 
@@ -1178,10 +1175,8 @@ fn the_replay_refuses_a_value_described_as_an_eliminated_block() {
 }
 
 /// Of a graph whose loop keeps `Float64`s in raw slots across its calls,
-/// it refuses a value in another's raw slot, one whose shadow may lie in
-/// its word named by its raw slot alone, and one named by its word alone.
+/// it refuses a value in another's raw slot and one named by its word.
 // spec: vm.machine.optimized-frame-is-interpreters
-// spec: vm.machine.float-shadow
 #[test]
 fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
     const FLOATS: &str = indoc! {"
@@ -1216,26 +1211,72 @@ fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
     };
     replayed.refuses("another raw slot", &|(again, _, _)| {
         each(again, &|place| {
-            if let DescribedPlace::Raw(raw) | DescribedPlace::ShadowOrRaw { raw, .. } = place {
+            if let DescribedPlace::Raw(raw) = place {
                 raw.0 ^= 1;
             }
         });
     });
-    // Where the word holds the mark on every way there, no shadow is, and
-    // the raw slot alone says as much.
-    replayed.held_to("a shadow left out", &|(again, _, _)| {
-        each(again, &|place| {
-            if let DescribedPlace::ShadowOrRaw { raw, .. } = place {
-                *place = DescribedPlace::Raw(*raw);
+    replayed.refuses("a word for a raw slot", &|(again, _, _)| {
+        let scope = again.scopes.last_mut().expect("the frame's own scope");
+        for (register, place) in &mut scope.registers {
+            if let DescribedPlace::Raw(_) = place {
+                *place = DescribedPlace::Tagged(FrameSlot(*register));
             }
-        });
+        }
     });
-    replayed.refuses("a word without its raw slot", &|(again, _, _)| {
-        each(again, &|place| {
-            if let DescribedPlace::ShadowOrRaw { tagged, .. } = place {
-                *place = DescribedPlace::Tagged(*tagged);
-            }
-        });
+}
+
+/// Of a graph whose loop stores an unchanged `Float64` across a call, it
+/// refuses a map that leaves out the slot the value's cached word lies in,
+/// which a collection the frame stands through would leave stale.
+// spec: vm.machine.float-shadow
+// spec: vm.machine.standing-frames
+#[test]
+fn the_replay_refuses_a_map_without_a_cached_word() {
+    const STORED: &str = indoc! {"
+        class Stored = Object new () (
+          public down: count = (
+            count = 0 ifTrue: [^count].
+            ^self down: count - 1
+          )
+          public run = (
+            | store = Array new: 1. large = 1.0e200 * 1.0e100. index ::= 0. |
+            [index < 40] whileTrue: [
+              self down: 9.
+              store at: 1 put: large.
+              index:: index + 1.
+            ].
+            ^store at: 1
+          )
+        )
+    "};
+    let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
+    let replayed = Replayed::of_tree(&tree);
+    assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
+    let raw_start = replayed.graph.raw_start;
+    replayed.refuses("a cached word's slot", &|(_, _, unplaced)| {
+        unplaced.retain(|slot| u32::from(slot.0) < raw_start);
+    });
+    // The allocation says it first, of a call, a poll and a trap alike.
+    let refused = |change: &dyn Fn(&mut crate::jit::optimizing::allocate::Allocation) -> bool| {
+        let mut allocation = replayed.allocation.clone();
+        assert!(change(&mut allocation), "a slot holds a cached word");
+        let described = metadata(&replayed.graph, &allocation);
+        let checked = verify_allocation(&replayed.graph, &allocation, &described, &replayed.lives);
+        assert!(
+            matches!(checked, Err(VerifyError::Misplaced { .. })),
+            "{checked:?}"
+        );
+    };
+    refused(&|allocation| {
+        let mut points = allocation.dirty_at.iter_mut();
+        let point = points.find(|point| !point.word_slots.is_empty());
+        point.is_some_and(|point| point.word_slots.pop().is_some())
+    });
+    refused(&|allocation| {
+        let mut stops = allocation.standing_at.values_mut();
+        let stop = stops.find(|stop| !stop.raw_slots.is_empty());
+        stop.is_some_and(|stop| stop.raw_slots.pop().is_some())
     });
 }
 
@@ -1279,11 +1320,7 @@ fn the_replay_refuses_a_register_that_is_not_the_value_s() {
     });
     replayed.refuses("another float register", &|(again, _, _)| {
         each(again, &|_, place| {
-            if let DescribedPlace::FloatRegister(number)
-            | DescribedPlace::ShadowOrFloatRegister {
-                register: number, ..
-            } = place
-            {
+            if let DescribedPlace::FloatRegister(number) = place {
                 *number ^= 1;
             }
         });

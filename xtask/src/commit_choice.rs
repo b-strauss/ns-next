@@ -533,18 +533,6 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         ],
         checks: &[],
     },
-    // A tagging reused across a frame node is what the graph's verification
-    // refuses; one made again needlessly costs a box and no more.
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "jit::optimizing::represent::tests::the_frame_nodes_between_two_points_are_found_as_a_fresh_walk_finds_them",
-        seconds: 18.1,
-        covered_by: &[(
-            "ns-runtime",
-            "jit::optimizing::represent::tests::every_represented_graph_verifies",
-        )],
-        checks: &[],
-    },
     // The same assertions over one optimized copy's listing, and the bytes
     // of two optimized bodies and of every baseline body.
     CostlyTest {

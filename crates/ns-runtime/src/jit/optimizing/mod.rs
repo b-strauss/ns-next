@@ -309,11 +309,9 @@ fn compile_planned(
         numbers: numbers.clone(),
     });
     let (allocation, mut metadata) = metadata::allocate_and_describe(&graph, &roles);
-    let layout = frame_layout(
-        plan.deepest_extent.max(snapshot.facts.window_end().into()),
-        allocation.raw_slots,
-        || most_arguments_of_a_call(&graph, snapshot, tree),
-    );
+    let layout = frame_layout(graph.raw_start, allocation.raw_slots, || {
+        most_arguments_of_a_call(&graph, snapshot, tree)
+    });
     body.macro_assembler.set_frame_layout(layout);
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
@@ -1551,9 +1549,7 @@ mod tests {
                         !floats.contains(register) || fallback_ways.contains(position),
                         "a float local is reloaded at {position}: {each:?}"
                     ),
-                    Move::Store { register, .. }
-                    | Move::Mark { register }
-                    | Move::CopyWord { into: register, .. } => assert!(
+                    Move::Store { register, .. } => assert!(
                         !floats.contains(register) || *position == before_the_loop,
                         "a float local is stored on a way in at {position}: {each:?}"
                     ),
@@ -1598,13 +1594,13 @@ mod tests {
     }
 
     /// A `Float64` that only registers two activations keep for a block of
-    /// their own each hold is in no word an entering frame may take it from:
-    /// one of the activations may have dropped its word at a collection
-    /// while the other keeps the `Float`. No frame enters there.
+    /// their own each hold is in no one word an entering frame may take it
+    /// from: one of the activations may have dropped its word at a collection
+    /// while the other keeps the `Float`. A frame enters there all the same,
+    /// the value brought from each of them that holds one.
     // spec: vm.machine.switch-into-optimized-code
-    // spec: vm.machine.float-shadow
     #[test]
-    fn no_frame_enters_where_two_scopes_retain_a_float() {
+    fn a_frame_enters_where_two_scopes_retain_a_float() {
         use crate::jit::macro_assembler::{Abi, Roles};
 
         let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
@@ -1620,7 +1616,7 @@ mod tests {
             &metadata,
         );
         assert!(!entries.is_empty(), "a poll holds such a Float64");
-        assert!(entries.iter().all(|entered| !entered), "{entries:?}");
+        assert!(entries.iter().all(|entered| *entered), "{entries:?}");
     }
 
     /// Every byte of a copy that depends on the feedback

@@ -3510,7 +3510,7 @@ const VALUES_IN_REGISTERS_AT_A_TRAP: &str = indoc! {"
 /// register, and makes the block and boxes each double. Every scope then
 /// goes on with the values the interpreter would hold.
 // spec: vm.machine.exit-writes-every-scope
-// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn a_trap_reads_values_from_machine_registers() {
@@ -3537,13 +3537,7 @@ fn a_trap_reads_values_from_machine_registers() {
             };
             point.scopes.len() == 3
                 && places().any(|place| matches!(place, DescribedPlace::Register(_)))
-                && places().any(|place| {
-                    matches!(
-                        place,
-                        DescribedPlace::FloatRegister(_)
-                            | DescribedPlace::ShadowOrFloatRegister { .. }
-                    )
-                })
+                && places().any(|place| matches!(place, DescribedPlace::FloatRegister(_)))
                 && places().any(|place| matches!(place, DescribedPlace::Virtual(_)))
         });
         assert!(
@@ -4757,44 +4751,51 @@ mod polls {
         );
     }
 
-    /// `run: limit` sums the `Float` `step`, which `kept` holds too, each
-    /// turn allocating. Only the block `yes` would be handed were it no Boolean
-    /// reads `kept`, by reference, so that nothing does in the loop, and the
-    /// frame, which made no such block, does not keep its word. `run: limit`
-    /// answers `2 * limit - 1`.
+    /// `run: limit` sums the element of `step`, which `kept` holds too, each
+    /// turn allocating a `Float` it stores, and calling nothing. Only the
+    /// block `yes` would be handed were it no Boolean names `kept`, by
+    /// reference, so that nothing does in the loop, and the frame, which made
+    /// no such block, does not keep its word. `run: limit` answers
+    /// `2 * limit - 1`.
     const A_STEP_TWO_VARIABLES_HOLD: &str = indoc! {"
         class Subject = Object new (
           |
-            half = 0.5.
             yes = true.
           |
         ) (
           public run: limit = (
             |
-              step ::= half + half.
-              kept ::= step.
-              sum ::= 0.0.
-              index ::= 0.
-              last
-            |
-            yes ifTrue: [
-              kept:: step.
+              step
               kept
+              sum ::= 0.
+              index ::= 0.
+              last ::= Array new: 1.
+              large
+            |
+            kept:: {1}.
+            large:: 1.0e300.
+            step:: kept.
+            yes ifTrue: [
+              yes ifFalse: [
+                kept:: nil.
+                ^kept
+              ].
             ].
             [index < limit] whileTrue: [
-              last:: {index. index. index. index. index. index. index. index}.
+              last at: 1 put: large.
+              large:: large + 1.0.
               index:: index + 1.
-              sum:: sum + step.
+              sum:: sum + (step at: 1).
             ].
-            ^sum = index ifTrue: [index + (last at: 8)] ifFalse: [0]
+            ^sum = index ifTrue: [index + sum - 1] ifFalse: [0]
           )
         )
     "};
 
     /// A loop head's entry writes a value the code holds into a frame word
     /// the collector's pre-pass drops, where the code from the head on may read
-    /// it there -- the shadow of a `Float64` in a register only a block the
-    /// frame never made reads -- and the frame that enters there after
+    /// it there -- a register only a block the frame never made reads, bound
+    /// to what another holds -- and the frame that enters there after
     /// `COLLECT_NURSERY`'s scavenges answers the interpreter's count.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
@@ -4838,7 +4839,7 @@ mod polls {
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    /// The word itself: where the collector's pre-pass dropped the `Float`
+    /// The word itself: where the collector's pre-pass dropped the object
     /// the frame's `kept` held, the head's entry writes it again, since the
     /// code takes the word to hold it, and the frame that stands at its next
     /// safepoint holds there what `step` names.
@@ -5051,69 +5052,12 @@ mod polls {
 
         /// A `Float64` several registers are bound to is boxed once at an
         /// exit, whether its double lies in the frame's raw area or in a
-        /// float register the exit stub saved: a program compares the
-        /// objects by `==`.
-        // spec: vm.machine.float-shadow
+        /// float register the exit stub saved: a second box would only be a
+        /// second allocation.
         // spec: vm.machine.raw-area
         #[test]
         fn a_float_in_two_registers_is_one_box_after_a_rebuild() {
             rebuilding_at_polls(two_registers_of_one_float);
-        }
-
-        fn a_shadow_beside_a_dropped_word(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
-            let Some(right) = point_inside_to_do(mutator, stopped) else {
-                return;
-            };
-            let offset = innermost_offset(stopped, &right);
-            let base = Heap::register_base_position(
-                mutator.heap.activation_register_base(stopped.physical),
-            );
-            let [first, second] = TEMPORARIES;
-            let slot = |register: u16| base.register(u32::from(offset + register));
-            let float = mutator.new_float(BOXED);
-            let shadow = mutator.heap.machine_word_of(float);
-            let before = [first, second].map(|register| mutator.heap.walked_word(slot(register)));
-            for lost in [Word::DEAD_REGISTER_BITS, Word::NO_SHADOW_BITS] {
-                // Whichever of the two is read first.
-                for (without, holding) in [(first, second), (second, first)] {
-                    let mut point = right.clone();
-                    for register in [first, second] {
-                        let tagged = FrameSlot(offset + register);
-                        let raw = RawSlot(0);
-                        placed(
-                            &mut point,
-                            register,
-                            DescribedPlace::ShadowOrRaw { tagged, raw },
-                        );
-                    }
-                    mutator.heap.set_walked_word(slot(without), lost);
-                    mutator.heap.set_walked_word(slot(holding), shadow);
-                    rebuilt(
-                        mutator,
-                        stopped,
-                        (&point, &[BOXED.to_bits()]),
-                        None,
-                        |mutator, _, _| {
-                            for register in [first, second] {
-                                assert_eq!(mutator.heap.walked_word(slot(register)), shadow);
-                            }
-                        },
-                    );
-                }
-            }
-            for (register, bits) in [first, second].into_iter().zip(before) {
-                mutator.heap.set_walked_word(slot(register), bits);
-            }
-        }
-
-        /// An exit takes a `Float64`'s shadow from the register that holds
-        /// one, not from one whose word a collection dropped before the
-        /// frame went back into its code or one that holds the mark: the
-        /// very `Float` the program has seen goes into both.
-        // spec: vm.machine.float-shadow
-        #[test]
-        fn an_exit_takes_no_dropped_word_for_a_shadow() {
-            rebuilding_at_polls(a_shadow_beside_a_dropped_word);
         }
 
         fn a_block_over_its_home(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {

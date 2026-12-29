@@ -1,8 +1,7 @@
 /// A `Float` outside the range an immediate holds, copied from one local
 /// into another before a loop that changes the copy: the loop's entry
-/// converts each `Float` phi's start, and the copy's register keeps the
-/// word it was converted from, so that an exit at the second conversion
-/// finds the one `Float` both locals hold rather than box a second.
+/// converts each `Float` phi's start, and the word it was converted from
+/// stays the word of both, so that no second `Float` is boxed for either.
 class AFloatCopiedIntoAnotherBeforeALoopThatConvertsBoth = Object new () (
   run: limit = (
     |

@@ -1,4 +1,4 @@
-rules = ["runtime.send", "vm.machine.repaired-float-has-one-name", "vm.machine.float-shadow"]
+rules = ["runtime.send", "vm.machine.float-shadow"]
 stress_modes = ["OPTIMIZE_EARLY", "REENTER_LOOPS"]
 stdout = '''
 30000.5 29999.0 240000

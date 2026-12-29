@@ -158,8 +158,8 @@ known so far:
   with stack maps
   spills any tagged value to a slot of its own the map describes. Neither
   may recompute a tagging in place of a spill: a new box is another
-  object, which `==` and a `WeakArray` see -- the reason the shadow
-  exists (execution.md, "Numbers", decision 8).
+  allocation, one a turn in a loop, which is what the cached word of a
+  `Float64` is kept to avoid (execution.md, "Numbers", decision 8).
 - **Callee-saved registers** in machine code's convention would let a
   value live across a send in a register with no store and no load, in
   either graph; whether they pay -- a callee saves what it uses, an exit

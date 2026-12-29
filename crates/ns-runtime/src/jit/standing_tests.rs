@@ -198,24 +198,24 @@ pub(super) const A_CALLER: &str = indoc! {"
           held = Held number: count.
           block = [:add | held number + add].
           raw ::= 0.1.
-          shadowed ::= 0.3.
+          stored ::= 0.3.
           sum ::= 0.0.
           index ::= 0.
           answer
         |
         [index < 2] whileTrue: [
           raw:: raw * tiny.
-          shadowed:: shadowed * tinier.
-          floats at: 1 put: shadowed.
+          stored:: stored * tinier.
+          floats at: 1 put: stored.
           answer:: self disturb: count.
           raw:: raw * 2.0.
           index:: index + 1.
         ].
-        sum:: (raw * 1.0e240) + (shadowed * 1.0e260).
+        sum:: (raw * 1.0e240) + (stored * 1.0e260).
         ^(((answer = count ifTrue: [1] ifFalse: [0])
           + (sum > 0.69 ifTrue: [2] ifFalse: [0]))
           + (sum < 0.71 ifTrue: [4] ifFalse: [0]))
-          + (((floats at: 1) == shadowed ifTrue: [8] ifFalse: [0])
+          + (((floats at: 1) == stored ifTrue: [8] ifFalse: [0])
           + ((block value: 1) = (count + 1) ifTrue: [16] ifFalse: [0]))
       )
 
@@ -230,8 +230,8 @@ pub(super) const A_CALLER: &str = indoc! {"
 crate::for_each_lowering! {
     /// A frame of optimized code stands under its callee's scavenges, a full
     /// collection and a move of every object, and goes on in the same copy
-    /// with what it held: an object, a `Float64` in its raw area, a `Float`
-    /// with its shadow, and what a block it never made is made of.
+    /// with what it held: an object, a `Float64` in its raw area, the word
+    /// one was stored as, and what a block it never made is made of.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.raw-area
     // spec: vm.machine.float-shadow
@@ -269,12 +269,8 @@ crate::for_each_lowering! {
             .flat_map(|scope| scope.registers.iter().map(|(_, place)| *place))
             .collect();
         let has = |held: fn(&DescribedPlace) -> bool| places.iter().any(held);
-        // `raw`: that of `shadowed`, made an object of, is its frame word.
         assert!(
-            has(|place| matches!(
-                place,
-                DescribedPlace::Raw(_) | DescribedPlace::ShadowOrRaw { .. }
-            )),
+            has(|place| matches!(place, DescribedPlace::Raw(_))),
             "{places:?}"
         );
         assert!(has(|place| matches!(place, DescribedPlace::Virtual(_))), "{places:?}");

@@ -507,13 +507,10 @@ enum DoubleAt {
     Register(u8),
 }
 
-/// The `Float64`s a point's places name, each with its bits and the word
-/// of the `Float` it is already, if a frame word of a register bound to it
-/// holds one: the very object the program has seen
-/// (`r[vm.machine.float-shadow]`).
+/// The `Float64`s a point's places name, each with its bits.
 #[derive(Default)]
 struct Doubles {
-    found: Vec<(DoubleAt, u64, Option<u64>)>,
+    found: Vec<(DoubleAt, u64)>,
 }
 
 /// Reads the places of a frame of optimized code. The one function that
@@ -542,7 +539,7 @@ impl Places {
             let bits = mutator.jit.block.get(SavedRegisters::word_of_float(number));
             (DoubleAt::Register(number), bits)
         };
-        let (double, shadow) = match place {
+        let (place, bits) = match place {
             DescribedPlace::Tagged(slot) => return Held::Word(word(slot)),
             DescribedPlace::Constant(bits) => return Held::Word(bits),
             DescribedPlace::Register(number) => {
@@ -550,44 +547,30 @@ impl Places {
                 return Held::Word(bits);
             }
             DescribedPlace::Virtual(number) => return Held::Block(number),
-            DescribedPlace::Raw(slot) => (raw(slot.0), None),
-            DescribedPlace::FloatRegister(number) => (float_register(number), None),
-            DescribedPlace::ShadowOrRaw { tagged, raw: slot } => (raw(slot.0), Some(word(tagged))),
-            DescribedPlace::ShadowOrFloatRegister { tagged, register } => {
-                (float_register(register), Some(word(tagged)))
-            }
+            DescribedPlace::Raw(slot) => raw(slot.0),
+            DescribedPlace::FloatRegister(number) => float_register(number),
         };
-        // A word the pre-pass dropped before the frame entered the code at a
-        // loop's head is no shadow either: another register's may be the
-        // `Float`.
-        let shadow = shadow
-            .filter(|bits| *bits != Word::NO_SHADOW_BITS && *bits != Word::DEAD_REGISTER_BITS);
-        Held::Double(self.doubles.number_of(double, shadow))
+        Held::Double(self.doubles.number_of(place, bits))
     }
 }
 
 impl Doubles {
-    fn number_of(&mut self, (place, bits): (DoubleAt, u64), shadow: Option<u64>) -> usize {
-        if let Some(index) = self.found.iter().position(|(each, _, _)| *each == place) {
-            let (_, _, known) = &mut self.found[index];
-            *known = known.or(shadow);
+    fn number_of(&mut self, place: DoubleAt, bits: u64) -> usize {
+        if let Some(index) = self.found.iter().position(|(each, _)| *each == place) {
             return index;
         }
-        self.found.push((place, bits, shadow));
+        self.found.push((place, bits));
         self.found.len() - 1
     }
 
-    /// The word of each, one that is no `Float` yet boxed: an allocation,
-    /// as `MakeClosure`'s, that runs no Newspeak code and collects nothing
-    /// (`r[vm.machine.raw-area]`).
+    /// The word of each, boxed: an allocation, as `MakeClosure`'s, that runs
+    /// no Newspeak code and collects nothing (`r[vm.machine.raw-area]`).
     fn boxed(self, mutator: &mut Mutator<'_>) -> Vec<u64> {
         self.found
             .into_iter()
-            .map(|(_, bits, shadow)| {
-                shadow.unwrap_or_else(|| {
-                    let float = mutator.new_float(f64::from_bits(bits));
-                    mutator.heap.machine_word_of(float)
-                })
+            .map(|(_, bits)| {
+                let float = mutator.new_float(f64::from_bits(bits));
+                mutator.heap.machine_word_of(float)
             })
             .collect()
     }
@@ -952,9 +935,8 @@ impl Described {
 /// The code goes on past its return as if nothing had been written. The
 /// receiver, and the block a scope runs, are values of the code's like those of
 /// its registers, whose words they lie in: each is written as it is where it is
-/// an object. Where it is none, the receiver's word is left alone, since it then
-/// says whether the double beside it was made a `Float`
-/// (`DescribedPlace::ShadowOrRaw`), and the word of a block that was not made
+/// an object. Where it is none, the receiver's word is left alone, since the
+/// code keeps the value elsewhere, and the word of a block that was not made
 /// becomes `nil`, which the code reads nowhere, its description calling the
 /// block `Virtual`; whoever reads either asks `Described::runs_on_objects`
 /// first. Of the other words the code reads the current class, the object and
@@ -1248,9 +1230,7 @@ fn stop_the_entry(mutator: &mut Mutator<'_>, program_counter: u32) {
 /// sender stored them, and whether it still needs one this point does not
 /// say. So do the words from `callee_from` on, where the callee the
 /// innermost scope waits for lies, and those of an outer scope past where
-/// the next begins. Of such words only a `Float64`'s mark goes, which is no
-/// word of theirs and none a reader of the frame knows
-/// (`r[vm.machine.float-shadow]`).
+/// the next begins.
 fn drop_unwritten_registers(
     mutator: &mut Mutator<'_>,
     register_base: StackPosition,
@@ -1272,7 +1252,7 @@ fn drop_unwritten_registers(
             let slot = register_base.register(register);
             let another_s = above.is_some_and(|above| register >= above)
                 || (scope.inlined.is_none() && register < header);
-            if !another_s || mutator.heap.walked_word(slot) == Word::NO_SHADOW_BITS {
+            if !another_s {
                 mutator.heap.set_walked_word(slot, Word::DEAD_REGISTER_BITS);
             }
         }
@@ -1688,10 +1668,7 @@ fn classed_receiver(
         }
         DescribedPlace::Constant(bits) => ClassedReceiver::Word(bits),
         DescribedPlace::Virtual(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
-        DescribedPlace::Raw(_)
-        | DescribedPlace::FloatRegister(_)
-        | DescribedPlace::ShadowOrRaw { .. }
-        | DescribedPlace::ShadowOrFloatRegister { .. } => {
+        DescribedPlace::Raw(_) | DescribedPlace::FloatRegister(_) => {
             ClassedReceiver::Instance(BuiltinClass::Float)
         }
         DescribedPlace::Register(_) => {

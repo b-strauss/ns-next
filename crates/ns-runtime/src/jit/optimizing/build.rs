@@ -256,6 +256,7 @@ pub(crate) fn build_inlined_copy(
         made = reached;
     };
     graph.float_guard = tree.float_guard();
+    graph.raw_start = plan.deepest_extent.max(tree.root.facts.window_end().into());
     graph.reifying = flat.reifying;
     graph.retaining = retaining;
     if flat.shares {
@@ -3501,7 +3502,9 @@ impl<'flat> Builder<'flat> {
                 })
                 .collect();
             self.blocks[block].phis.push(Phi {
-                register: u16::try_from(register).expect("internal: a register number fits a u16"),
+                register: Some(
+                    u16::try_from(register).expect("internal: a register number fits a u16"),
+                ),
                 value,
                 inputs,
                 arrives,
@@ -3520,8 +3523,10 @@ impl<'flat> Builder<'flat> {
             .position(|block| block.index() == predecessor)
             .expect("internal: a back edge's block is its head's predecessor");
         for phi in 0..self.blocks[head].phis.len() {
-            let register = usize::from(self.blocks[head].phis[phi].register);
-            let value = self.edge_value(predecessor, head, register);
+            let register = self.blocks[head].phis[phi]
+                .register
+                .expect("internal: every phi made here is a register's");
+            let value = self.edge_value(predecessor, head, usize::from(register));
             self.blocks[head].phis[phi].inputs[position] = value;
         }
         // A register the head left its frame word must come back as its
@@ -3545,7 +3550,7 @@ impl<'flat> Builder<'flat> {
                 let has_phi = self.blocks[head]
                     .phis
                     .iter()
-                    .any(|phi| usize::from(phi.register) == register);
+                    .any(|phi| phi.register.map(usize::from) == Some(register));
                 let binding = self.edge_binding(predecessor, head, register);
                 debug_assert!(
                     has_phi
@@ -4760,7 +4765,7 @@ mod tests {
         let head = graph.loop_heads().next().expect("the body loops");
         assert_eq!(graph.block(head).program_counter, 1);
         assert_eq!(graph.block(head).phis.len(), 1);
-        assert_eq!(graph.block(head).phis[0].register, 3);
+        assert_eq!(graph.block(head).phis[0].register, Some(3));
     }
 
     /// `counting_loop` with each fast path's fallback the way the program
@@ -4852,7 +4857,7 @@ mod tests {
             .iter()
             .find(|block| block.program_counter == 6 && block.predecessors.len() == 2)
             .expect("the merge");
-        let registers: Vec<u16> = merge.phis.iter().map(|phi| phi.register).collect();
+        let registers: Vec<u16> = merge.phis.iter().filter_map(|phi| phi.register).collect();
         assert_eq!(registers, vec![4]);
     }
 
@@ -4901,7 +4906,7 @@ mod tests {
             .block(head)
             .phis
             .iter()
-            .map(|phi| phi.register)
+            .filter_map(|phi| phi.register)
             .collect();
         assert_eq!(registers, vec![3]);
     }
@@ -4921,7 +4926,7 @@ mod tests {
             .block(head)
             .phis
             .iter()
-            .map(|phi| phi.register)
+            .filter_map(|phi| phi.register)
             .collect();
         assert_eq!(registers, vec![3]);
     }
@@ -4961,7 +4966,7 @@ mod tests {
             .block(head)
             .phis
             .iter()
-            .map(|phi| phi.register)
+            .filter_map(|phi| phi.register)
             .collect();
         assert_eq!(registers, vec![3]);
     }
@@ -5096,7 +5101,7 @@ mod tests {
             .block(head)
             .phis
             .iter()
-            .map(|phi| phi.register)
+            .filter_map(|phi| phi.register)
             .collect();
         assert_eq!(registers, vec![3]);
     }
@@ -5130,7 +5135,7 @@ mod tests {
             .find(|block| block.program_counter == 5)
             .expect("a block starts where the two ways meet");
         assert_eq!(rejoin.phis.len(), 1);
-        assert_eq!(rejoin.phis[0].register, 6);
+        assert_eq!(rejoin.phis[0].register, Some(6));
         let mut kinds: Vec<_> = rejoin.phis[0]
             .inputs
             .iter()
@@ -5991,7 +5996,7 @@ pub(crate) mod inlining_tests {
         let Definition::Phi(phi) = graph.definition(value) else {
             panic!("the returns meet in a phi: {graph:#?}");
         };
-        assert_eq!(phi.register, destination);
+        assert_eq!(phi.register, Some(destination));
         let merge = graph.block(graph.values[value.index()].block);
         assert_eq!(
             (merge.scope, merge.program_counter),

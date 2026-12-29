@@ -4611,7 +4611,6 @@ ns-runtime jit::optimizing::liveness::tests::the_block_order_puts_every_block_af
 ns-runtime jit::optimizing::liveness::tests::the_intervals_are_the_reference_computation_s
 ns-runtime jit::optimizing::represent::tests::a_graph_without_a_float_is_left_as_built
 ns-runtime jit::optimizing::represent::tests::every_represented_graph_verifies
-ns-runtime jit::optimizing::represent::tests::the_frame_nodes_between_two_points_are_found_as_a_fresh_walk_finds_them
 ns-runtime jit::optimizing::represent::tests::the_repair_walks_a_block_again_only_where_its_inputs_changed
 ns-runtime jit::optimizing::snapshot::tests::a_body_without_a_range_speculates_on_no_site
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_holds_the_body_s_instructions_in_order

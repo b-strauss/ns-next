@@ -2618,8 +2618,8 @@ crate::for_each_lowering! {
     /// keeps no `Float` for a frame that made no such block: the collector
     /// drops its word under the standing frame, and optimized code tests the
     /// frame's note before it reads the word, at the frame's return and on
-    /// each way into a merge. A frame that made the block keeps there the
-    /// very `Float` the block has read, which the collection moved.
+    /// each way into a merge. A frame that made the block keeps the `Float`
+    /// there, which the collection moved.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.float-shadow
     fn a_word_only_a_block_reads_is_read_only_where_one_was_made(lowering) {
