@@ -1162,7 +1162,6 @@ crate::for_each_lowering! {
         subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
         assert_eq!(ran.answer, 1_708);
         assert!(no_frame_leaves(&mut subject));
-        assert!(lowering == Lowering::Reference || INLINED.get() > 0);
         let seen = SENDERS.take();
         assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
         subject.interpreter.enter(|mutator| {
@@ -1180,6 +1179,8 @@ crate::for_each_lowering! {
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
             return;
         }
+        // Under a mode the frames may have been rebuilt, or never compiled.
+        assert!(INLINED.get() > 0, "a scope that was inlined was met");
         // What a resumption takes off the stack in between is rebuilt.
         assert_eq!([seen[0].1, seen[1].1], [rebuilt; 2], "a search rebuilds no frame");
         assert_eq!(seen[2].1, seen[3].1, "nor the second");
@@ -1381,13 +1382,16 @@ fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
     let running = crate::heap::walk::ScopeCursor::of_running_frame(&mutator.heap, shown);
     let running = running.expect("it runs");
     let closure = running.closure(&mutator.heap).expect("a block's");
-    // `twice:`, whose argument the block is.
+    // `twice:`, whose argument the block is. It runs it a second time by its last
+    // read of it, so that from then on a collection may have dropped it.
     super::held::make_sender_readable(mutator, running);
     let twice = running
         .below(&mutator.heap)
         .expect("it sent the block `value:`");
-    let handed = super::held::register(mutator, twice, 0).as_object();
-    assert!(handed.expect("a block").same(closure), "one block");
+    match twice.held(&mutator.heap, 0) {
+        Some(handed) => assert!(handed.as_object().expect("a block").same(closure)),
+        None => assert!(!BLOCKS.with_borrow(Vec::is_empty), "it runs it once more"),
+    }
     let closure = mutator.stash(crate::Value::object(closure));
     BLOCKS.with_borrow_mut(|blocks| blocks.push((closure, set_apart)));
 }
@@ -1872,6 +1876,8 @@ crate::for_each_lowering! {
     // spec: runtime.memory.variable-lifetime
     fn a_variable_written_from_above_lets_go_of_what_it_held(lowering) {
         let mut subject = Subject::new(WRITTEN_FROM_ABOVE, lowering, true);
+        // The frame is looked for on the stack, which a suspension takes apart.
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
         subject.warm("run:", 3, 3_333);
         let before = subject.interpreter.jit_statistics().frames_set_apart;
         (subject.interpreter)
