@@ -2955,6 +2955,7 @@ mod tests {
     /// at each frame's end around the bound, a graph with cached words has room
     /// for a slot a value, one without converts afresh, and both allocate as
     /// the replay asks.
+    #[cfg(ns_jit)]
     // spec: vm.machine.float-shadow
     // spec: vm.machine.raw-area
     #[test]
@@ -2971,7 +2972,7 @@ mod tests {
                     | store = Array new: 1. large ::= 1.0e200 * 1.0e100. index ::= 0. |
                     [index < 40] whileTrue: [
                       store at: 1 put: large.
-                      index > 20 ifTrue: [large:: large + 1.0e299].
+                      (index \\\\ 2) = 0 ifTrue: [large:: large + 1.0e299].
                       store at: 1 put: large.
                       index:: index + 1.
                     ].
