@@ -11848,23 +11848,15 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.set_committed_word(slot.words(), bits);
     }
 
-    /// Whether physical register `index` of the frame whose registers
-    /// start at `base` holds a `Float` -- a `SmallFloat64` by its tag, or
-    /// a boxed `Float` by its format and its class word, as `float_value`
-    /// reads one -- which optimized code entered at a loop's head decodes
-    /// unchecked (`jit::switch_into_optimized`). The register is one the
-    /// collector traces, so its word is a value.
+    /// The double of the `Float` a frame's word `bits` is, if it is one -- a
+    /// `SmallFloat64` by its tag, or a boxed `Float` by its format and its
+    /// class word, as `float_value` reads one -- which optimized code entered
+    /// at a loop's head decodes unchecked (`jit::switch_into_optimized`). The
+    /// word is a value: whoever read it from a register that may be dropped
+    /// has asked whether it is (`jit::failed_words`).
     #[cfg(ns_jit)]
-    pub(crate) fn frame_word_is_float(&self, base: RegisterBase, index: u16) -> bool {
-        self.frame_word_float(base, index).is_some()
-    }
-
-    /// The double of the `Float` the frame word at `index` holds, if it holds
-    /// one.
-    #[cfg(ns_jit)]
-    pub(crate) fn frame_word_float(&self, base: RegisterBase, index: u16) -> Option<f64> {
-        let value = self.load(Word::from_bits(self.frame_word_bits(base, index)));
-        self.float_value(value)
+    pub(crate) fn word_float(&self, bits: u64) -> Option<f64> {
+        self.float_value(self.load(Word::from_bits(bits)))
     }
 
     /// Whether `activation` delivers its value to its caller's send, as

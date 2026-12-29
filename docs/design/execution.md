@@ -15473,15 +15473,26 @@ only in four ways, and each is derived where the compile has it:
    interrupt point's metadata leaves to the frame
    (`metadata::kept_at`), or a scope's receiver or current class --
    names a fact: the first of a value's its kind or word, every other
-   its sameness with the first (`Holds`). So does every register only a
+   its sameness with those before it (`Holds`). So does every register only a
    block reading the frame by reference still reads
-   (`metadata::retained_at`), the first of them standing for the value
-   where the frame keeps no other, since the code's exits write one word
+   (`metadata::retained_at`), since the code's exits write one word
    into all of them. Such a fact is asked only of a frame that made a
-   block (`WordFact::retained_by`): in one that made none the words may be
-   dropped already, whose kind or sameness would keep every such frame out
-   for good, and nothing reads them, neither the code, which reads no such
-   value on, nor a block, as there is none. A value no such word holds is
+   block and holds the word yet (`WordFact::retained_by`): in any other the
+   words may be dropped already, whose kind or sameness would keep every
+   such frame out for good, and nothing reads them, neither the code, which
+   reads no such value on, nor a block. The mark alone does not say that the
+   word is held. A name of a block keeps a variable until the `MakeClosure`
+   that makes the block, so that a frame that went past a conditional without
+   making its block drops what that block alone names, and the next
+   `MakeClosure`, of a block that names others, marks the frame all the same;
+   it needs no collection between, since an exit of optimized code drops such
+   a word as well. So which register stands for a value the frame alone says:
+   the first of them that holds a word is held to the value's kind or its
+   constant, and the later ones to that word (`jit::failed_facts`), those the
+   frame keeps coming first. A debug build asks the facts a second time as
+   though every such word were dropped before the frame made a block, which
+   changes nothing the others answer
+   (`jit::check_dropped_words_decide_nothing`). A value no such word holds is
    a constant the entry brings or is read by nothing from the head on.
 2. **A binding**: which registers hold one value, the sameness above.
 3. **The scope chain**: each scope's body -- an inlined one by its code id, the
@@ -16287,7 +16298,7 @@ solves for every node after such a merge (below, and
    `nil` where none does (`HeadPlace::WordSlot`). No exit reads it: the exit
    boxes a raw double anew, once for its one place, though the cache may hold a
    box, and the interpreter may come to hold two boxes of one double, which the
-   entry at a loop's head takes for one value (`Holds::SameAs`).
+   entry at a loop's head takes for one value (`Holds::SameValue`).
 
    A debug build's verifier holds each cached word to its `Float64`
    (`verify::check_float_words`), and the replay each one live past an interrupt

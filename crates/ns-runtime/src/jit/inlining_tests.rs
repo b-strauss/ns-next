@@ -5768,7 +5768,7 @@ mod polls {
             ("a number", |holds| *holds == Holds::SmallInteger),
             ("a Boolean", |holds| *holds == Holds::Boolean),
             ("a Float", |holds| *holds == Holds::Float),
-            ("another's value", |holds| matches!(holds, Holds::SameAs(_))),
+            ("another's value", |holds| *holds == Holds::SameValue),
         ];
         for (what, holds) in kinds {
             assert!(
@@ -9263,5 +9263,92 @@ fn a_collection_accepts_a_passed_level_s_initializer_on_slots_it_takes_nothing_o
             let answer = send_for_integer(&mut interpreter, &instance, "run");
             assert_eq!(answer, 210 * each + 209 * 210 / 2, "optimized: {optimize}");
         }
+    }
+}
+
+/// The facts of one value are asked of whichever of its registers the frame
+/// still holds: where the first is dropped the next is held to what the value
+/// is, and those after it to that one, whichever activation's block may read
+/// them; a value whose every word is dropped is held to nothing, and none of
+/// it reaches the next value's facts.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_dropped_word_leaves_a_value_s_facts_to_the_words_still_held() {
+    use crate::heap::{Immediate, Word};
+    use crate::jit::failed_facts;
+    use crate::jit::optimizing::metadata::{Holds, RetainedBy, ScopeRegister, WordFact};
+    use crate::trace_events::OptimizedSwitchRefusal::{Constant, SharedValue, ValueKind};
+
+    const DEAD: u64 = Word::DEAD_REGISTER_BITS;
+    let integer = |value| Immediate::small_integer(value).expect("small").bits();
+    let float = |value| Immediate::small_float(value).expect("small").bits();
+    let (one, two) = (integer(1), integer(2));
+    let (half, third) = (float(0.5), float(0.25));
+    let cases = [
+        (Holds::Word(one), [DEAD, DEAD, DEAD], vec![]),
+        (Holds::Word(one), [DEAD, one, one], vec![]),
+        (Holds::Word(one), [DEAD, two, DEAD], vec![(1, Constant)]),
+        (
+            Holds::Word(one),
+            [DEAD, two, one],
+            vec![(1, Constant), (2, SharedValue)],
+        ),
+        (Holds::Word(one), [one, DEAD, two], vec![(2, SharedValue)]),
+        (Holds::Any, [DEAD, one, two], vec![(2, SharedValue)]),
+        (Holds::Any, [DEAD, DEAD, two], vec![]),
+        (Holds::Float, [DEAD, half, half], vec![]),
+        (Holds::Float, [DEAD, half, third], vec![(2, SharedValue)]),
+        (Holds::Float, [DEAD, DEAD, one], vec![(2, ValueKind)]),
+        (
+            Holds::SmallInteger,
+            [half, DEAD, half],
+            vec![(0, ValueKind), (2, SharedValue)],
+        ),
+    ];
+    for (value, words, expected) in cases {
+        // Each a block's of another activation, and past them a number the
+        // frame keeps, which holds one.
+        let mut facts: Vec<WordFact> = (0..3_u16)
+            .map(|register| WordFact {
+                register: ScopeRegister {
+                    scope: register,
+                    register,
+                },
+                holds: if register == 0 {
+                    value
+                } else {
+                    Holds::SameValue
+                },
+                retained_by: Some(RetainedBy {
+                    scope: register,
+                    shared: false,
+                }),
+            })
+            .collect();
+        facts.push(WordFact {
+            register: ScopeRegister {
+                scope: 0,
+                register: 3,
+            },
+            holds: Holds::SmallInteger,
+            retained_by: None,
+        });
+        let words = [words[0], words[1], words[2], two];
+        let failed: Vec<_> = failed_facts(
+            &facts,
+            |fact| {
+                let word = words[usize::from(fact.register.register)];
+                (word != DEAD).then_some(word)
+            },
+            |bits| {
+                assert_ne!(bits, DEAD, "a dropped word is no value to read");
+                [(half, 0.5), (third, 0.25)]
+                    .into_iter()
+                    .find_map(|(word, number)| (word == bits).then_some(number))
+            },
+        )
+        .map(|failed| (failed.register.register, failed.reason))
+        .collect();
+        assert_eq!(failed, expected, "{value:?} {words:x?}");
     }
 }

@@ -1,0 +1,57 @@
+/// `run` keeps `first` for the block of a conditional it goes past, so that
+/// nothing reads it after. Where `mixed` is the first `Runner` the optimized
+/// code meets, it leaves the frame there without `first`, and only then the
+/// frame makes a block, which names `second` alone. At the loop's head the
+/// copy that takes `first` for a constant takes the frame, which holds no word
+/// there that any block reads.
+class AVariableDroppedBeforeItsFrameMadeABlock = Object new (
+  |
+    holder = Holder new.
+    runner = Runner new.
+    mixed ::= true.
+  |
+) (
+  class Holder = Object new (
+    |
+      held ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      held:: block.
+    )
+  )
+
+  class Runner = Object new () (
+    public ifTrue: block = (
+      ^block value.
+    )
+  )
+
+  run = (
+    |
+      kept ::= 3.
+      second ::= 2.
+      first ::= 0.
+      index ::= 0.
+      last ::= 0.
+    |
+    (second < 4) ifFalse: [holder ifTrue: [first:: first + 1]].
+    mixed ifTrue: [second:: second + 3].
+    [index < 4] whileTrue: [index:: index + 1].
+    holder ifTrue: [last:: last + 1].
+    ^kept.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    1 to: 3000 do: [:round |
+      mixed:: round \\ 5 = 0 ifTrue: [runner] ifFalse: [round \\ 2 = 0].
+      sum:: sum + run.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

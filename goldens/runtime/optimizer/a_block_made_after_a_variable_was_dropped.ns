@@ -1,0 +1,85 @@
+/// Each method keeps `first` for the block of a conditional it goes past, so
+/// that nothing reads it after. In the last send a send no earlier one ran
+/// leaves the optimized code, which drops `first`, and only then the method
+/// makes a block, of another conditional, that names other variables of the
+/// frame. The loop that follows goes back into the optimized code, which takes
+/// `first` for a constant or for the value of `copy`: the frame holds neither
+/// there, and no block reads it.
+class ABlockMadeAfterAVariableWasDropped = Object new (
+  |
+    runner = Runner new.
+    holder = Holder new.
+    mixed ::= true.
+  |
+) (
+  class Runner = Object new () (
+    public ifTrue: block = (
+      ^block value.
+    )
+  )
+
+  class Holder = Object new (
+    |
+      held ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      held:: block.
+    )
+  )
+
+  note = ()
+
+  constantWith: rare turns: turns = (
+    |
+      first ::= 0.
+      second ::= 2.
+      index ::= 0.
+      last ::= 0.
+    |
+    second < 4 ifFalse: [runner ifTrue: [first:: first + 1]].
+    rare ifTrue: [self note].
+    mixed ifTrue: [second:: second + 3].
+    [index < turns] whileTrue: [index:: index + 1].
+    holder ifTrue: [last:: last + 1].
+    ^second + index.
+  )
+
+  sharedWith: rare turns: turns = (
+    |
+      first ::= 0.
+      second ::= 2.
+      index ::= 0.
+      last ::= 0.
+      copy ::= 0.
+    |
+    first:: turns + 1.
+    copy:: first.
+    second < 4 ifFalse: [runner ifTrue: [first:: first + 1]].
+    rare ifTrue: [self note].
+    mixed ifTrue: [second:: second + 3].
+    [index < turns] whileTrue: [index:: index + 1].
+    holder ifTrue: [last:: last + 1].
+    ^second + index + copy.
+  )
+
+  public main: platform args: arguments = (
+    |
+      constant ::= 0.
+      shared ::= 0.
+    |
+    1 to: 20000 do: [:round |
+      mixed:: round \\ 2 = 0 ifTrue: [runner] ifFalse: [true].
+      constant:: constant + (constantWith: false turns: 20).
+      shared:: shared + (sharedWith: false turns: 20).
+    ].
+    mixed:: runner.
+    constant:: constant + (constantWith: true turns: 1000000).
+    shared:: shared + (sharedWith: true turns: 1000000).
+    platform transcript
+        show: constant printString;
+        newLine;
+        show: shared printString;
+        newLine.
+  )
+)

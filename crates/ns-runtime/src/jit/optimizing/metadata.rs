@@ -1856,9 +1856,11 @@ pub(crate) struct WordFact {
     /// Where the word is one only a block that reads the frame by reference
     /// may still read: the activation that must have made one for the fact
     /// to be asked. A frame that made none enters whatever the word holds,
-    /// a dropped one's `Word::DEAD_REGISTER` included, since neither the
-    /// code nor anything after an exit reads it: refusing it would keep a
-    /// frame out for good that a collection met.
+    /// and one that made a block enters with `Word::DEAD_REGISTER` there: a
+    /// frame drops the word once no block it could still make reads it, and
+    /// may make another block after that, which marks it as one that would. In
+    /// both neither the code nor anything after an exit reads the word, and
+    /// refusing it would keep a frame out for good that a collection met.
     pub(crate) retained_by: Option<RetainedBy>,
 }
 
@@ -1869,16 +1871,21 @@ pub(crate) struct WordFact {
 /// decodes into its raw slot without a check
 /// (`HeadPlace::Raw`);
 /// the very word of a constant, which the code may use for it, a `Float`
-/// constant's its `SmallFloat64`'s; or the value of another register bound
-/// to the same value, which the code reads either of for it: the same word,
-/// or a `Float` of the same bits, since an exit may have boxed one twice.
+/// constant's its `SmallFloat64`'s; or, of every register but a value's first,
+/// the value of those before it, which the code reads any of for it: the same
+/// word, or a `Float` of the same bits, since an exit may have boxed one twice.
+/// Where the frame holds no word in those before it, the register is held to
+/// what the first is (`jit::failed_facts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Holds {
+    /// Nothing the code relies on, but that the registers after it hold the
+    /// same.
+    Any,
     SmallInteger,
     Boolean,
     Float,
     Word(u64),
-    SameAs(ScopeRegister),
+    SameValue,
 }
 
 /// What the scope `scope` of a compile is known to be beside its graph,
@@ -1900,13 +1907,15 @@ pub(crate) type KnownOfScope<'plan> =
 /// as one and moves no node across the loop's head. So every register bound to
 /// a value live at the head whose frame word the frame holds (`held_at`)
 /// names a fact: the first of a value's the value's kind or word, every other
-/// its sameness with the first. So does every register only a block reading
-/// the frame by reference may still read (`retained_at`), for a frame that
-/// made one (`WordFact::retained_by`), the first of them standing for the
-/// value where the frame keeps none: the code writes one word into all of them
-/// at its exit. A value none of them holds is brought from a constant or is
-/// read by nothing from the head on (`head_restores`), and one no longer live
-/// there asks for nothing: its words stay the frame's own.
+/// its sameness with those before it. So does every register only a block
+/// reading the frame by reference may still read (`retained_at`), for a frame
+/// that made one and holds the word yet (`WordFact::retained_by`), the first
+/// that does standing for the value where the frame keeps none: the code writes
+/// one word into all of them at its exit. The facts of a value lie together,
+/// those of the registers the frame keeps first. A value none of them holds is
+/// brought from a constant or is read by nothing from the head on
+/// (`head_restores`), and one no longer live there asks for nothing: its words
+/// stay the frame's own.
 pub(crate) fn entry_facts(
     graph: &Graph,
     allocation: &Allocation,
@@ -1958,7 +1967,7 @@ pub(crate) fn entry_facts(
         let registers = each.bound.iter().copied();
         // Those the frame keeps, then those it may keep for a block: the
         // first stands for the value.
-        let bound: Vec<(u16, Option<RetainedBy>)> = registers
+        let mut bound = registers
             .filter(|register| held.contains(register))
             .map(|register| (register, None))
             .chain(
@@ -1967,37 +1976,37 @@ pub(crate) fn entry_facts(
                     .filter(|(register, _)| each.bound.contains(register))
                     .map(|(register, retained_by)| (*register, Some(*retained_by))),
             )
-            .collect();
+            .peekable();
         let constant = graph
             .constant_word(each.value)
             .or_else(|| float_constant_word(graph, each.value));
         let kind = match constant {
-            Some(word) => Some(Holds::Word(word)),
-            None if graph.is_float(each.value) || word_of.is_some() => Some(Holds::Float),
+            Some(word) => Holds::Word(word),
+            None if graph.is_float(each.value) || word_of.is_some() => Holds::Float,
             None => match graph.kind(each.value) {
-                ValueKind::SmallInteger => Some(Holds::SmallInteger),
-                ValueKind::Boolean => Some(Holds::Boolean),
-                ValueKind::Unknown => None,
+                ValueKind::SmallInteger => Holds::SmallInteger,
+                ValueKind::Boolean => Holds::Boolean,
+                ValueKind::Unknown => Holds::Any,
             },
         };
-        for (index, (register, retained_by)) in bound.iter().enumerate() {
-            // The first register that holds the value whenever this one
-            // must: one the frame keeps, or one kept for the same blocks.
-            let reference = bound[..index]
-                .iter()
-                .find(|(_, other)| other.is_none() || other == retained_by);
-            let holds = match reference {
-                Some((first, _)) => {
-                    Some(Holds::SameAs(ScopeRegister::of_physical(&scopes, *first)))
-                }
-                None => kind,
-            };
-            words.extend(holds.map(|holds| WordFact {
-                register: ScopeRegister::of_physical(&scopes, *register),
-                holds,
-                retained_by: *retained_by,
-            }));
+        let Some((register, retained_by)) = bound.next() else {
+            continue;
+        };
+        // A register alone that may hold anything is held to nothing.
+        if kind == Holds::Any && bound.peek().is_none() {
+            continue;
         }
+        let first = (register, retained_by, kind);
+        let others = bound.map(|(register, retained_by)| (register, retained_by, Holds::SameValue));
+        words.extend(
+            std::iter::once(first)
+                .chain(others)
+                .map(|(register, retained_by, holds)| WordFact {
+                    register: ScopeRegister::of_physical(&scopes, register),
+                    holds,
+                    retained_by,
+                }),
+        );
     }
     EntryFacts {
         scopes,

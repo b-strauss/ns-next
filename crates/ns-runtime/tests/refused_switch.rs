@@ -734,3 +734,87 @@ ns_runtime::for_each_lowering! {
         }
     }
 }
+
+/// `with:turns:` keeps `first` only for a block of a conditional it goes past.
+/// Its last send leaves the optimized code at `note`, which no send before ran,
+/// and so drops `first`; the block it makes then names `second` alone, and the
+/// loop goes back into the code, which takes `first` for `FIRST`.
+const A_BLOCK_MADE_AFTER_A_VARIABLE_WAS_DROPPED: &str = indoc! {"
+    class Subject = Object new (
+      |
+        runner = Runner new.
+        holder = Holder new.
+        mixed ::= true.
+      |
+    ) (
+      class Runner = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      class Holder = Object new (
+        |
+          held ::= nil.
+        |
+      ) (
+        public ifTrue: block = (
+          held:: block
+        )
+      )
+      note = ()
+      with: rare turns: turns = (
+        |
+          first ::= 0.
+          second ::= 2.
+          index ::= 0.
+          last ::= 0.
+          copy ::= 0.
+        |
+        FIRST
+        (second < 4) ifFalse: [runner ifTrue: [first:: first + 1]].
+        rare ifTrue: [self note].
+        mixed ifTrue: [second:: second + 3].
+        [index < turns] whileTrue: [index:: index + 1].
+        holder ifTrue: [last:: last + 1].
+        ^second + index + copy
+      )
+      public warm = (
+        1 to: 400 do: [:round |
+          mixed:: round \\\\ 2 = 0 ifTrue: [runner] ifFalse: [true].
+          self with: false turns: 20.
+        ].
+        mixed:: runner.
+        ^0
+      )
+      public run = (
+        ^self with: true turns: 100000
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame marked as one whose block reads its registers may hold no word
+    /// in one of them: a block it could still make when it was marked never
+    /// names it. The frame is refused for no such word, whatever the code takes
+    /// it for, a constant or another register's value.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: runtime.memory.variable-lifetime
+    fn a_frame_enters_without_a_word_dropped_before_it_made_a_block(lowering) {
+        for (first, answer) in [
+            ("", "100005"),
+            ("first:: turns + 1. copy:: first.", "200006"),
+        ] {
+            let source = A_BLOCK_MADE_AFTER_A_VARIABLE_WAS_DROPPED.replace("FIRST", first);
+            let mut subject = Subject::new(&source, lowering);
+            subject.send("warm", &[]);
+            let before = subject.statistics();
+            assert_eq!(subject.send("run", &[]), [answer], "{first}");
+            let after = subject.statistics();
+            if pins_the_tiers(lowering) {
+                let refused = after.optimized_switch_refusals - before.optimized_switch_refusals;
+                let entered = after.optimized_switches - before.optimized_switches;
+                assert_eq!((refused, entered), (0, 1), "{first}: {after:?}");
+            }
+        }
+    }
+}

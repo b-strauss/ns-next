@@ -1,0 +1,5 @@
+rules = ["vm.machine.switch-into-optimized-code", "runtime.memory.variable-lifetime"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+9000
+'''

@@ -7128,9 +7128,10 @@ fn own_copy_refuses(
             OptimizedSwitchRefusal::ValueKind
             | OptimizedSwitchRefusal::Constant
             | OptimizedSwitchRefusal::SharedValue => {
-                let mut failed: Vec<(u16, Arrived)> = failed_words(mutator, &poll.facts, &chain)
-                    .map(|failed| (failed.register.register, failed.arrived))
-                    .collect();
+                let mut failed: Vec<(u16, Arrived)> =
+                    failed_words(mutator, &poll.facts, &chain, BlocksWords::AsHeld)
+                        .map(|failed| (failed.register.register, failed.arrived))
+                        .collect();
                 // The facts come by value; a record is joined by register.
                 failed.sort_unstable_by_key(|(register, _)| *register);
                 RefusedAt::Values(failed)
@@ -9673,7 +9674,9 @@ fn switch_refusal<'gc>(
     ) {
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
-    failed_words(mutator, facts, chain)
+    #[cfg(debug_assertions)]
+    check_dropped_words_decide_nothing(mutator, facts, chain);
+    failed_words(mutator, facts, chain, BlocksWords::AsHeld)
         .next()
         .map(|failed| failed.reason)
 }
@@ -9681,90 +9684,142 @@ fn switch_refusal<'gc>(
 /// A word of a frame at a loop's head that does not hold what the copy takes it
 /// for: its register, why, and what it holds.
 #[cfg(ns_jit)]
+#[derive(Debug, PartialEq, Eq)]
 struct FailedWord {
     register: optimizing::metadata::ScopeRegister,
     reason: OptimizedSwitchRefusal,
     arrived: Arrived,
 }
 
+/// How `failed_words` takes the words only a block may still read.
+#[cfg(ns_jit)]
+#[derive(Clone, Copy)]
+enum BlocksWords {
+    AsHeld,
+    /// As though each frame had made a block after the collector dropped
+    /// every one of them (`check_dropped_words_decide_nothing`).
+    #[cfg(debug_assertions)]
+    Dropped,
+}
+
 /// The words of the frames of `chain` that fail one of `facts`, which name the
 /// chain's scopes. One look at each fact.
 ///
-/// A register held to the word of another that failed fails with it, though the
-/// two words may still be one: of the registers bound to a value only the first
-/// has the fact of its kind or its constant (`metadata::entry_facts`), so that
-/// registers that turned together would else be named one a refusal. It comes
-/// after that one, so that the first word that fails, and whether one does, is
-/// what the facts say.
+/// A word only a block may still read is asked of a frame that made one, as the
+/// collector's pre-pass asks before it drops one, and only while the frame holds
+/// it: a mark says that the frame made a block, not which, and a word no block
+/// it could still make reads was dropped before the mark came.
 #[cfg(ns_jit)]
 fn failed_words<'mutator>(
     mutator: &'mutator Mutator<'_>,
     facts: &'mutator optimizing::metadata::EntryFacts,
     chain: &'mutator [ActivationReference],
+    blocks_words: BlocksWords,
 ) -> impl Iterator<Item = FailedWord> + 'mutator {
-    use crate::heap::Immediate;
-    use optimizing::metadata::Holds;
-
     let heap = &mutator.heap;
-    let position = |register: optimizing::metadata::ScopeRegister| {
-        let activation = chain[usize::from(register.scope)];
-        (heap.activation_register_base(activation), register.register)
-    };
-    let word = move |register| {
-        let (base, register) = position(register);
-        heap.frame_word_bits(base, register)
-    };
-    let is_float = move |register| {
-        let (base, register) = position(register);
-        heap.frame_word_is_float(base, register)
-    };
-    // Two boxes of one double are one value, which an exit may have boxed
-    // twice (`r[vm.machine.float-shadow]`).
-    let same_float = move |register, other| {
-        let bits_of = |register| {
-            let (base, register) = position(register);
-            heap.frame_word_float(base, register).map(f64::to_bits)
-        };
-        bits_of(register).is_some_and(|bits| bits_of(other) == Some(bits))
-    };
-    let is_boolean = |bits: u64| {
-        bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits()
-    };
-    // Whether an activation made a block that may still read the word, as the
-    // collector's pre-pass asks before it drops one.
     let made_a_block = |retained_by: optimizing::metadata::RetainedBy| {
         let scope = usize::from(retained_by.scope);
         chain[scope..=scope + usize::from(retained_by.shared)]
             .iter()
             .any(|activation| heap.retains_registers(*activation))
     };
-    let key = |register: optimizing::metadata::ScopeRegister| {
-        u32::from(register.scope) << 16 | u32::from(register.register)
+    failed_facts(
+        &facts.words,
+        move |fact| {
+            let activation = chain[usize::from(fact.register.scope)];
+            let base = heap.activation_register_base(activation);
+            let (made_one, bits) = match (fact.retained_by, blocks_words) {
+                #[cfg(debug_assertions)]
+                (Some(_), BlocksWords::Dropped) => (true, crate::heap::Word::DEAD_REGISTER_BITS),
+                (retained_by, _) => (
+                    retained_by.is_some_and(made_a_block),
+                    heap.frame_word_bits(base, fact.register.register),
+                ),
+            };
+            match fact.retained_by {
+                None => {
+                    debug_assert_ne!(
+                        bits,
+                        crate::heap::Word::DEAD_REGISTER_BITS,
+                        "internal: {:?} is a register the frame needs",
+                        fact.register
+                    );
+                    Some(bits)
+                }
+                Some(_) => {
+                    (made_one && bits != crate::heap::Word::DEAD_REGISTER_BITS).then_some(bits)
+                }
+            }
+        },
+        |bits| heap.word_float(bits),
+    )
+}
+
+/// The facts of `facts` that fail, where `held` answers the word of a fact's
+/// register, or `None` where nothing reads it any more, and `float` the double
+/// of a `Float`'s word.
+///
+/// The facts of one value lie one after another (`metadata::entry_facts`). The
+/// first of its registers that holds a word is held to what the value is, and
+/// every later one to that word: which register that is only the frame says,
+/// since each may be dropped alone.
+///
+/// A register held to the word of another that failed fails with it, though the
+/// two words may still be one, so that registers that turned together are not
+/// named one a refusal. It comes after that one, so that the first word that
+/// fails, and whether one does, is what the facts say.
+#[cfg(ns_jit)]
+fn failed_facts<'facts>(
+    facts: &'facts [optimizing::metadata::WordFact],
+    held: impl Fn(&optimizing::metadata::WordFact) -> Option<u64> + 'facts,
+    float: impl Fn(u64) -> Option<f64> + 'facts,
+) -> impl Iterator<Item = FailedWord> + 'facts {
+    use crate::heap::Immediate;
+    use optimizing::metadata::Holds;
+
+    let is_boolean = |bits: u64| {
+        bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits()
     };
-    let mut failed: HashSet<u32, IdentityBuildHasher> = HashSet::default();
-    facts.words.iter().filter_map(move |fact| {
-        if !fact.retained_by.is_none_or(made_a_block) {
-            return None;
+    // What the value at hand is, and the word that stands for it with whether
+    // that one failed.
+    let mut value = Holds::Any;
+    let mut standing: Option<(u64, bool)> = None;
+    facts.iter().filter_map(move |fact| {
+        if fact.holds != Holds::SameValue {
+            value = fact.holds;
+            standing = None;
         }
-        let bits = word(fact.register);
-        let (holds, reason) = match fact.holds {
-            Holds::SmallInteger => (
+        let bits = held(fact)?;
+        let (holds, reason) = match (standing, value) {
+            // Two boxes of one double are one value, which an exit may have
+            // boxed twice (`r[vm.machine.float-shadow]`).
+            (Some((other, failed)), _) => {
+                let same_float = || {
+                    float(bits).is_some_and(|number| {
+                        float(other).is_some_and(|other| other.to_bits() == number.to_bits())
+                    })
+                };
+                (
+                    !failed && (bits == other || same_float()),
+                    OptimizedSwitchRefusal::SharedValue,
+                )
+            }
+            (None, Holds::Any) => (true, OptimizedSwitchRefusal::ValueKind),
+            (None, Holds::SmallInteger) => (
                 Immediate::is_small_integer_word(bits),
                 OptimizedSwitchRefusal::ValueKind,
             ),
-            Holds::Boolean => (is_boolean(bits), OptimizedSwitchRefusal::ValueKind),
-            Holds::Float => (is_float(fact.register), OptimizedSwitchRefusal::ValueKind),
-            Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
-            Holds::SameAs(other) => (
-                !failed.contains(&key(other))
-                    && (bits == word(other) || same_float(fact.register, other)),
-                OptimizedSwitchRefusal::SharedValue,
-            ),
+            (None, Holds::Boolean) => (is_boolean(bits), OptimizedSwitchRefusal::ValueKind),
+            (None, Holds::Float) => (float(bits).is_some(), OptimizedSwitchRefusal::ValueKind),
+            (None, Holds::Word(expected)) => (bits == expected, OptimizedSwitchRefusal::Constant),
+            (None, Holds::SameValue) => {
+                unreachable!("internal: a value's first fact says what it is")
+            }
         };
+        standing.get_or_insert((bits, !holds));
         if holds {
             return None;
         }
-        failed.insert(key(fact.register));
         Some(FailedWord {
             register: fact.register,
             reason,
@@ -9772,13 +9827,39 @@ fn failed_words<'mutator>(
                 Arrived::SmallInteger
             } else if is_boolean(bits) {
                 Arrived::Boolean
-            } else if is_float(fact.register) {
+            } else if float(bits).is_some() {
                 Arrived::Float
             } else {
                 Arrived::Any
             },
         })
     })
+}
+
+/// Checks that a word only a block may still read decides nothing once it is
+/// dropped: with every one of them dropped, the facts that fail are those of the
+/// other words that fail now. Asked at every try, since few frames bring such a
+/// word dropped.
+#[cfg(all(ns_jit, debug_assertions))]
+fn check_dropped_words_decide_nothing(
+    mutator: &Mutator<'_>,
+    facts: &optimizing::metadata::EntryFacts,
+    chain: &[ActivationReference],
+) {
+    let key = |register: optimizing::metadata::ScopeRegister| (register.scope, register.register);
+    let blocks_alone: HashSet<(u16, u16)> = (facts.words.iter())
+        .filter(|fact| fact.retained_by.is_some())
+        .map(|fact| key(fact.register))
+        .collect();
+    let of_the_others: Vec<FailedWord> = failed_words(mutator, facts, chain, BlocksWords::AsHeld)
+        .filter(|failed| !blocks_alone.contains(&key(failed.register)))
+        .collect();
+    let without: Vec<FailedWord> =
+        failed_words(mutator, facts, chain, BlocksWords::Dropped).collect();
+    assert_eq!(
+        without, of_the_others,
+        "internal: a dropped word decides nothing"
+    );
 }
 
 /// The current class `recipe` finds for an inlined scope whose activation
