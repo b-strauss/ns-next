@@ -16294,6 +16294,8 @@ mod cross_assembly_tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
+    use ns_assembler::Assembled;
+
     use super::macro_assembler::Abi;
     use super::{CompileSettings, FeedbackBase, assemble, baseline, stubs, targets};
     use crate::Lowering;
@@ -16304,6 +16306,143 @@ mod cross_assembly_tests {
     fn assert_instructions(name: &str, bytes: &[u8]) {
         assert!(!bytes.is_empty(), "the {name} stub has code");
         assert_eq!(bytes.len() % 4, 0, "the {name} stub is whole instructions");
+    }
+
+    /// The stubs a send's call may go through before its callee has taken it,
+    /// but the accessors'.
+    fn called_stubs(abi: Abi) -> [(&'static str, Assembled); 6] {
+        [
+            ("miss", stubs::assemble_miss_stub(abi)),
+            ("refusing", stubs::assemble_refusing_stub(abi)),
+            ("polymorphic", targets::assemble_polymorphic_stub(abi)),
+            ("megamorphic", targets::assemble_megamorphic_stub(abi)),
+            (
+                "dispatching",
+                targets::assemble_dispatching_stub(abi, false),
+            ),
+            (
+                "counting dispatching",
+                targets::assemble_dispatching_stub(abi, true),
+            ),
+        ]
+    }
+
+    /// The first instruction of `code` that names one of the registers of
+    /// `abi` an operand may lie in, as the disassembler writes it.
+    fn names_an_operand_register(abi: Abi, code: &[u8]) -> Option<String> {
+        use ns_assembler::Register;
+        use yaxpeax_arch::{Decoder, U8Reader};
+
+        /// x64's general registers by number, in each of their widths.
+        const X64_NAMES: [[&str; 4]; 16] = [
+            ["rax", "eax", "ax", "al"],
+            ["rcx", "ecx", "cx", "cl"],
+            ["rdx", "edx", "dx", "dl"],
+            ["rbx", "ebx", "bx", "bl"],
+            ["rsp", "esp", "sp", "spl"],
+            ["rbp", "ebp", "bp", "bpl"],
+            ["rsi", "esi", "si", "sil"],
+            ["rdi", "edi", "di", "dil"],
+            ["r8", "r8d", "r8w", "r8b"],
+            ["r9", "r9d", "r9w", "r9b"],
+            ["r10", "r10d", "r10w", "r10b"],
+            ["r11", "r11d", "r11w", "r11b"],
+            ["r12", "r12d", "r12w", "r12b"],
+            ["r13", "r13d", "r13w", "r13b"],
+            ["r14", "r14d", "r14w", "r14b"],
+            ["r15", "r15d", "r15w", "r15b"],
+        ];
+
+        let roles = super::macro_assembler::Roles::of_abi(abi);
+        let operands: Vec<Register> = (roles.allocatable.iter().copied())
+            .filter(|register| roles.takes_operand(*register))
+            .collect();
+        assert!(!operands.is_empty(), "{abi:?}");
+        let names: Vec<String> = (operands.iter())
+            .flat_map(|register| match abi {
+                Abi::Windows64 | Abi::SystemV => X64_NAMES[usize::from(register.0)]
+                    .map(str::to_owned)
+                    .to_vec(),
+                Abi::Aapcs64 => vec![format!("x{}", register.0), format!("w{}", register.0)],
+            })
+            .collect();
+        let named = |text: &String| {
+            text.split(|character: char| !character.is_ascii_alphanumeric())
+                .any(|word| names.iter().any(|name| name == word))
+        };
+        match abi {
+            Abi::Windows64 | Abi::SystemV => {
+                iced_x86::Decoder::new(64, code, iced_x86::DecoderOptions::NONE)
+                    .into_iter()
+                    .map(|instruction| instruction.to_string())
+                    .find(named)
+            }
+            Abi::Aapcs64 => {
+                let decoder = yaxpeax_arm::armv8::a64::InstDecoder::default();
+                code.chunks(4)
+                    .map(|word| {
+                        (decoder.decode(&mut U8Reader::new(word)))
+                            .expect("every word decodes")
+                            .to_string()
+                    })
+                    .find(named)
+            }
+        }
+    }
+
+    /// A callee that refuses a call has its send run again with the operands
+    /// where the call left them, so nothing between the call and the refusal
+    /// touches a register one may lie in: no stub a call reaches, in none of
+    /// its ways, no prologue, and no template of a body, whatever register an
+    /// idiom of theirs takes.
+    // spec: vm.machine.decline-before-write
+    #[test]
+    fn nothing_a_call_reaches_names_a_register_an_operand_may_lie_in() {
+        let bodies = golden_bodies(Lowering::Optimized);
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            for (name, stub) in called_stubs(abi) {
+                assert_eq!(
+                    names_an_operand_register(abi, &stub.bytes),
+                    None,
+                    "{abi:?} {name}"
+                );
+            }
+            let (accessors, _) = targets::assemble_accessor_stubs(abi);
+            assert_eq!(
+                names_an_operand_register(abi, &accessors.bytes),
+                None,
+                "{abi:?} accessors"
+            );
+            let mut assembled = 0;
+            for (code, method) in &bodies {
+                let settings = CompileSettings {
+                    counting: true,
+                    futures_exit: false,
+                    annotate: false,
+                    literal_base: None,
+                };
+                let Ok(body) = assemble(
+                    abi,
+                    settings,
+                    code,
+                    FeedbackBase::from_raw(0),
+                    method.as_ref(),
+                    baseline::BodyCopy::Lean,
+                ) else {
+                    continue;
+                };
+                let end = (body.words.as_ref())
+                    .map_or(body.code.bytes.len(), |words| words.start as usize);
+                assert_eq!(
+                    names_an_operand_register(abi, &body.code.bytes[..end]),
+                    None,
+                    "{abi:?}\n{}",
+                    crate::bytecode::disassemble(code, "body")
+                );
+                assembled += 1;
+            }
+            assert!(assembled > 1_000, "{abi:?}: {assembled} bodies");
+        }
     }
 
     #[test]
@@ -16317,20 +16456,10 @@ mod cross_assembly_tests {
             ("resume", stubs::assemble_resume_stub(abi)),
             ("return", stubs::assemble_return_stub(abi)),
             ("cut", stubs::assemble_cut_stub(abi)),
-            ("miss", stubs::assemble_miss_stub(abi)),
-            ("refusing", stubs::assemble_refusing_stub(abi)),
-            ("polymorphic", targets::assemble_polymorphic_stub(abi)),
-            ("megamorphic", targets::assemble_megamorphic_stub(abi)),
-            (
-                "dispatching",
-                targets::assemble_dispatching_stub(abi, false),
-            ),
-            (
-                "counting dispatching",
-                targets::assemble_dispatching_stub(abi, true),
-            ),
-        ];
-        for (name, assembled) in &stubs {
+        ]
+        .into_iter()
+        .chain(called_stubs(abi));
+        for (name, assembled) in stubs {
             assert_instructions(name, &assembled.bytes);
         }
         // The accessor stubs are one piece of code and the offsets of its

@@ -1925,6 +1925,123 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `call:of:` calls the block it reads out of an array, which lies in the last
+/// of x64's registers a value outlives a leaf call in, past the index and the
+/// array, and in no slot: the receiver of a call the depth limit refuses, at
+/// each of the frames of a turn as `down:below:` puts more frames below them.
+const A_BLOCK_CALLED_FROM_THE_THIRD_REGISTER: &str = indoc! {"
+    class Subject = Object new () (
+      call: index of: blocks = (
+        | block |
+        {index}.
+        block:: blocks at: index.
+        index < 1 ifTrue: [^0].
+        ^(block value) + index + (blocks at: 2)
+      )
+
+      step: count = (
+        ^count = 0
+          ifTrue: [0]
+          ifFalse: [call: 1 of: {[step: count - 1]. count}]
+      )
+
+      down: count below: frames = (
+        ^frames = 0
+          ifTrue: [step: count]
+          ifFalse: [(down: count below: frames - 1) + 0]
+      )
+
+      public down: count = (
+        ^down: count below: 0
+      )
+
+      public overflow: frames = (
+        ^[down: 100000000 below: frames] on: Error do: [:error | error return: 7]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A refused call of a block leaves the block where the send names it, so
+    /// that the interpreter sends to it again: the registers a call hands its
+    /// callee something in are none an operand may lie in.
+    // spec: vm.machine.decline-before-write
+    fn a_block_call_refused_at_the_depth_limit_keeps_its_receiver(lowering) {
+        let (mut interpreter, class) =
+            load_spending_with(A_BLOCK_CALLED_FROM_THE_THIRD_REGISTER, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..200 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "down:", 50), 1_325);
+        }
+        let before = interpreter.jit_statistics();
+        for frames in 0..6 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "overflow:", frames), 7);
+        }
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert!(done.pushes_refused >= 1, "{done:?}");
+        }
+    }
+}
+
+/// `go:` calls `run:`, inlined into it, on blocks it makes at the send, so that
+/// a block lies in a register alone when `run:` calls it; and the blocks leave
+/// by a non-local return.
+#[cfg(debug_assertions)]
+const BLOCKS_CALLED_WHERE_THEY_ARE_MADE: &str = indoc! {"
+    class Subject = Object new () (
+      same: value = (
+      )
+
+      run: block = (
+        ^block value
+      )
+
+      go: seed = (
+        | first ::= seed. second ::= 0. third ::= seed. answer ::= seed. round ::= 0. turn ::= 0. |
+        [round < (seed \\\\ 5)] whileTrue: [
+          [turn < 1.5] whileTrue: [
+            seed \\\\ 13 = 3 ifTrue: [second < (same: second) ifTrue: 0].
+            run: [third * first \\\\ 1000 < (second - third \\\\ 1000) ifTrue: [^{}]].
+            seed \\\\ 7 = 0 ifFalse: [run: [seed \\\\ 2 = [^{answer}]]].
+            turn:: turn + 1.
+          ].
+          round:: round + 1.
+        ].
+        ^{}
+      )
+
+      public down: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + ([(go: index) size] on: Error do: [:error | error return: 0])].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A block's call refused while the stress mode `SUSPEND_FRAMES` holds
+/// safepoints requested finds its receiver where it was, whichever of a
+/// call's stubs and checks refused it.
+#[cfg(debug_assertions)]
+// spec: vm.machine.decline-before-write
+#[test]
+fn a_block_call_refused_at_a_safepoint_keeps_its_receiver() {
+    let answers = |stressed: bool| {
+        let (mut interpreter, class) =
+            load_spending_with(BLOCKS_CALLED_WHERE_THEY_ARE_MADE, Lowering::Optimized);
+        interpreter.set_jit_enabled(stressed);
+        interpreter.set_stress(StressMode::OptimizeEarly, stressed);
+        interpreter.set_stress(StressMode::SuspendFrames, stressed);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        send_integer(&mut interpreter, &subject, "down:", 500)
+    };
+    assert_eq!(answers(true), answers(false));
+}
+
 /// Loops that need the word of one `Float` outside the range an immediate
 /// holds at every turn: `unchanged:` stores it into an array, `largest:` the
 /// largest of three that take turns, `passed:` hands it to a send, `kept:`

@@ -3225,7 +3225,10 @@ whose argument copies would pass the ordinary end -- a float operation
 having written only its own result and spare registers. A template that is
 handed the places of its operands writes no operand it reads, in a frame
 word or in a machine register, and its result's place only past its last
-decline or exit, so that the exit's description finds every value.
+decline or exit, so that the exit's description finds every value. A call its
+callee refuses is run again from those places too: nothing between the call and
+the refusal, no stub it goes through and no check of the callee's prologue,
+writes a register an operand may lie in.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),

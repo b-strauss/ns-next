@@ -18014,31 +18014,35 @@ the baseline JIT's foundation moved" that of the first two.
   - **A template's operands** (`macro_assembler::Operands`). A template of
     `LoadLiteral` of a literal made once, `MakeVector`, `MakeArray`,
     `LoadVector`, `StoreVector`, `LoadEnclosingObject`, the own-slot
-    instructions, `AllocateInstance`, `CompleteInstance`,
-    `CheckAppliedClause`, a public, lexical or `super` send, an initializer
-    invocation, `Return` and `ImplicitReturn` names no register of the frame by
-    its number: it takes the place of each value it reads and of its result, an
-    `Operand`, a word of the physical frame (`Slot`) or a machine register
-    (`Register`), the receiver and the current class among them. Baseline code
-    hands it the frame's registers and the header's words
-    (`BodyAssembler::operand`, `receiver_operand`, `current_class_operand`).
-    Optimized code hands it the same words, which hold every value at a frame
-    node, but a value a machine register holds there as well from that
-    register, if it is one an operand may lie in (`Roles::takes_operand`): one
-    a leaf call keeps and no template computes in. A template never writes an
-    operand it reads and writes its result's place only after its last decline
-    or exit (`r[vm.machine.decline-before-write]`), so that an exit's
-    description finds each value where it says. The recorded guard and the
-    entered level are no values of the program: every own-slot template finds
-    them through `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs
-    each of these templates alone with its operands displaced from the
-    registers its instruction names. The slots a call places its arguments in
-    are no operands: they are its callee's window, from the instruction's
-    `argument_base` on (`r[bytecode.register.argument-window]`), and
-    `sends::place` moves the arguments there from wherever they lie, reading
-    each before it writes a slot it lies in. A mirror send, a non-local return,
-    a block's and a future's instructions read and write the frame's registers
-    by their numbers.
+    instructions, `AllocateInstance`, `CompleteInstance`, `CheckAppliedClause`,
+    a public, lexical or `super` send, an initializer invocation, `Return` and
+    `ImplicitReturn` names no register of the frame by its number: it takes the
+    place of each value it reads and of its result, an `Operand`, a word of the
+    physical frame (`Slot`) or a machine register (`Register`), the receiver and
+    the current class among them. Baseline code hands it the frame's registers
+    and the header's words (`BodyAssembler::operand`, `receiver_operand`,
+    `current_class_operand`). Optimized code hands it the same words, which hold
+    every value at a frame node, but a value a machine register holds there as
+    well from that register, if it is one an operand may lie in
+    (`Roles::takes_operand`): one a leaf call keeps and that plays no role,
+    x64's `r13` and `rbp` and AArch64's `x22` to `x28`. A call its callee
+    refuses runs its send again as a template that declines does, after the
+    stubs it went through and the callee's prologue wrote what they compute in
+    and hand on, and every register they take is a scratch register
+    (`Roles::scratch`), `r12` among them, in which a closure's stub hands a
+    block's prologue its argument. A template never writes an operand it reads
+    and writes its result's place only after its last decline or exit
+    (`r[vm.machine.decline-before-write]`), so that an exit's description finds
+    each value where it says. The recorded guard and the entered level are no
+    values of the program: every own-slot template finds them through
+    `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs each of these
+    templates alone with its operands displaced from the registers its
+    instruction names. The slots a call places its arguments in are no operands:
+    they are its callee's window, from the instruction's `argument_base` on
+    (`r[bytecode.register.argument-window]`), and `sends::place` moves the
+    arguments there from wherever they lie, reading each before it writes a slot
+    it lies in. A mirror send, a non-local return, a block's and a future's
+    instructions read and write the frame's registers by their numbers.
   - **The literal's row** (`r[bytecode.instruction.load-literal]`,
     `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
     a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address

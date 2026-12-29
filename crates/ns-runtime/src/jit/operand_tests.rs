@@ -619,7 +619,7 @@ fn run_first_in_machine_code(
         .copied()
         .filter(|register| roles.takes_operand(*register))
         .collect();
-    assert!(free.len() >= 3, "every convention holds three operands");
+    assert!(free.len() >= 2, "every convention holds two operands");
     let named: Vec<u16> = case
         .result
         .into_iter()

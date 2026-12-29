@@ -333,8 +333,9 @@ pub(crate) struct Roles {
     pub(crate) idiom_scratch: Register,
     /// Where a leaf call leaves the leaf's answer.
     pub(crate) leaf_result: Register,
-    /// The registers templates may use freely; none survives a leaf call
-    /// or an exit.
+    /// The registers templates, stubs and prologues may use freely; none
+    /// survives a leaf call or an exit, and none holds an operand
+    /// (`takes_operand`).
     pub(crate) scratch: &'static [Register],
     /// The scratch register a division divides and leaves its quotient
     /// in, where the encoder fixes it (`Assembler::divide_signed`).
@@ -751,12 +752,17 @@ impl Roles {
     }
 
     /// Whether an operand may lie in `register` (`Operand::Register`): one a
-    /// value is allocated to that a leaf call preserves, since a template
-    /// may read an operand past its leaf's call, and that no template
-    /// computes in, so that a template that declines has written none.
+    /// value is allocated to that a leaf call preserves, since a template may
+    /// read an operand past its leaf's call, and that plays no role. A template
+    /// that declines, and a call its callee refuses, runs its instruction again
+    /// with the operands where they lay, and by then the template, the stubs
+    /// the call went through and the callee's prologue have written whatever
+    /// they compute in and hand on. Each role but the pinned ones, the idioms'
+    /// scratch and a leaf's result takes one of `scratch`, so a role added
+    /// there takes its register from the operands.
     pub(crate) fn takes_operand(self, register: Register) -> bool {
         self.allocatable[..self.survive_leaf_calls].contains(&register)
-            && !self.template_registers().contains(&register)
+            && !self.scratch.contains(&register)
     }
 
     /// The two registers under `abi` that play no role and are no scratch
@@ -6845,42 +6851,106 @@ mod encoding_tests {
     }
 
     /// The register each role of `roles` plays, in one order, then the
-    /// scratch registers and the placement's.
+    /// scratch registers, the placement's and an initializer walk's. Every
+    /// field is named, so that a new role does not compile until it is here.
     fn played(roles: Roles) -> Vec<Register> {
+        let Roles {
+            frame,
+            context,
+            object_space,
+            idiom_scratch,
+            leaf_result,
+            scratch,
+            dividend,
+            remainder,
+            shift_count,
+            placement,
+            send_cells,
+            send_guard,
+            send_level,
+            send_key,
+            send_entry,
+            lookup_rule,
+            lookup_hash,
+            initializer_walk,
+            accessor_field,
+            depth_count,
+            frame_extent,
+            stack_end,
+            poison,
+            return_address,
+            stack_pointer,
+            allocatable: _,
+            survive_leaf_calls: _,
+            float_scratch: _,
+            float_allocatable: _,
+            float_survive_leaf_calls: _,
+            host_preserved_floats: _,
+            entered_with:
+                super::EnteredWith {
+                    exit_program_counter,
+                    exit_code_address,
+                    callee_receiver,
+                    callee_class,
+                    callee_closure,
+                    callee_counted,
+                    callee_argument,
+                },
+        } = roles;
         let mut registers = vec![
-            roles.frame,
-            roles.context,
-            roles.object_space,
-            roles.idiom_scratch,
-            roles.leaf_result,
-            roles.dividend,
-            roles.remainder,
-            roles.send_cells,
-            roles.send_guard,
-            roles.send_level,
-            roles.send_key,
-            roles.send_entry,
-            roles.lookup_rule,
-            roles.lookup_hash,
-            roles.accessor_field,
-            roles.depth_count,
-            roles.frame_extent,
-            roles.stack_end,
-            roles.poison,
-            roles.return_address,
-            roles.stack_pointer,
-            roles.exit_kind(),
-            roles.exit_program_counter(),
-            roles.exit_code_address(),
-            roles.callee_receiver(),
-            roles.callee_class(),
-            roles.callee_closure(),
-            roles.callee_counted(),
-            roles.callee_argument(),
+            frame,
+            context,
+            object_space,
+            idiom_scratch,
+            leaf_result,
+            dividend,
+            remainder,
+            shift_count,
+            send_cells,
+            send_guard,
+            send_level,
+            send_key,
+            send_entry,
+            lookup_rule,
+            lookup_hash,
+            accessor_field,
+            depth_count,
+            frame_extent,
+            stack_end,
+            poison,
+            return_address,
+            stack_pointer,
+            exit_program_counter,
+            exit_code_address,
+            callee_receiver,
+            callee_class,
+            callee_closure,
+            callee_counted,
+            callee_argument,
         ];
-        registers.extend(roles.scratch);
-        registers.extend(roles.placement);
+        registers.extend(scratch);
+        registers.extend(placement);
+        registers.extend(initializer_walk);
         registers
+    }
+
+    /// A refused call and a declined template run their instruction again with
+    /// its operands where they lay, so no role is played in a register an
+    /// operand may lie in, and what each convention leaves for them is not
+    /// nothing.
+    // spec: vm.machine.decline-before-write
+    #[test]
+    fn no_role_is_played_in_a_register_an_operand_may_lie_in() {
+        for (abi, expected) in [(Abi::Windows64, 2), (Abi::SystemV, 2), (Abi::Aapcs64, 7)] {
+            let roles = Roles::of_abi(abi);
+            for register in played(roles) {
+                assert!(!roles.takes_operand(register), "{abi:?} {register:?}");
+            }
+            let operands = (roles.allocatable.iter())
+                .filter(|register| roles.takes_operand(**register))
+                .count();
+            assert_eq!(operands, expected, "{abi:?}");
+        }
     }
 
     /// The roles under AAPCS64 share a register exactly where x64's do,

@@ -35,16 +35,17 @@
 //! brings it where that is free (`Allocator::slot_for`), so that the way
 //! moves nothing.
 //!
-//! **Interrupt points.** A point finds each value its description names, or
-//! its template reads, where it is, and stores nothing for it: in its slot,
-//! as a constant, or in a machine register (`PointPlaces`). The exit saves
-//! every machine register, so that a poll and a trap leave them as they are;
-//! a frame node leaves one only where its instruction runs again, and only a
-//! register no template computes in (`Roles::takes_operand`). A value named
-//! where its callee delivers lives into the call and so is in its slot. Every
-//! tagged word the code past a frame node goes on with is named to the
-//! collector, a register's or not (`PointPlaces::word_slots`,
-//! `StandingValues`), and no other word of the area is.
+//! **Interrupt points.** A point finds each value its description names, or its
+//! template reads, where it is, and stores nothing for it: in its slot, as a
+//! constant, or in a machine register (`PointPlaces`). The exit saves every
+//! machine register, so that a poll and a trap leave them as they are; a frame
+//! node leaves one only where its instruction runs again, and only a register
+//! that neither a template nor what its call reaches writes
+//! (`Roles::takes_operand`). A value named where its callee delivers lives into
+//! the call and so is in its slot. Every tagged word the code past a frame node
+//! goes on with is named to the collector, a register's or not
+//! (`PointPlaces::word_slots`, `StandingValues`), and no other word of the area
+//! is.
 //!
 //! **A `Float64`** (`r[vm.machine.raw-area]`) is in one of
 //! `Roles::float_allocatable` or in its slot, which the collector never
@@ -249,8 +250,8 @@ pub(crate) struct Allocation {
     /// What the code past each trap and each poll reads, by its position:
     /// where a frame that stands there keeps it (`StandingValues`).
     pub(crate) standing_at: BTreeMap<u32, StandingValues>,
-    /// The allocatable registers a frame node's template leaves alone
-    /// (`Roles::takes_operand`).
+    /// The allocatable registers a frame node's template and the call it makes
+    /// leave alone until neither can refuse (`Roles::takes_operand`).
     pub(crate) operand_registers: Vec<Register>,
     /// Which value each register is bound to at each block's top, none for a
     /// block not in the order (`liveness::entry_bindings`).
