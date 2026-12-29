@@ -13289,8 +13289,9 @@ section are to the generated C under
 Machine code leaves for the run loop -- it returns to the loop rather than
 calling into it, so nothing re-enters the loop from Rust ("No re-entry
 from Rust" above) -- when it takes a safepoint whose poll found a
-request, sends to a body that has no machine code, meets a continuation
-other than `Deliver`, unwinds what it cannot cut itself ("Non-local
+request, sends to a body that has no machine code, which the interpreter then
+runs above the frame that sent ("The interpreter runs above standing frames"),
+meets a continuation other than `Deliver`, unwinds what it cannot cut itself ("Non-local
 return and unwinding" below), raises an error, or calls a leaf that
 reads or writes another activation. Before it leaves, the exit writes the
 topmost physical frame as the interpreter's and leaves those that called it
@@ -14064,27 +14065,22 @@ budget**: `FORCE_DEOPTS`'s forced exits; the debugger's exits -- one at a slot a
 breakpoint patched, and a non-local return the cut declined because a frame it
 would pop runs a method a method breakpoint names
 (`JitState::cut_declined_for_a_method_exit`) -- which say nothing of the code
-and, counted, would abandon a body stopped at often; and a push a callee's
-prologue refused at the depth limit word while a real safepoint request stands
+and, counted, would abandon a body stopped at often; a call whose callee has no
+machine code, whatever keeps it from it, since the caller's code is no worse for
+its callee (`JitState::refused_for_an_uncompiled_callee`, for the few such calls
+that are exits: "The interpreter runs above standing frames"); and a push a
+callee's prologue refused at the depth limit word while a real safepoint request stands
 -- the request lowered the word to 0, and it is often the optimization request
 of a callee whose budget just ran out, so that, counted, it would abandon a hot
 caller of callees optimized one after another. The prologue's refusal names
 itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and `resumption_after_exit`
 reads whether a real request stands (`Heap::real_safepoint_requested`); the
 interpreter's push at the safepoint decides the depth limit, and a refusal at
-the word with no request standing is a real overflow and counts, as a stub's
-refusal and one past the stack's room do. Nor does a call the miss leaf refuses
-because its callee is counting its entries -- never compiled, or freed by a
-compaction -- while the zone has room to compile it: the interpreter's push
-counts the callee's entry, and an entry to come compiles it, while counted,
-under the stress mode `COMPACT_CODE`, whose compactions free every callee
-between two calls of its caller, every call of a loop spent the caller's budget
-and abandoned it. The miss leaf notes the refusal (`jit::note_call_refused`),
-which `resumption_after_exit` takes. A refusal for a callee whose compile the
-exhausted zone holds still counts, as one for a callee compiled here against
-another feedback base does: neither is compiled at the next entries, so a hot
-caller would exit at every call, and its abandonment stops that and gives the
-exhausted zone room back. The code zone frees optimized code whenever it frees
+the word with no request standing is a real overflow and counts, as one past the
+stack's room does. So one body that leaves often is abandoned alone, and its
+callers stay in their code: counted, each of their calls of it spent their
+budgets too, and the abandonment spread from callee to caller. The code zone
+frees optimized code whenever it frees
 its baseline body, and with it; a compaction moves each copy on its own and
 judges the pair by its more used copy, since the cells and the row raise the
 optimized code's usage (`jit/zone.rs`). A compaction that frees a live body
@@ -15873,8 +15869,10 @@ interrupt point, the header bindings among them, and each loop head's entry.
 Every stress mode runs every golden in the `stress` group;
 `NS_NEXT_STRESS_FORCE_DEOPTS` exits inside inlined scopes,
 `NS_NEXT_STRESS_DISCARD_OPTIMIZED` frees copies with frames inlining below,
-`NS_NEXT_STRESS_COMPACT_CODE` moves copies under frames that stand, and
-`NS_NEXT_STRESS_LEAVE_CALLERS` has the frames that stand leave at their returns.
+`NS_NEXT_STRESS_COMPACT_CODE` moves copies under frames that stand,
+`NS_NEXT_STRESS_LEAVE_CALLERS` has the frames that stand leave at their returns,
+and `NS_NEXT_STRESS_INTERPRET_CALLEES` has the interpreter run what optimized
+code calls.
 `--jit-statistics` prints the stage's counters: sites and scopes inlined,
 type-case arms, blocks eliminated and made, inlined frames written by exits,
 budget exits and recompilees above, the stretches left standing and the scopes
@@ -16442,8 +16440,10 @@ compile on its own thread would check, comes with that thread
 
 Built: `NS_NEXT_STRESS_OPTIMIZE_EARLY` and `NS_NEXT_STRESS_FORCE_DEOPTS` ("The
 optimizing tier's foundation", "Verification"),
-`NS_NEXT_STRESS_DISCARD_OPTIMIZED` ("Speculation", "Verification") and
-`NS_NEXT_STRESS_LEAVE_CALLERS` ("Code is left at the return"), with the graph's
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED` ("Speculation", "Verification"),
+`NS_NEXT_STRESS_LEAVE_CALLERS` ("Code is left at the return") and
+`NS_NEXT_STRESS_INTERPRET_CALLEES` ("The interpreter runs above standing
+frames"), with the graph's
 and the allocation's verifiers, the replay of every inlined scope's words and of
 each loop head's entry, and the optimizer's goldens ("Inlining",
 "Verification"); a stress mode joins the gate table when it is built. The
@@ -16553,10 +16553,8 @@ interpreter's word for word at every interrupt point
 (`r[vm.machine.optimized-frame-is-interpreters]`). That keeps every observer
 simple, and it costs:
 
-- a call into a callee without machine code ([issue
-  82](../issues/0082-call-from-machine-code-into-callee-without-machine.md))
-  rebuilds the caller, and every safepoint that does more than collect every
-  frame, after which they go on in slower code until they find a way back;
+- a safepoint that needs the interpreter's frames rebuilds every one, after
+  which they go on in slower code until they find a way back;
 - a value has a place across a send only if an interpreter register is
   bound to it, so splitting
   ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md))
@@ -17046,7 +17044,8 @@ refused or its callee returned into the return stub, the one that called it. The
 compiled frames that called it stay as machine code left them, a **held
 stretch** (`HeldStretch`), in optimized and in baseline code, while the
 interpreter runs above them and enters machine code again there, whose exits may
-hold further stretches. So an exit costs what its frame costs, however deep the
+hold further stretches. A call into a callee without machine code writes no
+frame at all ("A callee without machine code", below). So an exit costs what its frame costs, however deep the
 program stands: at the top of a recursion the same program takes the same steps
 at five thousand frames as at twenty
 (`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). At a poll the
@@ -17077,6 +17076,50 @@ interpreter's frames (`standing::debugger_needs_the_interpreters_frames`): the
 stop of an exception whose handler pushed no frame is made as that handler's
 sender returns, where the interpreter makes it. A compile or a command waits for
 the frame's next poll or push.
+
+**A callee without machine code** (`jit/interpreted_calls.rs`;
+`r[vm.machine.interpreted-callee]`). Machine code calls it as any other: through
+the refusing stub, the miss stub or a closure stub, which refuse the call, or
+through the initializer leaf and the forcing leaf, which answer the refusing
+stub then. The refusal names the callee as its reason
+(`stubs::REFUSED_WITHOUT_MACHINE_CODE`), and the leaf that asks at the exit stub
+whether the frames stand makes the interpreter's decision of the send
+(`interpreted_step_at`) and its push where the call placed its arguments. The
+stretch stands whole, its topmost frame included, and the exit is one of
+`ExitKind::CallInterpreted`: the run loop, the one there is, goes on in the
+callee, whose return enters the caller's code again as that of a rebuilt frame
+does. Such a call costs one decision of a send, one push and one entry, however
+many frames stand, and counts neither as an exit
+(`JitStatistics::interpreted_calls`) nor against a budget.
+
+- **The callee may gain machine code while it runs**, by its own backward jumps
+  or by the entries of calls below it; its return is no other for that. Its next
+  call goes through its caller's cell, which the miss rewrites once there is
+  machine code to name, and a revival of an abandoned body has every cell written
+  afresh ("When a body is compiled").
+- **Machine code and interpreter alternate to the depth limit** on a fixed stack
+  of the thread's, since the run loop returns from the code before it runs the
+  callee. A stretch is held for each alternation, and each walk over the
+  stretches -- a collection's, a compaction's, a handler search's, an unwind's --
+  takes a step a frame, or finds its stretch by a binary search
+  (`machine_code_and_interpreter_alternate_to_the_depth_limit`,
+  `what_goes_through_the_stretches_takes_a_step_a_frame`).
+- **Full exits stay**, the interpreter running the send from its start: a call at
+  the depth limit or without room on the stack, whose errors the interpreter
+  raises, and a message not understood so near them that its handler needs their
+  reserve; a send that has no call site, every one of the reference lowering
+  among them; a send that pushes no activation, or not one alone -- a mirror row
+  that is no leaf, a slot that handles a message not understood, one nothing
+  handles, a wrong count of arguments, a nested class's creation --; and any
+  call while a step is in progress, an expression is evaluated or a method
+  breakpoint is set (`interpreted_calls::call`).
+
+`NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
+optimized code makes of a body or a block with machine code go this way
+(`JitState::refuses_for_stress`): no cell names a body then, but the miss stub,
+whose leaf refuses the call of a caller in optimized code and enters the callee
+for one in baseline code. An inlined callee, an accessor and a leaf run as
+always.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
 place that names the readers. A frame of machine code uses few of the fourteen
@@ -17738,8 +17781,8 @@ step is measured before the next.
    caller standing. The one stack is built and measured: every compiled
    frame keeps its return address in its header's first word, and on x64 the
    stack pointer stands in the activation stack ("The return addresses lie
-   in the frames"). Such a call still rebuilds the caller, whose own callers
-   stand ("The interpreter runs above standing frames").
+   in the frames"). So are the calls: the caller stands, and the interpreter runs
+   the callee above it ("The interpreter runs above standing frames").
 4. How long a variable keeps its object, in every tier. Built and
    measured, before step 3, since it needs nothing of it and decides what
    a description lists.
@@ -17763,8 +17806,7 @@ step is measured before the next.
 
 Splitting comes after step 5, which gives its values a place.
 
-Inside that plan no caller stands over a callee without machine code
-before step 5's parts are there: the descriptions by which the collector
+The calls of step 3 were built after step 5's parts: the descriptions by which the collector
 reads an optimized frame, and the exit at the return by which such a
 frame leaves its code. Built the other way round, a collection inside
 the callee would meet optimized frames that are not yet the
@@ -17783,8 +17825,6 @@ a direct call against the cell;
 the cut's exits at unwind markers;
 [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
 splitting;
-[issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
-calls into callees without machine code;
 [issue 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
 the work as a whole;
 [issue 445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md),
@@ -18208,8 +18248,8 @@ the baseline JIT's foundation moved" that of the first two.
     ("What the entry at a send moved"; [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md));
   - a body whose machine code has handed its frame to the interpreter
     `EXIT_BUDGET` (64) times -- an exit at an instruction or a refused
-    call, not a poll, nor a call refused for a callee not compiled yet
-    that the zone has room for ("Exits, abandonment and the code zone"),
+    call, not a poll, nor a call of a callee without machine code
+    ("Exits, abandonment and the code zone"),
     nor an exit the debugger made -- at a slot a breakpoint patched, or a
     non-local return the cut declined for a method breakpoint
     ([debugger.md](debugger.md), "Where the original lives")
@@ -18221,11 +18261,11 @@ the baseline JIT's foundation moved" that of the first two.
     JIT", "The code zone"), and every cell that names its machine entry
     is written afresh from its entry
     (`InlineCaches::refresh_cells_entering`), which names the refusing
-    stub since, so that its callers' calls are refused and spend their
-    own budgets. A loop whose callee exits at every call otherwise pays
-    an exit and an entry on every turn; a
-    region of bodies that keep leaving ends up interpreted, and one that
-    does not stays in machine code. An abandoned body's state lies
+    stub since, so that its callers' calls run it interpreted above their
+    standing frames, at no charge to their budgets. A loop whose callee
+    exits at every call otherwise pays an exit and an entry on every
+    turn; a body that keeps leaving ends up interpreted, and its callers
+    stay in machine code. An abandoned body's state lies
     between `COMPILED` and the states of a body that exits at once or is
     refused, and counts its interpreted entries itself: its abandonment
     settles it its wait short of `EXITS_AT_ONCE`, and the push's test
@@ -18295,8 +18335,7 @@ the baseline JIT's foundation moved" that of the first two.
     the entry that revived it -- a push, a miss, an initializer
     invocation, a future forced -- in the one hook every trigger passes
     through (`jit::after_compile_trigger`). The cells of its callers
-    name the miss stub again, the miss compiles it, and the cascade
-    reverses: its callers call it and stop spending their budgets. A body compiled
+    name the miss stub again, and the miss compiles it. A body compiled
     again into a replaced zone (`Interpreter::set_jit_zone_bytes`) counts
     its exits from none, as every compile does (`JitSlot::compiled`): the
     budget is that of its machine code, and the old code's count, which
@@ -18865,8 +18904,8 @@ sends and the inline caches in machine code.
   (`InlineCaches::refresh_cells`) -- once the callee has machine code, so that
   the next send calls the body directly, as Cog links a send at `ceSend`, and
   once it never will -- refused, or exiting at once -- so that they name the
-  refusing stub and the next send exits at once rather than calling the miss
-  leaf again.
+  refusing stub and the next send goes to the interpreter at once rather than
+  calling the miss leaf again.
 - **The exit materializes** (`jit/materialize.rs`): an exit at any depth
   of compiled frames jumps to the exit stub, which for a stop at a safepoint
   first asks whether the frames stand ("Frames stand through a collection").
@@ -19465,14 +19504,17 @@ frames" says, decision 3.
     the address of its own next operation into the entered frame's word and
     jumps there with the stack pointer at the frame's end, through a `call` on
     x64 and a `bl` on AArch64, so that the processor's predictor stays balanced.
-- **Three callees do not lie on the slots of the send that calls them**,
+- **Four callees do not lie on the slots of the send that calls them**,
   and their address moves with them. An initializer of a level that an
   invocation reaches past ones that run nothing takes none of the
   arguments: its header begins where the slots do, and its prologue moves
   the address there, leaving nil in the word it came from. A block called
   through a closure stub lies past the slots, its arguments copied there,
   and the stub moves the address and the stack pointer before it copies
-  them, whose first may lie in the very word (`targets.rs`). And a callee
+  them, whose first may lie in the very word (`targets.rs`). The handler of a
+  message not understood, which the interpreter runs above the compiled sender,
+  lies past the slots too (`interpreted_calls.rs`;
+  `r[vm.activation.only-senders-callee-on-slots]`). And a callee
   of a frame with a raw area lies past the area ("Where a compiled frame
   lives", under "The deoptimization contract").
 - **A refused call leaves no address behind.** The prologue, a stub or a
@@ -19536,10 +19578,6 @@ frames" says, decision 3.
   has returned before any exit.
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
-
-Open: [issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
-a call from machine code into a callee without machine code is a full
-exit.
 
 ### Fixed registers and the calling convention
 
@@ -19657,8 +19695,8 @@ Strongtalk, V8 and HotSpot again for it.
   that fills an entry counts the callee's entry as a push would and
   compiles it at its second, as Cog's `ceSend` compiles a method its
   send finds in the method cache (`cointerp.c:22743-22842`); only a body
-  the compiler refuses leaves the call to an exit, which the run loop
-  turns into an interpreted push. So installing code no longer needs the
+  the compiler refuses is left to the interpreter, which runs it above its
+  caller's standing frame. So installing code no longer needs the
   zone unshared: it is installed while machine code runs, which never
   holds an address an install moves.
 - **A target that is no method with code** is reached through a stub
@@ -19993,8 +20031,8 @@ the miss leaf counts an entry the interpreter counts again;
 [issue 244](../issues/0244-frame-that-cannot-switch-delays-other-frames-of.md),
 a frame that cannot switch delays the other frames of its body;
 [issue 331](../issues/0331-caller-entered-once-and-compiled-by-on-stack.md),
-a caller entered once and compiled by on-stack replacement can be
-abandoned for good in practice.
+a loop entered once whose own instructions leave rarely can end up
+interpreted for good.
 
 ### The code zone
 

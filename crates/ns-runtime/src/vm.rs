@@ -3180,6 +3180,8 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             activation,
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
+        // A push, whose switch counts the entry of the body.
+        Resumption::Pushed { activation } => (activation, 0, Transfer::Switched),
         Resumption::Returned { .. } | Resumption::ReturnedToSend { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
@@ -3388,7 +3390,9 @@ fn into_standing<'gc>(
                     return apply_continuation(mutator, then, counted, value, floor, handoff);
                 }
             }
-            resumption @ (Resumption::Interpreted { .. } | Resumption::Safepoint { .. }) => {
+            resumption @ (Resumption::Interpreted { .. }
+            | Resumption::Pushed { .. }
+            | Resumption::Safepoint { .. }) => {
                 return stopped(mutator, resumption, handoff);
             }
         }
@@ -3527,6 +3531,7 @@ fn machine_code_switch<'gc>(
                     at_loop_head: true,
                 };
             }
+            Resumption::Pushed { activation } => handoff.switch_to(mutator, activation, 0),
             Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
                     Arrival::Pushed => &mut counts.at_a_push,
@@ -3568,10 +3573,16 @@ fn machine_code_switch<'gc>(
                     Arrival::Pushed
                 };
                 // A switch is a safepoint: one requested meanwhile is
-                // taken before machine code runs again.
-                if mutator.heap.safepoint_requested()
-                    || !(resume || (program_counter == 0 && code.jit.push_is_armed()))
-                {
+                // taken before machine code runs again. A push is counted
+                // all the same where a stress mode alone holds the request, as
+                // the loop's own switch counts it, or a callee every call of
+                // machine code pushes from here would never be compiled.
+                let requested = if resume {
+                    mutator.heap.safepoint_requested()
+                } else {
+                    mutator.heap.real_safepoint_requested()
+                };
+                if requested || !(resume || (program_counter == 0 && code.jit.push_is_armed())) {
                     // Interpreted from here, even the frame that stopped
                     // in machine code: its bit goes.
                     if resume {

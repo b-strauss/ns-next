@@ -28,7 +28,7 @@ use crate::unreached::{Profile, TestId};
 use crate::{Step, archive, command_of, unreached};
 
 /// The stress switches the runtime reads in a debug build.
-pub(crate) const STRESS_MODES: [&str; 18] = [
+pub(crate) const STRESS_MODES: [&str; 19] = [
     "MOVE_OBJECTS",
     "CLEAR_CACHES",
     "COLLECT_HEAP",
@@ -47,6 +47,7 @@ pub(crate) const STRESS_MODES: [&str; 18] = [
     "VERIFY_CACHES",
     "REENTER_LOOPS",
     "LEAVE_CALLERS",
+    "INTERPRET_CALLEES",
 ];
 
 /// The variable that switches the JIT off.
@@ -232,6 +233,11 @@ pub(crate) const STRESS_RUNS: [StressRun; 7] = [
         reference_at_night: Pacing::Thin,
         listed_tests: ListedTests::ButTheOptimizers,
     },
+    // A collection, a move and a suspension over a caller that stands below
+    // the callee the interpreter runs. INTERPRET_CALLEES stays out of the runs
+    // with FORCE_DEOPTS or DISCARD_OPTIMIZED, which have optimized code leave
+    // before it calls, and has optimized code run no callee's prologue, which
+    // `moving-code` runs. The reference lowering's sends are no calls.
     StressRun {
         name: "suspended-frames",
         modes: &[
@@ -241,7 +247,7 @@ pub(crate) const STRESS_RUNS: [StressRun; 7] = [
             "SUSPEND_FRAMES",
             "OPTIMIZE_EARLY",
         ],
-        optimized_only_modes: &[],
+        optimized_only_modes: &["INTERPRET_CALLEES"],
         without_jit: false,
         lowerings: Lowerings::Both,
         reference_at_night: Pacing::Dense,
@@ -592,10 +598,11 @@ pub(crate) fn profiles() -> Vec<Profile> {
 
 /// How the stress runs divide the machine's threads among them: how long each
 /// one's tests ran in seconds, summed over them, thin, alone on 24 threads
-/// (2026-12-28). Only their ratios matter.
+/// (2026-12-28; `suspended-frames`'s scaled by what `INTERPRET_CALLEES` added to
+/// it the day after, 21%). Only their ratios matter.
 const STRESS_RUN_SECONDS: [(&str, u32); 7] = [
     ("moving-code", 2064),
-    ("suspended-frames", 1216),
+    ("suspended-frames", 1470),
     ("debugger-pauses", 1437),
     ("debugger-steps", 1351),
     ("patched-code", 1090),
@@ -1346,7 +1353,7 @@ mod tests {
                     "SUSPEND_FRAMES",
                     "OPTIMIZE_EARLY",
                 ],
-                &[],
+                &["INTERPRET_CALLEES"],
                 false,
                 Lowerings::Both,
             ),
@@ -1516,12 +1523,11 @@ mod tests {
             halves("moving-code", Schedule::Nightly),
             [(optimized, Pacing::Dense), (reference, Pacing::Thin)]
         );
-        for run in [
-            "suspended-frames",
-            "debugger-pauses",
-            "patched-code",
-            "interpreter-only",
-        ] {
+        assert_eq!(
+            halves("suspended-frames", Schedule::Nightly),
+            [(optimized, Pacing::Dense), (reference, Pacing::Dense)]
+        );
+        for run in ["debugger-pauses", "patched-code", "interpreter-only"] {
             assert_eq!(halves(run, Schedule::PullRequest), [(None, Pacing::Thin)]);
             assert_eq!(halves(run, Schedule::Nightly), [(None, Pacing::Dense)]);
         }
@@ -1535,6 +1541,14 @@ mod tests {
             [&["STEP_DEBUGGER", "CLEAR_CACHES"][..], &["STEP_DEBUGGER"]]
         );
         assert_eq!(steps[1].half, reference);
+        let suspended = Suite::Run(run_named("suspended-frames")).calls(Schedule::PullRequest);
+        assert_eq!(
+            suspended
+                .iter()
+                .map(|call| (call.half, call.modes.contains(&"INTERPRET_CALLEES")))
+                .collect::<Vec<_>>(),
+            [(optimized, true), (reference, false)]
+        );
         // What a call sets, all of it.
         assert_eq!(
             Suite::Run(run_named("interpreter-only")).calls(Schedule::PullRequest)[0]
@@ -1774,7 +1788,8 @@ mod tests {
             .expect_err("no reference half");
         assert_eq!(
             refusal,
-            "stress debugger-steps, reference: its filter matches no test"
+            "stress suspended-frames, reference: its filter matches no test\n\
+             stress debugger-steps, reference: its filter matches no test"
         );
     }
 

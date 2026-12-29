@@ -145,6 +145,13 @@ stress_modes! {
     /// copy was given up does (`jit::leaving`; `docs/design/execution.md`,
     /// "Code is left at the return"). It implies `OPTIMIZE_EARLY`.
     LeaveCallers = "LEAVE_CALLERS",
+    /// Every call optimized code makes of a body that runs in machine code goes
+    /// to the interpreter instead, which runs the callee above the caller's
+    /// standing frame (`jit::interpreted_calls`; `docs/design/execution.md`,
+    /// "The interpreter runs above standing frames"): a callee machine code
+    /// inlined or a leaf stands for is no such call. Not paced: every call is
+    /// one. It implies `OPTIMIZE_EARLY`.
+    InterpretCallees = "INTERPRET_CALLEES",
 }
 
 impl StressMode {
@@ -181,6 +188,7 @@ impl StressMode {
                 | StressMode::DiscardOptimized
                 | StressMode::ReenterLoops
                 | StressMode::LeaveCallers
+                | StressMode::InterpretCallees
         )
     }
 
@@ -314,6 +322,10 @@ pub(crate) struct Stress {
     /// `COLLECT_HEAP`, since each walks the stretch.
     #[cfg(debug_assertions)]
     pub(crate) leave_callers: Option<StressSchedule>,
+    /// `INTERPRET_CALLEES`; it counts the calls optimized code made of a body
+    /// with machine code that the interpreter ran above it.
+    #[cfg(debug_assertions)]
+    pub(crate) interpret_callees: Switch,
     /// `PAUSE_DEBUGGER`'s schedule, when it is on. Paced like the stress mode
     /// `COLLECT_HEAP`, since a stop reads the whole run's stack.
     #[cfg(debug_assertions)]
@@ -389,6 +401,8 @@ impl Stress {
             #[cfg(debug_assertions)]
             leave_callers: scheduled(StressMode::LeaveCallers, Scheduled::LeaveCallers),
             #[cfg(debug_assertions)]
+            interpret_callees: Switch::new(StressMode::InterpretCallees.is_on_in_environment()),
+            #[cfg(debug_assertions)]
             pause_debugger: scheduled(StressMode::PauseDebugger, Scheduled::PauseDebugger)
                 .map(PauseDebuggerStress::new),
             #[cfg(debug_assertions)]
@@ -420,6 +434,8 @@ impl Stress {
             reenter_loops: _,
             #[cfg(debug_assertions)]
                 leave_callers: _,
+            #[cfg(debug_assertions)]
+                interpret_callees: _,
             #[cfg(debug_assertions)]
             exit_loops,
             #[cfg(debug_assertions)]
@@ -459,8 +475,8 @@ impl Stress {
     }
 
     /// Switches `OPTIMIZE_EARLY`; off, the modes of machine code that imply it
-    /// go off with it, and `LEAVE_CALLERS`, whose turn comes at a safepoint,
-    /// stays.
+    /// go off with it, and `LEAVE_CALLERS` and `INTERPRET_CALLEES`, which act on
+    /// whatever optimized code there is, stay.
     pub(crate) fn switch_optimize_early(&mut self, enabled: bool) {
         self.optimize_early.set(enabled);
         if !enabled {
@@ -515,6 +531,7 @@ impl Stress {
             force_deopts: _,
             discard_optimized: _,
             reenter_loops: _,
+            interpret_callees: _,
             countdown: _,
             #[cfg(ns_jit)]
                 back_offs: _,
@@ -554,6 +571,7 @@ impl Stress {
             force_deopts: _,
             discard_optimized: _,
             reenter_loops: _,
+            interpret_callees: _,
             countdown: _,
             back_offs: _,
             exit_loops: _,
@@ -590,6 +608,7 @@ impl Stress {
             force_deopts: _,
             discard_optimized: _,
             reenter_loops: _,
+            interpret_callees: _,
             countdown: _,
             back_offs: _,
             exit_loops: _,
@@ -625,6 +644,7 @@ impl Stress {
             force_deopts: _,
             discard_optimized: _,
             reenter_loops: _,
+            interpret_callees: _,
             countdown: _,
             #[cfg(ns_jit)]
                 back_offs: _,
@@ -686,6 +706,7 @@ impl Stress {
             StressMode::VerifyCaches => self.verify_caches.acted,
             StressMode::ReenterLoops => self.reenter_loops.acted,
             StressMode::LeaveCallers => fired(&self.leave_callers),
+            StressMode::InterpretCallees => self.interpret_callees.acted,
         }
     }
 
@@ -699,6 +720,7 @@ impl Stress {
             force_deopts,
             discard_optimized,
             reenter_loops,
+            interpret_callees,
             // Below, once the modes were restarted.
             countdown: _,
             // A body's back-off is no schedule of the program's: it is kept.
@@ -726,6 +748,7 @@ impl Stress {
             force_deopts,
             discard_optimized,
             reenter_loops,
+            interpret_callees,
             exit_loops,
             clear_caches,
             patch_statements,
@@ -1000,7 +1023,7 @@ mod tests {
     fn every_mode_has_a_name_and_a_variable() {
         let mut names = StressMode::ALL.map(StressMode::name);
         assert_eq!(names[0], "MOVE_OBJECTS");
-        assert_eq!(names[17], "LEAVE_CALLERS");
+        assert_eq!(names[18], "INTERPRET_CALLEES");
         for (index, mode) in StressMode::ALL.into_iter().enumerate() {
             assert_eq!(mode as usize, index);
             assert_eq!(mode.variable(), format!("{VARIABLE_PREFIX}{}", mode.name()));

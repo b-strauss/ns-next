@@ -3340,6 +3340,7 @@ mod tests {
         interpreter.set_stress(StressMode::PatchStatements, false);
         interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_stress(StressMode::VerifyCaches, false);
+        interpreter.set_stress(StressMode::InterpretCallees, false);
         interpreter.set_jit_enabled(true);
         let class = interpreter.load_module(&resolved);
         let Ok(program) = interpreter.instantiate(&class, &[]) else {

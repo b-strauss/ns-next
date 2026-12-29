@@ -23,9 +23,9 @@ impl Interpreter {
     /// the same under every seed. A test hook, set before the code it is meant
     /// for runs: machine code compiled before keeps what it was compiled with.
     ///
-    /// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS`
-    /// turn `OPTIMIZE_EARLY` on with them and leave it on when they are turned
-    /// off; `OPTIMIZE_EARLY` turned off turns the first three off.
+    /// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS`, `LEAVE_CALLERS`
+    /// and `INTERPRET_CALLEES` turn `OPTIMIZE_EARLY` on with them and leave it
+    /// on when they are turned off; `OPTIMIZE_EARLY` turned off turns the first three off.
     ///
     /// # Panics
     ///
@@ -62,7 +62,8 @@ impl Interpreter {
             | StressMode::PatchStatements
             | StressMode::StepDebugger
             | StressMode::VerifyCaches
-            | StressMode::LeaveCallers => {
+            | StressMode::LeaveCallers
+            | StressMode::InterpretCallees => {
                 #[cfg(debug_assertions)]
                 self.set_debug_stress(mode, enabled);
                 #[cfg(not(debug_assertions))]
@@ -86,9 +87,9 @@ impl Interpreter {
         let scheduled = |scheduled| enabled.then(|| StressSchedule::switched(scheduled));
         // What a mode takes with it when it goes, or needs first.
         match mode {
-            StressMode::LeaveCallers => {
+            StressMode::LeaveCallers | StressMode::InterpretCallees => {
                 if enabled {
-                    // Only a frame of optimized code leaves.
+                    // Both act on optimized code alone.
                     self.set_stress(StressMode::OptimizeEarly, true);
                 }
             }
@@ -153,6 +154,11 @@ impl Interpreter {
             StressMode::LeaveCallers => {
                 stress.leave_callers = scheduled(Scheduled::LeaveCallers);
             }
+            StressMode::InterpretCallees => {
+                stress.interpret_callees.set(enabled);
+                self.enter(|mutator| jit::set_interpret_callees(mutator, enabled));
+                (self.world).invalidate_caches(crate::trace_events::VacateCause::Stress);
+            }
             StressMode::PauseDebugger => {
                 stress.pause_debugger =
                     scheduled(Scheduled::PauseDebugger).map(PauseDebuggerStress::new);
@@ -196,7 +202,7 @@ impl Interpreter {
     /// suspension, a compaction, a stop, a step that stopped, a patch gone
     /// past, an install checked, an exit forced, a round that freed a copy, a
     /// poll that left with no safepoint requested, a safepoint whose frames
-    /// were made to leave; for `WIDEN_INSTRUCTIONS` an instruction widened by
+    /// were made to leave, a call the interpreter ran for optimized code; for `WIDEN_INSTRUCTIONS` an instruction widened by
     /// the thread, by whichever interpreter's compile; and for
     /// `COMPILE_EARLY`, `OPTIMIZE_EARLY` and `REENTER_LOOPS`, whose events come
     /// without them too, only later, a body compiled, a run-out that left to ask

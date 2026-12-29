@@ -245,6 +245,7 @@ fn ns_next_without_a_code_zone() -> Command {
         StressMode::DiscardOptimized,
         StressMode::ReenterLoops,
         StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
     ] {
         command.env_remove(mode.variable());
     }
@@ -473,7 +474,7 @@ fn jit_statistics_print_one_line_to_stderr() {
     assert_eq!(
         shape,
         "jit: # bodies, # twins compiled in # ms; # back-edge switches, \
-         # resumptions after a safepoint, # exits; optimizer: # requests, \
+         # resumptions after a safepoint, # exits, # interpreted calls; optimizer: # requests, \
          # bodies optimized (# customized copies) in # ms, \
          # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
          # made not entrant, # refused for good, # internal refusals, \
@@ -1397,7 +1398,7 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
         counted
             .iter()
             .any(|(name, way, count)| name == "[] in DyingBody/Subject>>hot"
-                && way == "push-refused:refusing"
+                && way == "call-interpreted:refusing"
                 && count.as_u64().is_some_and(|count| count > 0)),
         "{counted:?}"
     );

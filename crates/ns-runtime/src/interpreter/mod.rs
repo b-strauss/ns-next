@@ -2633,7 +2633,7 @@ impl<'gc> Mutator<'gc> {
     /// on the send's slots from register `slots` of the sender's window
     /// when it is given (`push_placed`): the run loop's sends give it.
     #[inline(always)]
-    fn push_step_placed(
+    pub(crate) fn push_step_placed(
         &mut self,
         step: Step<'gc>,
         send_arguments: Arguments<'_, 'gc>,

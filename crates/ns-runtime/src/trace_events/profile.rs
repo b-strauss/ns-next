@@ -114,6 +114,10 @@ pub enum ProfileKind {
     /// interpreter ran the send again (`push-refused:<stub>`), by what
     /// refused it.
     PushRefused(DeclinedStub),
+    /// A compiled call of a callee without machine code, which the interpreter
+    /// ran above its caller (`call-interpreted:<stub>`), by what the call
+    /// reached.
+    CallInterpreted(DeclinedStub),
     /// The interpreter made a send, counted at its site by how it was
     /// decided and run (`interpreted-send:<outcome>`).
     InterpretedSend(SendOutcome),
@@ -156,6 +160,7 @@ impl ProfileKind {
             ProfileKind::Budget => "budget",
             ProfileKind::Exit(_) => "exit",
             ProfileKind::PushRefused(_) => "push-refused",
+            ProfileKind::CallInterpreted(_) => "call-interpreted",
             ProfileKind::InterpretedSend(_) => "interpreted-send",
             ProfileKind::InterpretedEntry(_) => "interpreted-entry",
             ProfileKind::OptimizedSwitchRefused(_) => "optimized-switch-refused",
@@ -173,7 +178,9 @@ impl ProfileKind {
                 Some(mirror_entry(row).selector)
             }
             ProfileKind::Exit(exit) => Some(exit.name()),
-            ProfileKind::PushRefused(stub) => Some(stub.name()),
+            ProfileKind::PushRefused(stub) | ProfileKind::CallInterpreted(stub) => {
+                Some(stub.name())
+            }
             ProfileKind::InterpretedSend(outcome) => Some(outcome.name()),
             ProfileKind::InterpretedEntry(state) => Some(state.name()),
             ProfileKind::OptimizedSwitchRefused(reason) => Some(reason.name()),

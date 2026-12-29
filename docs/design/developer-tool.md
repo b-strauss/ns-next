@@ -2218,7 +2218,10 @@ there is no profiler measuring time per method and per send site.
   `budget-spent`, `eden-full` or `left-at-return`; `push-refused:<stub>`, the
   stub or prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
   `float`, `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
-  (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send the
+  (`DeclinedStub`); `call-interpreted:<stub>`, a call machine code made of a
+  callee without machine code, which the interpreter runs above the caller's
+  standing frame, by what found the callee so -- `closure`, `miss` or
+  `refusing` --, the callee's push counted as an `interpreted-entry` too; `interpreted-send:<outcome>`, what decided a send the
   interpreter made -- `hit`, `polymorphic-hit`, `global-hit`, `miss`,
   `uncached`, `primitive`, `mirror-leaf` or `machine-code` (`SendOutcome`, the
   last part of the path that applies winning); and `interpreted-entry:<state>`,

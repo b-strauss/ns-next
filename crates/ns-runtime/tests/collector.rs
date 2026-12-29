@@ -742,8 +742,10 @@ fn a_deep_recursion_gives_its_stack_pages_back() {
     // The collections this pins are its own: under the stress mode
     // `COLLECT_HEAP` one made while the recursion unwinds shrinks the stack to
     // a top that is still high, and the explicit one finds less than the
-    // threshold above the top it returned to.
+    // threshold above the top it returned to. `SUSPEND_FRAMES` takes the
+    // recursion off the stack, which then never grows.
     interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     // The band's end, not the damping's ramp, is what this pins.
     interpreter.set_shrink_pairs(ns_runtime::ShrinkPairs {
         damped: false,

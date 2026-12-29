@@ -458,19 +458,12 @@ crate::for_each_lowering! {
     }
 }
 
-/// `A_RETURN_PAST`, `disturb:then:` first left to the interpreter by a send to
-/// `left:`, which a test keeps from machine code, so that the frames below it
-/// stand while it asks for the collection and runs the block.
+/// `A_RETURN_PAST`, whose `disturb:then:` a test keeps from machine code, so
+/// that the frames below it stand while it has `churn` ask for the collection
+/// and runs the block.
 fn a_return_past_from_above() -> String {
     let methods = indoc! {"
-        left: value = (
-            | last |
-            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
-            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
-            ^last
-          )
-
-          churn = (
+        churn = (
             | index ::= 0. last |
             last:: (Array new: 400000) size.
             [index < 20] whileTrue: [
@@ -489,7 +482,7 @@ fn a_return_past_from_above() -> String {
         &A_RETURN_PAST[..start],
         methods,
         &A_RETURN_PAST[start..body],
-        "self left: count.\n    self churn.\n    ",
+        "self churn.\n    ",
         &A_RETURN_PAST[body..],
     ]
     .concat()
@@ -515,7 +508,7 @@ crate::for_each_lowering! {
             (vec!["middle:then:", "home:", "below:"], true, 3, 1),
         ] {
             let mut subject = Subject::new(&source, lowering, true);
-            body(&mut subject, "left:").jit.refuse();
+            body(&mut subject, "disturb:then:").jit.refuse();
             subject.warm("run:", 5, 52);
             let codes = freed
                 .iter()
@@ -553,13 +546,6 @@ const A_KEPT_BLOCK: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | kept ::= nil. tiny = 1.0e-60. |
     ) (
-      left: value = (
-        | last |
-        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
-        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
-        ^last
-      )
-
       churn: count = (
         | index ::= 0. last |
         last:: (Array new: 400000) size.
@@ -572,7 +558,6 @@ const A_KEPT_BLOCK: &str = indoc! {"
 
       disturb: count = (
         | index last |
-        self left: count.
         index:: self churn: count.
         last:: ((count max: 1) max: (count max: 2)) max: ((count max: 3) max: (count max: 4)).
         last:: ((count max: 1) max: (count max: 2)) max: ((count max: 3) max: (count max: 4)).
@@ -609,16 +594,17 @@ const A_KEPT_BLOCK: &str = indoc! {"
 crate::for_each_lowering! {
     /// A block that names its method's variables shares them with it while the
     /// method's copy is freed and its code moves under the frame that stands,
-    /// below machine code or, `left:` refused machine code, below the
+    /// below machine code or, `disturb:` refused machine code, below the
     /// interpreter, and finds them past the frame's end.
     // spec: vm.machine.leaving-frames
     // spec: vm.machine.compaction-remaps-every-holder
     fn a_kept_block_finds_its_variable_after_its_copy_was_freed_and_moved(lowering) {
         let source = with_idle_methods(A_KEPT_BLOCK, 2);
+        let mut leaving_unfreed = 0;
         for (frees, left) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut subject = Subject::new(&source, lowering, true);
             if left {
-                body(&mut subject, "left:").jit.refuse();
+                body(&mut subject, "disturb:").jit.refuse();
             }
             let compacting = compactions(&mut subject, 2);
             subject.warm("run:", 20, 11_223);
@@ -639,7 +625,11 @@ crate::for_each_lowering! {
             assert!(after.compactions_under_frames > before.compactions_under_frames);
             assert!(after.stretches_held > before.stretches_held);
             let leaving = after.leaving_frames - before.leaving_frames;
-            assert_eq!(leaving, u64::from(frees), "{after:?}");
+            // The handler search has the frame of `on:do:` leave in every run.
+            if frees {
+                assert_eq!(leaving, leaving_unfreed + 1, "{after:?}");
+            }
+            leaving_unfreed = leaving;
         }
     }
 }
@@ -1472,6 +1462,7 @@ crate::for_each_lowering! {
             Some(StressMode::CollectHeap),
             Some(StressMode::MoveObjects),
             Some(StressMode::LeaveCallers),
+            Some(StressMode::InterpretCallees),
             Some(StressMode::CompactCode),
             Some(StressMode::DiscardOptimized),
             Some(StressMode::ForceDeopts),
@@ -2342,6 +2333,7 @@ crate::for_each_lowering! {
             None,
             Some(StressMode::ForceDeopts),
             Some(StressMode::LeaveCallers),
+            Some(StressMode::InterpretCallees),
             Some(StressMode::DiscardOptimized),
             Some(StressMode::CompactCode),
             Some(StressMode::MoveObjects),
@@ -2384,13 +2376,15 @@ crate::for_each_lowering! {
 /// `stand:` stands in recursion below the error `top` signals and takes. Each
 /// frame, its callee returned, sends `rare:` where `leaving` says so: its
 /// optimized code, which never saw it run, traps for it, and its baseline code
-/// leaves it to the interpreter where the callee has no machine code.
+/// leaves it to the interpreter, since the setter of the slot
+/// `doesNotUnderstand` answers it.
 const OLD_CODE: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
         numbers = {1. 2. 3}.
         leaving ::= 0.
         wanted ::= 0.
+        doesNotUnderstand ::= nil.
       |
     ) (
       weigh: value = (
@@ -2399,10 +2393,6 @@ const OLD_CODE: &str = indoc! {"
         last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
         last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
         ^last
-      )
-
-      rare: value = (
-        ^(self weigh: value) - (self weigh: value)
       )
 
       top = (
@@ -2414,7 +2404,7 @@ const OLD_CODE: &str = indoc! {"
         | answer |
         self weigh: depth.
         answer:: depth = 0 ifTrue: [self top] ifFalse: [self stand: depth - 1].
-        leaving = 1 ifTrue: [answer:: answer + (self rare: depth)].
+        leaving = 1 ifTrue: [self rare: depth].
         ^answer + 1
       )
 
@@ -2488,9 +2478,6 @@ crate::for_each_lowering! {
                 continue;
             }
             let code = body(&mut subject, "stand:");
-            if !optimizes {
-                body(&mut subject, "rare:").jit.refuse();
-            }
             TO_COMPILE_AGAIN.replace(Some(Rc::downgrade(&code)));
             subject.interpreter.enter(|mutator| {
                 assert_eq!(mutator.jit.has_optimized_code(&code), optimizes);

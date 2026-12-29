@@ -303,6 +303,11 @@ pub(crate) enum ExitKind {
     /// its callee. No code of the frame's failed, so it counts against no
     /// exit budget.
     LeftAtReturn = 8,
+    /// A compiled call of a callee without machine code, whose frame the leaf
+    /// the exit stub asked pushed for the interpreter (`interpreted_calls`):
+    /// no exit of the caller's, whose frame stands. No code names it, since
+    /// the leaf makes a `PushRefused` exit one of this kind.
+    CallInterpreted = 9,
 }
 
 impl ExitKind {
@@ -319,6 +324,7 @@ impl ExitKind {
             ExitKind::BudgetSpent => "budget-spent",
             ExitKind::EdenFull => "eden-full",
             ExitKind::LeftAtReturn => "left-at-return",
+            ExitKind::CallInterpreted => "call-interpreted",
         }
     }
 }
@@ -378,6 +384,14 @@ pub(crate) const REFUSED_AT_THE_BOUND: u32 = 1;
 /// not (`jit::sends::prologue`): no overflow the interpreter would raise,
 /// so it counts against no budget.
 pub(crate) const REFUSED_WITHIN_THE_INLINED_DEPTH: u32 = 2;
+
+/// What a `PushRefused` exit's program-counter word holds when a stub refused
+/// the call for a callee it found no machine code of, the call's receiver
+/// handed over in the machine words (`MachineWord::CalleeReceiver`) and the
+/// frame register at the call's slots: the interpreter runs the callee above
+/// its caller where it can (`interpreted_calls::call`). Where it cannot the
+/// exit is as for 0.
+pub(crate) const REFUSED_WITHOUT_MACHINE_CODE: u32 = 3;
 
 /// The exit `kind` and the block an entry left behind describe.
 ///
@@ -919,7 +933,11 @@ pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
     );
     let answer = roles.leaf_result;
     macro_assembler.assembler().compare_immediate(answer, 0);
-    macro_assembler.exit_if(Condition::Equal, ExitKind::PushRefused, 0);
+    macro_assembler.exit_if(
+        Condition::Equal,
+        ExitKind::PushRefused,
+        REFUSED_WITHOUT_MACHINE_CODE,
+    );
     // No cell: after a miss the site's own entry need not be the decision
     // for this receiver, so the leaf stub, if that is what is entered,
     // decides the send rather than run the entry.
@@ -937,12 +955,26 @@ pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
 /// The stub a send's cell names for a target machine code does not run: a
 /// method with a fast path, a handler, a body the JIT left out or refused,
 /// every target that is no method. It refuses the call, so that the
-/// caller re-executes the send and the interpreter runs it.
+/// interpreter runs the callee above the caller, or the caller's send where it
+/// cannot.
 pub(crate) fn assemble_refusing_stub(abi: Abi) -> Assembled {
     let mut macro_assembler = MacroAssembler::new(abi);
     macro_assembler.begin_called_stub();
-    macro_assembler.exit(ExitKind::PushRefused, 0);
+    emit_refusal_without_machine_code(&mut macro_assembler);
     finish_stub(macro_assembler)
+}
+
+/// Refuses the call a stub was called with, its receiver still in the role
+/// `callee_receiver`, for a callee without machine code
+/// (`REFUSED_WITHOUT_MACHINE_CODE`).
+pub(super) fn emit_refusal_without_machine_code(macro_assembler: &mut MacroAssembler) {
+    let roles = macro_assembler.roles();
+    macro_assembler.load_machine_words(roles.idiom_scratch);
+    let receiver = MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::CalleeReceiver);
+    macro_assembler
+        .assembler()
+        .store(Width::Word64, receiver, roles.callee_receiver());
+    macro_assembler.exit(ExitKind::PushRefused, REFUSED_WITHOUT_MACHINE_CODE);
 }
 
 /// Running machine code on a fake frame, for the tests of the stubs and

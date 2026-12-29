@@ -92,6 +92,10 @@ pub(crate) mod held {
     }
 }
 pub(crate) mod integer_operations;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod interpreted_call_tests;
+#[cfg(ns_jit)]
+mod interpreted_calls;
 #[cfg(ns_jit)]
 pub(crate) mod leaves;
 #[cfg(ns_jit)]
@@ -594,6 +598,9 @@ pub struct JitStatistics {
     /// Exits that made their topmost frame alone the interpreter's, the
     /// frames that called it standing (`held`).
     pub stretches_held: u64,
+    /// Calls machine code made of a callee the interpreter ran above it, the
+    /// caller standing (`interpreted_calls`): none of `exits`.
+    pub interpreted_calls: u64,
     /// Entries into such a frame again, its callee having returned from the
     /// interpreter.
     pub returns_into_standing: u64,
@@ -2284,12 +2291,20 @@ pub(crate) struct JitState {
     /// decides, once it asks (`inlining_tests`).
     #[cfg(all(test, ns_jit))]
     pub(crate) recorder: Option<inlining_tests::Recorder>,
-    /// Whether the miss leaf refused the last call for a callee that has
-    /// no machine code yet but may still be compiled -- counting its
-    /// entries, never compiled or freed by a compaction: a refusal that
-    /// says nothing of the caller's code (`resumption_after_exit`).
+    /// Whether the last call was refused for a callee without machine code
+    /// that the interpreter could not run above its caller either: a refusal
+    /// that says nothing of the caller's code (`resumption_after_exit`).
     /// Cleared with `walked` before every entry.
     pub(crate) refused_for_an_uncompiled_callee: bool,
+    /// The callee the exit under way pushed for the interpreter above the
+    /// frames that called it (`interpreted_calls`).
+    #[cfg(ns_jit)]
+    interpreted_callee: Option<interpreted_calls::InterpretedCallee>,
+    /// Whether the stress mode `INTERPRET_CALLEES` is on: then no cell names a
+    /// body or a closure stub, but the miss stub, whose leaf sends the calls of
+    /// optimized code to the interpreter (`refuses_for_stress`).
+    #[cfg(debug_assertions)]
+    interprets_callees: bool,
     /// Whether the cut declined the last non-local return because a
     /// frame it would pop runs a method a method breakpoint names
     /// (`cut::cut_frame`): the debugger's exit, not the code's, which
@@ -2579,6 +2594,10 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
+            #[cfg(ns_jit)]
+            interpreted_callee: None,
+            #[cfg(debug_assertions)]
+            interprets_callees: stress.interpret_callees.is_on(),
             cut_declined_for_a_method_exit: false,
             block: layout.entry_block(),
             block_stale: true,
@@ -3782,6 +3801,10 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
+            #[cfg(ns_jit)]
+            interpreted_callee: None,
+            #[cfg(debug_assertions)]
+            interprets_callees: false,
             cut_declined_for_a_method_exit: false,
             block: EntryBlock::new(),
             block_stale: true,
@@ -4580,6 +4603,21 @@ fn entry_of_target(
     target: &crate::interpreter::inline_cache::Target,
     noting: bool,
 ) -> u64 {
+    let entry = decided_entry(state, guard, target, noting);
+    #[cfg(debug_assertions)]
+    if state.interprets_callees && state.runs_a_body(entry) {
+        return state.miss_stub_address();
+    }
+    entry
+}
+
+/// `entry_of_target`, whatever the stress mode `INTERPRET_CALLEES` says.
+fn decided_entry(
+    state: &JitState,
+    guard: DispatchId,
+    target: &crate::interpreter::inline_cache::Target,
+    noting: bool,
+) -> u64 {
     use crate::interpreter::inline_cache::Target;
     let Some(zone) = state.zone.as_ref() else {
         return 0;
@@ -4681,6 +4719,11 @@ pub(crate) fn initializer_entry_address(
     let Some(zone) = state.zone.as_ref() else {
         return 0;
     };
+    // The initializer leaf decides every invocation then.
+    #[cfg(debug_assertions)]
+    if state.interprets_callees {
+        return 0;
+    }
     match state
         .entered_body(code, None)
         .filter(|body| body.feedback_base == feedback_base)
@@ -5243,6 +5286,62 @@ impl JitState {
         found == expected || (found != 0 && found == self.miss_stub_address())
     }
 
+    /// Whether a call of `entry`, which a cell may name, enters a body: its own
+    /// machine code or a closure stub.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn runs_a_body(&self, entry: u64) -> bool {
+        use crate::trace_events::DeclinedStub;
+        matches!(
+            self.stub_at(entry),
+            Some(DeclinedStub::Prologue | DeclinedStub::Dispatching | DeclinedStub::Closure)
+        )
+    }
+
+    /// None is entered without a JIT.
+    #[cfg(all(not(ns_jit), debug_assertions))]
+    fn runs_a_body(&self, _entry: u64) -> bool {
+        false
+    }
+
+    /// Whether the stress mode `INTERPRET_CALLEES` has the call that would
+    /// enter `entry`, made by the code at `code_address`, go to the interpreter:
+    /// one of optimized code that enters a body.
+    #[cfg(ns_jit)]
+    pub(crate) fn refuses_for_stress(&self, code_address: u64, entry: u64) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            self.interprets_callees
+                && self.runs_a_body(entry)
+                && self
+                    .installed_body_at(materialize::return_address_of(code_address))
+                    .is_some_and(|caller| caller.tier == Tier::Optimized)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = (code_address, entry);
+            false
+        }
+    }
+
+    /// Whether `code`, called by the code at `address`, has machine code the
+    /// stress mode `INTERPRET_CALLEES` keeps the call from.
+    #[cfg(ns_jit)]
+    fn runs_for_stress(&self, address: usize, code: &CompiledCode) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            self.interprets_callees
+                && self.installed(code).is_some()
+                && self
+                    .installed_body_at(address)
+                    .is_some_and(|caller| caller.tier == Tier::Optimized)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = (address, code);
+            false
+        }
+    }
+
     /// Halves the exit count of every body compiled into this zone and of
     /// every abandoned one, and revives each abandoned body whose count
     /// fell below `REVIVAL_EXITS`: it counts its entries again
@@ -5544,26 +5643,6 @@ pub(crate) fn note_entry_by_call(
             CompileTrigger::Call,
         );
     }
-}
-
-/// Notes that the miss leaf refuses a compiled call to `code`, which has
-/// no machine code to enter: a refusal that says nothing of the caller's
-/// code when `code` is counting its entries, or compiled into another
-/// zone, and the zone has room to compile it at an entry to come, which
-/// the exit then counts against no budget (`resumption_after_exit`).
-/// Every other refusal counts: a callee compiled here against another
-/// feedback base, which no call compiles again, and one whose compile the
-/// exhausted zone holds, whose retries back off for many entries -- a hot
-/// caller of either would exit at every call, and its abandonment is what
-/// stops that, and gives the exhausted zone its room back.
-pub(crate) fn note_call_refused(state: &mut JitState, code: &CompiledCode) {
-    let slot = &code.jit;
-    let counting = match slot.state.get() {
-        COMPILED => slot.zone.get() != state.zone_identity(),
-        entries => entries < COMPILED,
-    };
-    state.refused_for_an_uncompiled_callee =
-        state.enabled && counting && state.may_compile_now(slot);
 }
 
 /// Compiles `code` into the zone and records the outcome in its slot and
@@ -8693,6 +8772,11 @@ pub(crate) enum Resumption {
         activation: ActivationReference,
         program_counter: u32,
     },
+    /// Machine code called a callee without machine code, whose frame
+    /// `activation` was pushed above it (`interpreted_calls`): the loop goes on
+    /// at its first instruction as after a push of its own, which counts the
+    /// body's entry and may find it compiled by then.
+    Pushed { activation: ActivationReference },
     /// Machine code found a safepoint requested before the instruction at
     /// this program counter of `activation`; the loop takes it there, as a
     /// backward jump that found one does.
@@ -9815,6 +9899,9 @@ fn left_a_push(
     if mutator.jit.standing.is_some() {
         return standing::left_standing(mutator, standing::EnteredBy::APush(activation));
     }
+    if kind == ExitKind::CallInterpreted as u64 {
+        return interpreted_calls::pushed(mutator, standing::EnteredBy::APush(activation));
+    }
     if !held::hold(mutator, standing::EnteredBy::APush(activation)) {
         mutator.jit.forget_leaving_frames();
         mutator.heap.forget_entered_frame();
@@ -10066,6 +10153,12 @@ fn left_a_call(
     if mutator.jit.standing.is_some() {
         let entered = standing::EnteredBy::ACall { sender, counted };
         return Called::Stopped(standing::left_standing(mutator, entered));
+    }
+    if kind == ExitKind::CallInterpreted as u64 {
+        // No walk took the seed.
+        mutator.jit.walk.clear();
+        let entered = standing::EnteredBy::ACall { sender, counted };
+        return Called::Stopped(interpreted_calls::pushed(mutator, entered));
     }
     if !held::hold(mutator, standing::EnteredBy::ACall { sender, counted }) {
         mutator.jit.forget_leaving_frames();
@@ -10430,6 +10523,7 @@ fn verify_stands_at_extent(mutator: &mut Mutator<'_>, block: &EntryBlock, kind: 
     let abi = macro_assembler::Abi::host();
     let left = kind == ExitKind::Returned as u64
         || kind == ExitKind::PushRefused as u64
+        || kind == ExitKind::CallInterpreted as u64
         || kind == ExitKind::LeftAtReturn as u64;
     if left || !abi.calls_push() {
         return;
@@ -10871,9 +10965,9 @@ fn declined_stub(
 /// budget (`exit_counts`): whether the debugger made it -- at a slot a
 /// breakpoint patched, or a non-local return the cut declined for a
 /// method breakpoint's exit -- whether a real safepoint request stands, whether
-/// the stress mode `FORCE_DEOPTS` forced it, whether the miss leaf refused the
-/// call for a callee with no machine code yet, and whether the stress mode
-/// `COMPILE_EARLY` installs every body whatever it exits at.
+/// the stress mode `FORCE_DEOPTS` forced it, whether the call was refused for a
+/// callee without machine code, and whether the stress mode `COMPILE_EARLY`
+/// installs every body whatever it exits at.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, Default)]
 struct ExitCircumstances {
@@ -10918,13 +11012,11 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
             ..
         }
     );
-    // A call the miss leaf refused because its callee has no machine code
-    // yet, while the zone has room to compile it, says nothing of the
-    // caller's code either: the interpreter's push counts the callee's
-    // entry, and an entry to come compiles it (`note_call_refused`).
-    // Counted, a caller whose callees a compaction frees -- each counting
-    // its entries again -- would spend a refusal on every callee every
-    // compaction freed, and be abandoned for what the zone did.
+    // A call refused because its callee has no machine code says nothing of
+    // the caller's code either, whatever keeps the callee from it: the
+    // caller's frame stands below the interpreter's frame wherever it can
+    // (`interpreted_calls`), and where it cannot -- at the depth limit, in a
+    // step -- the caller's code is no worse for it.
     let refused_for_an_uncompiled_callee = circumstances.refused_for_an_uncompiled_callee
         && matches!(
             exit,
@@ -11601,6 +11693,14 @@ pub(crate) fn set_optimize_early(mutator: &mut Mutator<'_>, enabled: bool) {
     mutator.stress.switch_optimize_early(enabled);
     let budget = mutator.jit.follow_optimize_early(&mutator.stress);
     rearm_all_budgets(mutator, budget);
+}
+
+/// Has the calls of optimized code go to the interpreter from now on, or no
+/// more (`JitState::interprets_callees`). The caller invalidates the caches,
+/// whose cells name bodies or none by it.
+#[cfg(debug_assertions)]
+pub(crate) fn set_interpret_callees(mutator: &mut Mutator<'_>, enabled: bool) {
+    mutator.jit.interprets_callees = enabled;
 }
 
 /// Turns `mode`, which implies `OPTIMIZE_EARLY`, on with it or off without it
@@ -14103,6 +14203,7 @@ mod tests {
                 StressMode::ClearCaches,
                 StressMode::DiscardOptimized,
                 StressMode::LeaveCallers,
+                StressMode::InterpretCallees,
             ]
             .into_iter()
             .any(StressMode::is_on_in_environment)
@@ -15650,6 +15751,7 @@ mod tests {
                 interpreter.set_stress(StressMode::SuspendFrames, false);
                 interpreter.set_stress(StressMode::PauseDebugger, false);
                 interpreter.set_stress(StressMode::LeaveCallers, false);
+                interpreter.set_stress(StressMode::InterpretCallees, false);
             }
         }
 

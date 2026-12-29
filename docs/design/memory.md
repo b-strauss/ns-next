@@ -2739,7 +2739,7 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are eighteen stress modes, run several at once in the seven stress runs of
+There are nineteen stress modes, run several at once in the seven stress runs of
 the gates `stress` and `stress-nightly` ([README.md](README.md), "Gates"), each
 switchable alone, each set by an
 environment variable to anything but empty or `0`, all of them debug builds
@@ -2765,6 +2765,10 @@ and, at the safepoints its schedule picks, has every frame of optimized code
 that stands, but the innermost, leave its code once its callee returns
 ([execution.md](execution.md), "Code is left at the return"), each of these ten
 keeping the safepoint flag set while it is on,
+`NS_NEXT_STRESS_INTERPRET_CALLEES`, which implies the stress mode
+`OPTIMIZE_EARLY` and has the interpreter run every body optimized code calls,
+above the caller's standing frame ([execution.md](execution.md), "The
+interpreter runs above standing frames"),
 `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`, which emits every instruction in a wide
 form ([execution.md](execution.md), "The compact instruction encoding"),
 `NS_NEXT_STRESS_COMPILE_EARLY`, which compiles every body at its first entry and
@@ -3886,7 +3890,7 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the stress runs set eighteen stress modes, `COLLECT_NURSERY` among
+send; the stress runs set nineteen stress modes, `COLLECT_NURSERY` among
 them; and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit

@@ -730,6 +730,8 @@ fn a_vacant_lexical_site_does_not_borrow_a_different_ns_entry() {
 #[test]
 fn an_invalidation_vacates_every_site_and_keeps_the_ranges() {
     let (mut interpreter, class) = load(FIVE_KINDS);
+    // A copy that inlined `value` fills its site no more.
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     let instance = instantiate(&mut interpreter, &class);
     let five = integer_argument(&interpreter, 5);
     send(&mut interpreter, &instance, "run:", &[five]);

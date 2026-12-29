@@ -3386,7 +3386,6 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
             .caches
             .refresh_cells(index, guard, global_key, &mutator.jit);
         let Some(address) = address else {
-            jit::note_call_refused(&mut mutator.jit, code);
             return MissAnswer::Refuse(MissOutcome::RefusedNoMachineEntry);
         };
         mutator.heap.hand_machine_callee(receiver, *level);
@@ -3468,7 +3467,6 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
         .caches
         .refresh_cells(index, guard, global_key, &mutator.jit);
     let Some(address) = address else {
-        jit::note_call_refused(&mut mutator.jit, &method.code);
         return MissAnswer::Refuse(MissOutcome::RefusedNoMachineEntry);
     };
     mutator.heap.hand_machine_callee(receiver, defining_class);
@@ -3517,6 +3515,89 @@ pub(crate) fn act_at<'gc>(
         decision.selector,
         arguments,
     )
+}
+
+/// The activation the interpreter would push for the send `facts` names, on
+/// its `arguments`, by `decision_at`'s decision and `act`: for a callee that
+/// machine code called and that has no machine code
+/// (`jit::interpreted_calls`). `None`, nothing having changed, where the send
+/// pushes none, raises, or does more than push: where the interpreter runs the
+/// send from the start. `near_the_limit` says whether a `doesNotUnderstand:`
+/// may take the depth limit's reserve, which only an activation below it can
+/// hold.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+pub(crate) fn interpreted_step_at<'gc>(
+    mutator: &mut Mutator<'gc>,
+    facts: &SendFacts<'gc>,
+    arguments: Arguments<'_, 'gc>,
+    near_the_limit: bool,
+) -> Option<Step<'gc>> {
+    let decision = decision_at(mutator, facts)?;
+    if !pushes_alone(mutator, &decision, arguments, near_the_limit) {
+        return None;
+    }
+    let step = mutator.act_with_base::<crate::vm::Plain>(
+        decision.resolved,
+        decision.base,
+        decision.receiver,
+        decision.selector,
+        arguments,
+    );
+    match step {
+        Ok(Step::Value(_)) | Err(_) => None,
+        Ok(step) => Some(step),
+    }
+}
+
+/// Whether `act` answers `decision` by an activation to push and changes
+/// nothing else: a method's, that of a quick method that sends `value`
+/// included, a factory's, a block's by the rows that run one, and a
+/// `doesNotUnderstand:`'s.
+#[cfg(ns_jit)]
+fn pushes_alone<'gc>(
+    mutator: &Mutator<'gc>,
+    decision: &Decision<'gc>,
+    arguments: Arguments<'_, 'gc>,
+    near_the_limit: bool,
+) -> bool {
+    use crate::builtins::primitive::{BlockPrimitive, mirror_entry};
+    use crate::mixin::MethodFastPath;
+
+    match &decision.resolved {
+        Resolved::Method {
+            chain: Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand,
+            ..
+        } => !near_the_limit,
+        Resolved::Method { method, .. } => match method.fast_path() {
+            None | Some(MethodFastPath::ValueOfParameter(_) | MethodFastPath::CullParameter(_)) => {
+                true
+            }
+            Some(MethodFastPath::Mirror(row)) => {
+                let is_closure = |receiver| mutator.heap.is_closure(receiver);
+                let runs_a_block = decision.receiver.as_object().is_some_and(is_closure);
+                match mirror_entry(row).primitive {
+                    Primitive::Block(BlockPrimitive::Value) => runs_a_block,
+                    Primitive::Block(BlockPrimitive::ValueWithArguments) => {
+                        let list = arguments.try_get(&mutator.heap, 0);
+                        let list = list.and_then(|list| list.as_object());
+                        runs_a_block
+                            && list.is_some_and(|list| {
+                                mutator.heap.array_element_count(list).is_some()
+                            })
+                    }
+                    _ => false,
+                }
+            }
+            Some(_) => false,
+        },
+        Resolved::Factory { .. } => true,
+        Resolved::Slot { .. }
+        | Resolved::Primitive { .. }
+        | Resolved::NestedClass { .. }
+        | Resolved::Unhandled => false,
+    }
 }
 
 /// Whether `row` is `Array new:`'s.

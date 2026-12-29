@@ -583,6 +583,7 @@ ns_runtime::for_each_lowering! {
             StressMode::CollectNursery,
             StressMode::CompactCode,
             StressMode::LeaveCallers,
+            StressMode::InterpretCallees,
             StressMode::DiscardOptimized,
             StressMode::SuspendFrames,
             StressMode::StepDebugger,

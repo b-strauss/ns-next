@@ -637,6 +637,7 @@ fn a_stress_mode_changes_the_switch() -> bool {
         StressMode::ClearCaches,
         StressMode::DiscardOptimized,
         StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
         StressMode::PauseDebugger,
         StressMode::ReenterLoops,
     ]
@@ -736,10 +737,12 @@ fn a_body_entered_while_the_jit_is_off_is_traced_refused() {
     );
 }
 
-/// `step:` sends `one`, which its class answers in its own
-/// `doesNotUnderstand:`: its machine code leaves at every call.
+/// `step:` sends `one`, which its class answers by the setter of its slot
+/// `doesNotUnderstand`: its machine code leaves at every call.
 const ABANDONING: &str = indoc! {"
-    class Test = Object new () (
+    class Test = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       twice: value = (
         ^value + value
       )
@@ -747,10 +750,8 @@ const ABANDONING: &str = indoc! {"
         |
           doubled = self twice: value.
         |
-        ^doubled + self one.
-      )
-      public doesNotUnderstand: message = (
-        ^1
+        self one.
+        ^doubled + 1.
       )
       public run = (
         |
@@ -782,8 +783,8 @@ fn abandoning_stress_off(interpreter: &mut Interpreter) {
     let _ = interpreter;
 }
 
-/// A body whose send its class answers in its own `doesNotUnderstand:`
-/// leaves its machine code at every call, and is abandoned once it has
+/// A body whose send its class answers by the setter of its slot
+/// `doesNotUnderstand` leaves its machine code at every call, and is abandoned once it has
 /// spent its exit budget, as in `tests/jit.rs`'s
 /// `a_body_that_keeps_leaving_is_abandoned`.
 #[test]
@@ -1456,8 +1457,8 @@ fn a_retired_copy_is_one_event() {
     );
 }
 
-/// `step:at:` sends `probe:` to a `Stranger`, which answers it in its own
-/// `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `step:at:` sends `probe:` to a `Stranger`, which answers it by the setter
+/// of its slot `doesNotUnderstand`, which machine code leaves to the
 /// interpreter: its optimized code exits at every call, spends its exit
 /// budget and is retired for its exits, as in `tests/jit.rs`'s
 /// `a_copy_abandoned_past_its_last_version_stays_in_baseline_code`.
@@ -1467,14 +1468,13 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
         class Test = Object new (
           | stranger = Stranger new. |
         ) (
-          class Stranger = () (
-            public doesNotUnderstand: message = (
-              ^1
-            )
-          )
+          class Stranger = (
+            | public doesNotUnderstand ::= nil. |
+          ) ()
 
           step: target at: value = (
-            ^target probe: value
+            target probe: value.
+            ^1 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
           )
 
           public run = (
@@ -1506,6 +1506,7 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
             interpreter.set_stress(StressMode::CollectNursery, false);
             interpreter.set_stress(StressMode::CollectHeap, false);
             interpreter.set_stress(StressMode::ClearCaches, false);
+            interpreter.set_stress(StressMode::InterpretCallees, false);
         }
     });
     assert!(

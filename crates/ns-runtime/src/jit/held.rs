@@ -311,6 +311,11 @@ pub(super) fn stand_below(mutator: &mut Mutator<'_>, entry: StackPosition, calle
     });
 }
 
+/// Forgets what `stand_below` noted: the callee was not written after all.
+pub(super) fn stand_below_none(mutator: &mut Mutator<'_>) {
+    mutator.jit.to_hold = None;
+}
+
 /// Holds the frames the exit just taken left standing, if it did, and says
 /// whether: `entered` is how the run loop came into the stretch. The frame
 /// above them returns into them from here on.

@@ -21,8 +21,9 @@ const COUNTING: &str = "NS_NEXT_TEST_COUNTS_A_STRESS_MODE";
 const ROUNDS: usize = 5;
 
 /// The modes only machine code has a turn of.
-const OF_MACHINE_CODE: [StressMode; 4] = [
+const OF_MACHINE_CODE: [StressMode; 5] = [
     StressMode::LeaveCallers,
+    StressMode::InterpretCallees,
     StressMode::ExitLoops,
     StressMode::ForceDeopts,
     StressMode::DiscardOptimized,
@@ -40,6 +41,7 @@ fn has_its_turns_while_the_program_runs(mode: StressMode) -> bool {
         | StressMode::SuspendFrames
         | StressMode::CompactCode
         | StressMode::LeaveCallers
+        | StressMode::InterpretCallees
         | StressMode::PauseDebugger
         | StressMode::PatchStatements
         | StressMode::StepDebugger
@@ -307,7 +309,7 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
         );
         switched += 1;
     }
-    assert_eq!(switched, if crate::jit::available() { 16 } else { 10 });
+    assert_eq!(switched, if crate::jit::available() { 17 } else { 10 });
 }
 
 /// A stress run: the modes one pass of the suite sets at once
@@ -359,7 +361,7 @@ const RUNS: [Run; 7] = [
             StressMode::SuspendFrames,
             StressMode::OptimizeEarly,
         ],
-        optimized_only: &[],
+        optimized_only: &[StressMode::InterpretCallees],
         halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },
@@ -548,7 +550,7 @@ fn a_mode_a_host_switches_is_timed_by_its_pacing_alone() {
     };
     let plain = observe(&[]);
     // The pair, and the modes that have a turn as long as `PROGRAM` runs.
-    let alone = if crate::jit::available() { 12 } else { 9 };
+    let alone = if crate::jit::available() { 13 } else { 9 };
     assert_eq!(plain.len(), 1 + alone);
     let timed = observe(&[
         ("NS_NEXT_STRESS_PACING", "thin"),

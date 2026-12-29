@@ -1650,7 +1650,7 @@ wrap after 2^32.
 ### The stress mode `PAUSE_DEBUGGER`
 
 The stress mode `PAUSE_DEBUGGER` (`NS_NEXT_STRESS_PAUSE_DEBUGGER`, debug builds,
-one of the eighteen stress modes; `Interpreter::set_stress` switches it
+one of the nineteen stress modes; `Interpreter::set_stress` switches it
 for a test, `Interpreter::stress_count` counts its stops) stops the run at the
 safepoints its schedule picks -- paced as `COLLECT_HEAP` and `SUSPEND_FRAMES`
 are (`Pacing::STANDARD`, `StressSchedule`, `stress/schedule.rs`), but fed the
@@ -1726,7 +1726,7 @@ program to its outcome under both lowerings with the mode on and off.
 ### The stress mode `PATCH_STATEMENTS`
 
 The stress mode `PATCH_STATEMENTS` (`NS_NEXT_STRESS_PATCH_STATEMENTS`, debug
-builds, one of the eighteen stress modes; `Interpreter::set_stress`
+builds, one of the nineteen stress modes; `Interpreter::set_stress`
 switches it for a test, `Interpreter::stress_count` counts the patches gone past
 since then) runs every program through the `Breakpoint` arm at the statements of
 every body it finds running at a safepoint, which is every body whose first
@@ -1789,7 +1789,7 @@ patches keep every body they patched.
 ### The stress mode `STEP_DEBUGGER`
 
 The stress mode `STEP_DEBUGGER` (`NS_NEXT_STRESS_STEP_DEBUGGER`, debug builds,
-one of the eighteen stress modes; `Interpreter::set_stress` switches it
+one of the nineteen stress modes; `Interpreter::set_stress` switches it
 for a test, `Interpreter::stress_count` counts its steps that stopped,
 `Interpreter::stress_steps_ended` those it ended itself) stops the run at the
 safepoints its schedule picks -- `PAUSE_DEBUGGER`'s `StressSchedule`, paced by

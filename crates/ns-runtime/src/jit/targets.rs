@@ -1056,14 +1056,16 @@ fn emit_closure_stub_entry(
 /// Anything else -- no
 /// closure, a body without machine code here, an arity the interpreter
 /// refuses, a closure an image decoded, whose feedback base is assigned at
-/// its first activation -- declines at `decline` with the return address
-/// where the send's call left it, right past the send's slots or in the
-/// register the architecture's call leaves it in. Copies without room for
-/// them decline with the address moved past the block's arguments, where
-/// calls push it. No argument is copied either way, and the exit takes the
-/// address out wherever it lies and gives the send's sources their values
-/// back (`materialize::give_back_the_sources`), so that the caller
-/// re-executes the send and the interpreter decides it.
+/// its first activation -- is a callee without machine code
+/// (`stubs::emit_refusal_without_machine_code`), refused with the return
+/// address where the send's call left it, right past the send's slots or in
+/// the register the architecture's call leaves it in, so that the interpreter
+/// runs it above the caller. Copies without room for them decline at `decline`
+/// with the address moved past the block's arguments, where calls push it, and
+/// the caller re-executes the send, whose push the interpreter decides. No
+/// argument is copied either way, and the exit takes the address out wherever
+/// it lies and, where the caller leaves its code, gives the send's sources
+/// their values back (`materialize::give_back_the_sources`).
 fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, decline: Label) {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
@@ -1088,8 +1090,9 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     let no_value = crate::heap::Word::NO_VALUE_BITS;
     let counted_word = i32::try_from(crate::heap::Heap::machine_counted_word())
         .expect("internal: the counted bit lies in the flags word's low half");
+    let uncompiled = macro_assembler.assembler().label();
     macro_assembler.assembler().bind(shared);
-    macro_assembler.jump_unless_object(closure, decline);
+    macro_assembler.jump_unless_object(closure, uncompiled);
     let assembler = macro_assembler.assembler();
     assembler.move_register(address, closure);
     assembler.add(address, roles.object_space);
@@ -1100,7 +1103,7 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     );
     assembler.and_immediate(word, layout.instance_format_bits);
     assembler.compare_immediate(word, layout.closure_format);
-    assembler.jump_if(Condition::NotEqual, decline);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
     // The code id's row, within the rows committed.
     assembler.load(
         Width::Word64,
@@ -1114,20 +1117,20 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
         row,
         MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::MachineEntryRows),
     );
-    assembler.jump_if(Condition::AboveOrEqual, decline);
+    assembler.jump_if(Condition::AboveOrEqual, uncompiled);
     assembler.shift_left(row, rows.row_shift);
     assembler.load(Width::Word64, word, entries);
     assembler.add(row, word);
     assembler.load(Width::Word64, entry, field(row, rows.entry_displacement));
     assembler.compare_immediate(entry, 0);
-    assembler.jump_if(Condition::Equal, decline);
+    assembler.jump_if(Condition::Equal, uncompiled);
     assembler.load(
         Width::Word64,
         word,
         field(address, layout.closure_feedback_base_displacement),
     );
     assembler.compare_memory(word, field(row, rows.feedback_base_displacement));
-    assembler.jump_if(Condition::NotEqual, decline);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
     assembler.load(
         Width::Word64,
         word,
@@ -1143,16 +1146,16 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.compare_immediate(argument, small_demand(TAKES_THE_SLOTS));
     assembler.jump_if(Condition::NotEqual, none_or_receiver);
     assembler.compare(word, counted);
-    assembler.jump_if(Condition::NotEqual, decline);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
     assembler.jump(no_argument);
     assembler.bind(none_or_receiver);
     assembler.compare_immediate(word, 0);
     assembler.jump_if(Condition::Equal, no_argument);
     // Only `cull:` takes a block of one, its argument the receiver.
     assembler.compare_immediate(argument, small_demand(TAKES_THE_RECEIVER));
-    assembler.jump_if(Condition::NotEqual, decline);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
     assembler.compare_immediate(word, 1);
-    assembler.jump_if(Condition::NotEqual, decline);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
     assembler.move_register(argument, receiver);
     assembler.jump(receiver_taken);
     assembler.bind(no_argument);
@@ -1165,7 +1168,7 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
         row,
         field(address, layout.closure_captured_frame_displacement),
     );
-    macro_assembler.jump_unless_object(row, decline);
+    macro_assembler.jump_unless_object(row, uncompiled);
     let assembler = macro_assembler.assembler();
     assembler.add(row, roles.object_space);
     assembler.load(
@@ -1232,6 +1235,9 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.shift_left(counted, crate::heap::Heap::machine_call_shift_shift());
     assembler.add_immediate(counted, counted_word);
     assembler.jump_register(entry);
+    // The receiver is the send's still wherever this is jumped to.
+    assembler.bind(uncompiled);
+    super::stubs::emit_refusal_without_machine_code(macro_assembler);
 }
 
 /// A demand as the immediate it is compared with.

@@ -613,7 +613,7 @@ source or a chapter of the book: a commit that touches, of what `lean` is
 held to, only sources the differential runs compare or the grammar and
 lexical chapters runs it instead.
 
-The stress modes, eighteen switches the runtime reads in a debug build, force
+The stress modes, nineteen switches the runtime reads in a debug build, force
 what a program meets seldom, and the run without the JIT, in which the
 interpreter runs every body, acts in every build:
 
@@ -634,6 +634,7 @@ interpreter runs every body, acts in every build:
 | `DISCARD_OPTIMIZED` | `OPTIMIZE_EARLY`, and optimized code leaves for a safepoint at every tenth interrupt point it passes, which frees every body's copies -- a body freed often sitting out ever more rounds -- before it installs what was requested since |
 | `REENTER_LOOPS` | `OPTIMIZE_EARLY`, and the budget of every body with an optimized copy kept armed at 0, so that every backward jump of its baseline code leaves for the interpreter, whose next backward jump switches the frame into the copy wherever the copy's facts allow |
 | `LEAVE_CALLERS` | `OPTIMIZE_EARLY`, and at safepoints every frame of optimized code that stands, but the innermost, is told to leave its code once its callee returns, as one of an invalidated copy is |
+| `INTERPRET_CALLEES` | `OPTIMIZE_EARLY`, and every body or block optimized code calls runs in the interpreter, above the caller's standing frame, even where it has machine code |
 | `PAUSE_DEBUGGER` | stops as for a debugger's pause at safepoints, reads the whole stack and every value one level deep, evaluates the top frame's named variables, then continues |
 | `STEP_DEBUGGER` | stops as for a pause at safepoints and takes a burst of steps into, over and out from there, the shipped filter on and off, the stack read at every stop |
 | `PATCH_STATEMENTS` | patches every statement start of every body found running at a safepoint -- every body whose first entry is interpreted -- with a breakpoint that never stops, each gone past through the run loop's arm |
@@ -645,7 +646,7 @@ The groups `stress` and `stress-nightly` run the suite under them in seven
 | Run | Modes | Lowerings |
 |---|---|---|
 | `moving-code` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `COMPACT_CODE`, `DISCARD_OPTIMIZED`, `FORCE_DEOPTS`, `LEAVE_CALLERS`, `WIDEN_INSTRUCTIONS`, `VERIFY_CACHES` | both |
-| `suspended-frames` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`, `OPTIMIZE_EARLY` | both |
+| `suspended-frames` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`, `OPTIMIZE_EARLY`; `INTERPRET_CALLEES` in the optimized half | both |
 | `debugger-pauses` | `PAUSE_DEBUGGER`, `OPTIMIZE_EARLY` | both |
 | `debugger-steps` | `STEP_DEBUGGER`; `CLEAR_CACHES` in the optimized half | both |
 | `patched-code` | `PATCH_STATEMENTS`, `WIDEN_INSTRUCTIONS` | both |
@@ -660,10 +661,15 @@ also take another's occasions away; that every mode acts beside the others in
 its run, under each lowering, both pacings and several seeds, is held by
 `ns-runtime`'s `every_mode_of_a_stress_run_acts_beside_the_others`, over a table
 `xtask` compares with its own. The reference lowering runs every send uncached,
-so its half of `debugger-steps` has no `CLEAR_CACHES`. `REENTER_LOOPS` stays out
+so its half of `debugger-steps` has no `CLEAR_CACHES` and its half of
+`suspended-frames` no `INTERPRET_CALLEES`. `REENTER_LOOPS` stays out
 of `moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the
 728 golden programs, thin and optimized, and no defect needed the two together
-(2026-12-28).
+(2026-12-28). `INTERPRET_CALLEES` is in `suspended-frames`, whose collections,
+moves and suspensions then come while the interpreter runs above callers that
+stand; `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` have optimized code leave before
+it calls, and `moving-code` runs the callees' own prologues, which the mode
+leaves none of.
 
 **What the runs find.** Five defects were put into the runtime one at a time and
 the suite run over each, thin from seed 7 (2026-12-28). The branch of standing
@@ -1133,7 +1139,7 @@ its own, so cheap inputs share one. What bounds the suite's wall time is
 the longest test that cannot be split: the compilations of a body past the
 register ceiling, a few seconds each in a debug build.
 
-The invocations above are Git Bash syntax; the eighteen stress modes do anything
+The invocations above are Git Bash syntax; the nineteen stress modes do anything
 only in a debug build, `NS_NEXT_NO_JIT` in every build ([memory.md](memory.md),
 "The stress mode `MOVE_OBJECTS`", "The gates the collector needs",
 "Generations"; [dispatch.md](dispatch.md), "Invalidation";

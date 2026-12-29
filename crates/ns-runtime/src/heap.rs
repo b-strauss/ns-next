@@ -1907,8 +1907,10 @@ impl<'code> LastSet<'code> {
     /// Checks that a callee lies on the frame's slots, where `callee` says
     /// one does, only while the frame stands at the send whose slots end at
     /// that callee's header -- or, for a block a compiled send's closure
-    /// stub placed past the slots, at its first word
-    /// (`jit::targets::ClosureStub`), or, for an initializer that takes no
+    /// stub placed past the slots (`jit::targets::ClosureStub`) and for a
+    /// callee without machine code that takes other arguments than a compiled
+    /// send's, the kernel's `doesNotUnderstand:` (`jit::interpreted_calls`),
+    /// at its first word, or, for an initializer that takes no
     /// arguments, as a passed level's takes none of the invocation's,
     /// begin at its header (`jit::leaves`' initializer leaf) -- decoding the
     /// instruction once per body and program counter, never once per frame.
@@ -1925,7 +1927,8 @@ impl<'code> LastSet<'code> {
         };
         debug_assert!(
             slots.is_some_and(|slots| start + slots.end == callee.header
-                || (callee.kind_tag == kind_tag::CLOSURE && start + slots.end == callee.start)
+                || (matches!(callee.kind_tag, kind_tag::CLOSURE | kind_tag::METHOD)
+                    && start + slots.end == callee.start)
                 || (kind_tag::is_initializer(callee.kind_tag)
                     && callee.start == callee.header
                     && start + slots.start == callee.header)),
@@ -10915,6 +10918,47 @@ impl<'gc> Heap<'gc> {
                 .header(offset as usize)
                 .word(frame_header::CONTINUATION);
         }
+    }
+
+    /// Whether the frame of `code` whose register 0 lies at `registers` ends
+    /// where an ordinary one may, so that its push is not refused.
+    #[cfg(ns_jit)]
+    pub(crate) fn has_ordinary_room_at(
+        &self,
+        registers: StackPosition,
+        code: &CompiledCode,
+    ) -> bool {
+        let words =
+            usize::from(code.argument_count) + frame_header::COUNT + code.registers_above_header();
+        (self.stack.frames).ordinary_room_reaches(registers.words() + words)
+    }
+
+    /// `stack_is_within_the_reserve_of_its_limit` where machine code stands
+    /// at `position`, whose frames lie past the top.
+    #[cfg(ns_jit)]
+    pub(crate) fn is_within_the_reserve_of_the_limit_at(&self, position: StackPosition) -> bool {
+        self.stack.frames.within_the_reserve_at(position.words())
+    }
+
+    /// Has the pop of `activation`, just pushed where a compiled frame above
+    /// those the interpreter knows placed its call's arguments
+    /// (`view_frames_below`), give back the stack as `extent` says it was: the
+    /// innermost of those frames and its top. The top is past both from here
+    /// on.
+    #[cfg(ns_jit)]
+    pub(crate) fn lay_above_standing(
+        &mut self,
+        activation: ActivationReference,
+        extent: StackExtent,
+    ) {
+        self.check_activation(activation);
+        let offset = activation.offset;
+        let start = self.stack.frame_start(offset);
+        let link = frames::caller_link_word(extent.innermost, start, extent.top);
+        self.stack
+            .set_header_word(offset, frame_header::CALLER, link);
+        let frames = &mut self.stack.frames;
+        frames.set_top(frames.top().max(extent.top));
     }
 
     /// Lets the frames from `innermost` down, whose top stood at `top`, read

@@ -1094,7 +1094,20 @@ impl FrameStack {
     /// its `signal` to take the depth limit's reserve, as a counted depth
     /// within `DEPTH_RESERVE` of the limit is.
     pub(super) fn within_the_reserve_of_the_limit(&self) -> bool {
-        self.top + (self.limit - self.ordinary_limit) >= self.ordinary_limit
+        self.within_the_reserve_at(self.top)
+    }
+
+    /// `within_the_reserve_of_the_limit` for a stack whose innermost frame
+    /// ends at position `end`, wherever the top is.
+    pub(super) fn within_the_reserve_at(&self, end: usize) -> bool {
+        end + (self.limit - self.ordinary_limit) >= self.ordinary_limit
+    }
+
+    /// Whether an ordinary frame may end at position `end`: a push of one
+    /// that may is refused by nothing but the operating system.
+    #[cfg(ns_jit)]
+    pub(super) fn ordinary_room_reaches(&self, end: usize) -> bool {
+        end <= self.ordinary_limit
     }
 
     /// Commits whole pages from the committed end on, downwards, to at least

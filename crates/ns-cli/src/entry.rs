@@ -87,7 +87,8 @@ pub(crate) fn print_collector_statistics(statistics: &ns_runtime::CollectorStati
 pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     report_line!(
         "jit: {} bodies, {} twins compiled in {:.3} ms; {} back-edge switches, \
-         {} resumptions after a safepoint, {} exits; optimizer: {} requests, \
+         {} resumptions after a safepoint, {} exits, {} interpreted calls; \
+         optimizer: {} requests, \
          {} bodies optimized ({} customized copies) in {:.3} ms, \
          {} optimized exits ({} forced, {} traps, {} for a full eden), {} abandoned, \
          {} made not entrant, {} refused for good, {} internal refusals, \
@@ -105,6 +106,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.back_edge_switches,
         statistics.safepoint_resumptions,
         statistics.exits,
+        statistics.interpreted_calls,
         statistics.optimization_requests,
         statistics.optimized_bodies,
         statistics.customized_copies,

@@ -140,6 +140,7 @@ fn profiled_through(
         act_leaf_calls: after.act_leaf_calls - before.act_leaf_calls,
         exits: after.exits - before.exits,
         pushes_refused: after.pushes_refused - before.pushes_refused,
+        interpreted_calls: after.interpreted_calls - before.interpreted_calls,
         ..JitStatistics::default()
     };
     Profiled {
@@ -178,6 +179,7 @@ fn deterministic(interpreter: &mut Interpreter) {
         interpreter.set_stress(StressMode::PatchStatements, false);
         interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::InterpretCallees, false);
         interpreter.set_stress(StressMode::CollectNursery, false);
         interpreter.set_stress(StressMode::CollectHeap, false);
         // A stop of the stress mode `PAUSE_DEBUGGER` delivers the counts made
@@ -256,9 +258,8 @@ fn summed(events: &[TraceEvent]) -> BTreeMap<String, u64> {
 }
 
 /// A send its receiver's class answers in its own `doesNotUnderstand:`,
-/// whose cell names the refusing stub: every compiled call of it is
-/// refused, until the body that makes it has spent its exit budget and
-/// is abandoned.
+/// whose cell names the refusing stub: the interpreter runs the handler of
+/// every compiled call of it above the body that makes it.
 const DECLINING: &str = indoc! {"
     class Declining = Object new () (
       class Handler = () (
@@ -278,25 +279,60 @@ const DECLINING: &str = indoc! {"
     )
 "};
 
-/// A refused push is counted at the send that made it, by the stub that
-/// refused it and the receiver it was sent to, and summed by kind.
+/// `DECLINING` with a handler that is a slot's setter, which pushes nothing:
+/// every compiled call of the send is refused, until the body that makes it has
+/// spent its exit budget and is abandoned.
+const LEAVING: &str = indoc! {"
+    class Leaving = Object new () (
+      class Handler = (
+        | protected doesNotUnderstand ::= nil. |
+      ) ()
+
+      public run = (
+        |
+          handler = Handler new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          handler frobnicate.
+          sum:: sum + 1
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A refused push, and a call whose callee the interpreter runs, are each
+/// counted at the send that made them, by the stub it reached and the
+/// receiver it was sent to, and summed by kind.
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn a_declined_send_is_counted_at_its_site() {
-    let profile = profile_of(DECLINING, |_| {});
+    let interpreted = ProfileKind::CallInterpreted(DeclinedStub::Refusing);
+    assert_counted_at_its_site(DECLINING, "Declining", interpreted);
+    let refused = ProfileKind::PushRefused(DeclinedStub::Refusing);
+    assert_counted_at_its_site(LEAVING, "Leaving", refused);
+}
+
+/// Holds the calls `source`'s `run` in `class` has refused to be counted as
+/// `kind`, at the one site and for the one receiver.
+fn assert_counted_at_its_site(source: &str, class: &str, kind: ProfileKind) {
+    let profile = profile_of(source, |_| {});
     let counted = counted(&profile.events);
     let refused: Vec<&Counted<'_>> = counted
         .iter()
-        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .filter(|counted| counted.kind == kind)
         .collect();
     assert_eq!(refused.len(), 1, "one site, one receiver: {counted:?}");
     let refused = refused[0];
-    assert_eq!(refused.body, Some("[] in Declining>>run"), "{refused:?}");
+    let body = format!("[] in {class}>>run");
+    assert_eq!(refused.body, Some(body.as_str()), "{refused:?}");
     assert!(refused.program_counter.is_some(), "{refused:?}");
-    assert_eq!(refused.receiver, Some("Declining/Handler"), "{refused:?}");
+    let receiver = format!("{class}/Handler");
+    assert_eq!(refused.receiver, Some(receiver.as_str()), "{refused:?}");
     assert!(refused.count > 0, "{refused:?}");
     let totals = totals(&profile.events);
-    assert_eq!(totals.get("push-refused:refusing"), Some(&refused.count));
+    assert_eq!(totals.get(kind.name().as_str()), Some(&refused.count));
     assert_eq!(totals, summed(&profile.events), "each total sums its kind");
 }
 
@@ -305,7 +341,7 @@ fn a_declined_send_is_counted_at_its_site() {
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn every_leaf_call_and_exit_is_counted() {
-    for source in [DECLINING, MEGAMORPHIC, REFUSED_MISS] {
+    for source in [DECLINING, LEAVING, MEGAMORPHIC, REFUSED_MISS] {
         let profile = profile_of(source, |_| {});
         let sums = summed(&profile.events);
         let sum_of = |filter: &dyn Fn(&str) -> bool| -> u64 {
@@ -327,6 +363,11 @@ fn every_leaf_call_and_exit_is_counted() {
             "{sums:?}"
         );
         assert_eq!(
+            sum_of(&|name| group(name) == "call-interpreted"),
+            statistics.interpreted_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
             sum_of(&|name| group(name) == "miss"),
             statistics.miss_leaf_calls,
             "{sums:?}"
@@ -340,6 +381,7 @@ fn every_leaf_call_and_exit_is_counted() {
             sum_of(&|name| {
                 !name.starts_with("push-refused")
                     && !name.starts_with("exit:")
+                    && !name.starts_with("call-interpreted")
                     && !name.starts_with("interpreted-")
             }),
             statistics.leaf_calls,
@@ -447,7 +489,7 @@ fn a_refused_miss_names_its_reason() {
 #[test]
 fn a_freed_bodys_counts_keep_its_name() {
     let profile = profiled(
-        DECLINING,
+        LEAVING,
         &[TraceCategory::Profile, TraceCategory::CodeZone],
         Printing::default(),
         false,
@@ -468,7 +510,7 @@ fn a_freed_bodys_counts_keep_its_name() {
         })
         .unwrap_or_else(|| panic!("the block is abandoned: {:?}", profile.events));
     let freed_body = freed.body.clone().expect("a freed body is named");
-    assert_eq!(freed_body.name, "[] in Declining>>run");
+    assert_eq!(freed_body.name, "[] in Leaving>>run");
     let refused = profile
         .events
         .iter()
@@ -565,7 +607,7 @@ fn a_reclaimed_receivers_count_keeps_its_name() {
 #[test]
 fn the_profile_off_counts_nothing() {
     let profile = profiled(
-        DECLINING,
+        LEAVING,
         &[TraceCategory::Compile, TraceCategory::CodeZone],
         Printing::default(),
         false,
@@ -625,8 +667,8 @@ mod support;
 
 /// A polymorphic site whose miss entered a slot's getter for one receiver
 /// and, at the next send, refuses another's push at the refusing stub its
-/// cell names for it: the refusal is the refusing stub's, never the
-/// getter's the miss noted at the site before.
+/// cell names for it: what found the callee without machine code is the
+/// refusing stub, never the getter the miss noted at the site before.
 const STALE_NOTE: &str = indoc! {"
     class Stale = Object new () (
       class Refusing = () (
@@ -678,7 +720,7 @@ fn a_stale_note_names_no_later_refusal() {
     let refusing: Vec<&Counted<'_>> = counted
         .iter()
         .filter(|counted| {
-            matches!(counted.kind, ProfileKind::PushRefused(_))
+            matches!(counted.kind, ProfileKind::CallInterpreted(_))
                 && counted.receiver == Some("Stale/Refusing")
         })
         .collect();
@@ -686,7 +728,7 @@ fn a_stale_note_names_no_later_refusal() {
     for refused in refusing {
         assert_eq!(
             refused.kind,
-            ProfileKind::PushRefused(DeclinedStub::Refusing),
+            ProfileKind::CallInterpreted(DeclinedStub::Refusing),
             "{counted:?}"
         );
     }
@@ -784,7 +826,7 @@ fn a_dead_body_s_counts_are_delivered_by_its_name() {
     let counted = counted(&profile.events);
     assert!(
         counted.iter().any(|counted| counted.body == Some(block)
-            && counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing)
+            && counted.kind == ProfileKind::CallInterpreted(DeclinedStub::Refusing)
             && counted.count > 0),
         "{counted:?}"
     );

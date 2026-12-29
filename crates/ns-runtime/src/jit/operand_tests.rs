@@ -352,6 +352,7 @@ impl Subject {
             interpreter.set_stress(StressMode::StepDebugger, false);
             interpreter.set_stress(StressMode::PatchStatements, false);
             interpreter.set_stress(StressMode::CompactCode, false);
+            interpreter.set_stress(StressMode::InterpretCallees, false);
         }
         interpreter.set_stress(StressMode::ForceDeopts, false);
         interpreter.set_stress(StressMode::DiscardOptimized, false);
@@ -746,8 +747,10 @@ fn run_first_in_machine_code(
             assert!(innermost.same(activation), "{}: one frame", case.name);
             program_counter
         }
-        Resumption::Safepoint { .. } | Resumption::ReturnedToSend { .. } => {
-            panic!("{}: nothing polls", case.name)
+        Resumption::Safepoint { .. }
+        | Resumption::Pushed { .. }
+        | Resumption::ReturnedToSend { .. } => {
+            panic!("{}: nothing polls or calls", case.name)
         }
     };
     assert_eq!(
@@ -1380,6 +1383,8 @@ fn check_refused(
     instruction: &Instruction,
     reads: &[u16],
 ) {
+    // The handler has no machine code, and would run above the caller.
+    let _rebuilt = super::inlining_tests::EveryFrameRebuilt::at_each_exit();
     subject.check(&Case {
         name,
         instructions: vec![instruction.clone(), returns(ANSWER)],
@@ -2098,6 +2103,7 @@ fn loaded(source: &str) -> (Interpreter, Root) {
         interpreter.set_stress(StressMode::PatchStatements, false);
         interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::InterpretCallees, false);
         interpreter.set_stress(StressMode::SuspendFrames, false);
     }
     interpreter.set_jit_enabled(true);

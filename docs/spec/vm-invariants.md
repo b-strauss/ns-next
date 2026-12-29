@@ -1098,16 +1098,20 @@ r[vm.activation.only-senders-callee-on-slots]
 Only an activation that takes the sending instruction's own arguments is
 laid on the sender's argument slots, or past the raw area of a sender
 that has one ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), but for
-two that machine code's calls alone lay in the sender's window: the
+three that machine code's calls alone lay in the sender's window: the
 initializer of the level an invocation reaches past ones that run
 nothing, which takes none of the arguments and whose header lies where
 the slots begin, every register from there on being dead after the
 invocation
 ([`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers));
-and a block a closure stub calls, laid just past the slots
-([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)). Every
-other push -- a does-not-understand handler, a reified message's send, a
-forcing, an unwind block, a host's entry, a resumed frame, an
+a block a closure stub calls, laid just past the slots
+([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)); and,
+laid there too, the method that handles a message not understood, which
+the interpreter runs above the compiled sender
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)),
+no register past a send's slots being live. Every
+other push -- a does-not-understand handler above an interpreted sender,
+a reified message's send, a forcing, an unwind block, a host's entry, a resumed frame, an
 initializer a factory enters, a leaf's push -- copies its arguments
 above the sender's whole window. So no live register of the sender is
 overwritten.
@@ -2530,7 +2534,9 @@ which read the frames that stand through them
 the unwinder, the leaves that read activations, a deoptimization, an interpreted
 callee, a debugger's stop, an image writer -- runs only after machine code has
 exited to the run loop. From that exit on the topmost physical frame reads as
-interpreted frames word for word, one for each scope it stands for, its program
+interpreted frames word for word, but where it called a callee without machine
+code, and so stands with the others
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), one for each scope it stands for, its program
 counter written by the exit; the frames that called it stand below the
 interpreter ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and
 an observer reads one of them where it stands: the headers of its scopes,
@@ -2731,9 +2737,9 @@ r[vm.machine.exited-frame-returns-through-loop]
 A compiled frame an exit made the interpreter's returns only through the run
 loop, the exit having written 0 over its return address, that of a frame a
 return into the return stub threw out among them; a frame that machine code
-pushed and that no one made the interpreter's, one an exit left standing among
-them, returns to the address its own frame holds, is counted against the
-depth limit and is reified only by its own code, so only code with an
+pushed and that no one made the interpreter's, one an exit or a call of a callee
+without machine code left standing among them, returns to the address its own
+frame holds, is counted against the depth limit and is reified only by its own code, so only code with an
 instruction that reifies its own frame tests for a divorce. A divorce leaves the
 address as it is, since the frame still returns to it.
 
@@ -3203,10 +3209,39 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
 
+r[vm.machine.interpreted-callee]
+A call machine code makes of a method, a block, a factory, an initializer or a
+future's computation without machine code leaves the caller's frame, and every
+compiled frame below it, standing as they are
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)). The callee is
+the one the interpreter's own send would push, with the arguments the call
+placed, and lies where a compiled one would: on the call's slots, or just past
+them if it takes other arguments than the call placed, as a block does and the
+handler of a message not understood. The one run loop runs it, after the code has returned to it, so that no native frame is held
+for it and callers and callees may alternate to the depth limit. Its return
+enters the caller's code where the call returns to, with the value where a
+compiled callee's return leaves it. The depth counts the caller's scopes and the
+callee as it would interpreted, the limit is asked before the push, and a call
+refused there, or for want of room, changes nothing and is run by the interpreter
+from its start, as one is that pushes no activation or not one alone, or that is
+made while a step is in progress, an expression is evaluated or a method
+breakpoint is set. The return address the call wrote lies in no register
+afterwards. Whatever keeps the callee from machine code, the call counts against
+no exit budget of its caller's. A callee that gets machine code while it runs
+returns the same way, and its next call goes where its cell then says
+([`vm.machine.cells-follow-entries`](#r-vm.machine.cells-follow-entries)).
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
+[`runtime.unwind`](runtime.md#r-runtime.unwind),
+[`semantics.method.return`](language/semantics.md#r-semantics.method.return)
+
 r[vm.machine.leaf-contract]
 An instruction is lowered as a leaf only if its step runs no Newspeak
 code, cannot collect, reads no other activation's frame -- but for an outer
-local, below -- and pushes nothing; a leaf that allocates places as the interpreter's cold path does, its
+local, below -- and pushes nothing: the one leaf that pushes belongs to no
+instruction, but to the exit stub, for a callee without machine code
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)); a leaf that allocates places as the interpreter's cold path does, its
 scavenge left to the next poll's exit, only the miss, initializer,
 forcing and twin leaves compile and install code, and a leaf answers
 "run again" only before it changed anything but a send's argument slots,
@@ -3635,8 +3670,9 @@ the words that name its scopes' objects and the classes kept for them are the
 collection's too. A bulk forward rewrites the same words.
 
 An exit leaves the frames that called its topmost one standing in the same way,
-a stretch of its own, while the interpreter runs above them. The rebuilt frame's
-continuation says so, and its return enters the frame that called it again, in
+a stretch of its own, while the interpreter runs above them, and a call of a
+callee without machine code leaves all of them. The continuation of the frame
+above -- the rebuilt one, or the callee's -- says so, and its return enters the frame that called it again, in
 the code its call returns to, with the value where the callee's own return would
 have left it. That frame is made the interpreter's instead, whose send takes the
 value, where a stack has no room for the entry and where a collection, a
@@ -4340,6 +4376,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | STEP_DEBUGGER | stress | At the safepoints its schedule picks, stops the run and takes a burst of steps into, over and out, reading the stack at every stop. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.rewound-push-ran-nothing`, `vm.compiler.patched-slot-runs-original-once`, `vm.machine.safepoint-request-bits` |
 | REENTER_LOOPS | stress | Implies OPTIMIZE_EARLY; keeps the budget of every body with an optimized copy installed armed at 0, and every run-out leaves for the interpreter, so that every backward jump a frame of such a body or of a body a caller's copy inlined makes tries the switch into the copy at the poll of its loop's head, its facts checked against the frames. | `vm.machine.switch-into-optimized-code`, `vm.machine.entered-only-at-entries`, `vm.machine.registers-held-between-frame-nodes` |
 | LEAVE_CALLERS | stress | Implies OPTIMIZE_EARLY; at the safepoints its schedule picks, every frame of optimized code that stands, but the innermost, is recorded to leave its code once its callee returns, as one of a copy given up is, so every program returns into the return stub. | `vm.machine.leaving-frames`, `vm.machine.standing-frames`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.optimized-frame-is-interpreters` |
+| INTERPRET_CALLEES | stress | Implies OPTIMIZE_EARLY; every method, block, factory, initializer and future's computation that optimized code calls runs in the interpreter, even one with machine code, so every caller in optimized code stands below an interpreted callee and is returned into. | `vm.machine.interpreted-callee`, `vm.machine.standing-frames`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.observers-after-exit`, `vm.machine.depth-count-agrees` |
 | VERIFY_CACHES | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
 | moving-code | stress | Objects, code and optimized copies moved and given up under one another: compactions move the code of frames whose copies are given up at the same safepoint or stand given up already, so an address a compaction or a leaving frame keeps in a second place is used stale. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.standing-frames`, `vm.machine.leaving-frames` |
 | dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |

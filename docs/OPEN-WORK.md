@@ -25,10 +25,10 @@ of optimized frames, and templates and leaves that take operands -- and the one
 stack. Of the third part, frames stand through a collection, a compile and what
 a debugger asks for that stops nothing ("Frames stand through a collection"
 there), leave their code at the return ("Code is left at the return") and stand
-below the interpreter ("The interpreter runs above standing frames"). Next are
-calls into callees without machine code that leave the caller standing,
-arguments in registers and direct calls, and the escaping blocks of inlined
-methods ("The order of building it" there). The eighth waits for its count.
+below the interpreter, over a callee without machine code too ("The interpreter
+runs above standing frames"). Next are arguments in registers and direct calls,
+and the escaping blocks of inlined methods ("The order of building it" there).
+The eighth waits for its count.
 
 **A shorter `CLAUDE.md`**, right after that branch (the user, 2026-12-24;
 [issue 451](issues/0451-claude-md-is-too-long-to-be-read-as-rules.md)): the

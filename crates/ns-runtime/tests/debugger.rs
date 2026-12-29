@@ -12320,38 +12320,53 @@ ns_runtime::for_each_lowering! {
     /// message, below the kernel's `doesNotUnderstand:` that signalled
     /// it, the shipped filter off so that the machinery alone decides;
     /// going on ends the run as it does without a debugger.
+    // spec: vm.activation.only-senders-callee-on-slots
     fn an_uncaught_message_not_understood_stops_below_does_not_understand(lowering) {
-        let ((reason, shown), result) = raised(
-            MISSING,
-            lowering,
-            |_, remote| {
-                remote.send(Command::SetStepFilters {
-                    shipped: false,
-                    classes: Vec::new(),
-                });
-            },
-            |remote| {
-                expect_step_filters_set(remote);
-                let reason = expect_stop(remote);
-                let shown = first_shown(&stack_trace(remote));
-                continue_stopped(remote);
-                (reason, shown)
-            },
-        );
-        assert_eq!(
-            reason,
-            exception(
-                "MessageNotUnderstood",
-                "an object does not understand #frobnicate",
-                false
-            )
-        );
-        assert_eq!(shown, "Missing>>ask");
-        assert_eq!(
-            result,
-            Err(String::from("an object does not understand #frobnicate"))
-        );
+        the_missing_message_stops_its_sender(lowering, |_| {});
+        // The collections read the frames the stop wrote, the kernel's method
+        // among them, which a compiled send has laid past its slots.
+        #[cfg(debug_assertions)]
+        the_missing_message_stops_its_sender(lowering, |interpreter| {
+            interpreter.set_stress(StressMode::CollectNursery, true);
+        });
     }
+}
+
+fn the_missing_message_stops_its_sender(
+    lowering: Lowering,
+    configure: impl FnOnce(&mut Interpreter),
+) {
+    let ((reason, shown), result) = raised(
+        MISSING,
+        lowering,
+        |interpreter, remote| {
+            configure(interpreter);
+            remote.send(Command::SetStepFilters {
+                shipped: false,
+                classes: Vec::new(),
+            });
+        },
+        |remote| {
+            expect_step_filters_set(remote);
+            let reason = expect_stop(remote);
+            let shown = first_shown(&stack_trace(remote));
+            continue_stopped(remote);
+            (reason, shown)
+        },
+    );
+    assert_eq!(
+        reason,
+        exception(
+            "MessageNotUnderstood",
+            "an object does not understand #frobnicate",
+            false
+        )
+    );
+    assert_eq!(shown, "Missing>>ask");
+    assert_eq!(
+        result,
+        Err(String::from("an object does not understand #frobnicate"))
+    );
 }
 
 /// The golden whose `Halt`s are caught and resumed, then one is not.
@@ -15407,7 +15422,12 @@ mod evaluation {
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
         let before = interpreter.jit_statistics();
-        let scavenges = interpreter.collector_statistics().scavenges;
+        // COLLECT_HEAP's full collections empty eden before it fills.
+        let collected = |interpreter: &Interpreter| {
+            let statistics = interpreter.collector_statistics();
+            statistics.scavenges + statistics.collections
+        };
+        let collections = collected(&interpreter);
         let offset = line_start(DESCENDING, "stops:: stops + 1");
         let ((), result) = debugged_in(
             &mut interpreter,
@@ -15431,7 +15451,7 @@ mod evaluation {
             },
         );
         let after = interpreter.jit_statistics();
-        assert!(interpreter.collector_statistics().scavenges > scavenges);
+        assert!(collected(&interpreter) > collections);
         if runs_in_machine_code(lowering) {
             let compiled = after.optimized_bodies > before.optimized_bodies;
             assert_eq!(compiled, optimizes, "{after:?}");

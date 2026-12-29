@@ -1402,6 +1402,7 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
         StressMode::ForceDeopts,
         StressMode::DiscardOptimized,
         StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
     ] {
         interpreter.set_stress(mode, false);
     }

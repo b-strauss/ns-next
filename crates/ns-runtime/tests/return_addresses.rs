@@ -257,17 +257,18 @@ fn counts_are_the_program_s(lowering: Lowering) -> bool {
 
 /// `run` loops: entered at a push, switched into at a loop's head, gone back
 /// into there after a scavenge, and after a send whose callee left machine
-/// code -- `leaving:` sends a message nothing understands.
+/// code -- `leaving:` sends a message the setter of the slot
+/// `doesNotUnderstand` answers, which machine code leaves for.
 const ENTERED_IN_ITS_MIDDLE: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | doesNotUnderstand ::= nil. |
+    ) (
       leaving: value = (
-        ^value + self missing
+        self missing.
+        ^value + 3
       )
       staying: value = (
         ^value printString size
-      )
-      public doesNotUnderstand: message = (
-        ^3
       )
       public run = (
         |
@@ -333,17 +334,18 @@ ns_runtime::for_each_lowering! {
 /// (`allocating:`), at a loop's head in the copy of the loop's
 /// sender (`folding:`, whose copy inlines `count:`), and called by an
 /// interpreted send, of a method and of a block (`called:`, whose body
-/// machine code leaves at `missing` before it sends them).
+/// machine code leaves at `missing`, which the setter of the slot
+/// `doesNotUnderstand` answers, before it sends them).
 const RETURNED: &str = indoc! {"
-    class Subject = Object new () (
-      public doesNotUnderstand: message = (
-        ^message selector size
-      )
+    class Subject = Object new (
+      | doesNotUnderstand ::= nil. |
+    ) (
       quiet: value = (
         ^value + 1
       )
       leaving: value = (
-        ^value + self missing
+        self missing.
+        ^value + 7
       )
       allocating: limit = (
         |
@@ -380,7 +382,7 @@ const RETURNED: &str = indoc! {"
       )
       called: block = (
         |
-          left = self missing.
+          left = self missing isNil ifTrue: [0] ifFalse: [7].
         |
         ^(quiet: left) + (block value: left) + (quiet: left) + (block value: left)
       )
@@ -442,8 +444,8 @@ ns_runtime::for_each_lowering! {
 }
 
 /// Sends whose call is refused: `deep:` at the depth limit, by its
-/// prologue; `futures`, whose body machine code never runs, by the miss
-/// leaf and the refusing stub; `at:` out of its Array's bounds and `+` of a
+/// prologue; `missing:`, which the setter of a slot `doesNotUnderstand`
+/// answers, by the miss leaf and the refusing stub; `at:` out of its Array's bounds and `+` of a
 /// String, by the mirror method stub; and `value:` of a block that takes two
 /// arguments, by the closure stub. An argument a setter was just sent lies
 /// where that send left it, past the slots of the send it goes to, where the
@@ -454,8 +456,15 @@ const REFUSED: &str = indoc! {"
       |
         numbers = Array new: 3.
         protected kept ::= 0.
+        stranger = Stranger new.
       |
     ) (
+      class Stranger = Object new (
+        | public doesNotUnderstand ::= nil. |
+      ) () : ()
+      asked = (
+        ^(stranger doesNotUnderstand arguments at: 1) printString
+      )
       join: text = (
         ^text , '.'
       )
@@ -493,10 +502,10 @@ const REFUSED: &str = indoc! {"
           text:: text , (attempt: [(self add: 'a' to: index) printString]).
           text:: text , (attempt: [(two value: index) printString]).
           text:: text , (attempt: [(self forward: index with: two and: 5) printString]).
-          text:: text , (attempt: [(self missing: index) printString]).
+          text:: text , (attempt: [stranger missing: index. asked]).
           text:: text , (attempt: [(numbers at: (kept:: 7 + index)) printString]).
           text:: text , (attempt: [(two value: (kept:: index printString)) printString]).
-          text:: text , (attempt: [(self missing: (kept:: index printString)) printString]).
+          text:: text , (attempt: [stranger missing: (kept:: index printString). asked]).
           text:: text , (join: (kept:: index printString)).
           text:: text , (join: (kept:: index printString) to: 'to').
           text:: text , (sizeOf: (kept:: index printString , 'size')) printString.
@@ -570,16 +579,14 @@ const PASSED_LEVEL: &str = indoc! {"
       )
       class Middle = Base new (
         |
+          public doesNotUnderstand ::= nil.
           first = self counted.
           second = Array new: 3.
-          third = self missing.
+          third = [self missing. 7] value.
         |
       ) (
         counted = (
           ^text size
-        )
-        public doesNotUnderstand: message = (
-          ^message selector size
         )
         public sum = (
           ^first + second size + third
@@ -621,7 +628,8 @@ ns_runtime::for_each_lowering! {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ending {
     Returns,
-    /// It leaves machine code at `missing`, which nothing understands.
+    /// It leaves machine code at `missing`, which the setter of the slot
+    /// `doesNotUnderstand` answers.
     Leaves,
     /// It returns non-locally past `apply:`.
     IsCut,
@@ -650,14 +658,13 @@ fn block_program(send: &str, parameters: &str, ending: Ending) -> String {
         });
     let body = match ending {
         Ending::Returns => sum,
-        Ending::Leaves => format!("{sum} + self missing"),
+        Ending::Leaves => format!("self missing. {sum}"),
         Ending::IsCut => format!("^{sum}"),
     };
     formatdoc! {"
-        class Subject = Object new () (
-          public doesNotUnderstand: message = (
-            ^message selector size
-          )
+        class Subject = Object new (
+          | doesNotUnderstand ::= nil. |
+        ) (
           apply: block = (
             ^(block {send}) + 1
           )
@@ -711,19 +718,27 @@ ns_runtime::for_each_lowering! {
 
 /// `floats:` keeps three doubles across a call of each kind, in optimized
 /// code in its raw area, past which its callees' frames lie: one that
-/// returns, one that leaves machine code, one that allocates, one a
+/// returns, one that leaves machine code, one the interpreter runs, one that allocates, one a
 /// non-local return passes, one whose push is refused, and one that runs
 /// into the depth limit.
 const RAW_AREA: &str = indoc! {"
-    class Subject = Object new () (
-      public doesNotUnderstand: message = (
-        ^message selector size
-      )
+    class Subject = Object new (
+      |
+        doesNotUnderstand ::= nil.
+        stranger = Stranger new.
+      |
+    ) (
+      class Stranger = Object new () (
+        public doesNotUnderstand: message = (
+          ^message selector size
+        )
+      ) : ()
       quiet: value = (
         ^value printString size
       )
       leaving: value = (
-        ^value + self missing
+        self missing.
+        ^value + 7
       )
       allocating: value = (
         ^(value printString , 'abcdefgh') size
@@ -755,6 +770,8 @@ const RAW_AREA: &str = indoc! {"
           index:: index + (quiet: index) - (quiet: index).
           first:: first + 0.3.
           index:: index + (leaving: index) - index - 7.
+          first:: first + 0.2.
+          index:: index + (stranger missing: index) - 8.
           second:: second * 0.999.
           index:: index + (allocating: index) - (allocating: index).
           third:: third - 0.7.
@@ -773,7 +790,7 @@ const RAW_AREA: &str = indoc! {"
         ^self
       )
       public at: index = (
-        ^index = 0 ifTrue: [self missing] ifFalse: [index]
+        ^index = 0 ifTrue: [self missing. 7] ifFalse: [index]
       )
       public run = (
         ^floats: 150 limited: false
@@ -805,10 +822,9 @@ ns_runtime::for_each_lowering! {
 /// whose value it adds and takes away again.
 fn doubles_across(send: &str) -> String {
     formatdoc! {"
-        class Subject = Object new () (
-          public doesNotUnderstand: message = (
-            ^message selector size
-          )
+        class Subject = Object new (
+          | doesNotUnderstand ::= nil. |
+        ) (
           deep: depth = (
             ^depth = 0 ifTrue: [0] ifFalse: [1 + (deep: depth - 1)]
           )
@@ -849,7 +865,7 @@ ns_runtime::for_each_lowering! {
     /// where a callee of it left its code, and the printed digits name each.
     // spec: vm.machine.raw-area
     fn doubles_in_a_raw_area_survive_a_refused_call_and_the_depth_limit(lowering) {
-        for (send, is_refused) in [("self missing: index", true), ("limited: index", false)] {
+        for (send, is_refused) in [("index. self missing: index", true), ("limited: index", false)] {
             let source = doubles_across(send);
             let (expected, _) = answers(&source, lowering, None, &["run"]);
             for setting in [Setting::Baseline, Setting::Optimized, Setting::Deoptimizing] {

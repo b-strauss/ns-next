@@ -38,7 +38,7 @@ use crate::interpreter::literals::loaded_literal_object;
 use crate::interpreter::locals::guard_at_entered_level;
 use crate::interpreter::mirror::{self, MachineMirrorAnswer};
 use crate::interpreter::sends::declaration_enclosing_object;
-use crate::interpreter::{Arguments, Mutator, Step, StepArguments};
+use crate::interpreter::{Arguments, Mutator, Signal, Step, StepArguments};
 use crate::jit;
 use crate::mixin::DispatchId;
 use crate::trace_events::ProfileKind;
@@ -49,6 +49,7 @@ use crate::vm::future_of;
 use super::cut::cut;
 use super::macro_assembler::{LeafIndex, Spend};
 use super::materialize;
+use super::stubs::{BlockWord, ExitKind, REFUSED_WITHOUT_MACHINE_CODE};
 use super::{Installed, RunningCode};
 
 /// The leaves, each by its index in `table`.
@@ -445,6 +446,7 @@ fn handed_receiver(mutator: &Mutator<'_>) -> DispatchId {
 fn counting_miss(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let (answer, receiver) = decide_miss::<true>(mutator, arguments);
     let [_, return_address, _] = arguments;
+    let answer = refused_for_stress(mutator, return_address, answer);
     let site = mutator.jit.sending_site(return_address);
     if let Some(site) = &site
         && let Some(profile) = mutator.jit.profile.as_mut()
@@ -676,10 +678,11 @@ fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// machine entry, the receiver, the level and the body's kind handed over in
 /// the machine words (`Heap::hand_machine_initializer`); for a decision that
 /// runs no code, the stub answering its receiver, the instance handed over as
-/// the receiver; and 0, having handed nothing over, for an error, a body
-/// without machine code and a body taking other arguments than the template
-/// placed, so that the exit after the call re-executes the instruction and the
-/// interpreter raises the error or pushes the body.
+/// the receiver; for a body without machine code the stub that refuses the
+/// call, so that the interpreter runs it above the caller; and 0, having
+/// handed nothing over, for an error and a body taking other arguments than
+/// the template placed, so that the exit after the call re-executes the
+/// instruction and the interpreter raises the error or pushes the body.
 fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [_, program_counter, code_address] = arguments;
     let Ok(program_counter) = u32::try_from(program_counter) else {
@@ -689,51 +692,12 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(installed) = mutator.jit.body_at_code_address(address) else {
         unreachable!("internal: a leaf is called from an installed body");
     };
-    let RunningCode {
-        code,
-        feedback_base,
-        ..
-    } = mutator.jit.running_at(&installed, address);
-    let instruction = code.instruction(program_counter as usize);
-    let (Some(call_site), Some(placement)) = (
-        instruction.feedback_site(),
-        jit::sends::call_slots(&code, program_counter),
-    ) else {
-        unreachable!("internal: the initializer leaf is handed {instruction:?}");
-    };
-    let placed = placement.argument_count;
-    let argument_count = usize::from(placed);
-    let instance = mutator.heap.machine_leaf_operand(0);
-    let class = mutator.heap.machine_leaf_operand(1);
-    // The cell machine code read before it called the leaf, which the
-    // decision fills or reads as the interpreter's does.
-    let slot = FeedbackSlot {
-        feedback_base,
-        family_size: code.family_size,
-        call_site,
-    };
-    let decided = match instruction {
-        Instruction::InitializeInstance { .. } => {
-            mutator.initialize_instance(class, instance, argument_count, slot)
-        }
-        Instruction::InitializeSuperclass {
-            steps, selector, ..
-        } => mutator.decide_superclass_initializer_cached(
-            (instance, class.as_object()),
-            steps,
-            selector,
-            argument_count,
-            slot,
-        ),
-        Instruction::InitializeAppliedLevel { steps, .. } => mutator
-            .decide_applied_level_initializer_cached(
-                (instance, class.as_object()),
-                steps,
-                argument_count,
-                slot,
-            ),
-        other => unreachable!("internal: the initializer leaf is handed {other:?}"),
-    };
+    let running = mutator.jit.running_at(&installed, address);
+    let InitializerDecision {
+        decided,
+        placed,
+        slot,
+    } = decide_initializer(mutator, &running, program_counter);
     match decided {
         Ok(Step::Value(instance)) => {
             mutator.heap.hand_machine_receiver(instance);
@@ -775,8 +739,10 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             let literal_base = mutator.heap.literal_base(&code);
             jit::note_entry_by_call(&mut mutator.jit, &code, base, literal_base, None);
             jit::after_compile_trigger_in_leaf(mutator);
-            let Some(address) = jit::machine_entry_address(&mutator.jit, &code, base, None) else {
-                return 0;
+            let address = jit::machine_entry_address(&mutator.jit, &code, base, None);
+            let entered = |entry: &u64| !mutator.jit.refuses_for_stress(code_address, *entry);
+            let Some(address) = address.filter(entered) else {
+                return called_interpreted(mutator, receiver);
             };
             // The body may have been compiled since its cell was written:
             // the next invocation then calls it from the cell.
@@ -800,6 +766,80 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     }
 }
 
+/// The answer of a leaf that decided a call of a body without machine code on
+/// `receiver`: the stub that refuses the call, so that the interpreter runs the
+/// body above the caller (`interpreted_calls`).
+#[cold]
+#[inline(never)]
+fn called_interpreted<'gc>(mutator: &mut Mutator<'gc>, receiver: Value<'gc>) -> u64 {
+    mutator.heap.hand_machine_receiver(receiver);
+    mutator.jit.refusing_stub_address()
+}
+
+/// What an initializer invocation comes to (`decide_initializer`).
+pub(super) struct InitializerDecision<'gc> {
+    pub(super) decided: Result<Step<'gc>, Signal<'gc>>,
+    /// How many arguments the template placed for it.
+    placed: u16,
+    slot: FeedbackSlot,
+}
+
+/// Decides the initializer invocation at `program_counter` of the code
+/// `running`, through the interpreter's own decision, on the instance and the
+/// class object handed over in the machine words. Acts on nothing.
+#[inline(always)]
+pub(super) fn decide_initializer<'gc>(
+    mutator: &mut Mutator<'gc>,
+    running: &RunningCode,
+    program_counter: u32,
+) -> InitializerDecision<'gc> {
+    let instruction = running.code.instruction(program_counter as usize);
+    let (Some(call_site), Some(placement)) = (
+        instruction.feedback_site(),
+        jit::sends::call_slots(&running.code, program_counter),
+    ) else {
+        unreachable!("internal: the initializer leaf is handed {instruction:?}");
+    };
+    let placed = placement.argument_count;
+    let argument_count = usize::from(placed);
+    let instance = mutator.heap.machine_leaf_operand(0);
+    let class = mutator.heap.machine_leaf_operand(1);
+    // The cell machine code read before it called the leaf, which the
+    // decision fills or reads as the interpreter's does.
+    let slot = FeedbackSlot {
+        feedback_base: running.feedback_base,
+        family_size: running.code.family_size,
+        call_site,
+    };
+    let decided = match instruction {
+        Instruction::InitializeInstance { .. } => {
+            mutator.initialize_instance(class, instance, argument_count, slot)
+        }
+        Instruction::InitializeSuperclass {
+            steps, selector, ..
+        } => mutator.decide_superclass_initializer_cached(
+            (instance, class.as_object()),
+            steps,
+            selector,
+            argument_count,
+            slot,
+        ),
+        Instruction::InitializeAppliedLevel { steps, .. } => mutator
+            .decide_applied_level_initializer_cached(
+                (instance, class.as_object()),
+                steps,
+                argument_count,
+                slot,
+            ),
+        other => unreachable!("internal: the initializer leaf is handed {other:?}"),
+    };
+    InitializerDecision {
+        decided,
+        placed,
+        slot,
+    }
+}
+
 /// The forcing leaf, which `ResolveFuture`'s template calls for a future
 /// it does not see through inline (`jit::closures::resolve_future`):
 /// decides the instruction whose operand is `arguments[0]` as the
@@ -812,11 +852,11 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// and its class handed over in the machine words as the callee's
 /// receiver and current class (`Heap::hand_machine_callee`); for a value
 /// the decision answers, the stub answering its receiver, the value
-/// handed over as the receiver; and 0, having handed nothing over, for a
-/// `resolve` without machine code, so that the exit after the call
-/// re-executes the instruction and the interpreter pushes it.
+/// handed over as the receiver; and for a `resolve` without machine code the
+/// stub that refuses the call, so that the interpreter runs it above the
+/// caller.
 fn forcing(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [operand, ..] = arguments;
+    let [operand, _, code_address] = arguments;
     let value = mutator.heap.machine_value(operand);
     let decided = match mutator.as_future(value) {
         Some(future) => mutator.forcing(future),
@@ -844,9 +884,10 @@ fn forcing(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             );
             jit::after_compile_trigger_in_leaf(mutator);
             let key = jit::entry_key(&mutator.heap, &method.code, receiver, Some(defining_class));
-            let Some(address) = jit::machine_entry_address(&mutator.jit, &method.code, base, key)
-            else {
-                return 0;
+            let address = jit::machine_entry_address(&mutator.jit, &method.code, base, key);
+            let entered = |entry: &u64| !mutator.jit.refuses_for_stress(code_address, *entry);
+            let Some(address) = address.filter(entered) else {
+                return called_interpreted(mutator, receiver);
             };
             mutator.heap.hand_machine_callee(receiver, defining_class);
             address
@@ -865,7 +906,25 @@ fn forcing(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// jump to -- compiling the callee first if it is due -- or 0, at which the
 /// stub refuses the call so that the interpreter runs the send.
 fn miss(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    decide_miss::<false>(mutator, arguments).0.address()
+    let (answer, _) = decide_miss::<false>(mutator, arguments);
+    refused_for_stress(mutator, arguments[1], answer).address()
+}
+
+/// `answer`, or the refusal of a call the stress mode `INTERPRET_CALLEES` has
+/// the interpreter run (`JitState::refuses_for_stress`).
+#[inline(always)]
+fn refused_for_stress(
+    mutator: &Mutator<'_>,
+    return_address: u64,
+    answer: MissAnswer,
+) -> MissAnswer {
+    if cfg!(debug_assertions)
+        && let MissAnswer::Enter(entry) | MissAnswer::EnterStub(entry) = answer
+        && mutator.jit.refuses_for_stress(return_address, entry)
+    {
+        return MissAnswer::Refuse(crate::trace_events::MissOutcome::RefusedNoMachineEntry);
+    }
+    answer
 }
 
 /// The miss leaf's decision, and the receiver's dispatch id in the
@@ -1125,6 +1184,19 @@ fn sending<'gc>(
     callee_address: u64,
     return_address: u64,
 ) -> SendFacts<'gc> {
+    let facts = unrecorded_send(mutator, callee_address, return_address);
+    #[cfg(test)]
+    super::inlining_tests::record_leaf_send(mutator, return_address, facts.send.selector);
+    facts
+}
+
+/// `sending` for a send a leaf was called for before.
+#[inline(always)]
+pub(super) fn unrecorded_send<'gc>(
+    mutator: &mut Mutator<'gc>,
+    callee_address: u64,
+    return_address: u64,
+) -> SendFacts<'gc> {
     let address = materialize::return_address_of(return_address);
     let Some(call) = mutator.jit.return_call(address) else {
         unreachable!("internal: a send's call returns into an installed body");
@@ -1137,8 +1209,6 @@ fn sending<'gc>(
     let Some(send) = running.code.cached_send(program_counter as usize) else {
         unreachable!("internal: only a cached send calls through its cell");
     };
-    #[cfg(test)]
-    super::inlining_tests::record_leaf_send(mutator, &running, program_counter, send.selector);
     let current_class = match send.kind {
         CachedSendKind::Public { .. } => None,
         CachedSendKind::Lexical { .. } | CachedSendKind::Super => {
@@ -1423,10 +1493,18 @@ fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     materialize::walk_exit(mutator, frame_address)
 }
 
-/// The exit stub's question whether the frames stand through the safepoint
-/// the exit asks for (`standing::stands`).
+/// The exit stub's question whether the frames stand: below a callee without
+/// machine code that they called, pushed here for the interpreter
+/// (`interpreted_calls::call`), or through the safepoint the exit asks for
+/// (`standing::stands`).
 fn stands(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, kind, code_address] = arguments;
+    let refused = kind == ExitKind::PushRefused as u64
+        && mutator.jit.block.get(BlockWord::ExitProgramCounter.index())
+            == u64::from(REFUSED_WITHOUT_MACHINE_CODE);
+    if refused && super::interpreted_calls::call(mutator, frame_address) {
+        return 1;
+    }
     u64::from(super::standing::stands(
         mutator,
         frame_address,

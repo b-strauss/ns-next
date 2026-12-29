@@ -534,7 +534,8 @@ fn a_stress_mode_of_the_environment_leaves_optimize_early_alone() -> Result<(), 
             | StressMode::ForceDeopts
             | StressMode::DiscardOptimized
             | StressMode::ReenterLoops
-            | StressMode::LeaveCallers => &[],
+            | StressMode::LeaveCallers
+            | StressMode::InterpretCallees => &[],
             _ => &["OPTIMIZE_EARLY"],
         };
         assert_eq!(run(&[mode], false), expected, "{mode:?}");

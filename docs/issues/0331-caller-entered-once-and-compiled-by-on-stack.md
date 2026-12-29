@@ -11,18 +11,40 @@ related: [12]
 
 ### What happens
 
-While a callee it calls in its loop is abandoned, every call is refused, the
-caller exits at each and switches back in at its next backward jump, so it
-spends its own exit budget and is abandoned too. Its revival waits for its
-interpreted entries or for collections, and a caller entered once in a run that
-allocates nothing gets neither, so its loop runs interpreted to its end, calling
-the revived callee's machine code through the call stub.
+A loop whose own instructions leave machine code once in many turns -- a send
+no leaf answers, a message a slot handles -- switches back in at its next
+backward jump and spends its body's exit budget over the run, so that the body
+is abandoned. Its revival waits for its interpreted entries or for collections,
+and a body entered once in a run that allocates nothing gets neither, so its
+loop runs interpreted to its end.
+
+A callee without machine code causes none of this: the interpreter runs it above
+its caller's standing frame, and the call spends none of the caller's budget
+([issue
+82](0082-call-from-machine-code-into-callee-without-machine.md)).
 
 ### Program that shows it
 
-`crates/ns-runtime/tests/jit.rs`,
-`a_rare_exit_without_allocation_does_not_end_a_long_run_interpreted`
-(`run:exitEvery:`).
+```
+class Subject = Object new (
+  | doesNotUnderstand ::= nil. |
+) (
+  public run: count exitEvery: period = (
+    | index ::= 0. next ::= period. |
+    [index < count] whileTrue: [
+      index:: index + 1.
+      index = next ifTrue: [
+        next:: next + period.
+        self missing
+      ]
+    ].
+    ^index
+  )
+) : ()
+```
+
+`run: 10000000 exitEvery: 1000` leaves at `self missing`, which the setter of
+the slot answers, 64 times and is abandoned.
 
 ### Where
 

@@ -133,6 +133,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         site_slot_hits: after.site_slot_hits - before.site_slot_hits,
         called_entries: after.called_entries - before.called_entries,
         exits: after.exits - before.exits,
+        interpreted_calls: after.interpreted_calls - before.interpreted_calls,
         pushes_refused: after.pushes_refused - before.pushes_refused,
         stack_growths: after.stack_growths - before.stack_growths,
         stack_growth_refusals: after.stack_growth_refusals - before.stack_growth_refusals,
@@ -789,12 +790,14 @@ ns_runtime::for_each_lowering! {
 /// interpreter runs: `allocate:`'s machine code runs below
 /// `allocateFrom:`'s, called through its cell, or below the interpreter's
 /// send. From the twentieth round on, `allocate:` first sends `start`,
-/// whose machine code exits at its send of a message the class's
-/// `doesNotUnderstand:` answers with 0, so that `allocate:`'s frame,
-/// materialized with it, goes on in its machine code when `start`
+/// whose machine code exits at its send of a message the setter of the
+/// class's slot `doesNotUnderstand` answers, so that `allocate:`'s frame,
+/// which stands below it, goes on in its machine code when `start`
 /// returns to it, and its loop runs there.
 const ALLOCATING_CALLEE: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       allocate: round = (
         |
           index ::= round < 20 ifTrue: [0] ifFalse: [self start].
@@ -810,9 +813,7 @@ const ALLOCATING_CALLEE: &str = indoc! {"
         ^self allocate: round
       )
       start = (
-        ^self unknownStart
-      )
-      public doesNotUnderstand: message = (
+        self unknownStart.
         ^0
       )
       public run = (
@@ -1134,9 +1135,10 @@ fn pins_the_tiers(lowering: Lowering) -> bool {
 /// optimized code passes, the stress mode `DISCARD_OPTIMIZED`. The stress mode
 /// `WIDEN_INSTRUCTIONS` changes no machine code's decision. The stress mode
 /// `REENTER_LOOPS` leaves baseline code at every backward jump of a body with a
-/// copy, and the stress mode `LEAVE_CALLERS` a copy where its frames' callees
-/// return.
-const MODES_THAT_CHANGE_THE_COPY: [StressMode; 14] = [
+/// copy, the stress mode `LEAVE_CALLERS` a copy where its frames' callees
+/// return, and the stress mode `INTERPRET_CALLEES` has a copy's callees
+/// interpreted.
+const MODES_THAT_CHANGE_THE_COPY: [StressMode; 15] = [
     StressMode::MoveObjects,
     StressMode::CollectHeap,
     StressMode::CollectNursery,
@@ -1151,6 +1153,7 @@ const MODES_THAT_CHANGE_THE_COPY: [StressMode; 14] = [
     StressMode::PauseDebugger,
     StressMode::ReenterLoops,
     StressMode::LeaveCallers,
+    StressMode::InterpretCallees,
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1514,8 +1517,8 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `run:` loops over `ask:`, whose send the `Answerer` that `exiting` sets
-/// does not understand and answers through its `doesNotUnderstand:`:
-/// machine code leaves there, at every call. The `Understanding` that
+/// does not understand and the setter of its slot `doesNotUnderstand`
+/// answers: machine code leaves there, at every call. The `Understanding` that
 /// `staying` sets understands it, so that `run:` gets its copy.
 #[cfg(debug_assertions)]
 const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
@@ -1529,13 +1532,13 @@ const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
           ^1
         )
       ) : ()
-      class Answerer = Object new () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      ) : ()
+      class Answerer = Object new (
+        | public doesNotUnderstand ::= nil. |
+      ) () : ()
       ask: value = (
-        ^value + answerer unknown
+        | answer |
+        answer:: answerer unknown.
+        ^value + (answer == answerer ifTrue: [1] ifFalse: [answer])
       )
       public staying = (
         answerer:: Understanding new.
@@ -5620,11 +5623,10 @@ fn a_caller_of_callees_never_compiled() -> String {
     "}
 }
 
-/// A call the miss leaf refuses because its callee has no machine code
-/// yet -- never compiled, or freed by a compaction and counting its
-/// entries again -- is not counted against the caller, whose code it
-/// says nothing of: a caller of more such callees than its exit budget
-/// is not abandoned. Under the stress mode `COMPACT_CODE`, whose compactions
+/// A callee that has no machine code yet -- never compiled, or freed by a
+/// compaction and counting its entries again -- runs above its caller, which
+/// leaves nothing: a caller of more such callees than its exit budget is
+/// not abandoned. Under the stress mode `COMPACT_CODE`, whose compactions
 /// free every callee between two of its caller's calls, every call of a loop
 /// was refused this way, and the loop's body abandoned.
 #[test]
@@ -5643,7 +5645,8 @@ fn a_caller_of_callees_never_compiled_is_not_abandoned() {
     if a_stress_mode_is_on() {
         return;
     }
-    assert!(statistics.pushes_refused >= 64, "{statistics:?}");
+    assert!(statistics.interpreted_calls >= 64, "{statistics:?}");
+    assert_eq!(statistics.pushes_refused, 0, "{statistics:?}");
 }
 
 /// Whether the stress mode `COMPACT_CODE` is the one stress mode the
@@ -5708,16 +5711,16 @@ fn zone_bytes_compiled_by(source: &str, selector: &str) -> usize {
     interpreter.table_sizes().zone_used_bytes - stubs
 }
 
-/// A call refused for a callee whose compile the exhausted zone holds is
-/// counted against its caller: the zone retries the compile only after a
-/// growing number of held ones, so that a hot caller would exit at every
-/// call, and its abandonment stops that, and gives the zone room back.
+/// A callee whose compile the exhausted zone holds, to be tried again only
+/// after a growing number of held ones, runs above its caller, which stays in
+/// its code however often it calls it: what the zone does spends nothing of
+/// the caller's budget.
 /// The zone holds its stubs, `large:` and half of `sweep:`: `large:`
 /// fits the zone emptied -- a body larger than that is refused for good,
 /// and its calls refused by the refusing stub -- but not beside
 /// `sweep:`, which the compaction keeps while it runs.
 #[test]
-fn a_caller_of_a_callee_the_exhausted_zone_holds_is_abandoned() {
+fn a_caller_of_a_callee_the_exhausted_zone_holds_is_not_abandoned() {
     let source = a_caller_of_a_callee_the_zone_cannot_hold();
     let expected: i64 = (0..TURNS_PAST_THE_BUDGET)
         .map(|value| (0..200).map(|index| value + index).sum::<i64>())
@@ -5739,7 +5742,10 @@ fn a_caller_of_a_callee_the_exhausted_zone_holds_is_abandoned() {
         return;
     }
     let statistics = interpreter.jit_statistics();
-    assert!(statistics.abandoned_bodies >= 1, "{statistics:?}");
+    assert_eq!(statistics.abandoned_bodies, 0, "{statistics:?}");
+    assert_eq!(statistics.exits, 0, "{statistics:?}");
+    let calls = TURNS_PAST_THE_BUDGET.unsigned_abs();
+    assert_eq!(statistics.interpreted_calls, calls, "{statistics:?}");
     assert_eq!(statistics.refused_bodies, refused_before, "{statistics:?}");
 }
 
@@ -5877,8 +5883,8 @@ ns_runtime::for_each_lowering! {
 /// A loop calling `step:at:` 3,100 times, whose budget runs out after a
 /// few hundred calls, so that the loop's calls enter its optimized code;
 /// from the 3,001st call on `step:at:` sends `probe:`, a site that ran on
-/// `self` alone, to a `Stranger`, which answers it in its own
-/// `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `self` alone, to a `Stranger`, where the setter of its slot
+/// `doesNotUnderstand` answers it, which machine code leaves to the
 /// interpreter: an exit of the optimized code at every call. The site
 /// ran, so its send is no trap: a send never executed is one, which
 /// counts against no budget. `self`'s `probe:` weighs more than the
@@ -5888,13 +5894,12 @@ const EXITING_HOT_LOOP: &str = indoc! {"
     class Subject = Object new (
       | stranger = Stranger new. |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       step: target at: value = (
-        ^target probe: value
+        target probe: value.
+        ^1
       )
       public probe: value = (
         ^value + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
@@ -5940,7 +5945,7 @@ ns_runtime::for_each_lowering! {
     /// and exit, so that its bodies are never compiled.
     fn an_optimized_body_that_keeps_exiting_is_abandoned_and_baseline_stays(lowering) {
         let (answer, statistics) = run_abandoning(EXITING_HOT_LOOP, lowering);
-        assert_eq!(answer, 2999 * 3000 / 2 + 100);
+        assert_eq!(answer, 3100);
         if pins_the_tiers(lowering) {
             assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_exits, 64, "{statistics:?}");
@@ -6189,14 +6194,16 @@ const MODES_THAT_POLL_OUT: [StressMode; 10] = [
 /// The stress modes under which every body is compiled at its first
 /// entry: the stress mode `COMPILE_EARLY`, and the stress mode
 /// `OPTIMIZE_EARLY`, which the stress modes `FORCE_DEOPTS`,
-/// `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS` turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [StressMode; 6] = [
+/// `DISCARD_OPTIMIZED`, `REENTER_LOOPS`, `LEAVE_CALLERS` and
+/// `INTERPRET_CALLEES` turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [StressMode; 7] = [
     StressMode::CompileEarly,
     StressMode::OptimizeEarly,
     StressMode::ForceDeopts,
     StressMode::DiscardOptimized,
     StressMode::ReenterLoops,
     StressMode::LeaveCallers,
+    StressMode::InterpretCallees,
 ];
 
 /// Whether the environment turns on a stress mode, other than the stress mode
@@ -6317,8 +6324,8 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// `step:`'s send of a message its class answers in its own
-    /// `doesNotUnderstand:`, whose handler machine code leaves to the
+    /// `step:`'s send of a message the setter of its class's slot
+    /// `doesNotUnderstand` answers, which machine code leaves to the
     /// interpreter, leaves machine code inside the callee at every call:
     /// `loop:`'s frame stands, and once `step:` returns, `loop:` goes on in
     /// its machine code, so that its loop runs there rather than in the
@@ -6327,12 +6334,12 @@ ns_runtime::for_each_lowering! {
     fn a_returned_to_frame_resumes_in_machine_code(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
-              class Stepper = () (
+              class Stepper = (
+                | public doesNotUnderstand ::= nil. |
+              ) (
                 public step: value = (
-                  ^value printString size + self nothing
-                )
-                public doesNotUnderstand: message = (
-                  ^0
+                  self nothing.
+                  ^value printString size
                 )
                 public loop: stepper = (
                   |
@@ -6355,6 +6362,8 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
+        // A copy of `loop:` inlines `step:`.
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
@@ -6439,19 +6448,20 @@ ns_runtime::for_each_lowering! {
             assert!(done.compiled_bodies >= 2, "`sumWith:count:`, then `add:` by the miss");
             // `Adder`'s accessor answers the class in its stub; `new`, the
             // factory's first send from machine code, has the miss count its
-            // body's first entry and refuse the call, so that `run:` leaves
-            // there; `add:`'s miss compiles it.
+            // body's first entry and refuse the call, so that the
+            // interpreter runs it above `run:`; the misses of
+            // `sumWith:count:` and `add:` compile them.
             assert_eq!(
-                done.miss_leaf_calls, 2,
-                "the two sends that found no machine entry"
+                done.miss_leaf_calls, 3,
+                "the three sends that found no machine entry"
             );
             assert!(done.compiled_calls >= 9_000, "{}", done.compiled_calls);
-            assert_eq!(done.send_exits, 1, "`run:` leaves at the one send it does not make");
+            assert_eq!(done.interpreted_calls, 1, "`new`");
+            assert_eq!(done.exits, 0, "`run:` stands below it");
             assert_eq!(
-                done.machine_entries, 2,
-                "`run:`, compiled at the host's push, is entered there, and `sumWith:count:`, \
-                 compiled at the interpreter's push after `run:` left, is entered there; `add:` \
-                 only through compiled calls"
+                done.machine_entries, 1,
+                "`run:`, compiled at the host's push, is entered there; the others only through \
+                 compiled calls"
             );
         }
         // The factory's second send from machine code: its miss counts the
@@ -6468,8 +6478,8 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A callee whose send of a message its class answers in its own
-    /// `doesNotUnderstand:`, whose handler machine code leaves to the
+    /// A callee whose send of a message the setter of its class's slot
+    /// `doesNotUnderstand` answers, which machine code leaves to the
     /// interpreter, leaves its machine code on every call: the interpreted loop of the first
     /// run calls it once it is compiled (`jit::called`), the exit
     /// materializes it and the interpreter runs the rest of it. Once it
@@ -6482,7 +6492,9 @@ ns_runtime::for_each_lowering! {
     /// as the one before.
     fn a_body_that_keeps_leaving_is_abandoned(lowering) {
         let source = indoc! {"
-            class Subject = Object new () (
+            class Subject = Object new (
+              | public doesNotUnderstand ::= nil. |
+            ) (
               twice: value = (
                 ^value + value
               )
@@ -6490,10 +6502,7 @@ ns_runtime::for_each_lowering! {
                 |
                   doubled = self twice: value.
                 |
-                ^doubled + self one.
-              )
-              public doesNotUnderstand: message = (
-                ^1
+                ^doubled + ((self one == self) ifTrue: [1] ifFalse: [0]).
               )
               public run = (
                 |
@@ -8981,8 +8990,8 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `count` classes whose `step:` sends a message their
-/// `doesNotUnderstand:` answers, whose handler machine code leaves to the
+/// `count` classes whose `step:` sends a message the setter of
+/// their slot `doesNotUnderstand` answers, which machine code leaves to the
 /// interpreter, sent at one site of a loop in turn: with two to four the site
 /// is polymorphic, its callee reached through its block's cells; with five
 /// or more it is megamorphic, reached through the global cache's rows.
@@ -9009,7 +9018,9 @@ fn leaving_through(count: usize) -> String {
             steppers = Array new: {count}.
           |
         {fills}    ) (
-              class Stepper1 = () (
+              class Stepper1 = (
+                | public doesNotUnderstand ::= nil. |
+              ) (
                 twice: value = (
                   ^value + value
                 )
@@ -9017,10 +9028,7 @@ fn leaving_through(count: usize) -> String {
                   |
                     doubled = self twice: value.
                   |
-                  ^doubled + self one.
-                )
-                public doesNotUnderstand: message = (
-                  ^1
+                  ^doubled + ((self one == self) ifTrue: [1] ifFalse: [0]).
                 )
               )
         {classes}      public run = (
@@ -9094,11 +9102,10 @@ ns_runtime::for_each_lowering! {
     /// (`Interpreter::set_jit_futures_exit`), so it exits at once -- is
     /// refused by the miss leaf, which writes the cells the decision went
     /// through afresh, naming the refusing stub: the site's later sends
-    /// exit at once rather than calling the miss leaf again. `run` sends
-    /// it once, before its loop, which only makes `run` worth compiling:
-    /// a call in the loop would leave machine code at every turn, the
-    /// loop's backward jump switching back in (`jit::at_back_edge`), until
-    /// `run` had spent its exit budget and were abandoned.
+    /// have the interpreter run it at once rather than calling the miss leaf
+    /// again. `run` sends it once, before its loop, which only makes `run`
+    /// worth compiling.
+    // spec: vm.machine.interpreted-callee
     fn a_callee_never_compiled_is_refused_without_the_miss_leaf(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
@@ -9129,7 +9136,8 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answer, 4951);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(done.machine_entries >= 1, "`run`, which loops, is entered");
-            assert_eq!(done.send_exits, 1, "the call of `step:` is refused");
+            assert_eq!(done.interpreted_calls, 1, "the call of `step:` is refused");
+            assert_eq!(done.exits, 0, "and leaves `run` standing");
             assert_eq!(done.miss_leaf_calls, 0, "by the refusing stub, not the miss leaf");
         }
     }
@@ -9142,10 +9150,7 @@ ns_runtime::for_each_lowering! {
 /// before `run`'s loop, each run to the next class: with two to four the
 /// site is polymorphic, its callee reached through its block's slots; with
 /// five or more megamorphic, reached through the global cache's rows. The
-/// loop only makes `run` worth compiling: a call in it would leave machine
-/// code at every turn, the loop's backward jump switching back in
-/// (`jit::at_back_edge`), until `run` had spent its exit budget and were
-/// abandoned.
+/// loop only makes `run` worth compiling.
 fn refused_through(count: usize) -> String {
     let fills: String = (1..=count)
         .map(|index| format!("      steppers at: {index} put: Stepper{index} new.\n"))
@@ -9226,9 +9231,10 @@ ns_runtime::for_each_lowering! {
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
                 assert!(done.machine_entries >= 1, "{count} classes: `run` is entered");
                 assert_eq!(
-                    done.send_exits, count as u64,
+                    done.interpreted_calls, count as u64,
                     "{count} classes: each run's call is refused"
                 );
+                assert_eq!(done.exits, 0, "{count} classes: `run` stands");
                 assert_eq!(
                     done.miss_leaf_calls, 0,
                     "{count} classes: by the refusing stub, not the miss leaf"
@@ -9818,8 +9824,8 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `POINTS` with a send in `Point`'s initializer of a message `Point`
-/// answers in its own `doesNotUnderstand:`, whose handler machine code
+/// `POINTS` with a send in `Point`'s initializer of a message the
+/// setter of `Point`'s slot `doesNotUnderstand` answers, which machine code
 /// leaves to the interpreter, and, past the hundredth instance, a message
 /// nothing understands: every instantiation leaves machine code inside
 /// the initializers the compiled factory calls, and the last one ends the
@@ -9833,15 +9839,12 @@ const POINTS_LEAVING: &str = indoc! {"
     ) (
       class Point x: ax y: ay = Object new (
         |
-          public x = ax + self zero.
+          public doesNotUnderstand ::= nil.
+          public x = ax + ((self zero == self) ifTrue: [0] ifFalse: [0]).
           public y = ay.
           public checked = ax > 100 ifTrue: [nil frobnicate].
         |
-      ) (
-        public doesNotUnderstand: message = (
-          ^0
-        )
-      )
+      ) ()
       class Point3 x: ax y: ay z: az = Point x: ax y: ay (
         |
           public z = az.
@@ -11623,14 +11626,17 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `a` exits at its send of a message nothing understands, after a loop
+/// `a` exits at its send of a message the setter of the slot
+/// `doesNotUnderstand` answers, after a loop
 /// that has its body compiled under either lowering; `b` runs to its
 /// return; `callB` sends `b`, and `callBOnce` sends it from a body run
 /// only once, and so interpreted; `apply:` sends `value:` to a block
 /// `makeBlock` makes; `makeAndRun` makes a block in its own machine code
 /// and sends it.
 const MOVING: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       public a = (
         |
           index ::= 0.
@@ -11638,7 +11644,7 @@ const MOVING: &str = indoc! {"
         [index < 3] whileTrue: [
           index:: index + 1.
         ].
-        ^self missing
+        ^((self missing == self) ifTrue: [1] ifFalse: [0])
       )
       public b = (
         |
@@ -11680,9 +11686,6 @@ const MOVING: &str = indoc! {"
           index:: index + 1.
         ].
         ^[:value | value + index] value: 10
-      )
-      public doesNotUnderstand: message = (
-        ^1
       )
     ) : ()
 "};
@@ -12286,8 +12289,8 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `count` methods `leave0`, `leave1`, ..., each looping and then sending
-/// a message the class's `doesNotUnderstand:` answers, which machine code
-/// leaves to the interpreter, and for each a `drive` sending it 70 times,
+/// a message the setter of the class's slot `doesNotUnderstand` answers,
+/// which machine code leaves to the interpreter, and for each a `drive` sending it 70 times,
 /// past the exit budget; and `hot`, which loops and leaves nowhere.
 fn leaving_bodies(count: usize) -> String {
     let methods: String = (0..count)
@@ -12300,7 +12303,7 @@ fn leaving_bodies(count: usize) -> String {
                     [index < 2] whileTrue: [
                       index:: index + 1.
                     ].
-                    ^self missing{index} + index
+                    ^((self missing{index} == self) ifTrue: [1] ifFalse: [0]) + index
                   )
                   drive{index} = (
                     |
@@ -12320,7 +12323,9 @@ fn leaving_bodies(count: usize) -> String {
         .map(|index| format!("    total:: total + self drive{index}.\n"))
         .collect();
     formatdoc! {"
-        class Subject = Object new () (
+        class Subject = Object new (
+          | public doesNotUnderstand ::= nil. |
+        ) (
         {methods}  public run = (
             |
               total ::= 0.
@@ -12337,9 +12342,6 @@ fn leaving_bodies(count: usize) -> String {
               index:: index + 1.
             ].
             ^sum
-          )
-          public doesNotUnderstand: message = (
-            ^1
           )
         ) : ()
     "}
@@ -12488,13 +12490,15 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `leave:`, which loops and then, when its argument is 0, sends a message
-/// the class's `doesNotUnderstand:` answers, which machine code leaves to
-/// the interpreter; `callLeave:`, which sends it ten times from a loop;
+/// the setter of the class's slot `doesNotUnderstand` answers, which
+/// machine code leaves to the interpreter; `callLeave:`, which sends it ten times from a loop;
 /// and `drive:`, which sends it a thousand times, its argument 0 -- an
 /// exit -- only at the turn `drive:`'s argument names.
 #[cfg(debug_assertions)]
 const DECAYING: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       public leave: flag = (
         |
           index ::= 0.
@@ -12502,7 +12506,7 @@ const DECAYING: &str = indoc! {"
         [index < 2] whileTrue: [
           index:: index + 1.
         ].
-        flag = 0 ifTrue: [^self missing + index].
+        flag = 0 ifTrue: [^((self missing == self) ifTrue: [1] ifFalse: [0]) + index].
         ^index
       )
       public callLeave: flag = (
@@ -12526,9 +12530,6 @@ const DECAYING: &str = indoc! {"
           index:: index + 1.
         ].
         ^sum
-      )
-      public doesNotUnderstand: message = (
-        ^1
       )
     ) : ()
 "};
@@ -12616,15 +12617,11 @@ ns_runtime::for_each_lowering! {
         let second = since(interpreter.jit_statistics(), before);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert_eq!(decayed.revived_bodies, 1, "`leave:` is revived");
-            // The miss refuses the first call, which counts nothing; the
-            // interpreter's push of `leave:` counts its first entry, and the
-            // loop's next backward jump switches back into `callLeave:`'s
-            // machine code (`jit::at_back_edge`), whose next call through
-            // the miss stub compiles `leave:` and calls it.
-            assert!(
-                first.back_edge_switches >= 1,
-                "the rest of the run went back into machine code: {first:?}"
-            );
+            // The miss counts `leave:`'s first entry and refuses the first
+            // call, whose push above `callLeave:` counts the second and
+            // compiles it.
+            assert_eq!(first.interpreted_calls, 1, "{first:?}");
+            assert_eq!(first.exits, 0, "`callLeave:` stands: {first:?}");
             assert!(
                 first.compiled_calls >= 1,
                 "and called `leave:`'s machine code: {first:?}"
@@ -12648,8 +12645,7 @@ ns_runtime::for_each_lowering! {
     fn a_body_that_always_exits_compiles_at_most_once_per_two_scavenges(lowering) {
         let (mut interpreter, class) = load_with(DECAYING, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        // Compiles `leave:` and the `doesNotUnderstand:` handler once, and
-        // abandons `leave:`.
+        // Compiles `leave:` once, and abandons it.
         spend_the_exit_budget(&mut interpreter, &subject);
         let before = interpreter.jit_statistics();
         for _ in 0..20 {
@@ -12708,21 +12704,34 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `hot:`, which loops and then, when its argument is 0, sends
-/// `valueWithArguments:` to a block it holds, with an Array it holds too,
-/// whose mirror send leaves machine code: `valueWithArguments:` exits at
-/// every call until it is abandoned, and from then on its refused call is
-/// an exit of `hot:`'s. The interpreter runs both without allocating, so
-/// `hot: 0` exits and `hot: 1` does not, and neither allocates.
+/// `hot:`, which loops and then, when its argument is 0, compares two `Pair`s
+/// it holds, whose slots answer `=` themselves, so that the leaf of `=`
+/// declines and `hot:` leaves machine code there. The methods of the kernel
+/// that then compare the slots leave at their mirror sends in turn. None of
+/// it allocates, so `hot: 0` exits and `hot: 1` does not, and neither
+/// allocates.
 /// `run:exitEvery:` sends `hot:` `count` times from a loop, its argument 0
 /// at every `period`th turn.
 const ALLOCATION_FREE: &str = indoc! {"
-    class Subject = Object new (
+    class Subject = Value new (
       |
-        refuse = [:candidate | false].
-        once = {0}.
+        first = Pair with: Different new.
+        second = Pair with: Different new.
       |
     ) (
+      class Different = Value new () (
+        public = other = (
+          ^false
+        )
+        public hash = (
+          ^0
+        )
+      )
+      class Pair with: anObject = Value new (
+        |
+          public held = anObject.
+        |
+      ) ()
       public hot: value = (
         |
           index ::= 0.
@@ -12731,7 +12740,7 @@ const ALLOCATION_FREE: &str = indoc! {"
           index:: index + 1.
         ].
         ^value = 0
-          ifTrue: [(refuse valueWithArguments: once) ifTrue: [0] ifFalse: [2]]
+          ifTrue: [first = second ifTrue: [0] ifFalse: [2]]
           ifFalse: [index]
       )
       public run: count exitEvery: period = (
@@ -12793,23 +12802,17 @@ ns_runtime::for_each_lowering! {
     /// calls is abandoned at its sixty-fourth exit all the same, and
     /// revived once it has been entered interpreted often enough, so that
     /// a long run goes on calling its machine code. Its caller, entered
-    /// once and compiled by on-stack replacement, spends its own exit
-    /// budget on the refused calls while the callee is abandoned, and is
-    /// abandoned for the rest of the test: the callee's machine code is
-    /// then called from the interpreter through the call stub, which the
-    /// last run's assertion admits beside a call through the caller's cell
-    /// (`docs/issues/0331-caller-entered-once-and-compiled-by-on-stack.md`).
+    /// once and compiled by on-stack replacement, stays in its code while the
+    /// interpreter runs the callee above it, and then calls the callee's
+    /// again.
     fn a_rare_exit_without_allocation_does_not_end_a_long_run_interpreted(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
-        // `valueWithArguments:` is compiled too, and leaves at its mirror
-        // send: the
-        // first 64 rare exits are its own, and abandon it, and from then
-        // on its refused call is `hot:`'s exit. `hot:` is abandoned at
-        // about the 128,000th call and revived 4,096 interpreted calls
-        // later; its next abandonment would come 64,000 calls after that.
+        // `hot:` is abandoned at about the 64,000th call and revived 4,096
+        // interpreted calls later; its next abandonment comes 64,000 calls
+        // after that, and its revival 8,192 calls later still.
         let count = if measured { 150_000 } else { 10_000 };
         let (long_run, collected) = run_allocation_free(&mut interpreter, &subject, count, 1_000);
         let (last, _) = run_allocation_free(&mut interpreter, &subject, 1_000, 2_000);
@@ -12817,20 +12820,15 @@ ns_runtime::for_each_lowering! {
             assert!(!collected, "the run allocates nothing");
             assert!(
                 long_run.abandoned_bodies >= 2,
-                "`valueWithArguments:` and `hot:` spent their budgets: {long_run:?}"
+                "`hot:` spent its budget twice: {long_run:?}"
             );
             assert!(long_run.revived_bodies >= 1, "`hot:`'s entries revived it");
             assert_eq!(
                 last.exits, 0,
                 "the last thousand calls stay in machine code: {last:?}"
             );
-            // `run:exitEvery:`, compiled at its loop's 40th backward jump,
-            // spends its own budget on `hot:`'s refused calls while `hot:` is
-            // abandoned, and is abandoned in turn: it calls `hot:`'s machine
-            // code through its cell, or from the interpreter through the
-            // call stub.
             assert!(
-                last.compiled_calls + last.called_entries >= 1000,
+                last.compiled_calls >= 1000,
                 "every call of `hot:` enters its machine code: {last:?}"
             );
         }
@@ -12851,10 +12849,8 @@ ns_runtime::for_each_lowering! {
         if measured {
             assert!(!collected, "the run allocates nothing");
             // The waits are 4,096, 8,192, 16,384, 32,768 and then 65,536
-            // entries each. Two bodies take turns: `valueWithArguments:`,
-            // which leaves at its mirror send, and `hot:`, whose call of
-            // `valueWithArguments:` is
-            // refused while that is abandoned.
+            // entries each, for `hot:` and for each of the kernel's methods
+            // that compare the pairs, one of them entered twice a comparison.
             let mut most = 0u64;
             let mut waited = 0u64;
             let mut wait = 4096u64;
@@ -12864,12 +12860,12 @@ ns_runtime::for_each_lowering! {
                 wait = (wait * 2).min(65_536);
             }
             assert!(
-                (3..=2 * most).contains(&done.revived_bodies),
+                (3..=6 * most).contains(&done.revived_bodies),
                 "revived {} times in {count} entries, at most {most} each: {done:?}",
                 done.revived_bodies
             );
             assert!(
-                done.compiled_bodies <= done.revived_bodies + 3,
+                done.compiled_bodies <= done.revived_bodies + 8,
                 "one compile per revival: {} compiles",
                 done.compiled_bodies
             );
@@ -12882,87 +12878,6 @@ ns_runtime::for_each_lowering! {
                 done.abandoned_entries_out_of_line,
                 done.revived_bodies
             );
-        }
-    }
-}
-
-/// `Thing`, whose factory makes its instance and runs its initializer,
-/// whose slot's message its class answers in its own
-/// `doesNotUnderstand:`, which machine code leaves to the interpreter;
-/// `make`, which sends `Thing new`; and `makeAgain:`, which sends it from
-/// a site of its own only when its argument is true.
-const LEAVING_FACTORY: &str = indoc! {"
-    class Subject = Object new () (
-      class Thing = (
-        |
-          value = self missing.
-        |
-      ) (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      ) : ()
-      public make = (
-        ^Thing new
-      )
-      public makeAgain: making = (
-        making ifTrue: [^Thing new].
-        ^nil
-      )
-    ) : ()
-"};
-ns_runtime::for_each_lowering! {
-    /// A body revived by an entry the miss leaf counts -- a factory's,
-    /// which only a miss counts -- has every cell that refused its calls
-    /// written afresh, not only the site that missed. The initializer
-    /// leaves at its slot's message and is abandoned first; the factory's
-    /// call of it is refused from then on, an exit of the factory's, until
-    /// the factory is abandoned too, its wait lowered to one entry, and
-    /// `make`'s cell names the refusing stub. `makeAgain:`'s site, never
-    /// run before its body is compiled, misses: that entry revives the
-    /// factory, and `make`'s cell must name the miss stub again.
-    // spec: vm.machine.cells-follow-entries
-    fn a_revival_by_a_miss_writes_every_cell_afresh(lowering) {
-        let (mut interpreter, class) = load_with(LEAVING_FACTORY, lowering);
-        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let start = interpreter.jit_statistics();
-        let abandoned = |interpreter: &Interpreter| {
-            since(interpreter.jit_statistics(), start).abandoned_bodies
-        };
-        let make_again = |interpreter: &mut Interpreter, making: bool| {
-            let argument = interpreter.stash(Value::boolean(making));
-            expect_ok(
-                interpreter.send(&subject, Symbol::intern("makeAgain:"), &[argument]),
-                "makeAgain:",
-            );
-        };
-        let make = |interpreter: &mut Interpreter| {
-            expect_ok(interpreter.send(&subject, Symbol::intern("make"), &[]), "make");
-        };
-        let mut sends = 0;
-        while abandoned(&interpreter) < 1 && sends < 500 {
-            make(&mut interpreter);
-            sends += 1;
-        }
-        interpreter.set_jit_revival_entries(1);
-        while abandoned(&interpreter) < 2 && sends < 1_000 {
-            make(&mut interpreter);
-            sends += 1;
-        }
-        // Compiled at its second entry, its site not yet run.
-        for _ in 0..2 {
-            make_again(&mut interpreter, false);
-        }
-        let before = interpreter.jit_statistics();
-        make_again(&mut interpreter, true);
-        let revived = since(interpreter.jit_statistics(), before);
-        if let Err(message) = interpreter.verify_cells() {
-            panic!("after the revival: {message}");
-        }
-        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
-            assert_eq!(abandoned(&interpreter), 2, "the initializer, then the factory");
-            assert_eq!(revived.revived_bodies, 1, "`makeAgain:`'s miss revived the factory");
-            assert!(revived.miss_leaf_calls >= 1, "counted by the miss leaf");
         }
     }
 }
@@ -13301,24 +13216,23 @@ ns_runtime::for_each_lowering! {
 
 ns_runtime::for_each_lowering! {
     /// A loop whose every turn leaves machine code -- a send its receiver
-    /// answers in its `doesNotUnderstand:`, which machine code hands to the
+    /// answers by the setter of a slot `doesNotUnderstand`, which machine code hands to the
     /// interpreter -- switches back at each backward jump only until its
     /// body has spent its exit budget: the JIT then abandons it, and the
     /// rest of the 10,000 turns run interpreted, not an exit and an entry
     /// each.
     fn a_loop_that_always_exits_is_abandoned_not_reentered(lowering) {
         let source = indoc! {"
-            class Subject = Object new () (
-              public doesNotUnderstand: message = (
-                ^1
-              )
+            class Subject = Object new (
+              | public doesNotUnderstand ::= nil. |
+            ) (
               public run = (
                 |
                   sum ::= 0.
                   index ::= 0.
                 |
                 [index < 10000] whileTrue: [
-                  sum:: sum + self one.
+                  sum:: sum + ((self one == self) ifTrue: [1] ifFalse: [0]).
                   index:: index + 1.
                 ].
                 ^sum.
@@ -14056,21 +13970,20 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `step:at:` sends `probe:` to a `Stranger`, which answers it in its
-/// own `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `step:at:` sends `probe:` to a `Stranger`, where the setter of its
+/// slot `doesNotUnderstand` answers it, which machine code leaves to the
 /// interpreter: an exit of its optimized code at every call, and of its
 /// baseline code too. The site ran, so its send is no trap.
 const ALWAYS_EXITING: &str = indoc! {"
     class Subject = Object new (
       | stranger = Stranger new. |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       step: target at: value = (
-        ^target probe: value
+        target probe: value.
+        ^1 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
       )
       public run: count = (
         |
@@ -14121,9 +14034,9 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `step:with:probing:`, a method of `A`, sums `number` twenty times
+/// `step:with:probing:leaving:`, a method of `A`, sums `number` twenty times
 /// and adds what `target` answers `probe: value`: on an `A` it is given a `Stranger`,
-/// which answers in its own `doesNotUnderstand:`, an exit at every call;
+/// where the setter of its slot `doesNotUnderstand` answers, an exit at every call;
 /// on a `B`, a subclass of `A`, a `Prober`, which answers 1 with no
 /// exit, `value` itself: a `Float` sum only where `runBFloat:` gives
 /// one, and a `Float` answer only where `probeB:` gives one. `quietA:`
@@ -14138,18 +14051,16 @@ const ONE_KEY_REFUSED: &str = indoc! {"
         b = B new.
       |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       class Prober = () (
         public probe: value = (
           ^value
         )
       )
       class A = () (
-        public step: target with: number probing: value = (
+        public step: target with: number probing: value leaving: isLeaving = (
           |
             sum ::= 0.
             index ::= 1.
@@ -14157,6 +14068,10 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           [index <= 20] whileTrue: [
             sum:: sum + number.
             index:: index + 1.
+          ].
+          isLeaving ifTrue: [
+            target probe: value.
+            ^sum asInteger + 1
           ].
           ^(sum asInteger + (target probe: value)) asInteger
         )
@@ -14168,7 +14083,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (a step: stranger with: 1 probing: 1).
+          sum:: sum + (a step: stranger with: 1 probing: 1 leaving: true).
           index:: index + 1.
         ].
         ^sum
@@ -14179,7 +14094,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 1 probing: 1).
+          sum:: sum + (b step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -14190,7 +14105,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 0.5 probing: 1).
+          sum:: sum + (b step: prober with: 0.5 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -14201,7 +14116,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 1 probing: 0.5).
+          sum:: sum + (b step: prober with: 1 probing: 0.5 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -14212,7 +14127,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (a step: prober with: 1 probing: 1).
+          sum:: sum + (a step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -14223,7 +14138,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1).
+          sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -14232,7 +14147,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// `step:with:probing:`'s copy for an `A` is refused for good, and
+    /// `step:with:probing:leaving:`'s copy for an `A` is refused for good, and
     /// its copy for a `B`, made not entrant by a trap at its sum
     /// afterwards, is compiled again while the frames on an `A`, ten for
     /// each on a `B` and none exiting, spend most of the body's budget: a
@@ -14242,7 +14157,7 @@ ns_runtime::for_each_lowering! {
     fn a_key_refused_for_good_does_not_starve_another_key(lowering) {
         let (mut interpreter, class) = load_spending_with(ONE_KEY_REFUSED, lowering);
         // The drivers' frames never switch into their copies, which would
-        // inline `step:with:probing:`: only that body's copies are entered.
+        // inline `step:with:probing:leaving:`: only that body's copies are entered.
         interpreter.set_optimized_switch(false);
         interpreter.set_optimization_budget(100);
         interpreter.set_jit_revival_entries(64);
@@ -14982,7 +14897,7 @@ const A_HOT_BLOCK: &str = indoc! {"
 /// the homes' machine code through its prologue, which counts the call.
 /// `few`'s block runs out within its home's first few such calls,
 /// `several`'s after more than `LEAST_HOME_CALLS` of them. `few` answers
-/// 4950, `several` 1770.
+/// 4950, `several` 990.
 const HOMES_CALLED_FROM_COMPILED_CODE: &str = indoc! {"
     class Subject = Object new () (
       each: block upTo: count = (
@@ -15000,7 +14915,7 @@ const HOMES_CALLED_FROM_COMPILED_CODE: &str = indoc! {"
         ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 100
       )
       several = (
-        ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 60
+        ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 45
       )
       public calls: times = (
         |
@@ -15074,7 +14989,7 @@ ns_runtime::for_each_lowering! {
         for _ in 0..2 {
             assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 0), 0);
         }
-        assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 6), 10_620);
+        assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 6), 5_940);
         if pins_the_tiers(lowering) {
             assert_eq!(
                 copies_of(&mut interpreter, &class, "several"),

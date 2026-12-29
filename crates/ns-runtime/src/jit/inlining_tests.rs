@@ -13,7 +13,6 @@ use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
-use crate::jit::RunningCode;
 use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
 /// A frame of optimized code an exit at a poll made the interpreter's, its
@@ -302,18 +301,27 @@ pub(crate) fn record_block<'gc>(
     }
     let heap = &mutator.heap;
     let bits = heap.machine_word_of(crate::Value::object(closure));
-    // The scope a word lies in: the innermost whose frame reaches it.
+    // The scope a word lies in: the innermost whose frame reaches it, down to
+    // the block's home and to compiled frames that stand, whose scopes may be
+    // unread.
     let scopes: std::collections::HashSet<Option<usize>> = holders
         .iter()
         .map(|slot| {
-            heap.standing_scopes()
-                .filter_map(|scope| scope.activation())
-                .position(|activation| {
-                    let base = heap.activation_register_base(activation);
-                    crate::heap::Heap::register_base_position(base)
-                        .register_at(*slot)
-                        .is_some()
-                })
+            let mut cursor = crate::heap::walk::ScopeCursor::innermost(heap)?;
+            let mut position = 0;
+            loop {
+                let activation = cursor.activation()?;
+                let base = heap.activation_register_base(activation);
+                let base = crate::heap::Heap::register_base_position(base);
+                if base.register_at(*slot).is_some() {
+                    return Some(position);
+                }
+                if activation.same(home) || heap.returns_into_standing(activation) {
+                    return None;
+                }
+                position += 1;
+                cursor = cursor.below(heap)?;
+            }
         })
         .collect();
     let recorded = RecordedBlock {
@@ -399,13 +407,19 @@ thread_local! {
     static EXITS_REBUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether an `EveryFrameRebuilt` lives.
+pub(super) fn every_frame_is_rebuilt() -> bool {
+    EXITS_REBUILD.get()
+}
+
 /// While it lives, each recorded exit of this thread rebuilds every frame below
-/// it, as a stop does: for the tests of the walk that does so and of what it
-/// writes, which a frame read where it stands never goes through.
-struct EveryFrameRebuilt;
+/// it, as a stop does, and a call of a callee without machine code is such an
+/// exit: for the tests of the walk that does so and of what it writes, which a
+/// frame read where it stands never goes through.
+pub(super) struct EveryFrameRebuilt;
 
 impl EveryFrameRebuilt {
-    fn at_each_exit() -> Self {
+    pub(super) fn at_each_exit() -> Self {
         EXITS_REBUILD.set(true);
         Self
     }
@@ -539,20 +553,19 @@ pub(crate) fn record_optimized_switch(
     }
 }
 
-/// Records the send of `selector` at `program_counter` of the code
-/// `running` a leaf decides or runs.
-pub(crate) fn record_leaf_send(
-    mutator: &mut Mutator<'_>,
-    running: &RunningCode,
-    program_counter: u32,
-    selector: Symbol,
-) {
+/// Records the send of `selector` a leaf decides or runs, whose call returns
+/// at `return_address`.
+pub(crate) fn record_leaf_send(mutator: &mut Mutator<'_>, return_address: u64, selector: Symbol) {
+    let address = super::materialize::return_address_of(return_address);
+    let call = (mutator.jit.return_call(address)).expect("a leaf's send returns after a call");
+    let installed = (mutator.jit.returned_into(&call)).expect("a call returns into a body");
+    let running = mutator.jit.running_at(&installed, address);
     let code = mutator.heap.minted_code_id(&running.code);
     let own_base = mutator.caches.known_base(&running.code);
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.leaf_sends.push(LeafSend {
             code,
-            program_counter: program_counter as usize,
+            program_counter: call.program_counter as usize,
             selector,
             inlined: running.inlined.is_some(),
             fills_its_own_sites: own_base == Some(running.feedback_base),
@@ -801,6 +814,17 @@ fn run_recording_after(
 fn never_suspended(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
     interpreter.set_stress(StressMode::SuspendFrames, false);
+}
+
+/// The stress mode `INTERPRET_CALLEES` off, for a test of the frames optimized
+/// code calls one another's bodies in, which it leaves to the interpreter.
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only a debug build has the mode")
+)]
+fn callees_in_machine_code(interpreter: &mut Interpreter) {
+    #[cfg(debug_assertions)]
+    interpreter.set_stress(StressMode::InterpretCallees, false);
 }
 
 /// `run_recording_after`, the interpreter set up by `configure` before the
@@ -3692,10 +3716,11 @@ fn a_block_in_a_frame_below_an_exit_is_made_there() {
         recorder,
         sends,
         ..
-    } = run_recording_after(
+    } = run_recording_configured(
         A_BLOCK_BELOW_AN_EXIT,
         (true, false),
         &[("step:with:", "probe:")],
+        callees_in_machine_code,
     );
     assert_eq!(answer, sum_of_indices(0) * 2);
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
@@ -3903,7 +3928,8 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint, and
     // the freeing at every other compaction leaves no copy for the way to trap
     // in; `OPTIMIZE_EARLY`, `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`,
-    // `REENTER_LOOPS` and `LEAVE_CALLERS` change which copy runs when,
+    // `REENTER_LOOPS`, `LEAVE_CALLERS` and `INTERPRET_CALLEES` change which
+    // copy runs when,
     // compiling one before the run above filled the caches, leaving one before
     // it reaches the way, or freeing it. The answer is still the interpreter's.
     let changes_the_copy = [
@@ -3912,6 +3938,7 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
         StressMode::DiscardOptimized,
         StressMode::ReenterLoops,
         StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
     ]
     .into_iter()
     .any(StressMode::is_on_in_environment);
@@ -6180,15 +6207,14 @@ fn a_recompile_put_off_leaves_the_caller_in_its_copy() {
 }
 
 /// `looping`, `keeping`, which makes a block every turn, and `calling`, whose
-/// copy inlines `turning`, loop and, once a run, send a message the class's
-/// `doesNotUnderstand:` answers, which has optimized code leave the frame to
-/// the interpreter at the 10th turn.
+/// copy inlines `turning`, loop and, once a run, send a message the setter of
+/// the class's slot `doesNotUnderstand` answers, which has optimized code leave
+/// the frame to the interpreter at the 10th turn.
 #[cfg(debug_assertions)]
 const LOOPS_LEFT_ONCE: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new () (
-      doesNotUnderstand: message = (
-        ^100
-      )
+    class Subject usingPlatform: platform = Object new (
+      | doesNotUnderstand ::= nil. |
+    ) (
       turning = (
         |
           index ::= 0.
@@ -6205,7 +6231,7 @@ const LOOPS_LEFT_ONCE: &str = indoc! {"
           index ::= 0.
         |
         [index < 40] whileTrue: [
-          sum:: sum + (index = 10 ifTrue: [self missing] ifFalse: [1]).
+          sum:: sum + (index = 10 ifTrue: [self missing. 100] ifFalse: [1]).
           index:: index + 1.
         ].
         ^sum
@@ -6218,7 +6244,7 @@ const LOOPS_LEFT_ONCE: &str = indoc! {"
         |
         [index < 40] whileTrue: [
           kept:: [sum].
-          sum:: sum + (index = 10 ifTrue: [self missing] ifFalse: [1]).
+          sum:: sum + (index = 10 ifTrue: [self missing. 100] ifFalse: [1]).
           index:: index + 1.
         ].
         ^kept value
@@ -6410,8 +6436,8 @@ mod leftover_armings {
     /// turn `limit` on `ask:` is handed `other`, which `changing` makes of
     /// a class it was never handed before, so that the copy traps there.
     /// `calling:` calls `allocate:` at every turn, for `burnt` arrays at the
-    /// 11th, and `poke:`, whose send ends at `doesNotUnderstand:` from turn
-    /// `from` on, an exit each time.
+    /// 11th, and `poke:`, whose send the setter of a slot
+    /// `doesNotUnderstand` answers from turn `from` on, an exit each time.
     const A_LOOP_OVER_AN_INLINED_LOOP: &str = indoc! {"
         class Subject = Object new (
           |
@@ -6425,10 +6451,9 @@ mod leftover_armings {
             from ::= 20.
           |
         ) (
-          class Ghost = Object new () (
-            public doesNotUnderstand: message = (
-              ^1
-            )
+          class Ghost = Object new (
+            | public doesNotUnderstand ::= nil. |
+          ) (
           ) : ()
           class Usual = Object new () (
             public weight = (
@@ -6508,7 +6533,7 @@ mod leftover_armings {
             from:: 40.
           )
           poke: turn = (
-            ^turn < from ifTrue: [0] ifFalse: [ghost missing - 1]
+            ^turn < from ifTrue: [0] ifFalse: [ghost missing. 0]
           )
           public calling: turns = (
             |
@@ -6798,8 +6823,7 @@ mod leftover_armings {
         assert!(after.returns_into_standing > before.returns_into_standing);
     }
 
-    /// Below the copy a send exits at every turn from the 20th on, as a call
-    /// into a callee without machine code does: what is left of an arming
+    /// Below the copy a send exits at every turn from the 20th on: what is left of an arming
     /// sends the caller back once and no more.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
@@ -7405,7 +7429,7 @@ mod trapped_frames {
     /// past its loop, where a collection throws its frame out with nothing of
     /// the loop left; `Second`'s `allocate:` is a loop small enough to be
     /// inlined, which runs its own budget out there. The `weight` of `exiting`
-    /// ends at `doesNotUnderstand:`, an exit each time, and a `Leaving`'s last
+    /// sends what the setter of a slot `doesNotUnderstand` answers, an exit each time, and a `Leaving`'s last
     /// leaves the loop by a non-local return from the frame that called it.
     /// `driving:`'s copy inlines `held:with:`, which has one of its own too,
     /// and both inline `spin:at:`. `drivingHeld:` has a collection throw the
@@ -7436,10 +7460,9 @@ mod trapped_frames {
               ^2 - 1
             )
           )
-          class Ghost = Object new () (
-            public doesNotUnderstand: message = (
-              ^1
-            )
+          class Ghost = Object new (
+            | public doesNotUnderstand ::= nil. |
+          ) (
           )
           class Exiting on: ghost = Object new (
             |
@@ -7447,7 +7470,8 @@ mod trapped_frames {
             |
           ) (
             public weight = (
-              ^ghost missing
+              ghost missing.
+              ^1
             )
           )
           class Leaving after: visits with: leave = Object new (
@@ -8958,7 +8982,7 @@ fn check_walks(recorder: &Recorder) -> Met {
 #[test]
 fn the_walk_finds_every_frame_of_a_stretch() {
     let _rebuilt = EveryFrameRebuilt::at_each_exit();
-    let recorder = every_call_recorded((true, false), |_| {});
+    let recorder = every_call_recorded((true, false), callees_in_machine_code);
     let met = check_walks(&recorder);
     assert!(met.of_every_kind > 0, "{met:?}");
 }
@@ -8973,9 +8997,13 @@ fn the_walk_finds_every_frame_of_a_stretch() {
 #[test]
 fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     let _rebuilt = EveryFrameRebuilt::at_each_exit();
-    let recorder = every_call_recorded((false, true), never_suspended);
+    let configure = |interpreter: &mut Interpreter| {
+        never_suspended(interpreter);
+        callees_in_machine_code(interpreter);
+    };
+    let recorder = every_call_recorded((false, true), configure);
     let met = check_walks(&recorder);
-    let after_a_run = every_call_recorded((true, true), never_suspended);
+    let after_a_run = every_call_recorded((true, true), configure);
     check_walks(&after_a_run);
     // `COMPACT_CODE`'s compactions at every safepoint leave too few
     // compiled frames in a stretch.
@@ -9042,9 +9070,16 @@ const BLOCKS_TO_THE_LIMIT: &str = indoc! {"
 #[test]
 fn a_walk_from_a_block_refused_at_the_limit_begins_past_the_slots() {
     let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    // `INTERPRET_CALLEES` would have every call on the way down leave, each
+    // exit recorded with the whole stack below it.
     let Recording {
         answer, recorder, ..
-    } = run_recording_after(BLOCKS_TO_THE_LIMIT, (true, false), &[]);
+    } = run_recording_configured(
+        BLOCKS_TO_THE_LIMIT,
+        (true, false),
+        &[],
+        callees_in_machine_code,
+    );
     assert_eq!(answer, 7);
     let met = check_walks(&recorder);
     assert!(met.refused_past_the_slots > 0, "{met:?}");
@@ -9167,6 +9202,7 @@ fn a_cut_through_optimized_callers_asks_the_return_table_once_a_frame() {
     let source = TO_A_DEPTH_UNINLINED.replace("HEAVY", &["0"; 60].join(". "));
     let (mut interpreter, _, instance) = subject_of(&source, true);
     interpreter.set_stress(StressMode::ForceDeopts, false);
+    callees_in_machine_code(&mut interpreter);
     // A collection, a compaction or an invalidation throws the optimized
     // copies out, or ends the stretch at a poll on the way down.
     #[cfg(debug_assertions)]
