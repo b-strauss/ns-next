@@ -1850,6 +1850,81 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Loops the copy's compile knows one `Float` of only: `kept:rare:` takes it
+/// across its loop, `reset:rare:from:` has its loop give the variable the
+/// `Float` of another. A frame no call before showed brings 4.5 instead. Each
+/// answers it doubled, and `reset:rare:from:` the other variable's sum with it.
+const LOOPS_A_FRAME_BRINGS_ANOTHER_FLOAT_TO: &str = indoc! {"
+    class Subject = Object new () (
+      other = (
+        ^4.5
+      )
+
+      kept: turns rare: rare = (
+        | value ::= 0.5. index ::= 0. |
+        turns = 2 ifTrue: [value:: 0.5].
+        rare ifTrue: [value:: self other].
+        [index < turns] whileTrue: [index:: index + 1].
+        ^value
+      )
+
+      reset: turns rare: rare from: start = (
+        | base ::= start * 2.0. value index ::= 0. |
+        {base}.
+        value:: base.
+        rare ifTrue: [value:: self other].
+        [index < turns] whileTrue: [
+          (turns < 10) ifTrue: [value:: base].
+          index:: index + 1.
+        ].
+        ^{value. base}
+      )
+
+      doubled: value = (
+        ^(value * 2.0) floor asInteger
+      )
+
+      public kept: turns = (
+        ^doubled: (kept: turns rare: turns > 10)
+      )
+
+      public reset: turns = (
+        | both = reset: turns rare: turns > 10 from: 0.25. |
+        ^(doubled: (both at: 1)) + (doubled: (both at: 2))
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame that switches in at a loop's head brings a `Float` of its own,
+    /// and past the loop the code answers that one and not the one every way
+    /// of the graph makes: neither of a variable the loop leaves alone nor of
+    /// one it gives another's `Float`.
+    // spec: vm.machine.float-shadow
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_s_own_float_is_answered_past_the_loop_it_switches_in_at(lowering) {
+        for (selector, known, own) in [("kept:", 1, 9), ("reset:", 2, 10)] {
+            let (mut interpreter, class) =
+                load_spending_with(LOOPS_A_FRAME_BRINGS_ANOTHER_FLOAT_TO, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_jit_counting(true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for turn in 0..20_000 {
+                let answer = send_integer(&mut interpreter, &subject, selector, turn % 7);
+                assert_eq!(answer, known, "{selector}");
+            }
+            let before = interpreter.jit_statistics();
+            let answer = send_integer(&mut interpreter, &subject, selector, 200_000);
+            assert_eq!(answer, own, "{selector}");
+            if pins_the_tiers(lowering) {
+                let done = since(interpreter.jit_statistics(), before);
+                assert!(done.optimized_switches >= 1, "{selector} {done:?}");
+            }
+        }
+    }
+}
+
 /// Loops that need the word of one `Float` outside the range an immediate
 /// holds at every turn: `unchanged:` stores it into an array, `largest:` the
 /// largest of three that take turns, `passed:` hands it to a send, `kept:`

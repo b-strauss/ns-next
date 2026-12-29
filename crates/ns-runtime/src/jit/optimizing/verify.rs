@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::graph::{
-    Block, BlockId, End, Graph, HeaderBinding, Node, Place, Representation, ScopeId, ValueId,
-    ValueKind,
+    Block, BlockId, End, FloatClaim, Graph, HeaderBinding, Node, Place, Representation, ScopeId,
+    ValueId, ValueKind,
 };
 use crate::heap::Immediate;
 
@@ -565,6 +565,60 @@ impl<'graph> FloatWords<'graph> {
         self.graph.is_float(float) && self.amiss(vec![(word, float)]).is_none()
     }
 
+    /// The first word the claims `pending` name that some way to where it is
+    /// taken makes another's: each is followed back to where the word or its
+    /// `Float64` was made, and a loop's head on the way is entered besides by
+    /// frames that bring a `Float` of their own (`metadata::head_restores`).
+    /// Such a frame's is brought into a word no register is bound to, where it
+    /// is made of that very `Float64` or is said to be its word; a `Float`
+    /// constant's is that constant, which the entry checks. Any other word
+    /// holds there what the ways of the graph alone bring.
+    fn amiss_on_a_way(&self, mut pending: Vec<FloatClaim>) -> Option<ValueId> {
+        let graph = self.graph;
+        let mut asked: HashSet<(BlockId, ValueId, ValueId)> = HashSet::new();
+        while let Some(FloatClaim { block, word, float }) = pending.pop() {
+            let constant = graph.constant_word(word);
+            if constant == Some(Immediate::NIL.bits())
+                || matches!(graph.defining_node(float), Some(Node::FloatConstant { .. }))
+                || !asked.insert((block, word, float))
+            {
+                continue;
+            }
+            // A constant is the word wherever it is laid.
+            let made_here = |value: ValueId| {
+                graph.values[value.index()].block == block && graph.defining_node(value).is_some()
+            };
+            if made_here(float) || constant.is_none() && made_here(word) {
+                if !self.is_word_of(word, float) {
+                    return Some(word);
+                }
+                continue;
+            }
+            let top = graph.block(block);
+            let phi_of = |value: ValueId| top.phis.iter().find(|phi| phi.value == value);
+            let words = phi_of(word);
+            let is_brought = match words {
+                Some(phi) => phi.register.is_none(),
+                None => matches!(graph.defining_node(word), Some(Node::FloatToTagged { .. })),
+            } && graph
+                .float_words
+                .get(&word)
+                .is_some_and(|known| known.float == float);
+            if top.loop_head && !is_brought {
+                return Some(word);
+            }
+            for (way, predecessor) in top.predecessors.iter().enumerate() {
+                let brought = |value: ValueId| phi_of(value).map_or(value, |phi| phi.inputs[way]);
+                pending.push(FloatClaim {
+                    block: *predecessor,
+                    word: brought(word),
+                    float: brought(float),
+                });
+            }
+        }
+        None
+    }
+
     /// The first word of the pairs `pending`, each with the value it is said
     /// to be the word of, that is another's. A pair is asked once, a loop's
     /// phis taken for right until one is refuted.
@@ -631,6 +685,20 @@ fn check_float_words(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), 
             .map(|(word, known)| (*word, known.float)),
     );
     if let Some(value) = float_words.amiss(pairs) {
+        return Err(VerifyError::CachedWordAmiss { value });
+    }
+    let answered = graph.blocks.iter().enumerate().flat_map(|(index, block)| {
+        block.nodes.iter().filter_map(move |node| match node {
+            Node::FloatToTagged { input, cached, .. } => Some(FloatClaim {
+                block: BlockId::of_index(index),
+                word: (*cached)?,
+                float: *input,
+            }),
+            _ => None,
+        })
+    });
+    let claims = answered.chain(graph.float_claims.iter().copied()).collect();
+    if let Some(value) = float_words.amiss_on_a_way(claims) {
         return Err(VerifyError::CachedWordAmiss { value });
     }
     for (word, known) in graph.float_words.iter().filter(|(_, known)| known.certain) {

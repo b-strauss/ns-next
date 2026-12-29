@@ -3343,15 +3343,19 @@ is `nil` there, and the tagging makes one. An absent word is never wrong; a
 present one always is a `Float` of exactly the value's bits. It is a tagged
 value of the graph like any other, which lives across a frame node in a slot of
 its own ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), whatever registers of
-the interpreter's frame it is the value of besides. An exit knows nothing of it:
-it boxes a double that lies raw, once for all the registers that name its one
-place, and a register whose own value is a tagged word keeps that word, so that
-one double may come back to the interpreter in two objects; what asks afterwards
-whether two registers hold one value, the entry at a loop's head, compares two
-`Float`s by their bits. The graph's verifier refuses a cached word that is
-another value's or is called present where it may be `nil`, and the allocation's
-replay (`metadata::verify_allocation`) one that is live past an interrupt point
-in a slot nothing names there.
+the interpreter's frame it is the value of besides. A frame that switches in at
+a loop's head may bring a `Float` no way of the graph does, so what the ways
+bring is not the word past the head: the entry brings the frame's own, or `nil`
+where the ways bring none. An exit knows nothing of it: it boxes a double that
+lies raw, once for all the registers that name its one place, and a register
+whose own value is a tagged word keeps that word, so that one double may come
+back to the interpreter in two objects; what asks afterwards whether two
+registers hold one value, the entry at a loop's head, compares two `Float`s by
+their bits. The graph's verifier refuses a cached word that is another value's,
+a frame's that enters at a head on the way among them, or is called present
+where it may be `nil`, and the allocation's replay
+(`metadata::verify_allocation`) one that is live past an interrupt point in a
+slot nothing names there.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)

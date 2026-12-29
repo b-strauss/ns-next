@@ -1673,10 +1673,14 @@ pub(crate) fn entry_facts(
     let mut words = Vec::new();
     let values = values_at_head(graph, allocation, head).unwrap_or_default();
     let listed: HashSet<ValueId> = values.iter().map(|each| each.value).collect();
+    let bindings = &allocation.bindings_at[head.index()];
     for each in values {
-        // A cached word is the frame's word of its `Float64`, whose facts
-        // are asked for that value where it lives.
-        let word_of = graph.float_words.get(&each.value);
+        // A cached word no register is bound to is the frame's word of its
+        // `Float64`, whose facts are asked for that value where it lives. One
+        // that is a register's own value besides is held to what any is.
+        let own = (each.bound.first())
+            .is_some_and(|register| bindings[usize::from(*register)] == Some(each.value));
+        let word_of = graph.float_words.get(&each.value).filter(|_| !own);
         if word_of.is_some_and(|word| listed.contains(&word.float)) {
             continue;
         }

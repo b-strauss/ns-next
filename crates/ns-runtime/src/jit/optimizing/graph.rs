@@ -140,6 +140,9 @@ pub(crate) struct Graph {
     /// (`represent::cache_words`), each with a `Float64` it is the word of
     /// (`r[vm.machine.float-shadow]`).
     pub(crate) float_words: BTreeMap<ValueId, FloatWord>,
+    /// Each conversion a word stands for, for the verifier alone, so listed
+    /// only in a build with debug assertions.
+    pub(crate) float_claims: Vec<FloatClaim>,
     /// Where the raw area of the copy's frame begins: past the registers of
     /// every scope and the callees' the plan lays there. 0 for a graph made
     /// by hand, whose frame nobody describes.
@@ -152,6 +155,15 @@ pub(crate) struct FloatWord {
     pub(crate) float: ValueId,
     /// Whether it is the word on every way, and `nil` on none.
     pub(crate) certain: bool,
+}
+
+/// That the code of `block` takes `word` for the tagged word of the `Float64`
+/// `float`, whose conversion there `represent::cache_words` dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FloatClaim {
+    pub(crate) block: BlockId,
+    pub(crate) word: ValueId,
+    pub(crate) float: ValueId,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -1496,6 +1508,7 @@ impl Graph {
             built_step_starts: Vec::new(),
             float_candidates: true,
             float_words: BTreeMap::new(),
+            float_claims: Vec::new(),
             raw_start: 0,
         };
         graph.find_phi_kinds();

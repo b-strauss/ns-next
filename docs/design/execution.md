@@ -15214,9 +15214,13 @@ A frame at the backward jump has finished its turn, whichever way it took, so
 what a back edge of the copy knows of a value -- a constant it assigns, the kind
 its sum has, two variables it gave one value -- says nothing of the frame. The
 head knows only what every way in brings: its phis, each with its own kind, and
-the values defined before the loop. So each loop's head has one entry, laid out
-past the body and shared by the head's polls, which brings every value live
-there -- each phi from its own register's frame word, any other from a word
+the values defined before the loop. The entry is itself such a way, for whatever
+joins over the ways of the graph: a fact the join finds is one the frame is
+checked for (`metadata::entry_facts` -- a value's kind, its word where it is a
+constant, one value in several registers) or one the entry's own value takes
+part in (the cached word of a `Float64`). So each loop's head has one entry,
+laid out past the body and shared by the head's polls, which brings every value
+live there -- each phi from its own register's frame word, any other from a word
 bound to it, a constant from its word -- to where the head takes it: a machine
 register, the value's slot, or both; a `Float64` decoded into its slot
 ("Numbers", decision 5), its cached word the `Float` as it is (decision 8); and
@@ -16203,9 +16207,15 @@ solves for every node after such a merge (below, and
    conversion, which goes. One made on some ways alone is joined with `nil` from
    the others by a phi bound to no register, and the conversion answers it
    unless it is `nil`, and makes one otherwise (`Node::FloatToTagged`'s
-   `cached`). A `Float64` phi's word is the phi of its inputs' words, so that a
-   running maximum carries the word of the value it holds. A word no conversion
-   reads is not made, and a `Float64` no conversion meets twice has none.
+   `cached`). The entry at a loop's head is one more way into it, by which a
+   frame brings a `Float` the graph knows nothing of, so a word that lives
+   across a head is a phi there even where every way of the graph brings the
+   same constant or value; the entry fills it from the frame's own word, so that
+   nothing in the loop or past it costs more. Where no way brings a word the
+   entry brings none, and there is no phi of `nil` alone to keep. A `Float64`
+   phi's word is the phi of its inputs' words, so that a running maximum carries
+   the word of the value it holds. A word no conversion reads is not made, and a
+   `Float64` no conversion meets twice has none.
 
    `Graph::float_words` lists these values, each with its `Float64` and whether
    it is `nil` on some way, for the verifier. The allocation and the collector
@@ -16220,16 +16230,18 @@ solves for every node after such a merge (below, and
    value (`Holds::SameValue`).
 
    A debug build's verifier holds each cached word to its `Float64`
-   (`verify::check_float_words`). In a nest of loops the word a loop may make is
-   a phi at each head, `nil` until the first turn makes it, so that the inner
-   loop makes it once and not once a turn of the outer. The phi takes the slot
-   of the value a way brings it, where that value dies there, so that no way
-   into a head copies the word; what is left is the heads' entries, which fill
-   the slots. Twelve unchanged floats stored in the innermost of 4, 8 and 12
-   loops take 1%, 3% and 4% more code for the cache, in one loop none, in a
-   build without debug assertions. Maglev keeps a value's representations side
-   by side as the alternatives of its node's information, the tagged one among
-   them, and reuses it for every later tagged use (`NodeInfo::AlternativeNodes`,
+   (`verify::check_float_words`), and follows each one a conversion was dropped
+   for back along every way to where it is taken, a head's entry among them. In
+   a nest of loops the word a loop may make is a phi at each head, `nil` until
+   the first turn makes it, so that the inner loop makes it once and not once a
+   turn of the outer. The phi takes the slot of the value a way brings it, where
+   that value dies there, so that no way into a head copies the word; what is
+   left is the heads' entries, which fill the slots. Twelve unchanged floats
+   stored in the innermost of 4, 8 and 12 loops take 1%, 3% and 4% more code for
+   the cache, in one loop none, in a build without debug assertions. Maglev
+   keeps a value's representations side by side as the alternatives of its
+   node's information, the tagged one among them, and reuses it for every later
+   tagged use (`NodeInfo::AlternativeNodes`,
    `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
    `maglev/maglev-reducer-inl.h:1474`). Decided with the user on 2026-12-29.
    Rejected: a box kept in the frame words of the registers bound to the value,

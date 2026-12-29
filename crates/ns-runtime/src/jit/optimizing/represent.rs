@@ -28,7 +28,7 @@ use crate::jit::arrivals::Arrived;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, FloatWord, Graph, Node, Place, Representation, StepStarts,
+    Block, BlockId, End, FloatClaim, FloatWord, Graph, Node, Place, Representation, StepStarts,
     ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::block_order;
@@ -1168,6 +1168,9 @@ enum KnownWord {
     /// Whatever the ways into a block bring of the word of a `Float64`
     /// there: the value, and the block's index.
     Top(ValueId, usize),
+    /// The word a frame that switches in at a loop's head brings of a `Float64`
+    /// there: that of a `Float` of its own.
+    Entry(ValueId, usize),
 }
 
 /// Has each conversion of a `Float64` take the word an earlier one made
@@ -1177,6 +1180,15 @@ enum KnownWord {
 /// is not `nil` (`Node::FloatToTagged`'s `cached`). A `Float64` phi's word is
 /// a phi of its inputs' words, so that a loop that stores the value it found
 /// last makes a word for each value it finds and none for each turn.
+///
+/// A frame may switch in at any loop's head with a `Float` no way of the graph
+/// brings (`metadata::head_restores`), so the entry is one more way into a
+/// head, and a word that lives across one is a phi there even where every way
+/// of the graph brings the same. The entry fills it from the frame's own word,
+/// so that nothing past the loop tests or makes one. Where the ways bring no
+/// word the entry brings none either, and no phi stands for `nil`; and a
+/// `Float` constant's is the constant, which the entry checks the frame for
+/// (`metadata::entry_facts`).
 ///
 /// The words are the graph's own tagged values: a phi of one is bound to no
 /// register, no description names one, and one no conversion reads any more
@@ -1264,7 +1276,21 @@ fn cache_words(graph: &mut Graph) {
         pending.extend_from_slice(&inputs);
         joined.insert(word, inputs);
     }
-    let needed = needed_references(&joined);
+    let mut needed = needed_references(&joined);
+    let mut entered = false;
+    for (word, inputs) in &mut joined {
+        if let KnownWord::Top(float, index) = *word
+            && graph.blocks[index].loop_head
+            && needed[word] != KnownWord::Nil
+            && !matches!(graph.defining_node(float), Some(Node::FloatConstant { .. }))
+        {
+            inputs.push(KnownWord::Entry(float, index));
+            entered = true;
+        }
+    }
+    if entered {
+        needed = needed_references(&joined);
+    }
     let resolve = |word: KnownWord| needed.get(&word).copied().unwrap_or(word);
     // The merges the conversions read, through each other: each a phi.
     let mut phis: BTreeMap<KnownWord, Vec<KnownWord>> = BTreeMap::new();
@@ -1273,7 +1299,10 @@ fn cache_words(graph: &mut Graph) {
         if !matches!(word, KnownWord::Top(..)) || phis.contains_key(&word) {
             continue;
         }
-        let inputs: Vec<KnownWord> = joined[&word].iter().map(|input| resolve(*input)).collect();
+        let inputs: Vec<KnownWord> = (joined[&word].iter())
+            .filter(|input| !matches!(input, KnownWord::Entry(..)))
+            .map(|input| resolve(*input))
+            .collect();
         pending.extend_from_slice(&inputs);
         phis.insert(word, inputs);
     }
@@ -1302,7 +1331,8 @@ fn cache_words(graph: &mut Graph) {
     // along the conversions before it: a block's come in its order, and a
     // word made in another block is looked up once that is known.
     let mut replaced: HashMap<ValueId, ValueId> = HashMap::new();
-    for ((block, position, value, _), word) in conversions.iter().zip(&asked) {
+    let mut claims: Vec<(usize, ValueId, ValueId)> = Vec::new();
+    for ((block, position, value, input), word) in conversions.iter().zip(&asked) {
         let word = resolve(*word);
         let node = &mut graph.blocks[*block].nodes[*position];
         match word {
@@ -1312,6 +1342,10 @@ fn cache_words(graph: &mut Graph) {
                     value: *value,
                     word,
                 };
+                claims.push((*block, *value, *input));
+            }
+            KnownWord::Entry(..) => {
+                unreachable!("internal: a loop is entered from before it too")
             }
             KnownWord::Value(_) | KnownWord::Top(..) => {
                 let other = match word {
@@ -1320,6 +1354,7 @@ fn cache_words(graph: &mut Graph) {
                 };
                 if !uncertain.contains(&word) {
                     replaced.insert(*value, other);
+                    claims.push((*block, *value, *input));
                 } else if let Node::FloatToTagged { cached, .. } = node {
                     *cached = Some(other);
                 }
@@ -1356,6 +1391,9 @@ fn cache_words(graph: &mut Graph) {
                     KnownWord::Top(..) => return values[input],
                     KnownWord::Constant(word) => word,
                     KnownWord::Nil => Immediate::NIL.bits(),
+                    KnownWord::Entry(..) => {
+                        unreachable!("internal: no way of the graph brings a frame's own word")
+                    }
                 };
                 *constants.entry((way.index(), word)).or_insert_with(|| {
                     debug_assert_eq!(
@@ -1392,6 +1430,14 @@ fn cache_words(graph: &mut Graph) {
                 .entry(named(value))
                 .or_insert(word_of(word, value));
         }
+    }
+    if cfg!(any(test, debug_assertions)) {
+        let claims = claims.into_iter().map(|(block, value, float)| FloatClaim {
+            block: BlockId::of_index(block),
+            word: named(value),
+            float,
+        });
+        graph.float_claims = claims.collect();
     }
     replace_values(graph, &replaced);
 }
@@ -1587,6 +1633,50 @@ mod tests {
         assert!(!graph.float_words[&word].certain, "{graph:#?}");
         let certain = graph.float_words.values().filter(|word| word.certain);
         assert!(certain.count() > 0, "{graph:#?}");
+    }
+
+    /// The word of a `Float64` a loop leaves alone is a phi of its head though
+    /// every way of the graph brings one constant, since a frame that switches
+    /// in there brings its own: present on every way, brought round the loop
+    /// by itself, and answered past it with nothing tested or made.
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn a_word_across_a_loop_a_frame_may_enter_is_the_head_s_own() {
+        let graph = represented(&tree_of_run(
+            indoc! {"
+                class Kept = Object new () (
+                  public run = (
+                    | value ::= 0.5. index ::= 0. |
+                    index = 0 ifTrue: [value:: 0.5].
+                    [index < 40] whileTrue: [index:: index + 1].
+                    ^value
+                  )
+                )
+            "},
+            "run",
+        ));
+        let (head, _) = the_loop(&graph);
+        let block = &graph.blocks[head];
+        let words: Vec<&crate::jit::optimizing::graph::Phi> = (block.phis.iter())
+            .filter(|phi| phi.register.is_none())
+            .collect();
+        let [word] = words[..] else {
+            panic!("one word: {graph:#?}");
+        };
+        assert!(graph.float_words[&word.value].certain, "{graph:#?}");
+        for (input, way) in word.inputs.iter().zip(&block.predecessors) {
+            assert_eq!(
+                *input == word.value,
+                way.index() >= head,
+                "the way back alone brings the word itself: {graph:#?}"
+            );
+        }
+        assert!(float_to_tagged(&graph).is_empty(), "{graph:#?}");
+        let answered = graph.blocks.iter().filter_map(|block| match block.end {
+            End::Return { value, .. } => Some(value),
+            _ => None,
+        });
+        assert_eq!(answered.collect::<Vec<_>>(), [word.value], "{graph:#?}");
     }
 
     /// A frame whose area may reach past the number a point's map names a
