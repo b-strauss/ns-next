@@ -1422,10 +1422,11 @@ kept at once, each from its target down to its first source.
   times over and with the stretches that have ended: one copy while the graph is
   built, and after that the four sets of an interrupt point
   (`liveness::UnnamedThere`), two for each of the at most two ways the frame
-  goes on from it. An instruction that traps beside its call has up to three
-  points, so a graph may keep a small multiple of what is counted, at most twice
-  as much in the bodies of the tests. A compile whose steps come to more is
-  refused (`Flat::of_plan`). Every body of the goldens, the corpus,
+  goes on from it. An instruction may have several points: one that traps
+  beside its call has both, and a loop's head has a poll for each way back to
+  it. Each way back is a jump of its own, so the points of a whole body stay in
+  proportion to its instructions, and what a graph keeps to what is counted. A
+  compile whose steps come to more is refused (`Flat::of_plan`). Every body of the goldens, the corpus,
   `benchmarks/` and the core library under both lowerings, 124,991 of them
   in one compile, would hold 3,590,822 ranges
   (`every_body_there_is_fits_one_compile`), and the graphs of the suites and
