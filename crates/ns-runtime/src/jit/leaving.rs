@@ -60,6 +60,11 @@ impl LeavingFrame {
         }
     }
 
+    /// Whether it was set apart, so that its own words hold nothing any more.
+    pub(super) fn is_apart(&self) -> bool {
+        (self.kept.as_ref()).is_some_and(|kept| kept.borrow().is_apart)
+    }
+
     /// Whether a scope of it was given an object, which its code neither knows
     /// nor ends at its return.
     pub(super) fn has_object(&self) -> bool {

@@ -200,6 +200,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         stretches_held: after.stretches_held - before.stretches_held,
         returns_into_standing: after.returns_into_standing - before.returns_into_standing,
         frames_peeled: after.frames_peeled - before.frames_peeled,
+        frames_set_apart: after.frames_set_apart - before.frames_set_apart,
         frames_read: after.frames_read - before.frames_read,
         frames_passed: after.frames_passed - before.frames_passed,
         compactions_under_frames: after.compactions_under_frames - before.compactions_under_frames,

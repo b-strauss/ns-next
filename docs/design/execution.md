@@ -731,13 +731,10 @@ tiers"). Where its registers are, and so which state a frame object is in
   the activation it returns to, or nil when it returns to the host;
 - **running with registers apart** (`r[vm.activation.registers-apart]`): a
   negative `SmallInteger` too, whose row is `StoredRegisters::Apart`: the
-  `Array` has the registers the activation's blocks name, and the row the
-  married word the object has when they lie on the stack. Nothing makes such
-  a row yet; it is for a frame of optimized code that stands through a
-  collection with a register its blocks name kept elsewhere than at its
-  position ("Standing optimized frames"), and every reader takes it
-  (`Heap::register_place`, `Heap::apart_local`), held to that by tests that
-  make one (`Heap::set_registers_apart`);
+  `Array` has every register the activation needs, and the row the married word
+  the object has when they lie on the stack. A scope of a frame of optimized
+  code that was set apart is one (`held::set_apart`, "A frame is set apart"),
+  and every reader takes it (`Heap::register_place`, `Heap::apart_local`);
 - **returned**: `uncontinuable` true, and in the married word the `Array`
   the divorce kept registers in, `true` when it kept them in the object's own
   fields (`retains_registers`), nil when
@@ -17032,8 +17029,9 @@ frame's return address (`heap::read_scopes`, `ReadScope`), with the code's own
 words behind it: the values, the class its call wrote, the noted bits. The
 receiver, the block a scope runs and a register may be values the allocation
 keeps raw or never made: who needs one asks first (`ReadScope::runs_on_objects`,
-`ReadRegister::NotMade`), and has the frame rebuilt otherwise (`held::receiver`,
-`held::register`, `held::reified`). A frame of baseline code is the
+`ReadRegister::NotMade`), and has the frame set apart otherwise
+(`held::receiver`, `held::register`, `held::reified`). A frame of baseline code
+is the
 interpreter's but for its header, whose words nobody else uses:
 `materialize::complete_header` writes the missing ones, and the code goes on past
 its return as if nothing had been written. What was read is no root, so that
@@ -17059,6 +17057,19 @@ it forgotten first (`held::forget_what_was_read`).
   ends it, and so the frame leaves its code at its callee's return. A handler's
   active state, written in a frame that stands, lies in the record
   (`held::set_register`).
+- **A frame is set apart** where a reader needs an object its code never made --
+  a block, or the object of a `Float64` it holds raw -- and where an object is
+  stored in it (`held::set_apart`, `materialize::set_apart`). The whole physical
+  frame is, since two scopes of it may hold one block. Every place is read, each
+  scope gets a frame object, the outermost first, each block is made once over
+  its home's, and each scope's registers go into an `Array` that its object
+  leads to (`StoredRegisters::Apart`), those written before among them. From
+  then on the objects are all there is of the frame: a cursor is answered from
+  them, its blocks and it share the `Array`, and `rebuild` reads them in place
+  of the frame. Its own words are followed by no collection
+  (`standing::Description::apply`), which would keep what a variable held before
+  it was written. Nothing is written into the frame, no other frame of the
+  stretch changes, and nothing collects.
 - **A search goes on where it was.** What was read is forgotten whenever machine
   code of the stretch or a collection runs, and a search that goes on from one
   handler to the next asks again. A frame a reader was given the object of has a
@@ -17084,7 +17095,6 @@ stretch, the others standing below it):
 
 - the frame an unwind stops at, and the one a return comes to where no entry can
   be made: it is on top by then;
-- a frame asked for a block its code never made or a `Float64` it holds raw;
 - the frames a switch into optimized code takes in, which goes on in the
   interpreter's frames;
 - every one, at a stop of a debugger's or of a stress mode that stops or
@@ -17161,7 +17171,8 @@ its copy is given up, one walk of the whole stretch for each body.
 ### A stop leaves the frames standing
 
 **Decided with the user on 2026-12-29; built is that a frame of optimized code
-is read where it stands, with nothing written into it.** Today a stop, a step, an
+is read where it stands, with nothing written into it, and set apart where that
+is not enough.** The debugger does neither yet. Today a stop, a step, an
 evaluation and a method breakpoint have every frame that stands rebuilt first
 ("Which safepoints they stand through", the rows that say "leave, all of
 them"). A stop then costs a rebuild for each frame below it, though the user

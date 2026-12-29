@@ -13,7 +13,7 @@ use crate::bytecode::{CodeKind, CompiledCode, UnwindMarker};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::materialize::{Described, ScopeAt};
 use crate::jit::optimizing::description::DescribedPlace;
-use crate::types::ActivationKind;
+use crate::types::{ActivationKind, FrameKind};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -229,13 +229,19 @@ impl<'gc> Heap<'gc> {
         Word::with_object_offset(frame.offset).bits()
     }
 
-    /// Where the frame object of `running`, one that was read and has none,
-    /// is made: named from here on by whoever keeps it (`KeptOfScopes`).
-    pub(crate) fn reify_read_scope(&mut self, running: RunningScope) -> FrameReference<'gc> {
+    /// Makes the frame object of `running`, one that was read and has none, whose
+    /// receiver is `receiver` and which runs `closure`, if it runs a block: named
+    /// from here on by whoever keeps it (`KeptOfScopes`).
+    pub(crate) fn reify_read_scope(
+        &mut self,
+        running: RunningScope,
+        receiver: Value<'gc>,
+        closure: Option<ObjectReference<'gc>>,
+    ) -> FrameReference<'gc> {
         let read = self.read_scope(running);
         let scope = read.scope;
         let code = read.code_id();
-        let kind = read.kind();
+        let kind = read.kind_running(closure);
         let home = match kind {
             ActivationKind::Closure(closure) => self.closure_home(closure),
             _ => None,
@@ -249,7 +255,7 @@ impl<'gc> Heap<'gc> {
         let fields = FrameFields {
             sender: None,
             home,
-            receiver: read.receiver(),
+            receiver,
             current_class: read.current_class(),
             program_counter: read.program_counter() as usize,
             code: Some(code),
@@ -285,6 +291,41 @@ impl<'gc> Heap<'gc> {
         if self.is_inlined(object) {
             self.marry(object, registers, 0);
         }
+    }
+
+    /// Has the scope whose object is `object` and which runs `code` keep its
+    /// registers apart: each of `registers`, by its number, with the word it holds.
+    pub(crate) fn keep_scope_apart(
+        &mut self,
+        object: FrameReference<'gc>,
+        code: &CompiledCode,
+        registers: &[(u16, u64)],
+    ) {
+        let count = usize::from(code.argument_count) + code.registers_above_header();
+        self.keep_registers_apart(object, count, registers);
+    }
+
+    /// What a scope that was set apart runs on and holds, whose object the word
+    /// `object` names, and makes it one whose registers lie on the stack
+    /// again, where whoever asks writes them.
+    pub(crate) fn take_scope_apart(&mut self, object: u64) -> TakenScope {
+        let Some(object) = Word::from_bits(object).object_offset() else {
+            unreachable!("internal: what is kept of a scope that has an object is the object");
+        };
+        let object = self.frame_handle(object);
+        let word = |value: Value<'gc>| self.store(value).bits();
+        let class = self.frame_current_class(object);
+        let taken = TakenScope {
+            receiver: word(self.frame_receiver(object)),
+            class: class.map(|class| word(Value::object(class))),
+            closure: match self.frame_kind(object) {
+                FrameKind::Closure(closure) => Some(word(Value::object(closure))),
+                _ => None,
+            },
+            registers: self.registers_apart(object),
+        };
+        self.end_apart(object);
+        taken
     }
 
     /// Marries `frame` to the scope whose register 0 lies at `start`, `distance`
@@ -349,6 +390,15 @@ impl<'gc> Heap<'gc> {
         }
         let _ = frame;
     }
+}
+
+/// What a scope that was set apart runs on, and each register it needs, by its
+/// number (`Heap::take_scope_apart`): words, current until the next collection.
+pub(crate) struct TakenScope {
+    pub(crate) receiver: u64,
+    pub(crate) class: Option<u64>,
+    pub(crate) closure: Option<u64>,
+    pub(crate) registers: Vec<(u16, u64)>,
 }
 
 impl ReadFrame {
@@ -422,11 +472,6 @@ impl<'gc> ReadScope<'_, 'gc> {
         Some(Word::from_bits(bits))
     }
 
-    /// Where its header would lie.
-    pub(crate) fn header(self) -> PhysicalFrame {
-        self.position().header(self.scope.code().argument_count)
-    }
-
     /// The number of `register` among those of its frame.
     pub(crate) fn number_in_frame(self, register: u16) -> u16 {
         self.scope.offset() + register
@@ -438,7 +483,7 @@ impl<'gc> ReadScope<'_, 'gc> {
     pub(crate) fn runs_on_objects(self) -> bool {
         let said = self.scope.said;
         let is_object = |place| self.word_at(place).is_some();
-        is_object(said.receiver) && said.runs.is_none_or(is_object)
+        self.is_apart() || is_object(said.receiver) && said.runs.is_none_or(is_object)
     }
 
     fn object_at(self, place: DescribedPlace) -> Value<'gc> {
@@ -451,11 +496,30 @@ impl<'gc> ReadScope<'_, 'gc> {
         self.heap.load(word)
     }
 
+    /// Whether its frame was set apart: its object and what that one leads to
+    /// are all there is of it then.
+    pub(crate) fn is_apart(self) -> bool {
+        (self.frame.kept.as_ref()).is_some_and(|kept| kept.borrow().is_apart)
+    }
+
+    /// Its frame object, where its frame was set apart.
+    fn apart(self) -> Option<FrameReference<'gc>> {
+        let object = self.is_apart().then(|| self.object())?;
+        debug_assert!(object.is_some(), "internal: each scope set apart has one");
+        object
+    }
+
     pub(crate) fn receiver(self) -> Value<'gc> {
+        if let Some(object) = self.apart() {
+            return self.heap.frame_receiver(object);
+        }
         self.object_at(self.scope.said.receiver)
     }
 
     pub(crate) fn current_class(self) -> Option<ClassReference<'gc>> {
+        if let Some(object) = self.apart() {
+            return self.heap.frame_current_class(object);
+        }
         let word = KeptOfScopes::found_for(&self.frame.classes, self.scope.number())?;
         self.heap.load(Word::from_bits(word)).as_object()
     }
@@ -466,15 +530,26 @@ impl<'gc> ReadScope<'_, 'gc> {
 
     /// The closure it runs, if it runs one.
     pub(crate) fn closure(self) -> Option<ObjectReference<'gc>> {
+        if let Some(object) = self.apart() {
+            return match self.heap.frame_kind(object) {
+                FrameKind::Closure(closure) => Some(closure),
+                _ => None,
+            };
+        }
         let runs = self.scope.said.runs?;
         self.object_at(runs).as_object()
     }
 
     pub(crate) fn kind(self) -> ActivationKind<'gc> {
+        self.kind_running(self.closure())
+    }
+
+    /// What it is, which runs `closure` if it runs a block.
+    fn kind_running(self, closure: Option<ObjectReference<'gc>>) -> ActivationKind<'gc> {
         if let Some(method) = self.scope.method() {
             return ActivationKind::Method(method.selector);
         }
-        if let Some(closure) = self.closure() {
+        if let Some(closure) = closure {
             return ActivationKind::Closure(closure);
         }
         let Some(class) = self.current_class() else {
@@ -497,6 +572,11 @@ impl<'gc> ReadScope<'_, 'gc> {
 
     /// Whether a block that names its registers by reference was made of it.
     pub(crate) fn retains(self) -> bool {
+        if let Some(kept) = &self.frame.kept
+            && kept.borrow().is_apart
+        {
+            return kept.borrow().retain.contains(&self.scope.number());
+        }
         if self.running.is_own() {
             let installed = &self.frame.described.installed;
             let notes = installed.reifies || installed.notes_retained;
@@ -553,6 +633,11 @@ impl<'gc> ReadScope<'_, 'gc> {
 
     /// Where `register` lies.
     pub(crate) fn place(self, register: u16) -> Place {
+        if let Some(object) = self.apart() {
+            let held = self.heap.frame_held(object, register);
+            let field = held.and_then(|_| self.heap.register_field(object, register));
+            return field.map_or(Place::Dead, Place::Field);
+        }
         if let Some(written) = self.written(register) {
             return Place::Constant(written.bits());
         }
@@ -576,6 +661,9 @@ impl<'gc> ReadScope<'_, 'gc> {
     /// What `register` holds, `None` for one the scope needs no more: a value,
     /// or that the code made no object of it.
     pub(crate) fn held(self, register: u16) -> Option<ReadRegister<'gc>> {
+        if let Some(object) = self.apart() {
+            return (self.heap.frame_held(object, register)).map(ReadRegister::Value);
+        }
         let word = match self.written(register) {
             Some(written) => written,
             None => match self.word_at(self.described_place(register)?) {

@@ -712,7 +712,7 @@ impl<'gc> Mutator<'gc> {
         let mut reported = None;
         let mut above = None;
         let mut current = ScopeCursor::innermost(&self.heap);
-        while let Some(mut activation) = current {
+        while let Some(activation) = current {
             if self.breakpoints.evaluating() && activation.is_evaluation_base(&self.heap) {
                 break;
             }
@@ -723,7 +723,7 @@ impl<'gc> Mutator<'gc> {
                 reported = Some(Reported::Error(error));
             } else if self.is_kernel_does_not_understand(activation) {
                 if !self.does_not_understand_is_finding_its_handler(above)
-                    || self.does_not_understand_selector(&mut activation).is_none()
+                    || self.does_not_understand_selector(activation).is_none()
                 {
                     break;
                 }
@@ -764,7 +764,7 @@ impl<'gc> Mutator<'gc> {
     /// with its arguments).
     fn does_not_understand_selector(
         &mut self,
-        activation: &mut ScopeCursor<'gc>,
+        activation: ScopeCursor<'gc>,
     ) -> Option<ObjectReference<'gc>> {
         let message = crate::jit::held::register(self, activation, 0).as_object()?;
         self.kernel_slot(message, BuiltinClass::Message, "selector")?
@@ -785,9 +785,9 @@ impl<'gc> Mutator<'gc> {
     /// would grow the interner by one text per failed run.
     fn does_not_understand_error(
         &mut self,
-        mut activation: ScopeCursor<'gc>,
+        activation: ScopeCursor<'gc>,
     ) -> Option<NewspeakError<'gc>> {
-        let selector = self.does_not_understand_selector(&mut activation)?;
+        let selector = self.does_not_understand_selector(activation)?;
         let text = self.heap.symbol_text(selector)?;
         let selector = self
             .heap
@@ -795,7 +795,7 @@ impl<'gc> Mutator<'gc> {
             .unwrap_or(Symbol::DOES_NOT_UNDERSTAND);
         Some(NewspeakError::error(
             selector,
-            crate::jit::held::receiver(self, &mut activation),
+            crate::jit::held::receiver(self, activation),
             format!("an object does not understand #{text}"),
         ))
     }

@@ -34,6 +34,8 @@
 //! the address inside the code an exit or a leaf call
 //! hands over its body (`JitState::body_of`).
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -43,8 +45,8 @@ use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{PhysicalFrame, RunningScope, StackPosition};
 use crate::heap::{
-    ActivationReference, ClassReference, CodeId, Heap, Immediate, MachineFrame, MachineKind,
-    NewClosure, Word,
+    ActivationReference, ClassReference, CodeId, FrameReference, Heap, Immediate, MachineFrame,
+    MachineKind, NewClosure, ObjectReference, Word,
 };
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::FeedbackBase;
@@ -607,6 +609,229 @@ struct ScopeRead<'left> {
     retains: bool,
 }
 
+/// What a frame of optimized code holds: its scopes, the innermost first, the
+/// values each block of the point no one has made yet is handed, and the doubles
+/// among them.
+struct FrameRead<'left> {
+    scopes: Vec<ScopeRead<'left>>,
+    copied: Vec<Vec<Held>>,
+    doubles: Doubles,
+}
+
+/// Reads every place that `point` names of a frame of `installed`, whose register
+/// 0 lies at `register_base`: no word of the frame is needed after it.
+fn read_places<'left>(
+    mutator: &Mutator<'_>,
+    register_base: StackPosition,
+    (installed, copy, point): (&'left Installed, &'left OptimizedMetadata, &Point),
+) -> FrameRead<'left> {
+    let argument_count = installed.code.argument_count;
+    let frame = register_base.header(argument_count);
+    let mut places = Places {
+        register_base,
+        raw_area: register_base.register(installed.layout.raw_start),
+        doubles: Doubles::default(),
+    };
+    let scopes: Vec<ScopeRead<'_>> = point
+        .scopes
+        .iter()
+        .map(|scope| {
+            let inlined = copy.inlined_scope(scope.scope);
+            let offset = inlined.map_or(0, |inlined| inlined.offset);
+            let mut registers: Vec<(u16, Held)> = Vec::with_capacity(scope.registers.len());
+            let mut read = |registers: &mut Vec<_>, listed: &[(u16, DescribedPlace)]| {
+                for (register, place) in listed {
+                    registers.push((offset + *register, places.read(mutator, *place)));
+                }
+            };
+            read(&mut registers, &scope.registers);
+            let retained = scope.retained.as_ref().filter(|retained| {
+                let slot = retained.noted.slot.position(frame, argument_count);
+                mutator.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
+            });
+            if let Some(retained) = retained {
+                read(&mut registers, &retained.registers);
+            }
+            ScopeRead {
+                number: scope.scope,
+                program_counter: scope.program_counter,
+                code: inlined.map_or(&installed.code, |inlined| &inlined.code),
+                inlined,
+                offset,
+                receiver: places.read(mutator, scope.receiver),
+                runs: scope.runs.map(|place| places.read(mutator, place)),
+                registers,
+                retains: retained.is_some(),
+            }
+        })
+        .collect();
+    let copied: Vec<Vec<Held>> = point
+        .objects
+        .iter()
+        .map(|object| {
+            let VirtualObject::Block { copied, .. } = object;
+            copied
+                .iter()
+                .map(|(_, place)| places.read(mutator, *place))
+                .collect()
+        })
+        .collect();
+    FrameRead {
+        scopes,
+        copied,
+        doubles: places.doubles,
+    }
+}
+
+/// Sets the frame whose register 0 lies at `register_base` apart, one that
+/// stands and was read, and of which `kept` is kept
+/// (`docs/design/execution.md`, "A stop leaves the frames standing"): every
+/// scope of it gets a frame object, with its registers in an `Array` that one
+/// leads to, each block the code never made is made once for all that hold it,
+/// and each double is boxed once. Allocates, runs no Newspeak code and collects
+/// nothing, and writes no word of the frame.
+///
+/// The outermost scope comes first, since a block a scope runs or runs on is
+/// made over one further out.
+pub(super) fn set_apart(
+    mutator: &mut Mutator<'_>,
+    register_base: StackPosition,
+    described: &Described,
+    kept: &RefCell<KeptOfScopes>,
+) {
+    let Some((copy, point)) = &described.optimized else {
+        unreachable!("internal: the registers of baseline code lie where the interpreter's do");
+    };
+    let installed = &described.installed;
+    let frame = register_base.header(installed.code.argument_count);
+    let FrameRead {
+        scopes,
+        copied,
+        doubles,
+    } = read_places(mutator, register_base, (installed, copy, point));
+    let boxes = doubles.boxed(mutator);
+    let mut making = Making {
+        point,
+        copied,
+        boxes,
+        made: vec![None; point.objects.len()],
+        objects: Vec::with_capacity(scopes.len()),
+        retain: BTreeSet::new(),
+    };
+    for scope in scopes.iter().rev() {
+        let running = RunningScope::inlined(frame, scope.number);
+        let receiver = making.value(mutator, described, scope.receiver);
+        let closure = scope.runs.map(|runs| {
+            let closure = making.value(mutator, described, runs).as_object();
+            closure.expect("internal: a scope that runs a block runs a closure")
+        });
+        let read = mutator.heap.read_scope(running);
+        if read.retains() {
+            making.retain.insert(scope.number);
+        }
+        let object = match read.object() {
+            Some(object) => object,
+            None => (mutator.heap).reify_read_scope(running, receiver, closure),
+        };
+        making.objects.push((scope.number, object));
+    }
+    let written = std::mem::take(&mut kept.borrow_mut().written);
+    for (scope, (_, object)) in scopes.iter().rev().zip(making.objects.clone()) {
+        let mut registers: Vec<(u16, u64)> = Vec::with_capacity(scope.registers.len());
+        for (register, held) in &scope.registers {
+            let of_scope = register - scope.offset;
+            let word = match KeptOfScopes::found_for(&written, *register) {
+                Some(word) => word,
+                None => {
+                    let value = making.value(mutator, described, *held);
+                    mutator.heap.machine_word_of(value)
+                }
+            };
+            registers.push((of_scope, word));
+        }
+        (mutator.heap).keep_scope_apart(object, scope.code, &registers);
+    }
+    let mut kept = kept.borrow_mut();
+    kept.objects = (making.objects.iter())
+        .map(|(scope, object)| (*scope, mutator.heap.frame_word(*object)))
+        .collect();
+    kept.classes.clear();
+    kept.retain = making.retain;
+    kept.is_apart = true;
+    mutator.jit.statistics.frames_set_apart += 1;
+}
+
+/// The objects made of a frame that is set apart (`set_apart`), while it is.
+struct Making<'gc, 'point> {
+    point: &'point Point,
+    copied: Vec<Vec<Held>>,
+    /// The doubles, each boxed, as words.
+    boxes: Vec<u64>,
+    /// The closure made of each block of the point's, once it is.
+    made: Vec<Option<ObjectReference<'gc>>>,
+    /// The frame object of each scope that has one by now.
+    objects: Vec<(u16, FrameReference<'gc>)>,
+    /// The scopes of which a block was made that names their registers.
+    retain: BTreeSet<u16>,
+}
+
+impl<'gc> Making<'gc, '_> {
+    /// The value `held` is, a block it stands for made if it was not.
+    fn value(
+        &mut self,
+        mutator: &mut Mutator<'gc>,
+        described: &Described,
+        held: Held,
+    ) -> Value<'gc> {
+        match held {
+            // A word the collector's pre-pass dropped is no value.
+            Held::Word(bits) => mutator.heap.machine_value(bits),
+            Held::Double(number) => mutator.heap.machine_value(self.boxes[number]),
+            Held::Block(number) => Value::object(self.block(mutator, described, number)),
+        }
+    }
+
+    /// The closure of the point's block `number`, made on the first call. The
+    /// blocks it is handed are made first, as deep as the program's text nests
+    /// them in what one copy inlined.
+    fn block(
+        &mut self,
+        mutator: &mut Mutator<'gc>,
+        described: &Described,
+        number: u16,
+    ) -> ObjectReference<'gc> {
+        let index = usize::from(number);
+        if let Some(made) = self.made[index] {
+            return made;
+        }
+        let VirtualObject::Block { code_id, home, .. } = &self.point.objects[index];
+        let copied = std::mem::take(&mut self.copied[index]);
+        let copied = (copied.into_iter())
+            .map(|held| self.value(mutator, described, held))
+            .collect();
+        let Some(code) = mutator.heap.code(*code_id) else {
+            unreachable!("internal: a copy keeps the bodies of its blocks named");
+        };
+        let Some((_, captured_frame)) = self.objects.iter().find(|(scope, _)| scope == home) else {
+            unreachable!("internal: a block's home lies further out than whoever runs it");
+        };
+        let captured_frame = *captured_frame;
+        let made_in = described.scope(*home);
+        if made_in.code().retains_for(&code) {
+            self.retain.insert(*home);
+        }
+        let closure = mutator.new_closure(NewClosure {
+            code,
+            captured_frame,
+            copied,
+            feedback_base: made_in.feedback_base(),
+        });
+        self.made[index] = Some(closure);
+        mutator.jit.statistics.materialized_blocks += 1;
+        closure
+    }
+}
+
 /// Replaces the frame `left`, which left its optimized code at `point`, by
 /// the frames the interpreter would have there, from the description alone
 /// (`docs/design/execution.md`, "The exit that writes the scopes"), and
@@ -635,59 +860,20 @@ pub(crate) fn rebuild<'gc>(
 ) -> Resumption {
     let argument_count = left.installed.code.argument_count;
     let register_base = left.frame.register_base(argument_count);
-    let mut places = Places {
-        register_base,
-        raw_area: register_base.register(left.installed.layout.raw_start),
-        doubles: Doubles::default(),
+    let mut kept = Kept::said_by(left.record);
+    let code = (left.installed, left.copy, point);
+    let FrameRead {
+        scopes,
+        copied,
+        doubles,
+    } = if kept.0.is_apart {
+        kept.take_apart(mutator, code)
+    } else {
+        read_places(mutator, register_base, code)
     };
-    let scopes: Vec<ScopeRead<'_>> = point
-        .scopes
-        .iter()
-        .map(|scope| {
-            let inlined = left.copy.inlined_scope(scope.scope);
-            let offset = inlined.map_or(0, |inlined| inlined.offset);
-            let mut registers: Vec<(u16, Held)> = Vec::with_capacity(scope.registers.len());
-            let mut read = |registers: &mut Vec<_>, listed: &[(u16, DescribedPlace)]| {
-                for (register, place) in listed {
-                    registers.push((offset + *register, places.read(mutator, *place)));
-                }
-            };
-            read(&mut registers, &scope.registers);
-            let retained = scope.retained.as_ref().filter(|retained| {
-                let slot = retained.noted.slot.position(left.frame, argument_count);
-                mutator.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
-            });
-            if let Some(retained) = retained {
-                read(&mut registers, &retained.registers);
-            }
-            ScopeRead {
-                number: scope.scope,
-                program_counter: scope.program_counter,
-                code: inlined.map_or(&left.installed.code, |inlined| &inlined.code),
-                inlined,
-                offset,
-                receiver: places.read(mutator, scope.receiver),
-                runs: scope.runs.map(|place| places.read(mutator, place)),
-                registers,
-                retains: retained.is_some(),
-            }
-        })
-        .collect();
-    let copied: Vec<Vec<Held>> = point
-        .objects
-        .iter()
-        .map(|object| {
-            let VirtualObject::Block { copied, .. } = object;
-            copied
-                .iter()
-                .map(|(_, place)| places.read(mutator, *place))
-                .collect()
-        })
-        .collect();
 
     // Every place is read: from here on words are written.
-    let boxes = places.doubles.boxed(mutator);
-    let kept = Kept::said_by(left.record);
+    let boxes = doubles.boxed(mutator);
     let found = |held: Held| match held {
         Held::Word(bits) => Found::Word(bits),
         Held::Double(number) => Found::Word(boxes[number]),
@@ -791,6 +977,47 @@ impl Kept {
     fn said_by(record: Option<&LeavingFrame>) -> Kept {
         let kept = record.and_then(|record| record.kept.as_ref());
         Kept(kept.map_or_else(KeptOfScopes::default, |kept| kept.take()))
+    }
+
+    /// What a frame that was set apart holds, by its scopes' objects: from here
+    /// on their registers lie on the stack again, where the caller writes them.
+    fn take_apart<'left>(
+        &mut self,
+        mutator: &mut Mutator<'_>,
+        (installed, copy, point): (&'left Installed, &'left OptimizedMetadata, &Point),
+    ) -> FrameRead<'left> {
+        let kept = &mut self.0;
+        let mut classes = Vec::with_capacity(point.scopes.len());
+        let scopes = (point.scopes.iter())
+            .map(|scope| {
+                let Some(object) = KeptOfScopes::found_for(&kept.objects, scope.scope) else {
+                    unreachable!("internal: each scope of a frame set apart has an object");
+                };
+                let taken = mutator.heap.take_scope_apart(object);
+                classes.extend(taken.class.map(|class| (scope.scope, class)));
+                let inlined = copy.inlined_scope(scope.scope);
+                let offset = inlined.map_or(0, |inlined| inlined.offset);
+                ScopeRead {
+                    number: scope.scope,
+                    program_counter: scope.program_counter,
+                    code: inlined.map_or(&installed.code, |inlined| &inlined.code),
+                    inlined,
+                    offset,
+                    receiver: Held::Word(taken.receiver),
+                    runs: taken.closure.map(Held::Word),
+                    registers: (taken.registers.into_iter())
+                        .map(|(register, word)| (offset + register, Held::Word(word)))
+                        .collect(),
+                    retains: kept.retain.contains(&scope.scope),
+                }
+            })
+            .collect();
+        kept.classes = classes;
+        FrameRead {
+            scopes,
+            copied: vec![Vec::new(); point.objects.len()],
+            doubles: Doubles::default(),
+        }
     }
 
     /// Names the object of the scope `scope`, if it has one, in its header,
@@ -1009,11 +1236,12 @@ pub(super) fn complete_header(
     }
 }
 
-/// Writes the header of each of `scopes`, outermost first, above that of
-/// the frame `left` itself, each at the program counter it stopped at and
-/// with its receiver and the closure it runs as `found` says, an inlined
-/// one's current class found, which optimized code computes only before a
-/// frame node of the scope, but for one `kept_classes` has; and makes each the stack's. Answers the innermost.
+/// Writes the header of each of `scopes`, outermost first, above that of the
+/// frame `left` itself, each at the program counter it stopped at and with its
+/// receiver and the closure it runs as `found` says, an inlined one's current
+/// class found, which optimized code computes only before a frame node of the
+/// scope, but for those `kept_classes` has; and makes each the stack's.
+/// Answers the innermost.
 fn write_headers(
     mutator: &mut Mutator<'_>,
     left: &LeftFrame<'_>,
@@ -1039,7 +1267,16 @@ fn write_headers(
             .heap
             .set_walked_word(receiver, word_of(scope.receiver));
         let Some(inlined) = scope.inlined else {
-            // The class the frame's call wrote.
+            // Of a frame set apart, whose own words no collection followed, the
+            // one kept, and otherwise the one the frame's call wrote.
+            if let Some(class) = kept_class(mutator, RunningScope::OWN, kept_classes) {
+                mutator.heap.set_walked_current_class(frame, class);
+                if !matches!(left.header, FrameHeader::Unwritten { .. })
+                    && let Some(entry) = mutator.heap.top_activation()
+                {
+                    mutator.heap.restore_class_operand(entry);
+                }
+            }
             if let Some(class) = mutator.heap.walked_current_class(frame) {
                 classes.push((scope.number, class));
             }
@@ -1059,6 +1296,10 @@ fn write_headers(
                     );
                     write_and_adopt(mutator, &header);
                 }
+            }
+            if scope.retains {
+                let activation = mutator.heap.machine_activation_at(frame);
+                mutator.heap.retain_registers(activation);
             }
             continue;
         };

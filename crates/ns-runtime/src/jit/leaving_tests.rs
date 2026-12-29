@@ -827,7 +827,8 @@ crate::for_each_lowering! {
 /// superclass, by a `super` send, in whose scope `change`, which a test keeps
 /// from machine code, does what `how` says: 1 installs an edit that puts
 /// another class between the two, 2 forwards the receiver to an instance of a
-/// class of neither, and 0 nothing. The scope goes on with sends that start at
+/// class of neither, 3 and 4 do the same once a signal was resumed, and 0
+/// nothing. The scope goes on with sends that start at
 /// the class it was entered at: a `super` send, which finds the root's method,
 /// and a private one, which finds its own class's beside those the receiver's
 /// class declares by the same name. Each frame of the recursion below holds a
@@ -923,8 +924,9 @@ const CHANGED_ABOVE: &str = indoc! {"
       )
 
       public change = (
-        how = 1 ifTrue: [self install].
-        how = 2 ifTrue: [self forward].
+        how > 2 ifTrue: [[Exception new signal] on: Exception do: [:signalled | signalled resume: 0]].
+        how \\\\ 2 = 1 ifTrue: [self install].
+        (how = 2 or: [how = 4]) ifTrue: [self forward].
         ^0
       )
 
@@ -958,12 +960,13 @@ crate::for_each_lowering! {
     /// A scope of a frame that stands while its receiver's class or a
     /// superclass is replaced above it goes on in the class it was entered at:
     /// its private and `super` sends find what the interpreter's find, in the
-    /// scope whose code sent and in the one that inlined it.
+    /// scope whose code sent and in the one that inlined it; and so where the
+    /// frame was set apart before.
     // spec: vm.machine.exit-writes-every-scope
     // spec: vm.machine.leaving-frames
     // spec: runtime.forward-identity
     fn a_scope_keeps_its_class_across_an_install_and_a_become(lowering) {
-        for how in [1, 2] {
+        for how in 1..=4 {
             let answers = [false, true].map(|jit| {
                 let mut subject = Subject::new(CHANGED_ABOVE, lowering, true);
                 subject.interpreter.set_jit_enabled(jit);
@@ -977,7 +980,12 @@ crate::for_each_lowering! {
                 body(&mut subject, "change").jit.refuse();
                 let plain = subject.send("run:", 0).answer;
                 subject.warm("run:", 0, plain);
-                (subject.send("run:", how), subject.send("run:", 0).answer)
+                SET_APART.set(0);
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
+                let ran = subject.send("run:", how);
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                (ran, subject.send("run:", 0).answer)
             });
             let [(interpreted, afterwards), (ran, compiled_afterwards)] = answers;
             assert_eq!(ran.answer, interpreted.answer, "{how}");
@@ -986,13 +994,15 @@ crate::for_each_lowering! {
                 continue;
             }
             let (before, after) = (ran.before, ran.after);
+            assert!(how <= 2 || SET_APART.get() >= 4, "{how}: {}", SET_APART.get());
             // `inner:on:` returns to its caller in the same frame, those of
             // `down:` to theirs; all but the one on top are entered again.
             assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
             // One where the change asked for a collection, which the next
-            // return serves with every frame the interpreter's on top.
+            // return serves with every frame the interpreter's on top; and each
+            // of those set apart above the handler, which a resumption ends.
             let peeled = after.frames_peeled - before.frames_peeled;
-            assert!(peeled <= 1, "{how}: {after:?}");
+            assert!(peeled <= 1 || how > 2, "{how}: {after:?}");
             assert!(after.frames_read - before.frames_read >= 5, "{how}: {after:?}");
         }
     }
@@ -1344,7 +1354,7 @@ const SIGNALS_IN_A_BLOCK: &str = indoc! {"
 
 thread_local! {
     /// The closures of the blocks `see_the_block` found under `signalling:`,
-    /// and whether each search had a frame rebuilt for it.
+    /// and whether each search had a frame set apart for it.
     static BLOCKS: std::cell::RefCell<Vec<(crate::Root, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1363,21 +1373,31 @@ fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
         super::held::make_sender_readable(mutator, scope);
         scope = scope.below(&mutator.heap).expect("the sender lies below");
     }
-    let peeled = mutator.jit.statistics.frames_peeled;
+    let before = mutator.jit.statistics;
     let shown = super::held::reified(mutator, scope);
-    let rebuilt = mutator.jit.statistics.frames_peeled > peeled;
+    let after = mutator.jit.statistics;
+    assert_eq!(after.frames_peeled, before.frames_peeled);
+    let set_apart = after.frames_set_apart > before.frames_set_apart;
     let running = crate::heap::walk::ScopeCursor::of_running_frame(&mutator.heap, shown);
-    let closure = running.expect("it runs").closure(&mutator.heap);
-    let closure = closure.expect("a block's");
+    let running = running.expect("it runs");
+    let closure = running.closure(&mutator.heap).expect("a block's");
+    // `twice:`, whose argument the block is.
+    super::held::make_sender_readable(mutator, running);
+    let twice = running
+        .below(&mutator.heap)
+        .expect("it sent the block `value:`");
+    let handed = super::held::register(mutator, twice, 0).as_object();
+    assert!(handed.expect("a block").same(closure), "one block");
     let closure = mutator.stash(crate::Value::object(closure));
-    BLOCKS.with_borrow_mut(|blocks| blocks.push((closure, rebuilt)));
+    BLOCKS.with_borrow_mut(|blocks| blocks.push((closure, set_apart)));
 }
 
 crate::for_each_lowering! {
-    /// A block the code of a frame that stands never made is made over the
-    /// frame once its activation is asked for, the frame rebuilt for it, and
-    /// shares the frame's variables: what it writes from then on, collections
-    /// run in between, the frame answers.
+    /// A block the code of a frame that stands never made is made over the frame
+    /// once its activation is asked for, the frame set apart for it, once for the
+    /// scope that runs it and the one that holds it, and shares the frame's
+    /// variables: what it writes from then on, collections run in between, the
+    /// frame answers.
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.eliminated-block-made-once
     fn a_block_made_over_a_standing_frame_shares_its_variables(lowering) {
@@ -1401,6 +1421,7 @@ crate::for_each_lowering! {
             return;
         }
         assert!(blocks[0].1, "the frame stood, and its block was not made");
+        assert!(!blocks[1].1, "one that was set apart is not again");
     }
 }
 
@@ -1632,8 +1653,15 @@ fn hold_what_is_read(mutator: &mut crate::interpreter::Mutator<'_>) {
     READ_SCOPES.set(READ_SCOPES.get() + compiled);
     super::held::settle(mutator);
     let (rebuilt, none) = read_every_scope(mutator);
-    assert_eq!((read.len(), none), (rebuilt.len(), 0));
-    for (read, rebuilt) in read.iter().zip(&rebuilt) {
+    assert_eq!(none, 0);
+    hold_to_the_same(&read, &rebuilt);
+}
+
+/// Holds what was read of every scope that was in optimized code to what is read
+/// of it later, once each has all its objects.
+fn hold_to_the_same(read: &[ReadOfAScope], rebuilt: &[ReadOfAScope]) {
+    assert_eq!(read.len(), rebuilt.len());
+    for (read, rebuilt) in read.iter().zip(rebuilt) {
         assert_eq!(
             (read.position, read.code, read.program_counter),
             (rebuilt.position, rebuilt.code, rebuilt.program_counter)
@@ -1682,6 +1710,179 @@ crate::for_each_lowering! {
             return;
         }
         assert!(READ_SCOPES.get() > 40, "{}", READ_SCOPES.get());
+    }
+}
+
+thread_local! {
+    /// How many frames `set_every_frame_apart` found to set apart.
+    static SET_APART: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets every frame of optimized code that stands apart, and holds what is read
+/// of each scope from then on to what was read of it before.
+fn set_every_frame_apart(mutator: &mut crate::interpreter::Mutator<'_>) {
+    super::held::read_all(mutator);
+    let (before, _) = read_every_scope(mutator);
+    let set_apart = mutator.jit.statistics.frames_set_apart;
+    let scopes: Vec<_> = (mutator.heap.standing_scopes())
+        .filter_map(crate::heap::walk::ScopeCursor::compiled)
+        .collect();
+    for scope in &scopes {
+        super::held::set_apart(mutator, *scope);
+    }
+    let set_apart = mutator.jit.statistics.frames_set_apart - set_apart;
+    SET_APART.set(SET_APART.get() + set_apart);
+    let (after, _) = read_every_scope(mutator);
+    hold_to_the_same(&before, &after);
+    for scope in &after {
+        assert!(scope.runs_on.is_some());
+        assert!((scope.registers.iter()).all(|(_, held)| held.is_ok()));
+    }
+}
+
+/// `set_every_frame_apart`, and then has each frame rebuilt from where its
+/// registers lie, which finds the same.
+fn set_apart_and_rebuild(mutator: &mut crate::interpreter::Mutator<'_>) {
+    set_every_frame_apart(mutator);
+    let (before, _) = read_every_scope(mutator);
+    super::held::settle(mutator);
+    let (after, none) = read_every_scope(mutator);
+    assert_eq!(none, 0);
+    hold_to_the_same(&before, &after);
+}
+
+crate::for_each_lowering! {
+    /// A frame that is set apart holds what it held, in every scope, and goes on
+    /// from there as the interpreter's: whether it is rebuilt at once or at its
+    /// callee's return, whatever way control takes into it or past it, and
+    /// whatever moved or freed what it names meanwhile, under each mode that
+    /// does.
+    // spec: vm.activation.registers-apart
+    // spec: vm.machine.leaving-frames
+    // spec: vm.heap.roots-complete
+    fn a_frame_set_apart_goes_on_from_there(lowering) {
+        let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+        let modes = [
+            None,
+            Some(StressMode::CollectNursery),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::MoveObjects),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::CompactCode),
+        ];
+        let hooks: [fn(&mut crate::interpreter::Mutator<'_>); 2] =
+            [set_every_frame_apart, set_apart_and_rebuild];
+        for (mode, hook) in modes.into_iter().flat_map(|mode| hooks.map(|hook| (mode, hook))) {
+            let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
+            subject.warm("run:", 0, expected[0]);
+            subject.warm("run:", 1, expected[1]);
+            if let Some(mode) = mode {
+                subject.interpreter.set_stress(mode, true);
+            }
+            SET_APART.set(0);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hook));
+            for how in 0..7 {
+                let answer = subject.send("run:", how).answer;
+                assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{mode:?}, {how}");
+            }
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert!(no_frame_leaves(&mut subject));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference || mode.is_some() {
+                continue;
+            }
+            assert!(SET_APART.get() > 20, "{}", SET_APART.get());
+        }
+    }
+}
+
+/// `holding:` holds an array only a `WeakArray` names beside it and an integer,
+/// both of which a test writes while a handler is searched for; it answers
+/// whether the array it held was gone by a collection the handler had run above
+/// it, and what it holds then.
+const WRITTEN_FROM_ABOVE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | weak = platform kernel WeakArray new: 1. |
+    ) (
+      collect = (
+        | index ::= 0. last |
+        last:: (Array new: 400000) size.
+        [index < 20] whileTrue: [
+          last:: {index. index. index. index}.
+          index:: index + 1.
+        ].
+        ^last
+      )
+
+      holding: value = (
+        | held ::= {value}. count ::= value + 330. gone |
+        weak at: 1 put: held.
+        gone:: Exception new signal.
+        ^gone * 10000 + ((held at: 1) * 1000) + count
+      )
+
+      public run: value = (
+        ^[(self holding: value) + 0] on: Exception do: [:signalled |
+          self collect.
+          signalled resume: ((weak at: 1) = nil ifTrue: [1] ifFalse: [0])
+        ]
+      )
+    ) : ()
+"};
+
+/// Writes 555 over the 333 that `holding:` holds, and an array of 9 over its
+/// array.
+fn write_what_is_held(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let holding = Symbol::intern("holding:");
+    while !matches!(
+        scope.kind(&mutator.heap),
+        crate::types::ActivationKind::Method(selector) if selector == holding
+    ) {
+        super::held::make_sender_readable(mutator, scope);
+        scope = scope.below(&mutator.heap).expect("it lies below");
+    }
+    let code = scope.code(&mutator.heap);
+    let header = code.argument_count..code.argument_count + crate::bytecode::HEADER_REGISTERS;
+    let past = usize::from(header.end) + code.registers_above_header();
+    let needed: Vec<u16> = (header.end..u16::try_from(past).unwrap())
+        .filter(|register| scope.place(&mutator.heap, *register) != crate::heap::walk::Place::Dead)
+        .collect();
+    let held: Vec<(u16, crate::Value<'_>)> = (needed.into_iter())
+        .map(|register| (register, super::held::register(mutator, scope, register)))
+        .collect();
+    let number = (held.iter()).find(|(_, value)| value.as_small_integer() == Some(333));
+    // Written already: a signal is searched for more than once.
+    let Some((number, _)) = number else { return };
+    let array = (held.iter()).find(|(_, value)| value.as_object().is_some());
+    let written = crate::Value::small_integer(555);
+    super::held::set_register(mutator, scope, *number, written);
+    let class = mutator.builtin_class(crate::BuiltinClass::Array);
+    let array_of_nine = (mutator.heap).allocate_array(class, &[crate::Value::small_integer(9)]);
+    let written = crate::Value::object(array_of_nine);
+    super::held::set_register(mutator, scope, array.expect("it holds one").0, written);
+}
+
+crate::for_each_lowering! {
+    /// A variable written while its frame stands is what the frame goes on with,
+    /// and what it held before is held no more: the frame's own words, which name
+    /// it still, keep nothing.
+    // spec: vm.activation.registers-apart
+    // spec: runtime.memory.variable-lifetime
+    fn a_variable_written_from_above_lets_go_of_what_it_held(lowering) {
+        let mut subject = Subject::new(WRITTEN_FROM_ABOVE, lowering, true);
+        subject.warm("run:", 3, 3_333);
+        let before = subject.interpreter.jit_statistics().frames_set_apart;
+        (subject.interpreter)
+            .enter(|mutator| mutator.jit.before_search = Some(write_what_is_held));
+        let ran = subject.send("run:", 3);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert_eq!(ran.answer, 19_555);
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert_eq!(ran.after.frames_set_apart, before + 1, "it stood");
     }
 }
 

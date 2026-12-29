@@ -16,6 +16,7 @@ use super::{
 use crate::bytecode::leftovers::{Asked, KeptSets};
 use crate::bytecode::{CodeKind, CompiledCode};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -80,6 +81,13 @@ pub(crate) struct KeptOfScopes {
     /// they could be written to, with what each holds now, which names no
     /// object (`jit::held::set_register`).
     pub(crate) written: Vec<(u16, u64)>,
+    /// Whether the frame was set apart (`jit::held::set_apart`): each scope has
+    /// an object then, its registers lie in the `Array` that one leads to, and
+    /// nothing asks what the frame's own words hold.
+    pub(crate) is_apart: bool,
+    /// The scopes that keep their registers past their return, of a frame set
+    /// apart.
+    pub(crate) retain: BTreeSet<u16>,
 }
 
 impl KeptOfScopes {
@@ -206,6 +214,8 @@ impl StandingFrames {
                 objects,
                 classes,
                 written: _, // names no object
+                is_apart: _,
+                retain: _,
             } = &mut *kept.borrow_mut();
             for (_, bits) in objects.iter_mut().chain(classes) {
                 code_addresses.trace_stack_word(bits, tracer);

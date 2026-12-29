@@ -205,9 +205,9 @@ fn activation_leaf<'gc>(
             }
         }
         SubjectLeaf::HandlerClass => {
-            let mut scope = scope?;
+            let scope = scope?;
             let (class_register, _, _) = handler_registers(mutator, scope)?;
-            held::register(mutator, &mut scope, class_register)
+            held::register(mutator, scope, class_register)
         }
         SubjectLeaf::SetHandlerActive => {
             let scope = scope?;
@@ -253,9 +253,9 @@ fn handler_block<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: FrameReference<'gc>,
 ) -> Option<Value<'gc>> {
-    let mut scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
+    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
     let (_, block_register, _) = handler_registers(mutator, scope)?;
-    Some(held::register(mutator, &mut scope, block_register))
+    Some(held::register(mutator, scope, block_register))
 }
 
 /// The object for `activation`: its frame object, reified on the first
@@ -345,7 +345,7 @@ fn next_active_handler<'gc>(
         if let Some(UnwindMarker::Handler {
             active_register, ..
         }) = walked.unwind_marker(&mutator.heap)
-            && held::register(mutator, &mut walked, active_register).as_boolean() == Some(true)
+            && held::register(mutator, walked, active_register).as_boolean() == Some(true)
         {
             return Some(held::reified(mutator, walked));
         }

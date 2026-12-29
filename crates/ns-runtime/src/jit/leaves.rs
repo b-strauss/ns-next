@@ -1458,16 +1458,10 @@ fn outer_local_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// The outer-local leaf, which a `LoadOuterLocal`'s or a
 /// `StoreOuterLocal`'s template calls when the married field of the frame
 /// object it reached, `arguments[0]`, names a row of the heap's side table:
-/// the activation has not returned, and all or some of its registers are
-/// off the stack. It
+/// the activation has not returned, and its registers are off the stack. It
 /// reads the register `arguments[1]` names or stores the word `arguments[2]`
 /// in it, through the write barrier, and answers the word
-/// (`jit::closures::access_outer_local`). Where the activation runs with
-/// some of its registers apart and this one is not among them, the register
-/// lies in that activation's frame, the one word of another activation any
-/// leaf reaches: its position comes from the row, which holds while the
-/// activation runs, and the leaf neither pushes, pops nor moves a frame
-/// (`r[vm.machine.leaf-contract]`). It cannot fail.
+/// (`jit::closures::access_outer_local`). It cannot fail.
 fn outer_local(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_word, accessed, value] = arguments;
     jit::closures::access_outer_local(mutator, frame_word, accessed, value)

@@ -22,12 +22,11 @@
 //! the interpreter ends (`reified`).
 //!
 //! A frame is made the interpreter's once it is on top (`uncover`,
-//! `returned_into`), and under others where a reader needs an object that the
-//! code never made (`make_interpreted`), a switch into optimized code takes it
-//! in (`make_all_interpreted_down_to`), or a stop is to read, write and restart
-//! any of them (`settle`): one physical frame at a time from the topmost down
-//! (`peel`), which then is the frame the others stand below, a step whose cost
-//! is that frame's own.
+//! `returned_into`), and under others where a switch into optimized code takes
+//! it in (`make_all_interpreted_down_to`), or a stop is to read, write and
+//! restart any of them (`settle`): one physical frame at a time from the
+//! topmost down (`peel`), which then is the frame the others stand below, a
+//! step whose cost is that frame's own.
 //!
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
@@ -688,7 +687,12 @@ pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
     }
     for index in 0..mutator.jit.held.len() {
         for number in 0..mutator.jit.held[index].read.frames.len() {
-            let read = &mutator.jit.held[index].read.frames[number];
+            let held = &mutator.jit.held[index];
+            let read = &held.read.frames[number];
+            // The objects of one set apart have them.
+            if (held.leaving.get(read.registers)).is_some_and(LeavingFrame::is_apart) {
+                continue;
+            }
             let mut classes = mutator.heap.read_classes(read.header);
             classes.retain(|(scope, _)| *scope != RunningScope::OWN);
             if !classes.is_empty() {
@@ -741,8 +745,13 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
     let crossed = if described.optimized.is_some() {
         let classes = {
             let kept = kept.as_ref().map(|kept| kept.borrow());
-            let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
-            described.classes(mutator, walked.registers, kept)
+            // The objects of one set apart have them.
+            if kept.as_ref().is_some_and(|kept| kept.is_apart) {
+                Vec::new()
+            } else {
+                let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
+                described.classes(mutator, walked.registers, kept)
+            }
         };
         described.name_codes(&mut mutator.heap);
         Some(CrossedFrame {
@@ -802,20 +811,23 @@ pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     }
 }
 
-/// Makes the frame of `running`, a scope of optimized code that was read, and
-/// those of its stretch above it, the interpreter's. The cursor `scope`, which
-/// stands there, stands at the scope's own frame from there on.
+/// Sets the whole frame of `running`, a scope of optimized code that was read,
+/// apart, unless it is: each scope's registers go into an `Array` its frame
+/// object leads to, which from here on is all there is of them, and the frame
+/// leaves its code at its callee's return. One that runs on what its code made
+/// no object of has one from here on.
 #[cold]
-fn make_interpreted<'gc>(
-    mutator: &mut Mutator<'gc>,
-    scope: &mut ScopeCursor<'gc>,
-    running: RunningScope,
-) {
-    let header = mutator.heap.read_scope(running).header();
-    while let Some(index) = index_holding(mutator, running.frame()) {
-        peel(mutator, index, false);
+pub(crate) fn set_apart(mutator: &mut Mutator<'_>, running: RunningScope) {
+    let Some((index, number)) = read_frame_of(mutator, running.frame()) else {
+        unreachable!("internal: a frame of optimized code that is read stands in a stretch");
+    };
+    let kept = kept_of_read(mutator, index, number);
+    if kept.borrow().is_apart {
+        return;
     }
-    *scope = ScopeCursor::running(&mutator.heap, RunningScope::own_of(header));
+    let read = &mutator.jit.held[index].read.frames[number];
+    let (registers, described) = (read.registers, Rc::clone(&read.described));
+    super::materialize::set_apart(mutator, registers, &described, &kept);
 }
 
 /// Makes `frame`, and every frame above it on the stack, the interpreter's, for
@@ -878,11 +890,11 @@ fn kept_of_read(
 /// has every collection follow it and every rebuilding name it in the scope's
 /// header; the frame's code neither knows it nor ends it, so that the frame
 /// leaves the code at its return. A scope that runs on what is no object yet, a
-/// block its code never made or a raw `Float64`, is made the interpreter's
-/// first, whose frame object names it.
+/// block its code never made or a raw `Float64`, is set apart first, whose frame
+/// object names it.
 pub(crate) fn reified<'gc>(
     mutator: &mut Mutator<'gc>,
-    mut scope: ScopeCursor<'gc>,
+    scope: ScopeCursor<'gc>,
 ) -> FrameReference<'gc> {
     let found = scope
         .name()
@@ -898,10 +910,13 @@ pub(crate) fn reified<'gc>(
                 return object;
             }
             if !read.runs_on_objects() {
-                make_interpreted(mutator, &mut scope, running);
-                return scope.reified(&mut mutator.heap);
+                set_apart(mutator, running);
+                let object = mutator.heap.read_scope(running).object();
+                return object.expect("internal: each scope set apart has one");
             }
-            (mutator.heap.reify_read_scope(running), running.number())
+            let (receiver, closure) = (read.receiver(), read.closure());
+            let object = (mutator.heap).reify_read_scope(running, receiver, closure);
+            (object, running.number())
         }
     };
     let word = mutator.heap.frame_word(object);
@@ -914,40 +929,37 @@ pub(crate) fn reified<'gc>(
 }
 
 /// The receiver of `scope`: a frame of optimized code that stands may hold a
-/// double it made no object of, whose frame is made the interpreter's then.
-pub(crate) fn receiver<'gc>(
-    mutator: &mut Mutator<'gc>,
-    scope: &mut ScopeCursor<'gc>,
-) -> Value<'gc> {
+/// double it made no object of, whose frame is set apart then.
+pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
     if let Some(running) = scope.compiled()
         && !mutator.heap.read_scope(running).runs_on_objects()
     {
-        make_interpreted(mutator, scope, running);
+        set_apart(mutator, running);
     }
     scope.receiver(&mutator.heap)
 }
 
 /// Register `register` of `scope`, which the caller knows to hold a value: of a
 /// frame of optimized code that stands from where the code's description says.
-/// A value the code made no object of has its frame made the interpreter's.
+/// A value the code made no object of has its frame set apart.
 pub(crate) fn register<'gc>(
     mutator: &mut Mutator<'gc>,
-    scope: &mut ScopeCursor<'gc>,
+    scope: ScopeCursor<'gc>,
     register: u16,
 ) -> Value<'gc> {
-    if let Some(running) = scope.compiled() {
-        if let Some(ReadRegister::Value(value)) = mutator.heap.read_scope(running).held(register) {
-            return value;
-        }
-        make_interpreted(mutator, scope, running);
+    if let Some(running) = scope.compiled()
+        && let Some(ReadRegister::NotMade) = mutator.heap.read_scope(running).held(register)
+    {
+        set_apart(mutator, running);
     }
     scope.register(&mutator.heap, register)
 }
 
-/// Stores `value`, which is no object, in register `register` of `scope`. A
-/// frame of optimized code that stands has it in its record, since its code may
-/// keep one word for several registers and none for a constant, and leaves the
-/// code at its return, as one the interpreter goes on with.
+/// Stores `value` in register `register` of `scope`. A frame of optimized code
+/// that stands keeps none of its values where it could be written, since its code
+/// may keep one word for several registers and none for a constant: it is set apart
+/// for an object, and has any other value in its record, which allocates nothing.
+/// It leaves the code at its return, as one the interpreter goes on with.
 pub(crate) fn set_register<'gc>(
     mutator: &mut Mutator<'gc>,
     scope: ScopeCursor<'gc>,
@@ -957,13 +969,16 @@ pub(crate) fn set_register<'gc>(
     let Some(running) = scope.compiled() else {
         return scope.set_register(&mut mutator.heap, register, value);
     };
+    if value.as_object().is_some() {
+        set_apart(mutator, running);
+    }
+    let read = mutator.heap.read_scope(running);
+    if let Some(object) = read.object().filter(|_| read.is_apart()) {
+        return mutator.heap.frame_set_local(object, register, value);
+    }
     let Some((index, number)) = read_frame_of(mutator, running.frame()) else {
         unreachable!("internal: a frame of optimized code that is read stands in a stretch");
     };
-    debug_assert!(
-        value.as_object().is_none(),
-        "internal: a record names no object of the program's"
-    );
     let register = mutator.heap.read_scope(running).number_in_frame(register);
     let bits = mutator.heap.machine_word_of(value);
     let kept = kept_of_read(mutator, index, number);

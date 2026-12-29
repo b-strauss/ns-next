@@ -1355,15 +1355,17 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`image.verify.frames`](image-format.md#r-image.verify.frames)
 
 r[vm.activation.registers-apart]
-An activation may run while registers its blocks name by reference lie
-apart from their positions on the stack, in a register array a row of the
-suspension table names, together with the word the frame object has when they
-do not. Such an activation runs as any other: its frame object answers it as
-running, and no suspension counts it. The array has the dead word for every
-register that is not apart, which lies on the stack; what the stack holds
-for one that is apart, nothing reads. Every reader and writer of an
-activation's registers from outside its own code -- an outer access in
-either tier, a walk of the stack, the debugger -- asks the array first.
+An activation may run while its registers lie apart from their positions on the
+stack, in a register array a row of the suspension table names, together with
+the word the frame object has when they do not. Such an activation runs as any
+other: its frame object answers it as running, and no suspension counts it. All
+its registers lie there, the dead word for each it needs no more, and what the
+stack holds at their positions is read by nothing and followed by no collection.
+Every reader and writer of an activation's registers from outside its own code
+-- an outer access in either tier, a walk of the stack, the debugger -- asks the
+array first. A frame of optimized code that stands is set apart whole: the
+registers of every scope it holds, each scope with a frame object, and a block
+or a `Float64` its code made no object of made once for all that hold it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2554,20 +2556,19 @@ code, and so stands with the others
 each scope it stands for, its program counter written by the exit; the frames
 that called it stand below the interpreter
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and an observer
-reads one of them where it stands: the headers of its scopes, written in place,
-and a register where the description of its code says. No word the code goes on
-to read is changed: where a scope's receiver is no object yet -- a `Float64`
-held raw, whose word says so to the code, or a block that was not made -- its
-word is left as it is, and where the block a scope runs was not made, its word
-is written `nil`, which the code reads nowhere; an observer asks whether there
-is an object before it reads either. A header is read only until the next
+reads one of them where it stands, its scopes and their registers from where the
+description of its code says. No word of a frame of optimized code is changed
+for it, and of one of baseline code only its header is completed. Where a scope's
+receiver, the block it runs or a register is no object yet -- a `Float64` held
+raw or a block that was not made -- an observer that needs one has the frame set
+apart ([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), as
+one that stores an object in it does. What was read holds only until the next
 collection, move of the objects, compaction or change of a word a frame returns
-by, before each of which what was read is forgotten. An observer that needs a
-frame in the interpreter's layout has it, and each above it in its stretch,
-written so, stopped at its call: one that asks for a block the code never made
-or for a `Float64` it holds raw, a switch into optimized code that takes the
-frame in, and a suspension, a debugger's stop and a breakpoint's decision, which
-have every one written. An install and a bulk forward leave them standing. An
+by, before each of which it is forgotten. An observer that needs a frame in the
+interpreter's layout has it, and each above it in its stretch, written so,
+stopped at its call: a switch into optimized code that takes the frame in, and a
+suspension, a debugger's stop and a breakpoint's decision, which have every one
+written. An install and a bulk forward leave them standing. An
 exit writes every frame of its stretch while a step is in progress, an
 expression is evaluated or a method breakpoint is set. An exit makes each block
 its frame's code never made and that is live there, at a poll as anywhere else,
@@ -2727,21 +2728,20 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search)
 
 r[vm.machine.eliminated-block-made-once]
-An optimized body may eliminate a block whose only escape is a trap or
-an exit: the block is held, on every way, by registers that hold nothing
-else, is read by no frame node, return, operand or type-case, and is
-made by whatever writes the frame as the interpreter's while it is live, the
-exit that finds it or an observer that asks for it in a frame below -- one
-closure per block, the frame's from then on,
-its home reified and married in place, every register that holds it in
-every scope given the same object; a closure creation of an inlined scope
-exits, and one of the body's own scope, made while an eliminated block is
-live, neither copies it nor names a register that holds it. A send through
-which the block may be eliminated, one whose every way inlines its callee, is
-a send the graph lays out inline: a site the graph sends -- a lexical send
-past depth 0, whose receiver it does not test, among them -- has no inlined
-scope in the plan, and neither has a send that only ways past a trap of its
-own body lead to, whatever its cache recorded.
+An optimized body may eliminate a block whose only escape is a trap or an exit:
+the block is held, on every way, by registers that hold nothing else, is read
+by no frame node, return, operand or type-case, and is made by whatever writes
+the frame as the interpreter's while it is live, or sets it apart, the exit
+that finds it or an observer that asks for it in a frame below -- one closure
+per block, the frame's from then on, its home reified and married in place,
+every register that holds it in every scope given the same object; a closure
+creation of an inlined scope exits, and one of the body's own scope, made while
+an eliminated block is live, neither copies it nor names a register that holds
+it. A send through which the block may be eliminated, one whose every way
+inlines its callee, is a send the graph lays out inline: a site the graph sends
+-- a lexical send past depth 0, whose receiver it does not test, among them --
+has no inlined scope in the plan, and neither has a send that only ways past a
+trap of its own body lead to, whatever its cache recorded.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
@@ -3287,12 +3287,7 @@ frame object. No other leaf has a handle of the running frame, so that none can
 reify one. The outer-local leaf alone reaches a register of another activation,
 one a row of the suspension table names, and is handed that activation's frame
 object. It reads or writes the register where the row has it: in the register
-array, or, where the activation runs with other registers apart and this one
-lies on the stack (`vm.activation.registers-apart`), in that activation's frame.
-That is safe because the position is the row's, which holds for as long as the
-activation runs, the activation stands below the running one and has its
-registers in their places, as every outer access finds them, and the leaf
-neither pushes, pops nor moves a frame.
+array, and so touches no frame, and the leaf neither pushes, pops nor moves one.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -3648,7 +3643,8 @@ interpreter's frames, and where others stand below one of those, with them.
 
 Where a frame has a record ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)),
 its scopes' objects and the classes kept for them, which the record names, are
-the collection's too. A bulk forward rewrites the same words.
+the collection's too. Of a frame set apart those objects are all it follows. A
+bulk forward rewrites the same words.
 
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
@@ -3698,15 +3694,18 @@ a loop's head
 which has the patch as an exit.
 
 A frame that stands leaves its code in the same way where an observer changed
-what the code knows nothing of, and its record says what, by the scopes' numbers
-in the copy: an object made of one of its scopes; a register written, whose value
-the record holds where it names no object, since the code may keep no word for
-it; and, before an install or a bulk forward gives an object another class or a
-class another superclass, the current class of each scope it inlined, since the
-code would find another from its receiver afterwards. A collection follows what
-the record names. No word of a frame of optimized code is written for any of it,
-nor for a reader. Whoever writes the frame as the interpreter's writes those in place
-of what the description says.
+what the code knows nothing of, and its record says what, by the scopes'
+numbers in the copy: an object made of one of its scopes; a register written,
+whose value the record holds where it names no object, since the code may keep
+no word for it; that the frame was set apart
+([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), whose
+scopes' objects then have all of it; and, before an install or a bulk forward
+gives an object another class or a class another superclass, the current class
+of each scope it inlined, since the code would find another from its receiver
+afterwards. A collection follows what the record names. No word of a frame of
+optimized code is written for any of it, nor for a reader. Whoever writes the
+frame as the interpreter's writes those in place of what the description says,
+and one set apart from its objects alone.
 
 The records are kept by where their frames begin, and every walk of a stretch
 reads the recorded address in place of the stub's: the exit's, the collection's,

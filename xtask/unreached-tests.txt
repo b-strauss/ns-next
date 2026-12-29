@@ -5283,7 +5283,7 @@ ns-runtime heap::tests::a_withheld_arming_hides_no_suspended_sender
 ns-runtime heap::tests::a_withheld_arming_wraps_the_activation_s_own_continuation
 ns-runtime heap::tests::a_young_value_written_into_a_suspended_old_frame_is_remembered
 ns-runtime heap::tests::an_activation_addresses_its_arguments_before_its_temporaries
-ns-runtime heap::tests::an_activation_that_ends_keeps_what_was_apart_and_what_was_not
+ns-runtime heap::tests::an_activation_that_ends_keeps_what_was_apart
 ns-runtime heap::tests::an_activation_that_is_never_reified_leaves_nothing_behind
 ns-runtime heap::tests::an_activation_with_a_by_reference_block_keeps_its_registers_after_its_end
 ns-runtime heap::tests::an_exit_writes_no_return_address

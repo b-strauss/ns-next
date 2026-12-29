@@ -21,6 +21,7 @@
 //! block all the while, and in no register, so that one word is all a
 //! compaction has to rewrite of where it was made.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{FrameAbove, StandingEntry, StandingFrames};
-use crate::heap::walk::StackPosition;
+use crate::heap::walk::{FromOutermost, StackPosition};
 use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap, Word};
 use crate::interpreter::Mutator;
 
@@ -635,7 +636,8 @@ impl Description {
         }
     }
 
-    /// Marks the words of each of `frames` by its map, and adds the ids its
+    /// Marks the words of each of `frames` by its map, but for those that
+    /// `leaving` says were set apart, and adds the ids its
     /// header records to `names`.
     fn apply(
         &self,
@@ -643,16 +645,15 @@ impl Description {
         frames: &[Frame],
         standing: &mut StandingFrames,
         names: &mut NamedByFrames,
+        leaving: &LeavingRecords,
     ) {
+        // Those whose own words nothing asks for any more.
+        let apart: BTreeSet<FromOutermost> = (leaving.iter())
+            .filter(|record| record.is_apart())
+            .map(|record| record.registers.into())
+            .collect();
         for Frame { registers, map } in frames {
             let map = &self.maps[*map as usize];
-            standing.mark_words(*registers, &self.words[map.needed.clone()]);
-            standing.add_unneeded(*registers, &self.words[map.unneeded.clone()]);
-            for (noted, words) in &self.noted[map.noted.clone()] {
-                if holds(mutator, *registers, map, *noted) {
-                    standing.mark_words(*registers, &self.words[words.clone()]);
-                }
-            }
             if map.addresses_own_slots {
                 let header = registers.header(map.argument_count);
                 let (guard, level) = mutator.heap.walked_own_slot_ids(header);
@@ -662,6 +663,21 @@ impl Description {
                 }
                 if names.levels.last() != Some(&level) {
                     names.levels.push(level);
+                }
+            }
+            if !apart.is_empty() && apart.contains(&FromOutermost::from(*registers)) {
+                let noted = self.noted[map.noted.clone()].iter();
+                let ranges = [map.needed.clone(), map.unneeded.clone()].into_iter();
+                for words in ranges.chain(noted.map(|(_, words)| words.clone())) {
+                    standing.add_unneeded(*registers, &self.words[words]);
+                }
+                continue;
+            }
+            standing.mark_words(*registers, &self.words[map.needed.clone()]);
+            standing.add_unneeded(*registers, &self.words[map.unneeded.clone()]);
+            for (noted, words) in &self.noted[map.noted.clone()] {
+                if holds(mutator, *registers, map, *noted) {
+                    standing.mark_words(*registers, &self.words[words.clone()]);
                 }
             }
         }
@@ -818,6 +834,7 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
         &description.frames,
         &mut standing_frames,
         &mut names,
+        &mutator.jit.leaving,
     );
     add_kept(&mut standing_frames, &mutator.jit.leaving);
     names.bodies = description.maps.iter().map(|map| map.body).collect();
@@ -938,7 +955,13 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
             description.maps[outermost.map as usize].body,
             Some(above),
         );
-        description.apply(mutator, frames, &mut standing, &mut names);
+        description.apply(
+            mutator,
+            frames,
+            &mut standing,
+            &mut names,
+            stretch.leaving(),
+        );
         add_kept(&mut standing, stretch.leaving());
         stretches.push(standing);
     }

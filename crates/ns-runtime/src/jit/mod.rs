@@ -73,16 +73,13 @@ pub(crate) mod held {
         scope.reified(&mut mutator.heap)
     }
 
-    pub(crate) fn receiver<'gc>(
-        mutator: &mut Mutator<'gc>,
-        scope: &mut ScopeCursor<'gc>,
-    ) -> Value<'gc> {
+    pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
         scope.receiver(&mutator.heap)
     }
 
     pub(crate) fn register<'gc>(
         mutator: &mut Mutator<'gc>,
-        scope: &mut ScopeCursor<'gc>,
+        scope: ScopeCursor<'gc>,
         register: u16,
     ) -> Value<'gc> {
         scope.register(&mutator.heap, register)
@@ -613,6 +610,9 @@ pub struct JitStatistics {
     /// Such frames made the interpreter's after all, one physical frame at a
     /// time.
     pub frames_peeled: u64,
+    /// The frames of optimized code that were set apart where they stand
+    /// (`held::set_apart`).
+    pub frames_set_apart: u64,
     /// Compiled frames that stood below an interpreter's whose headers were
     /// written where they stood, for whoever walks the frames
     /// (`held::make_readable`).
