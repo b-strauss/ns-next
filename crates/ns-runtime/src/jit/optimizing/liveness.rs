@@ -784,9 +784,15 @@ pub(crate) struct Intervals {
 impl Intervals {
     /// Whether `value` is live at `position`.
     pub(crate) fn live_at(&self, value: ValueId, position: u32) -> bool {
+        self.range_end(value, position).is_some()
+    }
+
+    /// Where the range of `value` that holds `position` ends, if one does.
+    pub(crate) fn range_end(&self, value: ValueId, position: u32) -> Option<u32> {
         let ranges = &self.ranges[value.index()];
         let after = ranges.partition_point(|(start, _)| *start <= position);
-        after > 0 && position < ranges[after - 1].1
+        let (_, end) = *ranges.get(after.checked_sub(1)?)?;
+        (position < end).then_some(end)
     }
 
     /// The first position at or after `position` that reads `value` in a

@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::{Location, Move, PointKind, RawSpot, Spot, allocate, parallel};
+use super::{Location, Move, PointKind, RawSpot, SlotPool, Spot, allocate, parallel};
 use crate::bytecode::{Instruction, IntegerOperation, Literal};
 use crate::jit::macro_assembler::{Abi, Roles};
 use crate::jit::optimizing::build::build_speculating as build;
@@ -306,11 +306,13 @@ fn a_register_dead_where_two_arms_meet() -> Snapshot {
 }
 
 thread_local! {
-    /// The bindings merges have looked at, each once for every value asked.
+    /// The bindings merges have looked at, each once for every value asked,
+    /// the values that died, the raw slots taken and the moves of edges put
+    /// in order.
     static STEPS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Counts `steps` looks a merge takes at its bindings.
+/// Counts `steps` looks of the allocator's.
 pub(super) fn count_steps(steps: usize) {
     STEPS.set(STEPS.get() + steps);
 }
@@ -1687,4 +1689,103 @@ fn the_allocation_s_replay_panics_at_metadata_it_refuses() {
         replayed.is_err(),
         "the replay refuses metadata without the send's point"
     );
+}
+
+/// The graph of `run:turns:` whose variables are `count` `Float`s: each
+/// computed, all of them live across `sends` sends, one after another, and
+/// round a loop that hands each on to the next variable, and then read.
+fn floats_across_sends(count: usize, sends: usize) -> Graph {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::build::build_represented;
+    use crate::jit::optimizing::plan::plan;
+
+    let written = |count: usize, write: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(write).collect::<Vec<_>>().join(" ")
+    };
+    let declared = written(count, &|index| format!("local{index} ::= 0.5."));
+    let computed = written(count, &|index| format!("local{index}:: seed + {index}.5."));
+    let sent = written(sends, &|_| "store add: turn.".to_string());
+    let handed = written(count - 1, &|index| {
+        format!("local{index}:: local{}.", index + 1)
+    });
+    let summed = written(count, &|index| format!("sum:: sum + local{index}."));
+    let source = indoc::formatdoc! {"
+        class Crossing = Object new (| store = Holder new. |) (
+          class Holder = Object new (| last ::= 0. |) (
+            public add: value = ( last:: value. ^self )
+          )
+          run: seed turns: turns = (
+            | sum ::= 0.5. turn ::= 0. first ::= 0.5. {declared} |
+            {computed}
+            {sent}
+            [turn < turns] whileTrue: [
+              store add: turn.
+              first:: local0.
+              {handed}
+              local{last}:: first.
+              turn:: turn + 1.
+            ].
+            {summed}
+            ^sum
+          )
+          public run = (
+            run: 1.5 turns: 3.
+            ^run: 1.5 turns: 3
+          )
+        )
+    ", last = count - 1};
+    let tree = crate::jit::optimizing::tree_of_run(&source, "run:turns:");
+    build_represented(&tree, &plan(&tree, Speculation::Traps), Speculation::Traps)
+}
+
+/// A value finds its raw slot, and an edge the order of its moves, without a
+/// look at the values beside it, and a node looks at the values that die at
+/// it alone: twice the values live across the sends take twice the steps, and
+/// so do twice the sends.
+// spec: vm.machine.raw-area
+#[test]
+fn a_raw_slot_is_found_without_a_look_at_every_live_value() {
+    for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+        let taken = |count: usize, sends: usize| {
+            let graph = floats_across_sends(count, sends);
+            let order = block_order(&graph);
+            let intervals = crate::jit::optimizing::liveness::intervals_knowing(&graph, &order);
+            STEPS.set(0);
+            let allocation = allocate(&graph, &intervals, &Roles::of_abi(abi));
+            assert!(usize::from(allocation.raw_slots) >= count);
+            STEPS.get()
+        };
+        for (few, many) in [
+            (taken(20, 2), taken(40, 2)),
+            (taken(40, 2), taken(80, 2)),
+            (taken(10, 40), taken(10, 80)),
+        ] {
+            assert!(few > 0, "the steps are counted");
+            assert!(
+                many <= 2 * few + few / 2,
+                "{many} steps for twice the size of {few} under {abi:?}"
+            );
+        }
+    }
+}
+
+/// A slot is a value's over its ranges alone: another value takes it over a
+/// hole between them, one whose ranges reach into the next takes another
+/// slot, and one asked for is taken before a lower one.
+// spec: vm.machine.raw-area
+#[test]
+fn a_slot_is_shared_over_the_holes_of_a_value() {
+    let mut slots = SlotPool::default();
+    assert_eq!(slots.take(0, &[(0, 10), (30, 40)], &[]), 0);
+    assert_eq!(slots.take(10, &[(10, 30)], &[]), 0, "the hole is free");
+    assert_eq!(slots.take(12, &[(2, 6), (12, 20)], &[]), 1);
+    assert_eq!(slots.take(20, &[(20, 35)], &[]), 1);
+    assert_eq!(slots.take(40, &[(40, 50)], &[1]), 1, "the one asked for");
+    assert_eq!(slots.take(40, &[(40, 50)], &[1]), 0, "taken a moment ago");
+    assert_eq!(slots.count(), 2);
+
+    let mut slots = SlotPool::default();
+    slots.take(0, &[(0, 10), (20, 40)], &[]);
+    let reaching = slots.take(10, &[(10, 21)], &[]);
+    assert_eq!(reaching, 1, "its range reaches into the first value's next");
 }

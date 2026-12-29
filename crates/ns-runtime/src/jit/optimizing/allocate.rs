@@ -73,7 +73,8 @@
 //! scratch register (`Spot::Scratch`) and the float scratch registers
 //! (`Roles::float_scratch`), as `Roles::allocatable` requires.
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use ns_assembler::{FloatRegister, Register};
 
@@ -596,7 +597,13 @@ fn allocate_with<const FLOATS: bool>(
         survivors: roles.survive_leaf_calls,
         float_allocatable,
         float_survivors,
-        slot_users: Vec::new(),
+        slots: SlotPool::default(),
+        flows_into: if FLOATS {
+            flows_into(graph)
+        } else {
+            Vec::new()
+        },
+        expiring: BinaryHeap::new(),
         state: State::empty(
             roles.allocatable.len(),
             float_allocatable.len(),
@@ -626,9 +633,7 @@ fn allocate_with<const FLOATS: bool>(
         allocator.exits.is_empty(),
         "internal: every way into a block was taken"
     );
-    let used = u16::try_from(allocator.slot_users.len())
-        .expect("internal: a raw area's slots are counted in 16 bits");
-    allocator.allocation.raw_slots = used;
+    allocator.allocation.raw_slots = allocator.slots.count();
     allocator.allocation
 }
 
@@ -741,9 +746,15 @@ struct Allocator<'graph, const FLOATS: bool> {
     float_allocatable: &'static [FloatRegister],
     /// How many of `float_allocatable`'s last registers a leaf call keeps.
     float_survivors: usize,
-    /// The positions over which each raw slot is taken, by the slot: the
-    /// `interference` of every value given it, found once a value.
-    slot_users: Vec<Vec<Taken>>,
+    slots: SlotPool,
+    /// For each value, the phi it is brought to (`flows_into`); empty where
+    /// the graph holds no `Float64`.
+    flows_into: Vec<Option<ValueId>>,
+    /// Where the range each placed value lives in ends, the next to end
+    /// first, so that a node looks at the values that die there and at no
+    /// other. Made afresh at each block's top: within a block a value's range
+    /// has no hole.
+    expiring: BinaryHeap<Reverse<(u32, ValueId)>>,
     state: State,
     /// The state each way into a block not yet entered leaves with, by
     /// the way's block and the block entered.
@@ -766,6 +777,16 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// machine register holds it.
     fn is_float_word(&self, value: ValueId) -> bool {
         FLOATS && self.graph.float_words.contains_key(&value)
+    }
+
+    /// Notes where the range `value`, placed at `position`, lives in there
+    /// ends.
+    fn expires(&mut self, value: ValueId, position: u32) {
+        let end = self
+            .intervals
+            .range_end(value, position)
+            .unwrap_or(position);
+        self.expiring.push(Reverse((end, value)));
     }
 
     fn record(&mut self, value: ValueId, position: u32, location: Location) {
@@ -830,7 +851,11 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .iter()
             .map(|(value, location)| (*value, *location))
             .collect();
+        self.expiring.clear();
+        // A phi lives from its definition on, past the block's entry.
+        let defined = self.positions().phi_definition(block);
         for (value, location) in placed {
+            self.expires(value, defined);
             self.record(value, entry, location);
         }
         self.allocation.entries[block.index()] = Some(self.entry_of_state());
@@ -937,7 +962,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 bindings[*register].clean = true;
             }
             if self.is_float_word(*value) {
-                let slot = self.slot_for(*value);
+                let slot = self.slot_for(*value, entry);
                 placed.insert(*value, Location::RawSlot(slot));
                 in_slot.insert(*value);
             } else {
@@ -945,7 +970,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             }
         }
         for (value, _) in slotted {
-            let slot = self.slot_for(value);
+            let slot = self.slot_for(value, entry);
             placed.insert(value, Location::RawSlot(slot));
             in_slot.insert(value);
         }
@@ -1000,13 +1025,11 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .iter()
             .position(|each| *each == predecessor)
             .expect("internal: a way into the merge");
-        let brought = |value: ValueId| {
-            block
-                .phis
-                .iter()
-                .find(|phi| phi.value == value)
-                .map_or(value, |phi| phi.inputs[way])
-        };
+        // Every value the merge holds is looked up in it.
+        let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
+            .map(|phi| (phi.value, phi.inputs[way]))
+            .collect();
+        let brought = |value: ValueId| inputs.get(&value).copied().unwrap_or(value);
         let entry = self.allocation.entries[merge.index()]
             .as_ref()
             .expect("internal: the merge's state is decided");
@@ -1125,13 +1148,14 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let intervals = self.intervals;
         free_dead_slots(&mut self.state.machine, intervals, position);
         free_dead_slots(&mut self.state.floats, intervals, position);
-        self.state
-            .placed
-            .retain(|value, _| intervals.live_at(*value, position));
-        if !self.state.in_slot.is_empty() {
-            self.state
-                .in_slot
-                .retain(|value| intervals.live_at(*value, position));
+        while let Some(Reverse((end, value))) = self.expiring.peek().copied()
+            && end <= position
+        {
+            #[cfg(test)]
+            tests::count_steps(1);
+            self.expiring.pop();
+            self.state.placed.remove(&value);
+            self.state.in_slot.remove(&value);
         }
     }
 
@@ -1183,7 +1207,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .take()
             .expect("internal: a spilled register holds a value");
         let from = self.allocatable[index];
-        let location = self.store_away(value, from, moves);
+        let location = self.store_away(value, from, position, moves);
         self.state.placed.insert(value, location);
         self.record(value, position, location);
     }
@@ -1192,21 +1216,34 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// frame word does not hold it, and, where none is or it is a cached
     /// word, whose registers may be bound anew while it lives on, into its
     /// raw slot; answers where it is found then.
-    fn store_away(&mut self, value: ValueId, from: Register, moves: &mut Vec<Move>) -> Location {
+    fn store_away(
+        &mut self,
+        value: ValueId,
+        from: Register,
+        position: u32,
+        moves: &mut Vec<Move>,
+    ) -> Location {
         self.make_backed(value, from, moves);
         if self.state.backed(value) && !self.is_float_word(value) {
             return Location::FrameWord;
         }
-        Location::RawSlot(self.store_word_raw(value, from, moves))
+        Location::RawSlot(self.store_word_raw(value, from, position, moves))
     }
 
-    /// Stores `value`, held in `from`, into its raw slot, unless the slot holds it already, and answers the slot.
-    fn store_word_raw(&mut self, value: ValueId, from: Register, moves: &mut Vec<Move>) -> u16 {
+    /// Stores `value`, held in `from`, into its raw slot at `position`, unless
+    /// the slot holds it already, and answers the slot.
+    fn store_word_raw(
+        &mut self,
+        value: ValueId,
+        from: Register,
+        position: u32,
+        moves: &mut Vec<Move>,
+    ) -> u16 {
         debug_assert!(
             FLOATS,
             "internal: only a graph with a Float64 has a raw area"
         );
-        let slot = self.slot_for(value);
+        let slot = self.slot_for(value, position);
         if self.state.in_slot.insert(value) {
             moves.push(Move::StoreWordRaw {
                 value,
@@ -1310,7 +1347,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             ..self.standing_values(position)
         };
         self.allocation.standing_at.insert(position, standing);
-        let raw_registers = self.raw_registers(true);
+        let raw_registers = self.raw_registers(true, position);
         self.allocation.dirty_at.push(DirtyPoint {
             position,
             block,
@@ -1357,33 +1394,42 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .collect()
     }
 
-    /// The raw slot of `value`, given one the first time it is asked for: the
-    /// lowest slot no value it interferes with holds (`interference`).
-    fn slot_for(&mut self, value: ValueId) -> u16 {
+    /// The raw slot of `value`, given one at `position` the first time it is
+    /// asked for: the one a phi and what a way brings it share, where that is
+    /// free, so that the way moves nothing, and otherwise the lowest free one
+    /// (`SlotPool`).
+    fn slot_for(&mut self, value: ValueId, position: u32) -> u16 {
         if let Some(slot) = self.allocation.raw_slot_of[value.index()] {
             return slot;
         }
-        let mine = interference(self.graph, self.intervals, value);
-        let free = (self.slot_users.iter()).position(|taken| {
-            !(mine.iter()).any(|each| taken.iter().any(|other| each.excludes(other)))
-        });
-        let slot = free.unwrap_or_else(|| {
-            self.slot_users.push(Vec::new());
-            self.slot_users.len() - 1
-        });
-        self.slot_users[slot].extend(mine);
-        let slot = u16::try_from(slot).expect("internal: a raw slot's number fits a u16");
+        let given = |other: &ValueId| {
+            let index = usize::try_from(other.0).expect("internal: a value id fits a usize");
+            self.allocation.raw_slot_of.get(index).copied().flatten()
+        };
+        let brought = phi_of(self.graph, value).map(|(_, phi)| phi.inputs.as_slice());
+        let shared: Vec<u16> = (brought.unwrap_or_default().iter())
+            .chain(&self.flows_into[value.index()])
+            .filter_map(given)
+            .collect();
+        let ranges = &self.intervals.ranges[value.index()];
+        let slot = self.slots.take(position, ranges, &shared);
         self.allocation.raw_slot_of[value.index()] = Some(slot);
         slot
     }
 
-    /// Stores the `Float64` `value`, held in `from`, into its raw slot,
-    /// unless it is there already.
-    fn store_raw(&mut self, value: ValueId, from: FloatRegister, moves: &mut Vec<Move>) {
+    /// Stores the `Float64` `value`, held in `from`, into its raw slot at
+    /// `position`, unless it is there already.
+    fn store_raw(
+        &mut self,
+        value: ValueId,
+        from: FloatRegister,
+        position: u32,
+        moves: &mut Vec<Move>,
+    ) {
         if self.state.in_slot.contains(&value) {
             return;
         }
-        let slot = self.slot_for(value);
+        let slot = self.slot_for(value, position);
         moves.push(Move::StoreRaw { value, from, slot });
         self.state.in_slot.insert(value);
     }
@@ -1397,6 +1443,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     fn raw_stores(
         &mut self,
         inline: bool,
+        position: u32,
         lives_past: impl Fn(ValueId) -> bool,
     ) -> Vec<(ValueId, FloatRegister, u16)> {
         if !FLOATS {
@@ -1419,7 +1466,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             if (!bound && !lives_past(value)) || self.state.in_slot.contains(&value) {
                 continue;
             }
-            let slot = self.slot_for(value);
+            let slot = self.slot_for(value, position);
             stores.push((value, register, slot));
             if inline {
                 self.state.in_slot.insert(value);
@@ -1456,7 +1503,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// double is: in its raw slot, which the point's raw stores have filled
     /// (`raw_stores`), but at a trap (`at_trap`) in its float register where
     /// no store has.
-    fn raw_registers(&mut self, at_trap: bool) -> Vec<(u16, ValueId, DoubleAt)> {
+    fn raw_registers(&mut self, at_trap: bool, position: u32) -> Vec<(u16, ValueId, DoubleAt)> {
         // Allocated over no float register: no binding is a `Float64`'s.
         if !FLOATS {
             return Vec::new();
@@ -1481,7 +1528,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     {
                         DoubleAt::Register(register)
                     }
-                    _ => DoubleAt::Slot(self.slot_for(value)),
+                    _ => DoubleAt::Slot(self.slot_for(value, position)),
                 };
                 (register, value, double)
             })
@@ -1520,8 +1567,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let value = self.state.floats[victim]
             .take()
             .expect("internal: a spilled float register holds a value");
-        self.store_raw(value, self.float_allocatable[victim], moves);
-        let slot = self.slot_for(value);
+        self.store_raw(value, self.float_allocatable[victim], position, moves);
+        let slot = self.slot_for(value, position);
         self.state.placed.insert(value, Location::RawSlot(slot));
         self.record(value, position, Location::RawSlot(slot));
         victim
@@ -1588,14 +1635,16 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 Vec::new()
             };
             for (value, from) in words {
-                self.store_word_raw(value, from, &mut moves);
+                self.store_word_raw(value, from, use_position, &mut moves);
             }
             let stores = self.dirty_stores();
             // Every `Float64` the node's description names, and every one
             // that lives past it, into its raw slot before it: the
             // instruction may clobber every float register.
-            let raw_stores = self.raw_stores(true, |value| intervals.live_at(value, definition));
-            let raw_registers = self.raw_registers(false);
+            let raw_stores = self.raw_stores(true, use_position, |value| {
+                intervals.live_at(value, definition)
+            });
+            let raw_registers = self.raw_registers(false, use_position);
             self.allocation.dirty_at.push(DirtyPoint {
                 position: use_position,
                 block,
@@ -1627,7 +1676,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             };
             self.state.placed.clear();
             for value in living {
-                let slot = self.slot_for(value);
+                let slot = self.slot_for(value, definition);
                 self.state.placed.insert(value, Location::RawSlot(slot));
                 self.record(value, definition, Location::RawSlot(slot));
             }
@@ -1683,6 +1732,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 (None, None) => Location::FrameWord,
             };
             self.state.placed.insert(value, location);
+            self.expires(value, definition);
             self.record(value, definition, location);
         }
         bind(&mut self.state.bindings, node);
@@ -1716,7 +1766,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         .insert(value, Location::FloatRegister(into));
                     self.record(value, use_position, Location::FloatRegister(into));
                 }
-                None => self.store_raw(value, from, moves),
+                None => self.store_raw(value, from, use_position, moves),
             }
         }
         for index in self.survivors..self.state.machine.len() {
@@ -1741,7 +1791,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     self.record(value, use_position, Location::Register(into));
                 }
                 None => {
-                    self.store_away(value, from, moves);
+                    self.store_away(value, from, use_position, moves);
                 }
             }
         }
@@ -1759,7 +1809,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         self.state.in_slot.contains(&value),
                         "internal: a Float64 live across a leaf call is in its raw slot"
                     );
-                    let slot = self.slot_for(value);
+                    let slot = self.slot_for(value, definition);
                     self.state.placed.insert(value, Location::RawSlot(slot));
                     self.record(value, definition, Location::RawSlot(slot));
                 } else {
@@ -1777,7 +1827,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                             self.state.in_slot.contains(&value),
                             "internal: a value live across a leaf call is in its frame word"
                         );
-                        Location::RawSlot(self.slot_for(value))
+                        Location::RawSlot(self.slot_for(value, definition))
                     };
                     self.state.placed.insert(value, location);
                     self.record(value, definition, location);
@@ -1799,8 +1849,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         self.push_moves(use_position, moves);
         if poll_target(graph, block).is_some() {
             let stores = self.dirty_stores();
-            let raw_stores = self.raw_stores(false, |_| false);
-            let raw_registers = self.raw_registers(false);
+            let raw_stores = self.raw_stores(false, use_position, |_| false);
+            let raw_registers = self.raw_registers(false, use_position);
             self.allocation.dirty_at.push(DirtyPoint {
                 position: use_position,
                 block,
@@ -1833,28 +1883,109 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     }
 }
 
-/// Positions a value takes its raw slot over (`interference`).
-#[derive(Debug, Clone, Copy)]
-struct Taken {
-    value: ValueId,
-    start: u32,
-    end: u32,
-    /// The value a phi's way in brings it, where the way leaves; none where
-    /// the value itself is live.
-    brought: Option<ValueId>,
+/// How many slots free where a value is stored are looked at for one that is
+/// free over all of the value's ranges still to come, before it is given a new
+/// one: a constant, so that a value costs no look at every slot.
+const SLOTS_TRIED: usize = 16;
+
+/// The raw slots, in the order of the scan. A value takes a slot from where it
+/// is first stored on, over its ranges and not over the holes between them,
+/// which another value's ranges may fill: values of the arms of a conditional
+/// share slots so. A value stored late may share the slot of one that died
+/// before, though the two lived side by side: the slot was not yet its own.
+///
+/// Where a phi's slot is written -- by each way in, before the merge -- a
+/// value the way still holds may lie in it: one that ends there, whose word
+/// the way's moves read before any of them writes it (`parallel`), since
+/// every value live in the merge holds a slot of its own where the phi's is
+/// taken.
+#[derive(Debug, Default)]
+struct SlotPool {
+    /// The ranges each slot is taken over, none overlapping another, each its
+    /// end by its start.
+    ranges: Vec<BTreeMap<u32, u32>>,
+    /// The slots free at the position asked for last.
+    free: BTreeSet<u16>,
+    /// Where a slot is free or taken next, the first first, and at one
+    /// position the slots that come free before those taken there.
+    changes: BinaryHeap<Reverse<(u32, bool, u16)>>,
 }
 
-impl Taken {
-    /// Whether the two may not be of one slot: they overlap, and neither is a
-    /// way into a phi that brings the other's value, which the slot then holds
-    /// for the phi already. A value brought that lives on in the merge overlaps
-    /// the phi's own range there.
-    fn excludes(&self, other: &Taken) -> bool {
-        self.start < other.end
-            && other.start < self.end
-            && !(self.brought == Some(other.value) && other.brought.is_none())
-            && !(other.brought == Some(self.value) && self.brought.is_none())
+impl SlotPool {
+    /// How many slots there are, the free ones included.
+    fn count(&self) -> u16 {
+        u16::try_from(self.ranges.len())
+            .expect("internal: a raw area's slots are counted in 16 bits")
     }
+
+    /// A slot free from `position` on over `ranges`, taken over them: the
+    /// first of `wanted` that is, or else the lowest one, or else a new one.
+    fn take(&mut self, position: u32, ranges: &[(u32, u32)], wanted: &[u16]) -> u16 {
+        while let Some(Reverse((changed, taken, slot))) = self.changes.peek().copied()
+            && changed <= position
+        {
+            #[cfg(test)]
+            tests::count_steps(1);
+            self.changes.pop();
+            if taken {
+                self.free.remove(&slot);
+            } else {
+                self.free.insert(slot);
+            }
+        }
+        let mut own: Vec<(u32, u32)> = (ranges.iter().copied())
+            .filter(|(_, end)| *end > position)
+            .collect();
+        match own.first_mut() {
+            // Taken at once, so that the next value stored here finds another.
+            Some((start, _)) => *start = position,
+            None => own.push((position, position + 1)),
+        }
+        let slot = (wanted.iter().copied())
+            .filter(|slot| self.free.contains(slot))
+            .chain(self.free.iter().copied().take(SLOTS_TRIED))
+            .find(|slot| self.is_free_over(*slot, &own))
+            .unwrap_or_else(|| {
+                let slot = self.count();
+                self.ranges.push(BTreeMap::new());
+                slot
+            });
+        self.free.remove(&slot);
+        for (start, end) in own {
+            if start > position {
+                self.changes.push(Reverse((start, true, slot)));
+            }
+            self.changes.push(Reverse((end, false, slot)));
+            self.ranges[usize::from(slot)].insert(start, end);
+        }
+        slot
+    }
+
+    /// Whether `slot` is taken at no position of `ranges`.
+    fn is_free_over(&self, slot: u16, ranges: &[(u32, u32)]) -> bool {
+        let taken = &self.ranges[usize::from(slot)];
+        ranges.iter().all(|(start, end)| {
+            #[cfg(test)]
+            tests::count_steps(1);
+            // The last taken range that begins before the end is the one that
+            // ends last of those.
+            (taken.range(..*end).next_back()).is_none_or(|(_, until)| until <= start)
+        })
+    }
+}
+
+/// For each value, the last phi a way brings it to, whose raw slot it takes
+/// where that is free (`Allocator::slot_for`).
+fn flows_into(graph: &Graph) -> Vec<Option<ValueId>> {
+    let mut into = vec![None; graph.values.len()];
+    for phi in graph.blocks.iter().flat_map(|block| &block.phis) {
+        for input in &phi.inputs {
+            if *input != phi.value {
+                into[input.index()] = Some(phi.value);
+            }
+        }
+    }
+    into
 }
 
 /// The phi that defines `value` and its block, if one does.
@@ -1873,35 +2004,6 @@ fn phi_of(graph: &Graph, value: ValueId) -> Option<(&Block, &Phi)> {
         "internal: a phi stands where it is defined"
     );
     Some((block, phi))
-}
-
-/// The positions over which `value`'s raw slot is its own: its live
-/// ranges and, for a phi, where each way into its block leaves, where the
-/// moves into the merge's slots read every value live there -- but for
-/// the phi itself, which a loop's back edge may read in that very slot
-/// as another phi's input, an order the edge's parallel move keeps
-/// (`parallel`), and for the value the way brings the phi (`Taken::excludes`).
-fn interference(graph: &Graph, intervals: &Intervals, value: ValueId) -> Vec<Taken> {
-    let mut ranges: Vec<Taken> = (intervals.ranges[value.index()].iter())
-        .map(|(start, end)| Taken {
-            value,
-            start: *start,
-            end: *end,
-            brought: None,
-        })
-        .collect();
-    if let Some((block, phi)) = phi_of(graph, value) {
-        for (predecessor, input) in block.predecessors.iter().zip(&phi.inputs) {
-            let positions = &intervals.positions;
-            ranges.push(Taken {
-                value,
-                start: positions.end_use(*predecessor),
-                end: positions.end_definition(*predecessor) + 1,
-                brought: Some(*input),
-            });
-        }
-    }
-    ranges
 }
 
 /// A place a move reads or writes, of every kind: what `parallel` orders
@@ -1974,39 +2076,62 @@ fn parallel(mut moves: Vec<Move>) -> Vec<Move> {
         return moves;
     }
     let mut sequenced = Vec::with_capacity(moves.len() + 1);
-    // How many moves left to make read each place: a move whose place no
-    // one reads is made, an edge holding as many moves as the merge holds
-    // values.
-    let mut readers: std::collections::HashMap<Place, usize> = std::collections::HashMap::new();
-    for each in &moves {
+    // The moves left to make that read each place, and the one that writes
+    // it: an edge holds as many moves as the merge holds values, so that a
+    // move is looked at where the last reader of its place is made, and not
+    // again at every other.
+    let mut readers: HashMap<Place, Vec<usize>> = HashMap::new();
+    let mut writer: HashMap<Place, usize> = HashMap::new();
+    for (index, each) in moves.iter().enumerate() {
         if let Some(read) = read_by(*each) {
-            *readers.entry(read).or_default() += 1;
+            readers.entry(read).or_default().push(index);
         }
+        writer.insert(written_by(*each), index);
     }
-    while !moves.is_empty() {
-        let ready = moves.iter().position(|each| {
-            readers
-                .get(&written_by(*each))
-                .is_none_or(|count| *count == 0)
-        });
-        if let Some(index) = ready {
-            let made = moves.remove(index);
-            if let Some(read) = read_by(made) {
-                *readers
+    let mut left: HashMap<Place, usize> = (readers.iter())
+        .map(|(place, reading)| (*place, reading.len()))
+        .collect();
+    // The moves whose place nobody reads any more, the first first.
+    let mut ready: BinaryHeap<Reverse<usize>> = (moves.iter().enumerate())
+        .filter(|(_, each)| !left.contains_key(&written_by(**each)))
+        .map(|(index, _)| Reverse(index))
+        .collect();
+    let mut made = vec![false; moves.len()];
+    let mut unmade = moves.len();
+    // Where the search for a move of a cycle goes on: what it passed is made,
+    // or a load, which is on none.
+    let mut searched = 0;
+    while unmade > 0 {
+        #[cfg(test)]
+        tests::count_steps(1);
+        if let Some(Reverse(index)) = ready.pop() {
+            let each = moves[index];
+            made[index] = true;
+            unmade -= 1;
+            sequenced.push(each);
+            if let Some(read) = read_by(each) {
+                let count = left
                     .get_mut(&read)
-                    .expect("internal: a move's place is counted") -= 1;
+                    .expect("internal: a move's place is counted");
+                *count -= 1;
+                if *count == 0
+                    && let Some(writes) = writer.get(&read)
+                {
+                    ready.push(Reverse(*writes));
+                }
             }
-            sequenced.push(made);
             continue;
         }
         // Every move left lies on a cycle: the first one's source is
         // saved, and every move that reads it reads the scratch.
-        let on_cycle = moves
-            .iter()
-            .copied()
-            .find(|each| !matches!(each, Move::LoadWordRaw { .. }))
-            .expect("internal: a cycle leaves the raw slots it reads by a store or a copy");
-        let (saved, scratch) = match on_cycle {
+        while made[searched] || matches!(moves[searched], Move::LoadWordRaw { .. }) {
+            searched += 1;
+            assert!(
+                searched < moves.len(),
+                "internal: a cycle leaves the raw slots it reads by a store or a copy"
+            );
+        }
+        let (saved, scratch) = match moves[searched] {
             Move::Transfer { value, from, .. } | Move::StoreWordRaw { value, from, .. } => (
                 Move::Transfer {
                     value,
@@ -2029,11 +2154,12 @@ fn parallel(mut moves: Vec<Move>) -> Vec<Move> {
         };
         let source = read_by(saved).expect("internal: a saved move reads its place");
         sequenced.push(saved);
-        for each in &mut moves {
-            if read_by(*each) != Some(source) {
-                continue;
-            }
-            match (each, scratch) {
+        let reading: Vec<usize> = (readers.remove(&source).unwrap_or_default())
+            .into_iter()
+            .filter(|index| !made[*index])
+            .collect();
+        for index in &reading {
+            match (&mut moves[*index], scratch) {
                 (
                     Move::Transfer { from, .. } | Move::StoreWordRaw { from, .. },
                     Place::Machine(spot),
@@ -2045,11 +2171,13 @@ fn parallel(mut moves: Vec<Move>) -> Vec<Move> {
                     )
                 }
             }
-            *readers
-                .get_mut(&source)
-                .expect("internal: a move's place is counted") -= 1;
-            *readers.entry(scratch).or_default() += 1;
         }
+        left.insert(source, 0);
+        left.insert(scratch, reading.len());
+        let writes = writer
+            .get(&source)
+            .expect("internal: a cycle writes the place it reads");
+        ready.push(Reverse(*writes));
     }
     sequenced
 }

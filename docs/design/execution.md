@@ -17754,6 +17754,18 @@ bindings beside them, for the body the compile is for as well. The cached words
 of `Float64`s ("Numbers") are the exception: no register is bound to one, and
 the limit does not count them.
 
+**A raw slot is found without a look at the values beside it.** Each slot keeps
+the ranges it is taken over, in order, and the allocator the slots free where it
+stands (`allocate::SlotPool`), so that a value asks at most sixteen of those
+whether one is free over the ranges it still has, and takes a new one
+otherwise. It asks first for the slot of the phi it flows into, or of what a way
+brings it, so that the way moves nothing. The holes between a value's ranges are
+free to others: with a slot held over them the frame of CD's
+`isInVoxel:motion:` was thirteen words larger. The values that die at a node
+come from a heap ordered by where they end. 20, 40 and 80 `Float64`s kept across
+two sends take 265, 525 and 1,045 steps, and ten of them across 40 and 80 sends
+174 and 214.
+
 **A body that makes many blocks is optimized in time quadratic in their
 number**, on `master` as here. A method that hands on 200, 400 and 800 blocks
 takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding which blocks
