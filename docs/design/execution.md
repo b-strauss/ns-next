@@ -17730,17 +17730,22 @@ level over sixteen; where their code lies it cost calls of one and three
 arguments 2 to 3% and the loop of lists 4%. Against the groundwork CD is 0.6%
 slower over the same eight shifts, 234.4 against 233.0 ms.
 
-**A long body is optimized in time quadratic in its length**, on `master` as
-here. A body of 1,000, 2,000, 4,000 and 8,000 statements `sum:: sum + (value
-max: 1).`, each with a constant of its own, takes the optimizer 7, 16, 36
-and 102 ms, of which the live values at each block's top
-(`liveness::live_in_to_fixed_point`) take 0.4, 1.7, 13 and 46: three sets a
-block with a bit for every value of the graph, 120 MB for the 8,001 blocks
-and 40,001 values of the longest. A method that hands on 200, 400 and 800
-blocks takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding
-which blocks escape (`Planner::decide_blocks`), which asks the whole body
-about each. `COMPILE_LIMIT` bounds neither: it is asked only when a callee
-would be added to the compile, never of the body the compile is for.
+**The live values of a long body cost what lives in it.** Each block's top
+lists the values live there, found by a walk from each value's reads back to
+its definition (`liveness::live_into_blocks`). A body of 1,000, 2,000, 4,000
+and 8,000 statements `sum:: sum + (value max: 1).`, each with a constant of its
+own, takes 1,001, 2,001, 4,001 and 8,001 steps, each a look at one block for
+one value, and 1.2 MB for the longest, whose 8,001 blocks hold 40,001 values.
+What lives at a top is bound to a register but for the few values one statement
+hands on, so `REGISTER_STEPS_LIMIT` bounds these lists as it bounds the
+bindings beside them, for the body the compile is for as well.
+
+**A body that makes many blocks is optimized in time quadratic in their
+number**, on `master` as here. A method that hands on 200, 400 and 800 blocks
+takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding which blocks
+escape (`Planner::decide_blocks`), which asks the whole body about each.
+`COMPILE_LIMIT` does not bound it: it is asked only when a callee would be added
+to the compile, never of the body the compile is for.
 
 Not measured: AArch64, any other processor, Linux and macOS.
 

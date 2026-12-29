@@ -32,7 +32,7 @@ use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
 
-use super::graph::{Block, BlockId, End, Graph, Node, ValueId};
+use super::graph::{BlockId, End, Graph, Node, ValueId};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
 /// after each predecessor it has that is not reached through it, so that
@@ -105,6 +105,11 @@ impl Positions {
             first_slot,
             end_slot,
         }
+    }
+
+    /// Whether `block` is in the order.
+    fn holds(&self, block: BlockId) -> bool {
+        self.first_slot[block.index()] != u32::MAX
     }
 
     /// The use position of `block`'s top, where its live values enter it.
@@ -738,43 +743,6 @@ fn block_exits(graph: &Graph, block: BlockId, entry: &[Binding]) -> Vec<(BlockId
     exits
 }
 
-/// A set of values, one bit each.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ValueSet {
-    words: Vec<u64>,
-}
-
-impl ValueSet {
-    fn empty(count: usize) -> ValueSet {
-        ValueSet {
-            words: vec![0; count.div_ceil(64)],
-        }
-    }
-
-    fn insert(&mut self, value: ValueId) {
-        self.words[value.index() / 64] |= 1 << (value.index() % 64);
-    }
-
-    /// The values in ascending order. Only the set bits are visited: the
-    /// sets of a large body are sparse, and every round of the fixed point
-    /// and every range reads them.
-    fn values(&self) -> impl Iterator<Item = ValueId> {
-        self.words.iter().enumerate().flat_map(|(index, word)| {
-            let mut remaining = *word;
-            std::iter::from_fn(move || {
-                if remaining == 0 {
-                    return None;
-                }
-                let bit = remaining.trailing_zeros() as usize;
-                remaining &= remaining - 1;
-                Some(ValueId(
-                    u32::try_from(index * 64 + bit).expect("internal: a value id fits a u32"),
-                ))
-            })
-        })
-    }
-}
-
 /// How a position reads a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Need {
@@ -962,13 +930,13 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
         }
     }
 
-    let live_in = live_in_to_fixed_point(graph, order, &reads, &definition, value_count);
-    let handed = |block: BlockId, live_in: &[ValueSet]| -> Vec<(u32, ValueId)> {
+    let live_in = live_into_blocks(graph, &positions, &reads, &definition);
+    let handed = |block: BlockId, live_in: &[Vec<ValueId>]| -> Vec<(u32, ValueId)> {
         let mut handed = Vec::new();
         for successor in graph.block(block).successors() {
             let exit = positions.exit(graph, block, successor);
-            for value in live_in[successor.index()].values() {
-                handed.push((exit, value));
+            for value in &live_in[successor.index()] {
+                handed.push((exit, *value));
             }
         }
         handed
@@ -993,8 +961,8 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
         for (exit, value) in handed(*block, &live_in) {
             need(value, exit);
         }
-        for value in live_in[block.index()].values() {
-            need(value, positions.entry(*block));
+        for value in &live_in[block.index()] {
+            need(*value, positions.entry(*block));
         }
         for phi in &graph.block(*block).phis {
             need(phi.value, positions.phi_definition(*block));
@@ -1037,70 +1005,84 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
         frames,
         leaf_calls,
         polls,
-        live_in: live_in.iter().map(|set| set.values().collect()).collect(),
+        live_in,
         entry_bindings,
         register_count,
     }
 }
 
-/// The values live at each block's top, to the least fixed point: those
-/// it reads, or hands a successor, that it does not define -- each
-/// block's own reads (`generated`) and definitions (`killed`) found once,
-/// and every round taking a word of the sets at a time, since one word of
-/// a block's set depends on that word of its successors' alone. The
-/// blocks are visited in the reverse of `order`, each written in place.
-fn live_in_to_fixed_point(
+/// The values live at each block's top, ascending: those it reads, or
+/// hands a successor, that it does not define. Found by a walk back from the
+/// blocks that read a value to the one that defines it, one value after
+/// another in their order, so that a block's list ends in the value the walk
+/// is at once it has come by, and is ascending without a sort. The walks
+/// look at each block once for each value live there and each way into it:
+/// what they cost is what they answer, however many blocks and values the
+/// body has beside.
+fn live_into_blocks(
     graph: &Graph,
-    order: &[BlockId],
+    positions: &Positions,
     reads: &[Vec<(u32, ValueId, Need)>],
     definition: &[(BlockId, u32)],
-    value_count: usize,
-) -> Vec<ValueSet> {
-    let block_count = graph.blocks.len();
-    let mut killed = vec![ValueSet::empty(value_count); block_count];
-    for (index, (block, _)) in definition.iter().enumerate() {
-        if let Some(killing) = killed.get_mut(block.index()) {
-            killing.insert(ValueId(
-                u32::try_from(index).expect("internal: a value id fits a u32"),
-            ));
-        }
-    }
-    let mut generated = vec![ValueSet::empty(value_count); block_count];
-    for block in order {
+) -> Vec<Vec<ValueId>> {
+    // The blocks that read a value another block defines, each once though
+    // every interrupt point of it writes the value back, and grouped by the
+    // value: each value's from its start on.
+    let mut last_reader = vec![BlockId(u32::MAX); definition.len()];
+    let mut readers: Vec<(ValueId, BlockId)> = Vec::new();
+    let mut starts = vec![0usize; definition.len() + 1];
+    for block in &positions.order {
         for (_, value, _) in &reads[block.index()] {
-            if definition[value.index()].0 != *block {
-                generated[block.index()].insert(*value);
+            let index = value.index();
+            if definition[index].0 != *block && last_reader[index] != *block {
+                last_reader[index] = *block;
+                readers.push((*value, *block));
+                starts[index + 1] += 1;
             }
         }
     }
-    let successors: Vec<Vec<BlockId>> = graph.blocks.iter().map(Block::successors).collect();
-    let word_count = value_count.div_ceil(64);
-    let mut live_in = vec![ValueSet::empty(value_count); block_count];
-    loop {
-        let mut changed = false;
-        for block in order.iter().rev() {
-            let index = block.index();
-            for word in 0..word_count {
-                let handed = successors[index].iter().fold(0, |handed, successor| {
-                    handed | live_in[successor.index()].words[word]
-                });
-                let live = generated[index].words[word] | (handed & !killed[index].words[word]);
-                if live != live_in[index].words[word] {
-                    live_in[index].words[word] = live;
-                    changed = true;
-                }
+    for index in 1..starts.len() {
+        starts[index] += starts[index - 1];
+    }
+    let mut next = starts.clone();
+    let mut grouped = vec![BlockId(u32::MAX); readers.len()];
+    for (value, block) in readers {
+        grouped[next[value.index()]] = block;
+        next[value.index()] += 1;
+    }
+
+    let mut live_in: Vec<Vec<ValueId>> = vec![Vec::new(); graph.blocks.len()];
+    let mut pending: Vec<BlockId> = Vec::new();
+    for (index, (defining, _)) in definition.iter().enumerate() {
+        let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
+        pending.extend(&grouped[starts[index]..starts[index + 1]]);
+        while let Some(block) = pending.pop() {
+            #[cfg(test)]
+            tests::count_a_step();
+            let live = &mut live_in[block.index()];
+            if live.last() == Some(&value) {
+                continue;
             }
-        }
-        if !changed {
-            return live_in;
+            live.push(value);
+            // A way in from a block no way reaches is none.
+            pending.extend(
+                graph
+                    .block(block)
+                    .predecessors
+                    .iter()
+                    .filter(|way| *way != defining && positions.holds(**way)),
+            );
         }
     }
+    live_in
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::Cell;
+
     use super::{block_order, intervals, intervals_with};
-    use crate::bytecode::{Instruction, Literal};
+    use crate::bytecode::{Instruction, IntegerOperation, Literal};
     use crate::jit::optimizing::build::build_speculating as build;
     use crate::jit::optimizing::graph::{BlockId, Graph, Node};
     use crate::jit::optimizing::{corpus_of_bodies, test_snapshot};
@@ -1520,6 +1502,82 @@ pub(crate) mod tests {
         }
         assert!(graphs > 100, "{graphs} graphs compared");
         assert!(floats > 0, "a represented graph holds a Float64");
+    }
+
+    thread_local! {
+        /// The steps finding the values live at the blocks' tops has taken,
+        /// each a look at one block for one value.
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count_a_step() {
+        STEPS.set(STEPS.get() + 1);
+    }
+
+    /// `r3 := 0. r7 := self.`, then `statements` times
+    /// `r5 := <a constant>. r3 := r3 + r5`, each addition's fast path beside
+    /// its fallback send, then `^r7`: a block and more a statement, every
+    /// value but `r7`'s live over a few of them.
+    fn a_long_body(statements: u32) -> Graph {
+        let mut instructions = vec![
+            Instruction::LoadLiteral {
+                destination: 3,
+                literal: Literal::SmallInteger(0),
+            },
+            Instruction::LoadSelf { destination: 7 },
+        ];
+        for statement in 0..statements {
+            let start = 2 + 5 * statement;
+            instructions.extend([
+                Instruction::LoadLiteral {
+                    destination: 5,
+                    literal: Literal::SmallInteger(statement.into()),
+                },
+                Instruction::IntegerBinary {
+                    operation: IntegerOperation::Add,
+                    destination: 6,
+                    left: 3,
+                    right: 5,
+                    target: start + 3,
+                },
+                Instruction::Jump { target: start + 4 },
+                crate::jit::optimizing::test_send(3, 5, 6),
+                Instruction::Move {
+                    destination: 3,
+                    source: 6,
+                },
+            ]);
+        }
+        instructions.push(Instruction::Return { register: 7 });
+        build(&test_snapshot(instructions))
+    }
+
+    /// Finding the values live at the blocks' tops costs a body in proportion
+    /// to its length and to what lives there, never its blocks times its
+    /// values.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn the_live_values_of_a_long_body_take_steps_in_proportion_to_it() {
+        let taken = |statements: u32| {
+            let graph = a_long_body(statements);
+            let order = block_order(&graph);
+            STEPS.set(0);
+            let intervals = intervals_with(&graph, &order, true);
+            let steps = STEPS.get();
+            let live: usize = intervals.live_in.iter().map(Vec::len).sum();
+            assert!(
+                steps <= 3 * (live + graph.blocks.len()),
+                "{steps} steps for {live} live values at the tops of {} blocks",
+                graph.blocks.len()
+            );
+            steps
+        };
+        let (short, long) = (taken(500), taken(1_000));
+        assert!(short > 0, "the steps are counted");
+        assert!(
+            long <= 2 * short + 10,
+            "{long} steps for twice the body of {short}"
+        );
     }
 
     #[test]
