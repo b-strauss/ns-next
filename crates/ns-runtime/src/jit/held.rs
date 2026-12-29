@@ -830,6 +830,118 @@ pub(crate) fn set_apart(mutator: &mut Mutator<'_>, running: RunningScope) {
     super::materialize::set_apart(mutator, registers, &described, &kept);
 }
 
+/// The frame object of `scope`, which a debugger is about to write or to make a
+/// block over: it goes on interpreted, and a register it holds nothing in reads
+/// nil by reference, never what a callee left there. A frame of optimized code
+/// that stands is set apart, and one of baseline code, whose registers are the
+/// interpreter's, leaves its code at its callee's return as well.
+pub(crate) fn opened<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> FrameReference<'gc> {
+    let Some((index, number)) = standing_place(mutator, scope) else {
+        if let Some(activation) = scope.activation() {
+            mutator.heap.nil_tainted_registers(activation);
+            mutator.heap.clear_compiled(activation);
+        }
+        return scope.reified(&mut mutator.heap);
+    };
+    if let Some(running) = scope.compiled() {
+        set_apart(mutator, running);
+    }
+    let object = reified(mutator, scope);
+    let own = number_in_copy(scope);
+    let kept = kept_of_read(mutator, index, number);
+    kept.borrow_mut().interpreted.insert(own);
+    let code = scope.code(&mutator.heap);
+    let program_counter = scope.program_counter(&mutator.heap);
+    // Where the scope it inlined begins, or the callee it waits for.
+    let further_in = {
+        let described = &mutator.jit.held[index].read.frames[number].described;
+        let mut above = None;
+        let mut found = None;
+        for each in described.scopes() {
+            if each.number() == own {
+                found = above.map(|above: u16| above - each.offset());
+            }
+            above = Some(each.offset());
+        }
+        found
+    };
+    let until = further_in
+        .unwrap_or_else(|| super::materialize::callee_of_call(&code, program_counter, 0).start);
+    (mutator.heap).nil_tainted_of_standing(object, &code, program_counter, until);
+    object
+}
+
+/// Has the variables an expression evaluated in `scope` may name found: the
+/// scope's frame set apart, where it stands in optimized code, since the closure
+/// that names the frames outward may be one the code never made, and those frames
+/// read where they stand.
+pub(crate) fn make_outward_readable<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
+    if let Some(running) = scope.compiled() {
+        set_apart(mutator, running);
+    }
+    let mut outward = scope.captured(&mutator.heap);
+    while let Some(frame) = outward {
+        scope_of(mutator, frame);
+        outward = mutator.heap.frame_captured(frame);
+    }
+}
+
+/// Has the running scope of `frame`, where it stands in optimized code, set
+/// apart, so that its registers lie where a block of a debugger's that names them
+/// by reference finds them: the code keeps wherever it likes those that no block
+/// of the program names.
+pub(crate) fn make_reachable<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) {
+    let scope = scope_of(mutator, frame);
+    if let Some(running) = scope.and_then(ScopeCursor::compiled) {
+        set_apart(mutator, running);
+    }
+}
+
+/// Has the activation of `frame` keep its registers past its return, wherever it
+/// runs: a block a debugger made reads them.
+pub(crate) fn retain_registers<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) {
+    let scope = scope_of(mutator, frame);
+    let place = scope.and_then(|scope| Some((scope, standing_place(mutator, scope)?)));
+    let Some((scope, (index, number))) = place else {
+        return mutator.heap.frame_retain_registers(frame);
+    };
+    let kept = kept_of_read(mutator, index, number);
+    kept.borrow_mut().retain.insert(number_in_copy(scope));
+}
+
+/// The scope `frame` runs as, read where it stands in a held stretch; `None` of
+/// one that is suspended or has returned.
+fn scope_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    frame: FrameReference<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    let physical = mutator.heap.physical_frame_of_frame(frame)?;
+    make_readable(mutator, physical, false);
+    ScopeCursor::of_running_frame(&mutator.heap, frame)
+}
+
+/// The held stretch the frame of `scope` stands in and its number among those read
+/// there, read if it was not; `None` for one of the interpreter's.
+fn standing_place<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Option<(usize, usize)> {
+    let frame = scope.name()?.frame();
+    make_readable(mutator, frame, false);
+    read_frame_of(mutator, frame)
+}
+
+/// The number of `scope` in the copy it runs in, that of a frame's own body where
+/// it is one.
+fn number_in_copy(scope: ScopeCursor<'_>) -> u16 {
+    scope
+        .compiled()
+        .map_or(RunningScope::OWN, RunningScope::number)
+}
+
 /// Makes `frame`, and every frame above it on the stack, the interpreter's, for
 /// whoever takes them all into one.
 pub(super) fn make_all_interpreted_down_to(mutator: &mut Mutator<'_>, frame: PhysicalFrame) {

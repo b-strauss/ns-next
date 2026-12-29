@@ -73,6 +73,29 @@ pub(crate) mod held {
         scope.reified(&mut mutator.heap)
     }
 
+    pub(crate) fn opened<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+    ) -> FrameReference<'gc> {
+        if let Some(activation) = scope.activation() {
+            mutator.heap.nil_tainted_registers(activation);
+            mutator.heap.clear_compiled(activation);
+        }
+        scope.reified(&mut mutator.heap)
+    }
+
+    pub(crate) fn make_outward_readable<'gc>(
+        _mutator: &mut Mutator<'gc>,
+        _scope: ScopeCursor<'gc>,
+    ) {
+    }
+
+    pub(crate) fn make_reachable<'gc>(_mutator: &mut Mutator<'gc>, _frame: FrameReference<'gc>) {}
+
+    pub(crate) fn retain_registers<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) {
+        mutator.heap.frame_retain_registers(frame);
+    }
+
     pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
         scope.receiver(&mutator.heap)
     }

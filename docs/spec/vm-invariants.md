@@ -1584,8 +1584,12 @@ The debugger makes an expression's closure over the stopped frame as the
 frame's own closure creation would: when the expression creates a block
 that reaches the stopped frame or beyond, that frame and every frame
 along its captured chain the block reaches are marked to keep their
-registers on return; an expression that only reads or writes the frame's
-variables marks nothing.
+registers on return, one that stands in compiled code in its record. Each
+frame the expression itself reaches is set apart first where it stands in
+optimized code
+([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), whose
+words need not hold what the expression reads by reference. An
+expression that only reads or writes the frame's variables marks nothing.
 
 Protects:
 [`bytecode.instruction.load-outer-local`](bytecode.md#r-bytecode.instruction.load-outer-local),
@@ -2584,9 +2588,10 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 r[vm.machine.written-frame-goes-on-interpreted]
 A frame the debugger may write -- one an expression is evaluated in, a variable
 set in, restarted or forced to return, or the caller a forced return resumes --
-has its compiled mark cleared and goes on interpreted; it enters a copy again
-only by the switch at a loop's head, which checks every word the copy takes for
-a constant, a kind or another word's against the frame first
+has its compiled mark cleared and goes on interpreted, one that stands in
+compiled code from its callee's return on; it enters a copy again only by the
+switch at a loop's head, which checks every word the copy takes for a constant,
+a kind or another word's against the frame first
 ([`vm.machine.switch-into-optimized-code`](#r-vm.machine.switch-into-optimized-code)).
 
 Protects:
@@ -3699,13 +3704,14 @@ numbers in the copy: an object made of one of its scopes; a register written,
 whose value the record holds where it names no object, since the code may keep
 no word for it; that the frame was set apart
 ([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), whose
-scopes' objects then have all of it; and, before an install or a bulk forward
-gives an object another class or a class another superclass, the current class
-of each scope it inlined, since the code would find another from its receiver
-afterwards. A collection follows what the record names. No word of a frame of
-optimized code is written for any of it, nor for a reader. Whoever writes the
-frame as the interpreter's writes those in place of what the description says,
-and one set apart from its objects alone.
+scopes' objects then have all of it; that a scope keeps its registers past its
+return, or goes on interpreted, for a debugger's sake; and, before an install or
+a bulk forward gives an object another class or a class another superclass, the
+current class of each scope it inlined, since the code would find another from
+its receiver afterwards. A collection follows what the record names. No word of a
+frame of optimized code is written for any of it, nor for a reader. Whoever
+writes the frame as the interpreter's writes those in place of what the
+description says, and one set apart from its objects alone.
 
 The records are kept by where their frames begin, and every walk of a stretch
 reads the recorded address in place of the stub's: the exit's, the collection's,

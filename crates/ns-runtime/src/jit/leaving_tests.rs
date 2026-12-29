@@ -1892,6 +1892,259 @@ crate::for_each_lowering! {
     }
 }
 
+/// The block `holding:` hands `twice:` signals, and so does `counting:`, which
+/// makes no block, twice; each frame has variables no block of the program names.
+/// A test puts blocks a debugger made over the frames in `made` meanwhile, at 1
+/// one over `counting:`, at 2 over the block: each answers a block, which adds 10
+/// to a variable each time it runs, the second to one of `holding:`, whose `Float`
+/// it writes as well. The program
+/// runs it once while the frame goes on, and `run:` once more after it returned.
+/// The handler collects before it resumes.
+const EVALUATED_BELOW: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | made ::= nil. kept = Array new: 2. |
+    ) (
+      collect = (
+        | index ::= 0. last |
+        last:: (Array new: 400000) size.
+        [index < 20] whileTrue: [
+          last:: {index. index. index. index}.
+          index:: index + 1.
+        ].
+        ^last
+      )
+
+      askFor: index = (
+        (made at: index) isNil ifTrue: [^0].
+        kept at: index put: (made at: index) value.
+        ^(kept at: index) value
+      )
+
+      again: index = (
+        (kept at: index) isNil ifTrue: [^0].
+        ^(kept at: index) value
+      )
+
+      twice: block = (
+        block value: 1.
+        ^block value: 2
+      )
+
+      counting: value = (
+        | count ::= value + 330. |
+        value > 0 ifTrue: [
+          | gone |
+          gone:: {value}.
+          count:: count + (gone at: 1) - value.
+        ].
+        Exception new signal.
+        self askFor: 1.
+        Exception new signal.
+        ^count
+      )
+
+      holding: value = (
+        | held ::= {value}. raw ::= 0.5. other ::= value + 440. |
+        raw:: raw * 1.0e-120.
+        self twice: [:each |
+          | mine ::= each. |
+          Exception new signal.
+          each = 1 ifTrue: [self askFor: 2].
+          mine:: mine + each.
+          mine
+        ].
+        (raw * 1.0e120) > 1.4 ifTrue: [other:: other + 1].
+        ^((self counting: value) * 1000 + other) * 10 + (held at: 1)
+      )
+
+      public take: handed = (
+        made:: handed.
+        ^0
+      )
+
+      public run: value = (
+        | answer |
+        kept at: 1 put: nil.
+        kept at: 2 put: nil.
+        answer:: [(self holding: value) + 0] on: Exception do: [:signalled |
+          self collect.
+          signalled resume: 7
+        ].
+        ^(answer * 1000 + (self again: 1)) * 1000 + (self again: 2)
+      )
+    ) : ()
+"};
+
+/// What `evaluate_below` works with and found.
+struct Made {
+    /// The array `run:` takes the blocks from.
+    blocks: crate::Root,
+    holding: Rc<CompiledCode>,
+    counting: Rc<CompiledCode>,
+    /// Where each of the two frames stood then.
+    opened_at: [u32; 2],
+    /// Whether `counting:` was seen interpreted later on.
+    went_on: bool,
+    /// How many of the frames it made a block over stood in optimized code.
+    stood: usize,
+    /// How many of their registers held nothing, an ended temporary's.
+    ended: usize,
+}
+
+thread_local! {
+    static MADE: std::cell::RefCell<Option<Made>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes a block over the innermost scope of `counting:`, or of the block
+/// `holding:` hands on, as an evaluation in the frame does. Where it was made
+/// already, the frame goes on interpreted since.
+fn evaluate_below(mutator: &mut crate::interpreter::Mutator<'_>) {
+    use crate::bytecode::HEADER_REGISTERS;
+    use crate::bytecode::leftovers::Asked;
+    use crate::debugger::{evaluation, stack::StackFrame};
+    use crate::heap::walk::ScopeCursor;
+    let mut made = MADE.take().expect("the test put it there");
+    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let (index, text) = loop {
+        let code = scope.code(&mutator.heap);
+        if Rc::ptr_eq(&code, &made.counting) {
+            break (0, "[count:: count + 10. count]");
+        }
+        // The block it hands on, and not the handler `run:` has.
+        if (made.holding.body().created_blocks())
+            .any(|block| code.argument_count == 1 && Rc::ptr_eq(block.code, &code))
+        {
+            break (
+                1,
+                "[other:: other + 10. raw:: raw * 3.0. mine:: mine + 0. other]",
+            );
+        }
+        super::held::make_sender_readable(mutator, scope);
+        scope = scope.below(&mutator.heap).expect("it lies below");
+    };
+    let blocks = mutator.fetch(&made.blocks).as_object().expect("an array");
+    let there = mutator
+        .heap
+        .array_element(blocks, index)
+        .expect("it has two");
+    if there.as_object().is_none() {
+        made.stood += usize::from(scope.compiled().is_some());
+        let frame = StackFrame::of_scope(&mutator.heap, scope);
+        let compiled = evaluation::compile_with(mutator, &frame, text, &[], |_, dialect| {
+            evaluation::parsed(text, dialect)
+        });
+        let code = compiled.unwrap_or_else(|refusal| panic!("{refusal}")).code;
+        let captured_frame = evaluation::opened_for(mutator, &frame, &code);
+        let stopped = scope.code(&mutator.heap);
+        let program_counter = scope.program_counter(&mutator.heap);
+        let named = stopped.argument_count + HEADER_REGISTERS..stopped.local_count;
+        let tainted = (mutator.heap)
+            .registers_needed_no_more(&stopped, program_counter, Asked::Tainted)
+            .to_vec();
+        for register in tainted.into_iter().flatten() {
+            if named.contains(&register) {
+                assert!(mutator.heap.frame_local(captured_frame, register).is_nil());
+                made.ended += 1;
+            }
+        }
+        let closure = mutator.new_closure(crate::heap::NewClosure {
+            code,
+            captured_frame,
+            copied: Vec::new(),
+            feedback_base: crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+        });
+        let blocks = mutator.fetch(&made.blocks).as_object().expect("an array");
+        let closure = crate::Value::object(closure);
+        assert!(mutator.heap.array_set_element(blocks, index, closure));
+        made.opened_at[index] = program_counter;
+    } else if scope.program_counter(&mutator.heap) != made.opened_at[index] && index == 0 {
+        assert!(!scope.is_compiled(&mutator.heap), "it goes on interpreted");
+        made.went_on = true;
+    }
+    MADE.set(Some(made));
+}
+
+crate::for_each_lowering! {
+    /// A block made over a frame that stands, as an evaluation in it makes one,
+    /// shares the frame's variables, and those of the frame that one's closure
+    /// was made in: what it writes the frame goes on with, whether optimized code
+    /// or baseline code held it, collections run in between, and once the frame
+    /// returned the block still has them.
+    // spec: vm.activation.registers-apart
+    // spec: vm.activation.evaluation-retains-reached-frames
+    // spec: vm.machine.written-frame-goes-on-interpreted
+    fn a_block_a_debugger_made_shares_a_standing_frame_s_variables(lowering) {
+        // What the frames go on with, and what the blocks answer afterwards.
+        let expected = ((343 * 1000 + 454) * 10 + 3) * 1_000_000 + 353 * 1_000 + 464;
+        for (jit, optimizes, is_inlined) in [
+            (false, false, true),
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+        ] {
+            for mode in [None, Some(StressMode::MoveObjects), Some(StressMode::CollectHeap)] {
+                // `twice:` is too heavy to inline, or not.
+                let more = "self yourself. ".repeat(if is_inlined { 0 } else { 40 });
+                assert_eq!(EVALUATED_BELOW.matches("block value: 1.").count(), 1);
+                let source = EVALUATED_BELOW
+                    .replace("block value: 1.", &format!("{more}block value: 1."));
+                let mut subject = Subject::new(&source, lowering, optimizes);
+                // The frames are looked for on the stack, which a suspension
+                // takes apart.
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                // Under one, every variable is kept.
+                let _debugger = subject.interpreter.attach_debugger();
+                subject.interpreter.set_jit_enabled(jit);
+                let made = subject.interpreter.enter(|mutator| {
+                    let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                    let nil = crate::Value::nil();
+                    let made = mutator.heap.allocate_array(class, &[nil, nil]);
+                    mutator.stash(crate::Value::object(made))
+                });
+                let taken = subject.interpreter.send(
+                    &subject.instance,
+                    Symbol::intern("take:"),
+                    std::slice::from_ref(&made),
+                );
+                expect_ok(taken, "take:");
+                let plain = ((333 * 1000 + 443) * 10 + 3) * 1_000_000;
+                if optimizes {
+                    subject.warm("run:", 3, plain);
+                } else {
+                    assert_eq!(subject.send("run:", 3).answer, plain);
+                    assert_eq!(subject.send("run:", 3).answer, plain);
+                }
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                MADE.set(Some(Made {
+                    blocks: made,
+                    holding: body(&mut subject, "holding:"),
+                    counting: body(&mut subject, "counting:"),
+                    opened_at: [0; 2],
+                    went_on: false,
+                    stood: 0,
+                    ended: 0,
+                }));
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(evaluate_below));
+                let ran = subject.send("run:", 3);
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                let context = format!("{jit}, {optimizes}, {is_inlined}, {mode:?}");
+                assert_eq!(ran.answer, expected, "{context}");
+                assert!(no_frame_leaves(&mut subject));
+                let made = MADE.take().expect("it is there");
+                assert!(made.went_on, "{context}");
+                assert_eq!(made.ended > 0, lowering == Lowering::Optimized, "{context}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference || !optimizes {
+                    continue;
+                }
+                assert_eq!(made.stood, 2, "{context}");
+            }
+        }
+    }
+}
+
 /// `many:` recurses as deep as its argument says and signals there a hundred
 /// times what a handler up there resumes, `far:` once what one at its foot
 /// does, and `past:` the same past a handler at every depth that takes none.

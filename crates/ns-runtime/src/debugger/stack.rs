@@ -1467,7 +1467,7 @@ pub(crate) fn available(
 ) -> Vec<bool> {
     let code = code(heap, stack_frame);
     with_reader(heap, stack_frame, &code, |reader| {
-        places.map(|place| reader.place(place).is_some()).collect()
+        places.map(|place| reader.is_available(place)).collect()
     })
 }
 
@@ -1557,6 +1557,27 @@ impl<'gc> Reader<'_, 'gc> {
     /// stand for a variable the return dropped, since the record has no word
     /// for one: such a nil is taken for that where the return would drop it.
     fn outer(&self, hops: u16, register: u16) -> Option<Value<'gc>> {
+        let (target, code) = self.outward(hops, register)?;
+        // A running frame's registers are read only where the leftover
+        // analysis calls them live, as the frame's own.
+        let value = match ScopeCursor::of_running_frame(self.heap, target) {
+            Some(running) => running.shown(self.heap, register)?,
+            None => self.heap.frame_held(target, register)?,
+        };
+        let decoded = !self.heap.frame_registers_kept(target);
+        let dropped = decoded
+            && value.is_nil()
+            && self
+                .heap
+                .registers_needed_no_more(&code, 0, Asked::Returned)
+                .iter()
+                .any(|range| range.contains(&register));
+        (!dropped).then_some(value)
+    }
+
+    /// The frame `outer` reads `register` of, with the body it runs, where that
+    /// frame has the register.
+    fn outward(&self, hops: u16, register: u16) -> Option<(FrameReference<'gc>, Rc<CompiledCode>)> {
         if hops == 0 {
             return None;
         }
@@ -1578,21 +1599,29 @@ impl<'gc> Reader<'_, 'gc> {
         if !is_named_register(&code, register) {
             return None;
         }
-        // A running frame's registers are read only where the leftover
-        // analysis calls them live, as the frame's own.
-        let value = match ScopeCursor::of_running_frame(self.heap, target) {
-            Some(running) => running.shown(self.heap, register)?,
-            None => self.heap.frame_held(target, register)?,
-        };
-        let decoded = !self.heap.frame_registers_kept(target);
-        let dropped = decoded
-            && value.is_nil()
-            && self
-                .heap
-                .registers_needed_no_more(&code, 0, Asked::Returned)
-                .iter()
-                .any(|range| range.contains(&register));
-        (!dropped).then_some(value)
+        Some((target, code))
+    }
+
+    /// Whether `place` answers something, asked without the value: the code of a
+    /// frame that stands may have made no object of it.
+    fn is_available(&self, place: VariablePlace) -> bool {
+        match place {
+            VariablePlace::Register(register) => {
+                is_named_register(self.code, register) && self.frame.shows(self.heap, register)
+            }
+            VariablePlace::Outer { hops, register } => {
+                let running = self
+                    .outward(hops, register)
+                    .and_then(|(target, _)| ScopeCursor::of_running_frame(self.heap, target));
+                match running {
+                    Some(running) => running.shows(self.heap, register),
+                    None => self.outer(hops, register).is_some(),
+                }
+            }
+            VariablePlace::Maker | VariablePlace::Nowhere | VariablePlace::Vector { .. } => {
+                self.place(place).is_some()
+            }
+        }
     }
 
     /// The variable at `place`; `None` where it lives nowhere any more:

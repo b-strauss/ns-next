@@ -17013,8 +17013,9 @@ it forgotten first (`held::forget_what_was_read`).
   active state, written in a frame that stands, lies in the record
   (`held::set_register`).
 - **A frame is set apart** where a reader needs an object its code never made --
-  a block, or the object of a `Float64` it holds raw -- and where an object is
-  stored in it (`held::set_apart`, `materialize::set_apart`). The whole physical
+  a block, or the object of a `Float64` it holds raw --, where an object is
+  stored in it, and where a debugger's expression is evaluated in it or reaches it
+  (`held::set_apart`, `materialize::set_apart`). The whole physical
   frame is, since two scopes of it may hold one block. Every place is read, each
   scope gets a frame object, the outermost first, each block is made once over
   its home's, and each scope's registers go into an `Array` that its object
@@ -17025,6 +17026,12 @@ it forgotten first (`held::forget_what_was_read`).
   (`standing::Description::apply`), which would keep what a variable held before
   it was written. Nothing is written into the frame, no other frame of the
   stretch changes, and nothing collects.
+- **A debugger opens a frame** it evaluates an expression in (`held::opened`). The
+  record says that the scope goes on interpreted, and which scopes keep their
+  registers past their return for a block the expression made
+  (`KeptOfScopes::interpreted`, `KeptOfScopes::retain`), and whoever writes the
+  frame as the interpreter's does both then. That holds for a frame of baseline
+  code too, whose words are the interpreter's and which is not set apart.
 - **A search goes on where it was.** What was read is forgotten whenever machine
   code of the stretch or a collection runs, and a search that goes on from one
   handler to the next asks again. A frame a reader was given the object of has a
@@ -17127,9 +17134,10 @@ its copy is given up, one walk of the whole stretch for each body.
 
 **Decided with the user on 2026-12-29; built is that a frame of optimized code
 is read where it stands, with nothing written into it, and set apart where that
-is not enough.** The debugger does neither yet. Today a stop, a step, an
-evaluation and a method breakpoint have every frame that stands rebuilt first
-("Which safepoints they stand through", the rows that say "leave, all of
+is not enough, which an evaluation and a variable set have done to the frames
+they reach.** No stop leaves a frame standing for them yet. Today a stop, a
+step, an evaluation and a method breakpoint have every frame that stands rebuilt
+first ("Which safepoints they stand through", the rows that say "leave, all of
 them"). A stop then costs a rebuild for each frame below it, though the user
 looks at one, and the whole program goes on in the interpreter's frames. And
 each frame is rebuilt under its callee, where an interpreted frame, which is

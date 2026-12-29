@@ -85,9 +85,13 @@ pub(crate) struct KeptOfScopes {
     /// an object then, its registers lie in the `Array` that one leads to, and
     /// nothing asks what the frame's own words hold.
     pub(crate) is_apart: bool,
-    /// The scopes that keep their registers past their return, of a frame set
-    /// apart.
+    /// The scopes that keep their registers past their return, as the code does
+    /// not say: of a frame set apart all that do, and of any other those a block
+    /// of the debugger's reaches.
     pub(crate) retain: BTreeSet<u16>,
+    /// The scopes that go on interpreted, since a debugger may have written them
+    /// (`r[vm.machine.written-frame-goes-on-interpreted]`).
+    pub(crate) interpreted: BTreeSet<u16>,
 }
 
 impl KeptOfScopes {
@@ -216,6 +220,7 @@ impl StandingFrames {
                 written: _, // names no object
                 is_apart: _,
                 retain: _,
+                interpreted: _,
             } = &mut *kept.borrow_mut();
             for (_, bits) in objects.iter_mut().chain(classes) {
                 code_addresses.trace_stack_word(bits, tracer);

@@ -4415,7 +4415,12 @@ where it gives a frame to the interpreter), as
 [liveness-and-reflection.md](liveness-and-reflection.md), "The unifying
 principle", requires. A frame an expression is evaluated in is one such:
 the evaluation may write it, so its mark is cleared before the
-expression runs, whether or not it writes.
+expression runs, whether or not it writes. A frame that stands in compiled
+code has no mark of its own to clear: its record says that it goes on
+interpreted, which it does from its callee's return on, and one of optimized
+code is set apart as well, so that what is written reaches it
+([execution.md](execution.md), "A stop leaves the frames standing";
+`held::opened`).
 
 ### Evaluation
 
@@ -4513,40 +4518,43 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   has no match over continuations.
 - **The frame it reads.** The stopped frame loses the registers the
   leftover analysis finds tainted at the program counter it stores
-  (`Heap::nil_tainted_registers`, below the window of the frame above
-  it), so that a variable not live at the stop reads nil, never a word a
-  callee or a popped frame left; it is reified and its compiled mark
-  cleared, so that it goes on interpreted -- a frame the debugger may
-  write needs no machine code; the run loop could enter a reified frame
-  in its body's reifying twin (`jit::entry_of_frame`), so this is a
-  choice, not a necessity; a stop at an optimized poll is deoptimized
-  before ("The stop"). The debugger makes the expression's closure
+  (`Heap::nil_tainted_registers`, below the window of the frame above it),
+  so that a variable not live at the stop reads nil, never a word a callee
+  or a popped frame left; it is reified and its compiled mark cleared, so
+  that it goes on interpreted -- a frame the debugger may write needs no
+  machine code; the run loop could enter a reified frame in its body's
+  reifying twin (`jit::entry_of_frame`), so this is a choice, not a
+  necessity; a stop at an optimized poll is deoptimized before ("The stop").
+  A frame that stands in optimized code is set apart first, before the
+  expression is compiled, since the block it runs, which leads to the frames
+  outward, may be one its code never made (`held::make_outward_readable`),
+  and so is each frame outward the expression reaches
+  (`held::make_reachable`). The debugger makes the expression's closure
   itself, as a `MakeClosure` in the frame would, the stopped frame its
-  creator, so that `LoadOuterLocal` and `StoreOuterLocal` at depth 1
-  reach the frame's registers. A block the expression creates can escape
+  creator, so that `LoadOuterLocal` and `StoreOuterLocal` at depth 1 reach
+  the frame's registers. A block the expression creates can escape
   (`[count]` stored away), so when the expression creates a block that
   reaches the frame -- an `outer_reach` of 2 or more, one hop past the
   expression's own frame -- the frame is marked as `MakeClosure` marks a
   creator whose block has an `outer_reach` above 0
   (`r[vm.activation.evaluation-retains-reached-frames]`;
-  `Heap::frame_retain_registers`, which marks a suspended frame's
-  record too), or it would drop its registers when it returns and the
-  block would read `nil` at exit status 0
-  (`a_block_an_evaluation_stored_reads_the_frame_after_it_returned`).
-  So is every frame further along the frame's captured chain that the
-  block reaches -- an `outer_reach` of 3 marks the frame's captured
-  frame too, and so on (`evaluation::retain_reached_frames`): a block of
-  the program marked its creator only as far as its own reach, so a
-  stopped block that never read its home's `unused` left the home
-  unmarked, and the expression's `[unused]` would read `nil` once the
-  home returned
+  `held::retain_registers`, which marks a suspended frame's record, and the
+  record of one that stands, too), or it would drop its registers when it
+  returns and the block would read `nil` at exit status 0
+  (`a_block_an_evaluation_stored_reads_the_frame_after_it_returned`). So is
+  every frame further along the frame's captured chain that the block
+  reaches -- an `outer_reach` of 3 marks the frame's captured frame too, and
+  so on (`evaluation::retain_reached_frames`): a block of the program marked
+  its creator only as far as its own reach, so a stopped block that never
+  read its home's `unused` left the home unmarked, and the expression's
+  `[unused]` would read `nil` once the home returned
   (`a_block_an_evaluation_stored_reads_an_enclosing_frame_after_it_returned`).
-  An expression that only reads or writes the frame's variables reaches
-  them while the frame is stopped, so its frame is not marked: retaining
-  its registers would keep alive what the frame drops at its return and
-  show it to every later stop
-  (`a_read_at_a_stop_leaves_the_frame_to_drop_its_registers`).
-  While it runs, every `Breakpoint` arm goes past its slot uncounted
+  An expression that only reads or writes the frame's variables reaches them
+  while the frame is stopped, so its frame is not marked: retaining its
+  registers would keep alive what the frame drops at its return and show it
+  to every later stop
+  (`a_read_at_a_stop_leaves_the_frame_to_drop_its_registers`). While it
+  runs, every `Breakpoint` arm goes past its slot uncounted
   (`Breakpoints::evaluating`), as IntelliJ skips breakpoints in an
   evaluation, no method's exit by an unwind is counted, no exception
   breakpoint stops, and no step is in progress, the stop having ended it.

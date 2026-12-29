@@ -860,6 +860,19 @@ impl<'gc> ScopeCursor<'gc> {
         self.held(heap, register)
     }
 
+    /// Whether `shown` has something to answer, also where the code made no
+    /// object of what the register holds.
+    pub(crate) fn shows(self, heap: &Heap<'gc>, register: u16) -> bool {
+        if self.is_dead(heap, register, Asked::Tainted) {
+            return false;
+        }
+        match self.found_at(heap) {
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.held(register).is_some(),
+            _ => self.held(heap, register).is_some(),
+        }
+    }
+
     /// The unwind marker of the code the scope runs, if it carries one.
     /// Inline: the search for a handler and an unwind ask it of every scope
     /// they pass.

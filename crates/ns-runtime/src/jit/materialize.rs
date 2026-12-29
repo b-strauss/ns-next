@@ -884,6 +884,9 @@ pub(crate) fn rebuild<'gc>(
     for scope in &scopes {
         let registers = register_base.register(u32::from(scope.offset));
         kept.give_object_back(mutator, scope.number, registers, scope.code);
+        let header = registers.header(scope.code.argument_count);
+        let activation = mutator.heap.machine_activation_at(header);
+        kept.scope_goes_on_as_kept(mutator, scope.number, activation);
     }
     let mut unmade = Unmade::of_point(point);
     let word_of = |held: Held, unmade: &mut Unmade, slot: StackPosition| match found(held) {
@@ -1008,7 +1011,7 @@ impl Kept {
                     registers: (taken.registers.into_iter())
                         .map(|(register, word)| (offset + register, Held::Word(word)))
                         .collect(),
-                    retains: kept.retain.contains(&scope.scope),
+                    retains: false,
                 }
             })
             .collect();
@@ -1017,6 +1020,31 @@ impl Kept {
             scopes,
             copied: vec![Vec::new(); point.objects.len()],
             doubles: Doubles::default(),
+        }
+    }
+
+    /// Has the frame of baseline code just written, the stack's topmost, keep its
+    /// registers past its return where a debugger's block reaches it, and go on
+    /// interpreted where it may have been written.
+    fn go_on_as_kept(&self, mutator: &mut Mutator<'_>) {
+        let Some(written) = mutator.heap.top_activation() else {
+            unreachable!("internal: the frame just written is the stack's");
+        };
+        self.scope_goes_on_as_kept(mutator, RunningScope::OWN, written);
+    }
+
+    /// `go_on_as_kept` of the scope `scope`, whose frame `activation` is by now.
+    fn scope_goes_on_as_kept(
+        &self,
+        mutator: &mut Mutator<'_>,
+        scope: u16,
+        activation: ActivationReference,
+    ) {
+        if self.0.retain.contains(&scope) {
+            mutator.heap.retain_registers(activation);
+        }
+        if self.0.interpreted.contains(&scope) {
+            mutator.heap.clear_compiled(activation);
         }
     }
 
@@ -1296,10 +1324,6 @@ fn write_headers(
                     );
                     write_and_adopt(mutator, &header);
                 }
-            }
-            if scope.retains {
-                let activation = mutator.heap.machine_activation_at(frame);
-                mutator.heap.retain_registers(activation);
             }
             continue;
         };
@@ -1911,7 +1935,7 @@ fn inlined_depth(point: &Point) -> i64 {
 /// `code`, a scope whose register 0 is `offset` of its frame: its argument
 /// slots or those above the window (`sends::call_slots`). A callee's frame
 /// may lie from the first on, its header right after the last.
-fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> Range<u16> {
+pub(super) fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> Range<u16> {
     let Some(slots) = super::sends::call_slots(code, program_counter) else {
         unreachable!("internal: a compiled call's return address names a send or an initializer's");
     };
@@ -2089,12 +2113,13 @@ fn write_baseline_frame(
     callee: Option<Callee>,
     record: Option<&LeavingFrame>,
 ) {
+    let kept = Kept::said_by(record);
     let Some(callee) = callee else {
         stop_the_entry(mutator, program_counter);
+        kept.go_on_as_kept(mutator);
         go_on_interpreted_if_given_up(mutator, installed);
         return;
     };
-    let kept = Kept::said_by(record);
     let header = machine_frame(
         &mut mutator.heap,
         callee.registers.header(installed.code.argument_count),
@@ -2109,6 +2134,7 @@ fn write_baseline_frame(
         callee.registers,
         &installed.code,
     );
+    kept.go_on_as_kept(mutator);
     let _ = kept.write_registers(mutator, callee.registers);
     go_on_interpreted_if_given_up(mutator, installed);
 }

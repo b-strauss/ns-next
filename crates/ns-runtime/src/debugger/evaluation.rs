@@ -35,6 +35,7 @@ use crate::interpreter::{
     Arguments, EVALUATION_DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator, Step,
     StepArguments,
 };
+use crate::jit::held;
 use crate::resolver::sends::EnclosingClass;
 use crate::resolver::{Assignability, EvaluationScope, FrameVariable, resolve_evaluation};
 use crate::types::{Continuation, NewspeakError};
@@ -309,7 +310,7 @@ pub(crate) fn compile_assignment(
 
 /// `text` parsed as a code body standing alone in `dialect`, or the
 /// refusal of an expression that does not compile.
-fn parsed(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
+pub(crate) fn parsed(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
     crate::compiler::evaluation::parse_expression(text, dialect)
         .map_err(|message| format!("{DOES_NOT_COMPILE}{message}"))
 }
@@ -372,7 +373,7 @@ fn assignment(
 /// (`BodyMetadata::variables_at`) and the dialect of the module the frame
 /// stands in, or its refusal: `text`, the expression's text, names the
 /// labels of `marks` the block takes as its parameters.
-fn compile_with(
+pub(crate) fn compile_with(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
@@ -394,6 +395,10 @@ fn compile_against(
     body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
+    // First of all, since the closure a frame that stands runs, which says whose
+    // body it is, may be one its code never made.
+    let scope = stack_frame.read(&mutator.heap);
+    held::make_outward_readable(mutator, scope);
     // Decided before the metadata is asked for, which compiles the body
     // again: a shipped frame is refused whatever its body.
     let origin = stack::origin(mutator, stack_frame).ok_or(NO_SOURCE)?;
@@ -596,12 +601,7 @@ pub(crate) fn begin_in<'gc>(
     then: Continuation<'gc>,
     checked: bool,
 ) -> Result<(), &'static str> {
-    if let Some(activation) = stack_frame.read(&mutator.heap).activation() {
-        mutator.heap.nil_tainted_registers(activation);
-        mutator.heap.clear_compiled(activation);
-    }
-    let captured_frame = stack::reified(&mut mutator.heap, stack_frame);
-    retain_reached_frames(mutator, captured_frame, farthest_reach(&code));
+    let captured_frame = opened_for(mutator, stack_frame, &code);
     // Taken before the expression's closure is made, so that the closure,
     // the evaluation's own, counts among what it made; the stopped frame's
     // object, reified above, is the program's.
@@ -643,6 +643,31 @@ pub(crate) fn begin_in<'gc>(
     Ok(())
 }
 
+/// The frame object of `stack_frame`, which the closure of `code`, an
+/// evaluation's body, captures: the frame goes on interpreted and the registers it
+/// holds nothing in are nil (`held::opened`). As far along its captured chain as
+/// the body reaches, each frame has its registers where a block finds them -- one
+/// of optimized code that stands is set apart for it -- and keeps those a block the
+/// body creates reaches.
+pub(crate) fn opened_for<'gc>(
+    mutator: &mut Mutator<'gc>,
+    stack_frame: &StackFrame,
+    code: &CompiledCode,
+) -> FrameReference<'gc> {
+    let scope = stack_frame.read(&mutator.heap);
+    let captured_frame = held::opened(mutator, scope);
+    let mut reached = captured_frame;
+    for _ in 2..=code.outer_reach {
+        let Some(outer) = mutator.heap.frame_captured(reached) else {
+            break;
+        };
+        held::make_reachable(mutator, outer);
+        reached = outer;
+    }
+    retain_reached_frames(mutator, captured_frame, farthest_reach(code));
+    captured_frame
+}
+
 /// The farthest a block `code`, an evaluation's body, creates reaches
 /// by reference, counted in hops from the created block -- its
 /// `outer_reach`, which counts the blocks nested in it: 1 is the
@@ -678,7 +703,7 @@ fn retain_reached_frames<'gc>(
         let Some(reached) = frame else {
             return;
         };
-        mutator.heap.frame_retain_registers(reached);
+        held::retain_registers(mutator, reached);
         frame = mutator.heap.frame_captured(reached);
     }
 }

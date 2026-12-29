@@ -12528,6 +12528,26 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// `nil_tainted_registers` of `frame`, a scope of compiled code that stands
+    /// and runs `code`, stopped at `program_counter`: its registers lie where its
+    /// object says, and those from `until` on are its callee's to decide.
+    #[cfg(ns_jit)]
+    pub(crate) fn nil_tainted_of_standing(
+        &mut self,
+        frame: FrameReference<'gc>,
+        code: &Rc<CompiledCode>,
+        program_counter: u32,
+        until: u16,
+    ) {
+        let header = code.argument_count..code.argument_count + crate::bytecode::HEADER_REGISTERS;
+        let tainted = self.tainted_before(code, program_counter).to_vec();
+        for register in tainted.into_iter().flatten() {
+            if register < until && !header.contains(&register) {
+                self.frame_set_local(frame, register, Value::nil());
+            }
+        }
+    }
+
     /// Marks the activation of `frame`, married or suspended, as one whose
     /// registers survive its return (`retain_registers`): a block the
     /// debugger made reads them by reference.
