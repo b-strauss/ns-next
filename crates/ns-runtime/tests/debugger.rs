@@ -3697,6 +3697,74 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `work:` waits for `change` with what `total:: 1` answered in the scratch
+/// register right where `change`'s frame lies.
+const WAITS_OVER_A_LEFTOVER: &str = indoc! {"
+    class Waiting = Object new (
+      |
+        edits ::= 0.
+      |
+    ) (
+      class Subject = Object new (
+        |
+          total ::= 0.
+        |
+      ) (
+        public work: owner = (
+          total:: 1.
+          owner change.
+          total:: total + 100.
+          ^total
+        )
+      )
+      public change = (
+        edits:: edits + 1.
+        edits = 40 ifTrue: [edits:: edits + 1000].
+      )
+      public run = (
+        |
+          subject = Subject new.
+          sum ::= 0.
+        |
+        1 to: 40 do: [:turn | sum:: sum + (subject work: self)].
+        ^sum + edits
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in the callee of a frame of optimized code writes the frame's
+    /// registers and leaves the callee's own words as they are, whatever the
+    /// frame held in a register the callee lies on now.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_stop_in_a_callee_leaves_what_it_runs_on_beside_its_sender_s_leftovers(lowering) {
+        let (mut interpreter, class) = load(WAITS_OVER_A_LEFTOVER, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offset = line_start(WAITS_OVER_A_LEFTOVER, "edits:: edits + 1000");
+        let (receivers, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Waiting", vec![offset]),
+            |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Waiting"));
+                assert_eq!(expect_breakpoint_stop(remote), [id]);
+                let receivers: Vec<String> = stack_trace(remote)
+                    .into_iter()
+                    .filter(|frame| !frame.shipped)
+                    .map(|frame| frame.receiver.class_name)
+                    .collect();
+                continue_stopped(remote);
+                receivers
+            },
+        );
+        assert_eq!(receivers[..2], ["Waiting", "Subject"]);
+        assert_eq!(answered(&mut interpreter, result), 40 * 101 + 1040);
+        assert!(interpreter.jit_statistics().optimized_bodies > 0);
+    }
+}
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
     /// A full collection keeps a patched body's code id, though no

@@ -699,6 +699,18 @@ pub(crate) fn rebuild<'gc>(
             Immediate::NIL.bits()
         }
     };
+    let innermost_scope = &scopes[0];
+    let waits = point.result != ResultKind::None && result.is_none();
+    // Past a raw area lies the callee, and nothing but the frame's own words
+    // before it: the arguments' slots hold copies the send needs no more.
+    let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
+    let callee_from = (waits && past_the_raw_area.is_none()).then(|| {
+        callee_of_call(
+            innermost_scope.code,
+            innermost_scope.program_counter,
+            innermost_scope.offset,
+        )
+    });
     let mut written: Vec<u16> = Vec::new();
     for scope in &scopes {
         let receiver = scope.offset + Heap::receiver_register(scope.code.argument_count);
@@ -706,6 +718,10 @@ pub(crate) fn rebuild<'gc>(
         // Its header's word is written; a block goes there once made.
         word_of(scope.receiver, &mut unmade, receiver);
         for (register, held) in &scope.registers {
+            debug_assert!(
+                callee_from.is_none_or(|callee| *register < callee),
+                "internal: a frame that waits names register {register}, where its callee lies"
+            );
             let slot = register_base.register(u32::from(*register));
             let bits = word_of(*held, &mut unmade, slot);
             mutator.heap.set_walked_word(slot, bits);
@@ -720,18 +736,6 @@ pub(crate) fn rebuild<'gc>(
     }
     written.extend(kept.write_registers(mutator, register_base));
     written.sort_unstable();
-    let innermost_scope = &scopes[0];
-    let waits = point.result != ResultKind::None && result.is_none();
-    // Past a raw area lies the callee, and nothing but the frame's own words
-    // before it: the arguments' slots hold copies the send needs no more.
-    let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
-    let callee_from = (waits && past_the_raw_area.is_none()).then(|| {
-        callee_of_call(
-            innermost_scope.code,
-            innermost_scope.program_counter,
-            innermost_scope.offset,
-        )
-    });
     drop_unwritten_registers(mutator, register_base, &scopes, &written, callee_from);
 
     let home_frame = |home: u16| {

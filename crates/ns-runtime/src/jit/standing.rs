@@ -668,21 +668,20 @@ impl Description {
     }
 }
 
-/// Adds the map `map` to `words`, but for the words from `callee_from` on,
-/// and answers where it lies there: a copy compiled while every variable is
-/// kept names a register a send of it may have left something in, though the
-/// frame's callee lies on it now.
+/// Adds the map `map` to `words` and answers where it lies there. It names no
+/// word from `callee_from` on, where the frame's callee lies: not even a copy
+/// compiled while every variable is kept (`leftovers::tainted_in_send`).
 fn add_map_words(words: &mut Vec<u64>, map: &[u64], callee_from: Option<u32>) -> Range<usize> {
     let start = words.len();
     words.extend_from_slice(map);
-    if let Some(callee) = callee_from {
-        for (word, first) in words[start..].iter_mut().zip((0..).step_by(64)) {
-            let owned = callee.saturating_sub(first).min(u64::BITS);
-            *word &= u64::MAX
-                .checked_shl(owned)
-                .map_or(u64::MAX, |callees| !callees);
-        }
-    }
+    debug_assert!(
+        callee_from.is_none_or(|callee| {
+            (map.iter().zip((0u32..).step_by(64)))
+                .filter(|(word, _)| **word != 0)
+                .all(|(word, first)| first + word.ilog2() < callee)
+        }),
+        "internal: a frame that waits names no word of its callee's"
+    );
     start..words.len()
 }
 

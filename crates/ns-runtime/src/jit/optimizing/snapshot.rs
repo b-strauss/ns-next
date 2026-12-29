@@ -22,7 +22,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, EvaluationPart, HEADER_REGISTERS, InlinedLifetime,
     Instruction, IntegerOperation, Literal, falls_through, jump_target,
-    leftovers::{ANSWER_LIMIT, Asked, KeptSets},
+    leftovers::{self, ANSWER_LIMIT, Asked, KeptSets},
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -1573,7 +1573,20 @@ fn found_dead_sets(
             asks.extend(in_send.map(|asked| (program_counter, asked)));
         }
     }
-    let answers = code.answer_registers_at(&instructions, &asks, left.0)?;
+    let mut answers = code.answer_registers_at(&instructions, &asks, left.0)?;
+    if keeps_every_variable {
+        let found = std::mem::take(&mut answers);
+        let asked = std::mem::take(&mut asks);
+        for ((question, tainted), instruction) in asked.into_iter().zip(found).zip(&instructions) {
+            let in_send = leftovers::tainted_in_send(&tainted, instruction, code.register_count);
+            asks.push(question);
+            answers.push(tainted);
+            if let Some(in_send) = in_send {
+                asks.push((question.0, Asked::InSend { retaining: false }));
+                answers.push(in_send);
+            }
+        }
+    }
     let form = |wanted: bool| {
         let answers = asks.iter().zip(&answers);
         let of_form = answers.filter(|((_, asked), _)| match asked {

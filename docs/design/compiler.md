@@ -1333,11 +1333,13 @@ Its readers go through the body's kept answers
   of the inlined blocks, which the body keeps in a form of their own for
   the next compile (`leftovers::KeptSets::keep_dead_sets`;
   [execution.md](execution.md), "The snapshot");
-- while a debugger keeps every variable, all of them ask `Tainted`, which
-  is what a callee leaves and the ended evaluations' alone, and the
-  debugger's readers always do: they tell a register that holds no value
-  of the frame's from one a collection before the attachment dropped,
-  which the word itself says.
+- while a debugger keeps every variable, all of them ask `Tainted`, which is
+  what a callee leaves and the ended evaluations' alone -- and, of a frame of
+  optimized code that waits, the registers its callee lies on, which an exit
+  that wrote them would write into the callee's header
+  (`leftovers::tainted_in_send`) --, and the debugger's readers always do: they
+  tell a register that holds no value of the frame's from one a collection
+  before the attachment dropped, which the word itself says.
 
 **The rule.** A register is needed before an instruction that reads it, and
 before every instruction from which a path leads to one that does without

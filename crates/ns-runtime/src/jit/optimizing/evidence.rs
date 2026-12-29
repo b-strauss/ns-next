@@ -143,9 +143,15 @@ impl BodyEvidence {
                     dead[usize::from(*retaining)].in_send.push(registers);
                 }
                 Asked::Tainted | Asked::Returned => {
+                    let in_send = leftovers::tainted_in_send(
+                        &registers,
+                        &instructions[*program_counter as usize],
+                        code.register_count,
+                    );
+                    let in_send = in_send.unwrap_or_else(|| registers.clone());
                     for form in &mut dead {
                         form.before.push(registers.clone());
-                        form.in_send.push(registers.clone());
+                        form.in_send.push(in_send.clone());
                     }
                 }
             }
