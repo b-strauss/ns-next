@@ -1969,54 +1969,61 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-ns_runtime::for_each_lowering! {
-    /// A frame of nearly as many registers as a body may have is optimized
-    /// without cached words, whose raw slots no map could name: a loop that
-    /// stores one unchanged `Float64` makes a `Float` a turn there, where a
-    /// narrow frame makes one, and both answer the value.
-    #[cfg(debug_assertions)]
-    // spec: vm.machine.float-shadow
-    // spec: vm.machine.raw-area
-    fn a_frame_too_wide_for_cached_words_makes_a_float_a_turn(lowering) {
-        for (locals, caches) in [(10, true), (65_450, false)] {
-            let declared: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
-            let source = formatdoc! {"
-                class Subject = Object new (
-                  |
-                    store = Array new: 1.
-                  |
-                ) (
-                  scaled: turns = (
-                    ^(turns * 1.0e300) + 1.0
-                  )
-                  public unchanged: turns = (
-                    | large = self scaled: turns. turn ::= 0. {declared} |
-                    [turn < turns] whileTrue: [
-                      store at: 1 put: large.
-                      turn:: turn + 1.
-                    ].
-                    ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
-                  )
-                ) : ()
-            ", declared = declared.join(" ")};
-            let (mut interpreter, class) = load_spending_with(&source, lowering);
-            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-            interpreter.set_stress(StressMode::CompileEarly, true);
-            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            for _ in 0..4 {
-                assert_eq!(send_integer(&mut interpreter, &subject, "unchanged:", 2_000), 1);
-            }
-            let optimized = interpreter.jit_statistics().optimized_bodies;
-            interpreter.set_scavenge_threshold(64 * 1024);
-            interpreter.scavenge_now();
-            let before = interpreter.collector_statistics().scavenges;
-            assert_eq!(send_integer(&mut interpreter, &subject, "unchanged:", 20_000), 1);
-            let scavenges = interpreter.collector_statistics().scavenges - before;
-            if pins_the_tiers(lowering) {
-                assert!(optimized > 0, "{locals} locals");
-                assert_eq!(scavenges == 0, caches, "{locals} locals: {scavenges}");
-            }
-        }
+/// A frame of nearly as many registers as a body may have is optimized
+/// without cached words, whose raw slots no map could name: a loop that
+/// stores one unchanged `Float64` makes a `Float` a turn there, and answers
+/// the value. The bound itself is `represent`'s
+/// `a_frame_too_wide_for_a_map_to_name_a_word_goes_without_the_cache`; this
+/// runs one program past it, in the optimized lowering alone, since the
+/// reference lowering makes a loop of sends to blocks, each a body of its own.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
+#[test]
+fn a_frame_too_wide_for_cached_words_makes_a_float_a_turn() {
+    let locals: Vec<String> = (0..65_450).map(|index| format!("local{index}")).collect();
+    let source = formatdoc! {"
+        class Subject = Object new (
+          |
+            store = Array new: 1.
+          |
+        ) (
+          scaled: turns = (
+            ^(turns * 1.0e300) + 1.0
+          )
+          public unchanged: turns = (
+            | large = self scaled: turns. turn ::= 0. {declared} |
+            [turn < turns] whileTrue: [
+              store at: 1 put: large.
+              turn:: turn + 1.
+            ].
+            ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+          )
+        ) : ()
+    ", declared = locals.join(" ")};
+    let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..4 {
+        assert_eq!(
+            send_integer(&mut interpreter, &subject, "unchanged:", 2_000),
+            1
+        );
+    }
+    let optimized = interpreter.jit_statistics().optimized_bodies;
+    interpreter.set_scavenge_threshold(64 * 1024);
+    interpreter.scavenge_now();
+    let before = interpreter.collector_statistics().scavenges;
+    // One `Float` a turn fills the threshold several times.
+    assert_eq!(
+        send_integer(&mut interpreter, &subject, "unchanged:", 20_000),
+        1
+    );
+    let scavenges = interpreter.collector_statistics().scavenges - before;
+    if pins_the_tiers(Lowering::Optimized) {
+        assert!(optimized > 0, "the wide frame is optimized");
+        assert!(scavenges > 0, "a `Float` a turn is made");
     }
 }
 
