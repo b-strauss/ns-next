@@ -996,6 +996,10 @@ pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
     interpreter.set_stress(crate::StressMode::PatchStatements, false);
+    // The stress modes that optimize a body at its first spend compile it
+    // before its sites ran: that copy traps, and a site that trapped keeps its
+    // fallback send, a call the program does not lead to.
+    interpreter.set_stress(crate::StressMode::OptimizeEarly, false);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
