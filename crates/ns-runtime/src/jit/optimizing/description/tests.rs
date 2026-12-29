@@ -1299,7 +1299,7 @@ fn the_replay_refuses_a_map_without_a_cached_word() {
 // spec: vm.machine.standing-frames
 #[test]
 fn the_replay_refuses_a_slot_named_without_a_word() {
-    use crate::jit::optimizing::allocate::PointKind;
+    use crate::jit::optimizing::liveness::PointKind;
 
     let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
     let replayed = Replayed::of_tree(&tree);

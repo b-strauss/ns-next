@@ -47,13 +47,13 @@ use std::collections::HashMap;
 
 use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
-use super::allocate::{Allocation, Location, Move, PointKind, PointPlaces, SlotSpot, Spot};
+use super::allocate::{Allocation, Location, Move, PointPlaces, SlotSpot, Spot};
 use super::description::Descriptions;
 use super::graph::{
     BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind,
     ValueId, ValueKind,
 };
-use super::liveness::poll_target;
+use super::liveness::{PointKind, poll_target};
 use super::metadata::{HeadSlot, HeadSource, Metadata};
 use super::snapshot::{Snapshot, SnapshotInstruction};
 use crate::heap::{CodeId, Heap, Immediate};

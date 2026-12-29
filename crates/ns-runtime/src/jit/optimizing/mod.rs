@@ -1543,7 +1543,7 @@ mod tests {
             })
             .collect();
         let last_send = (allocation.points.iter())
-            .filter(|point| matches!(point.kind, super::allocate::PointKind::Frame { .. }))
+            .filter(|point| matches!(point.kind, super::liveness::PointKind::Frame { .. }))
             .map(|point| point.position)
             .max()
             .expect("the loop sends");

@@ -1424,7 +1424,7 @@ mod tests {
     use crate::jit::optimizing::graph::{BlockId, End, Graph, Node, Representation, ValueId};
     use crate::jit::optimizing::plan::plan;
     use crate::jit::optimizing::tree::SnapshotTree;
-    use crate::jit::optimizing::verify::{VerifyError, verify};
+    use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{inlining_corpus, tree_of_run};
 
     /// The graph of `tree`'s root, speculating, with its representations
@@ -2855,6 +2855,7 @@ mod tests {
         use crate::jit::optimizing::allocate::allocate;
         use crate::jit::optimizing::liveness::{block_order, intervals};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
+        use crate::jit::optimizing::verify::VerifyError;
 
         let replayed_saying = |source: &str, said: (bool, bool)| {
             let mut graph = represented(&tree_of_run(source, "capture:"));

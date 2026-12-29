@@ -21,7 +21,7 @@
 use std::collections::hash_map::Entry;
 use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
-use super::metadata::Resumes;
+use super::liveness::Resumes;
 use crate::bytecode::UnwindMarker;
 use crate::hash::{IdentityMap, MULTIPLIER};
 use crate::heap::CodeId;

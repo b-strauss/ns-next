@@ -63,7 +63,7 @@ use ns_assembler::{FloatRegister, Register};
 use super::description::FrameSlot;
 use super::graph::HeaderBinding;
 use super::graph::{Block, BlockId, Graph, Node, Phi, Representation, ScopeId, ValueId};
-use super::liveness::{Bindings, Intervals, Positions, UnnamedThere, bind, poll_target};
+use super::liveness::{Bindings, Intervals, PointKind, Positions, UnnamedThere, bind, poll_target};
 use super::plan::EliminatedId;
 use crate::heap::Immediate;
 use crate::jit::macro_assembler::Roles;
@@ -188,19 +188,6 @@ pub(crate) struct Entry {
     /// The values that lie elsewhere, in a register besides or not, and
     /// where: in a slot, in a caller's word, or as a constant.
     pub(crate) stable: Vec<(ValueId, Location)>,
-}
-
-/// Which interrupt point a `PointPlaces` is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PointKind {
-    /// The frame node at this index of the block's nodes.
-    Frame { node: usize },
-    /// The poll of the block's back edge.
-    Poll,
-    /// A trap: the failure of the integer fast path at this index of
-    /// the block's nodes, or, for `None`, of the block's end
-    /// (`Graph::end_trap`).
-    Trap { node: Option<usize> },
 }
 
 /// Where an interrupt point finds what its description names and its template

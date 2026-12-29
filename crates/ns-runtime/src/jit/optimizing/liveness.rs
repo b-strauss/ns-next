@@ -30,9 +30,7 @@ use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
 
-use super::allocate::PointKind;
-use super::graph::{BlockId, End, Graph, Node, Standing, ValueId};
-use super::metadata::point_of;
+use super::graph::{BlockId, End, Graph, Node, ScopeId, Standing, ValueId};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
 /// after each predecessor it has that is not reached through it, so that
@@ -463,6 +461,84 @@ pub(crate) struct Unnamed {
     pub(crate) unless_retained: SortedRanges,
 }
 
+/// Which interrupt point of a block one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PointKind {
+    /// The frame node at this index of the block's nodes.
+    Frame { node: usize },
+    /// The poll of the block's back edge.
+    Poll,
+    /// A trap: the failure of the integer fast path at this index of
+    /// the block's nodes, or, for `None`, of the block's end
+    /// (`Graph::end_trap`).
+    Trap { node: Option<usize> },
+}
+
+/// How a frame stopped at an interrupt point goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resumes {
+    /// The value of the send at the point is delivered to its
+    /// destination: the resumption of a frame below its callee. It is not
+    /// the only one at a send: a template that exits before its call --
+    /// a call refused, a stub that hands the send to the interpreter --
+    /// leaves the frame to re-execute the instruction at the same program
+    /// counter, where what the point names is still where it says. Every
+    /// scope an interrupt point's scope is inlined into resumes so, at the
+    /// send it is inlined at.
+    Deliver,
+    /// The instruction at the point runs again: a poll's loop head, a
+    /// trap's instruction, and every other frame node, whose template
+    /// hands its instruction to the interpreter when it exits.
+    Reexecute,
+}
+
+/// The scope an interrupt point stops in, the program counter it stores
+/// and how it resumes.
+pub(crate) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Resumes) {
+    let scope = graph.block(block).scope;
+    match kind {
+        PointKind::Frame { node } => {
+            let Node::Frame {
+                scope,
+                program_counter,
+                instruction,
+                ..
+            } = &graph.block(block).nodes[node]
+            else {
+                panic!("internal: a frame point is a frame node");
+            };
+            let resumes = if instruction.argument_slots().is_some() {
+                Resumes::Deliver
+            } else {
+                Resumes::Reexecute
+            };
+            (*scope, *program_counter, resumes)
+        }
+        // The loop's head runs again: where its block begins an inlined
+        // scope's entry, the send that scope is inlined at, whose frame
+        // the poll's exit leaves before the callee's is laid.
+        PointKind::Poll => {
+            let head = graph
+                .block(poll_target(graph, block).expect("internal: a poll's block jumps back"));
+            let (scope, program_counter) = head.stands_at;
+            (scope, program_counter, Resumes::Reexecute)
+        }
+        // A trap runs its instruction again in the interpreter.
+        PointKind::Trap { node: Some(node) } => {
+            let program_counter = graph.block(block).nodes[node]
+                .trap()
+                .expect("internal: a trap point's node traps");
+            (scope, program_counter, Resumes::Reexecute)
+        }
+        PointKind::Trap { node: None } => {
+            let program_counter = graph
+                .end_trap(block)
+                .expect("internal: a trap point's end traps");
+            (scope, program_counter, Resumes::Reexecute)
+        }
+    }
+}
+
 /// What an interrupt point leaves out where its instruction runs again and,
 /// for a frame node that calls, where its callee delivers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -854,8 +930,8 @@ pub(crate) mod tests {
         use std::collections::{BTreeMap, BTreeSet};
 
         use super::super::{Bindings, Intervals, Need, Ranges, bind, poll_target, unnamed_there};
-        use crate::jit::optimizing::allocate::PointKind;
         use crate::jit::optimizing::graph::{BlockId, Graph, Node, ValueId};
+        use crate::jit::optimizing::liveness::PointKind;
 
         type Read = (u32, ValueId, Need);
 

@@ -6,10 +6,8 @@ use crate::jit::macro_assembler::{Abi, Roles};
 use crate::jit::optimizing::build::build_speculating as build;
 use crate::jit::optimizing::description::FrameSlot;
 use crate::jit::optimizing::graph::{BlockId, Graph, Node};
-use crate::jit::optimizing::liveness::{block_order, intervals};
-use crate::jit::optimizing::metadata::{
-    Resumes, allocate_and_describe, metadata, replay_with_leaf_calls,
-};
+use crate::jit::optimizing::liveness::{Resumes, block_order, intervals};
+use crate::jit::optimizing::metadata::{allocate_and_describe, metadata, replay_with_leaf_calls};
 use crate::jit::optimizing::snapshot::Snapshot;
 use crate::jit::optimizing::verify::VerifyError;
 use crate::jit::optimizing::{

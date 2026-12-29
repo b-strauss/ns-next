@@ -17,9 +17,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::allocate::{
-    Allocation, Location, Move, PointKind, PointPlaces, SlotSpot, Spot, allocate,
-};
+use super::allocate::{Allocation, Location, Move, PointPlaces, SlotSpot, Spot, allocate};
 use ns_assembler::{FloatRegister, Register};
 
 use super::description::{
@@ -30,31 +28,15 @@ use super::evidence::BodyEvidence;
 use super::graph::{
     BlockId, Graph, GraphScope, HeaderBinding, Node, ScopeId, Standing, ValueId, ValueKind,
 };
-use super::liveness::{Intervals, Positions, block_order, intervals, poll_target};
+use super::liveness::{
+    Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target,
+};
 use super::plan::EliminatedId;
 use super::verify::{FloatWords, VerifyError};
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
 use crate::jit::macro_assembler::Roles;
-
-/// How a frame stopped at an interrupt point goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Resumes {
-    /// The value of the send at the point is delivered to its
-    /// destination: the resumption of a frame below its callee. It is not
-    /// the only one at a send: a template that exits before its call --
-    /// a call refused, a stub that hands the send to the interpreter --
-    /// leaves the frame to re-execute the instruction at the same program
-    /// counter, where what the point names is still where it says. Every
-    /// scope an interrupt point's scope is inlined into resumes so, at the
-    /// send it is inlined at.
-    Deliver,
-    /// The instruction at the point runs again: a poll's loop head, a
-    /// trap's instruction, and every other frame node, whose template
-    /// hands its instruction to the interpreter when it exits.
-    Reexecute,
-}
 
 /// One scope an interrupt point stops in: the activation the exit leaves
 /// of it, lying at `offset` in the physical frame -- its body, the
@@ -151,53 +133,6 @@ pub(crate) fn replayed(
 ) {
     if replay && let Err(error) = verify_allocation(graph, allocation, metadata, intervals) {
         panic!("internal: the allocation is refused: {error:?}");
-    }
-}
-
-/// The scope an interrupt point stops in, the program counter it stores
-/// and how it resumes.
-pub(super) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Resumes) {
-    let scope = graph.block(block).scope;
-    match kind {
-        PointKind::Frame { node } => {
-            let Node::Frame {
-                scope,
-                program_counter,
-                instruction,
-                ..
-            } = &graph.block(block).nodes[node]
-            else {
-                panic!("internal: a frame point is a frame node");
-            };
-            let resumes = if instruction.argument_slots().is_some() {
-                Resumes::Deliver
-            } else {
-                Resumes::Reexecute
-            };
-            (*scope, *program_counter, resumes)
-        }
-        // The loop's head runs again: where its block begins an inlined
-        // scope's entry, the send that scope is inlined at, whose frame
-        // the poll's exit leaves before the callee's is laid.
-        PointKind::Poll => {
-            let head = graph
-                .block(poll_target(graph, block).expect("internal: a poll's block jumps back"));
-            let (scope, program_counter) = head.stands_at;
-            (scope, program_counter, Resumes::Reexecute)
-        }
-        // A trap runs its instruction again in the interpreter.
-        PointKind::Trap { node: Some(node) } => {
-            let program_counter = graph.block(block).nodes[node]
-                .trap()
-                .expect("internal: a trap point's node traps");
-            (scope, program_counter, Resumes::Reexecute)
-        }
-        PointKind::Trap { node: None } => {
-            let program_counter = graph
-                .end_trap(block)
-                .expect("internal: a trap point's end traps");
-            (scope, program_counter, Resumes::Reexecute)
-        }
     }
 }
 

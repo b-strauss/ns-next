@@ -9504,7 +9504,7 @@ fn switch_into_optimized(
             // head, but a body an image carries may: a backward jump to a
             // scope's first instruction stands past the inlined scope's
             // entry, which a poll describes at the sender's send
-            // (`metadata::point_of`; `docs/design/execution.md`, "On-stack
+            // (`liveness::point_of`; `docs/design/execution.md`, "On-stack
             // replacement into optimized code").
             let mut standing =
                 body.polls.iter().filter(|poll| {
