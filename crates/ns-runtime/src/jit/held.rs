@@ -573,18 +573,20 @@ fn read_the_topmost(mutator: &mut Mutator<'_>, index: usize) {
 /// Reads the frame of the stretch at `index` a scope of which has the header
 /// `frame`: with those above it, unless it has a record, as each has whose
 /// object a reader was given. A search that goes on from handler to handler
-/// goes on from there, however deep in the stretch that is, although machine
-/// code that ran between had what was read forgotten.
+/// goes on from there, however deep in the stretch that is, although a
+/// collection between had what was read forgotten, or something else had the
+/// topmost read again.
 fn read_down_to(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) {
     let read = &mutator.jit.held[index].read.frames;
-    if read
-        .first()
-        .is_none_or(|first| frame.is_above(first.innermost))
-    {
+    let (above, below) = match (read.first(), read.last()) {
+        (Some(first), Some(last)) => (frame.is_above(first.innermost), last.header.is_above(frame)),
+        _ => (false, true),
+    };
+    if (above || below) && read_at_its_record(mutator, index, frame) {
+        return;
+    }
+    if above {
         forget_read(mutator, index);
-        if read_at_its_record(mutator, index, frame) {
-            return;
-        }
     }
     while !(mutator.jit.held[index].read.frames.last())
         .is_some_and(|last| !last.header.is_above(frame))
@@ -594,8 +596,8 @@ fn read_down_to(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) {
     }
 }
 
-/// Reads the one frame of the stretch at `index`, none of which was read, a
-/// scope of which has the header `frame`, where that frame has a record: a
+/// Reads the one frame of the stretch at `index` a scope of which has the
+/// header `frame`, where that frame has a record, in place of what was read: a
 /// step, whatever stands above it. Answers whether it had.
 fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) -> bool {
     let Some(record) = mutator.jit.held[index].leaving.at_or_below(frame) else {
@@ -612,6 +614,7 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     if described.arguments_of(registers, frame).is_none() {
         return false;
     }
+    forget_read(mutator, index);
     read_step(mutator, index, step, described);
     true
 }

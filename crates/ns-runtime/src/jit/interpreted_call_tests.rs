@@ -9,6 +9,8 @@ use indoc::indoc;
 
 use super::Tier;
 use super::inlining_tests::EveryFrameRebuilt;
+#[cfg(debug_assertions)]
+use super::leaving_tests::SEARCHES_AT_THE_TOP;
 use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
 use crate::bytecode::{CompiledCode, Instruction};
 use crate::debugger::{Command, Evaluation, Event, LineBreakpoint, ModuleName};
@@ -724,6 +726,40 @@ crate::for_each_lowering! {
             }
             // 190 more errors taken at the top, at either depth.
             assert_eq!(shallow[5] - shallow[4], deep[5] - deep[4], "{optimizes}");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+crate::for_each_lowering! {
+    /// A search past the handlers of one deep stretch goes on from the one it
+    /// stands at and reads no frame above that one again, although a collection
+    /// between any two has what was read forgotten: the frame has a record,
+    /// since the search made an object of it.
+    // spec: vm.machine.interpreted-callee
+    // spec: vm.machine.standing-frames
+    fn a_search_through_one_stretch_reads_no_frame_above_its_handler_again(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(SEARCHES_AT_THE_TOP, lowering, optimizes);
+            subject.warm("past:", 50, 150);
+            // Each handler's object fills it.
+            subject.interpreter.set_scavenge_threshold(8);
+            let mut read = |depth: i64| {
+                let before = subject.interpreter.collector_statistics().scavenges;
+                let ran = subject.send("past:", depth);
+                assert_eq!(ran.answer, depth + 100);
+                (
+                    ran.after.frames_read - ran.before.frames_read,
+                    subject.interpreter.collector_statistics().scavenges - before,
+                )
+            };
+            read(100);
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let [(shallow, _), (deep, scavenges)] = [100, 1_000].map(&mut read);
+            assert!(scavenges >= 1_000, "{optimizes}: {scavenges} collections");
+            assert!(deep <= 11 * shallow, "{optimizes}: {shallow}, {deep}");
         }
     }
 }
