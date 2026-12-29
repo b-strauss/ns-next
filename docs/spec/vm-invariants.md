@@ -2639,24 +2639,26 @@ In optimized code a value is held in a machine register only between two frame
 nodes, since a frame node may run code that writes the frame's registers by
 reference, moves every object or reifies the frame; after one every register is
 read again from its frame word, a phi is made only for a register some path
-still reads, and between two frame nodes nothing writes a register a value is
-held in but that value's own. The one exception beside a cached word, which
-crosses a frame node in its raw slot (`vm.machine.float-shadow`), is a `Float64`
-a frame node keeps: a raw double, which no object move reaches, bound to a
-register the node cannot write -- not its destination, not on or past its
-callee's argument slots, not one the frame needs no more after it, at a node
-that falls through, none a block may read or write by reference: where the code
-makes a block of its body's own scope that names registers, or notes one it
-eliminated beside one it makes, every register of that scope that any block of
-the body names, from the entry on, since a frame may come in with a block made
-elsewhere; nor one the node reads without naming it: no header binding of the
-node's inlined scope, its receiver or its current class, which a template is
-handed as the words of the scope's header -- a send to `self`, a lexical,
-`super` or outer send, an own slot's access -- so that the header holds the
-tagged word the interpreter's would; it lives across the node in its raw slot
-(`vm.machine.raw-area`), the reads of the register after the node read the
-value, and the node's description names the raw slot. Every other `Float64`
-bound at a frame node is tagged and written back before it.
+still reads, and, where ways other than a loop's meet, for none a block may read
+or write by reference that a way in left its frame word and the frame still
+needs, which every other way writes back on its way in; and between two frame
+nodes nothing writes a register a value is held in but that value's own. The one
+exception beside a cached word, which crosses a frame node in its raw slot
+(`vm.machine.float-shadow`), is a `Float64` a frame node keeps: a raw double,
+which no object move reaches, bound to a register the node cannot write -- not
+its destination, not on or past its callee's argument slots, not one the frame
+needs no more after it, at a node that falls through, none a block may read or
+write by reference: where the code makes a block of its body's own scope that
+names registers, or notes one it eliminated beside one it makes, every register
+of that scope that any block of the body names, from the entry on, since a frame
+may come in with a block made elsewhere; nor one the node reads without naming
+it: no header binding of the node's inlined scope, its receiver or its current
+class, which a template is handed as the words of the scope's header -- a send
+to `self`, a lexical, `super` or outer send, an own slot's access -- so that the
+header holds the tagged word the interpreter's would; it lives across the node
+in its raw slot (`vm.machine.raw-area`), the reads of the register after the
+node read the value, and the node's description names the raw slot. Every other
+`Float64` bound at a frame node is tagged and written back before it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),

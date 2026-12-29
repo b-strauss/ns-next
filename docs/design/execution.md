@@ -15642,6 +15642,15 @@ from the first `MakeClosure` on, since a frame may come in at a loop's head
 with a block made before. A register no block names is kept as ever, in the
 same copy, and a copy whose blocks name none shares none.
 
+Such a register is read again only where it is used. Where ways meet and one of
+them passed a frame node, which left the register its frame word, it has its
+frame word past the merge too: a way that brings a value writes it back on its
+way in, and no phi is made (`build::Builder::merge`). With a phi, the way past
+the frame node read every shared register at every merge: *n* conditionals over
+*n* variables, each with its fallback block, made 315, 1,025 and 3,645 values
+for *n* = 10, 20 and 40, and make 124, 244 and 484. A loop's head keeps its own
+rule ("The graph"): not every way into it is built when it is decided.
+
 The `MakeClosure` of such a block, by the snapshot's `retains`
 (`closures::make_closure`), makes the frame's object, if it has none yet, with
 room for the registers, and then marks the frame as one that retains them, so
@@ -16300,8 +16309,9 @@ solves for every node after such a merge (below, and
    is the heads' entries, which fill the slots. Twelve unchanged floats stored in
    the innermost of 4, 8 and 12 loops take 1%, 3% and 4% more code for the
    cache, in one loop none, in a build without debug assertions. Maglev keeps a
-   value's representations side by side as the alternatives of its node's information, the tagged one among them, and reuses
-   it for every later tagged use (`NodeInfo::AlternativeNodes`,
+   value's representations side by side as the alternatives of its node's
+   information, the tagged one among them, and reuses it for every later tagged
+   use (`NodeInfo::AlternativeNodes`,
    `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
    `maglev/maglev-reducer-inl.h:1474`). Decided with the user on 2026-12-29.
    Rejected: a box kept in the frame words of the registers bound to the value,
