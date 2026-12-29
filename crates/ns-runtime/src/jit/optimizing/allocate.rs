@@ -57,9 +57,10 @@
 //! raw slot, a word of the frame's raw area past its registers, which
 //! the collector never reads. A value gets its slot the first time it is
 //! stored, one no value it is live beside holds -- a phi's none a value
-//! live where its merge's ways leave holds either. It is stored where its
-//! register would not keep it -- before a frame node it lives past, and
-//! for every register bound to it at an interrupt point, whose
+//! live where its merge's ways leave holds either, but the one the way brings
+//! it, whose slot it may share, so that the way moves nothing. It is stored
+//! where its register would not keep it -- before a frame node it lives
+//! past, and for every register bound to it at an interrupt point, whose
 //! description names it by the slot (`DirtyPoint::raw_stores`; a poll's
 //! on its way out alone), but for a trap's, which names the float register
 //! of one its slot does not hold -- before a leaf call that
@@ -75,7 +76,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ns_assembler::{FloatRegister, Register};
 
-use super::graph::{BlockId, Graph, Node, Representation, ValueId};
+use super::graph::{Block, BlockId, Graph, Node, Phi, Representation, ValueId};
 use super::liveness::{Binding, Intervals, Positions, bind, poll_target};
 use super::plan::EliminatedId;
 use crate::jit::macro_assembler::Roles;
@@ -701,7 +702,7 @@ struct Allocator<'graph, const FLOATS: bool> {
     float_survivors: usize,
     /// The positions over which each raw slot is taken, by the slot: the
     /// `interference` of every value given it, found once a value.
-    slot_users: Vec<Vec<(u32, u32)>>,
+    slot_users: Vec<Vec<Taken>>,
     state: State,
     /// The state each way into a block not yet entered leaves with, by
     /// the way's block and the block entered.
@@ -1018,7 +1019,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             let into = self.allocation.raw_slot_of[value.index()]
                 .expect("internal: a merge's raw slots are given");
             let source = brought(*value);
-            let kept = source == *value && exit.in_slot.contains(&source);
+            let kept = exit.in_slot.contains(&source)
+                && self.allocation.raw_slot_of[source.index()] == Some(into);
             match exit.placed.get(&source) {
                 Some(Location::FloatRegister(from)) => {
                     if !kept {
@@ -1308,12 +1310,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             return slot;
         }
         let mine = interference(self.graph, self.intervals, value);
-        let free = self.slot_users.iter().position(|taken| {
-            !mine.iter().any(|(start, end)| {
-                taken
-                    .iter()
-                    .any(|(other_start, other_end)| start < other_end && other_start < end)
-            })
+        let free = (self.slot_users.iter()).position(|taken| {
+            !(mine.iter()).any(|each| taken.iter().any(|other| each.excludes(other)))
         });
         let slot = free.unwrap_or_else(|| {
             self.slot_users.push(Vec::new());
@@ -1781,24 +1779,72 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     }
 }
 
+/// Positions a value takes its raw slot over (`interference`).
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    value: ValueId,
+    start: u32,
+    end: u32,
+    /// The value a phi's way in brings it, where the way leaves; none where
+    /// the value itself is live.
+    brought: Option<ValueId>,
+}
+
+impl Taken {
+    /// Whether the two may not be of one slot: they overlap, and neither is a
+    /// way into a phi that brings the other's value, which the slot then holds
+    /// for the phi already. A value brought that lives on in the merge overlaps
+    /// the phi's own range there.
+    fn excludes(&self, other: &Taken) -> bool {
+        self.start < other.end
+            && other.start < self.end
+            && !(self.brought == Some(other.value) && other.brought.is_none())
+            && !(other.brought == Some(self.value) && self.brought.is_none())
+    }
+}
+
+/// The phi that defines `value` and its block, if one does.
+fn phi_of(graph: &Graph, value: ValueId) -> Option<(&Block, &Phi)> {
+    let definition = graph.values[value.index()];
+    let super::graph::Place::Phi(index) = definition.place else {
+        return None;
+    };
+    if definition.block == BlockId::REMOVED {
+        return None;
+    }
+    let block = graph.block(definition.block);
+    let phi = &block.phis[index];
+    debug_assert_eq!(
+        phi.value, value,
+        "internal: a phi stands where it is defined"
+    );
+    Some((block, phi))
+}
+
 /// The positions over which `value`'s raw slot is its own: its live
 /// ranges and, for a phi, where each way into its block leaves, where the
 /// moves into the merge's slots read every value live there -- but for
 /// the phi itself, which a loop's back edge may read in that very slot
 /// as another phi's input, an order the edge's parallel move keeps
-/// (`parallel`).
-fn interference(graph: &Graph, intervals: &Intervals, value: ValueId) -> Vec<(u32, u32)> {
-    let mut ranges = intervals.ranges[value.index()].clone();
-    let definition = graph.values[value.index()];
-    if matches!(definition.place, super::graph::Place::Phi(_))
-        && definition.block != BlockId::REMOVED
-    {
-        for predecessor in &graph.block(definition.block).predecessors {
+/// (`parallel`), and for the value the way brings the phi (`Taken::excludes`).
+fn interference(graph: &Graph, intervals: &Intervals, value: ValueId) -> Vec<Taken> {
+    let mut ranges: Vec<Taken> = (intervals.ranges[value.index()].iter())
+        .map(|(start, end)| Taken {
+            value,
+            start: *start,
+            end: *end,
+            brought: None,
+        })
+        .collect();
+    if let Some((block, phi)) = phi_of(graph, value) {
+        for (predecessor, input) in block.predecessors.iter().zip(&phi.inputs) {
             let positions = &intervals.positions;
-            ranges.push((
-                positions.end_use(*predecessor),
-                positions.end_definition(*predecessor) + 1,
-            ));
+            ranges.push(Taken {
+                value,
+                start: positions.end_use(*predecessor),
+                end: positions.end_definition(*predecessor) + 1,
+                brought: Some(*input),
+            });
         }
     }
     ranges

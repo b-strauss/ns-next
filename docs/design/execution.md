@@ -16294,13 +16294,13 @@ solves for every node after such a merge (below, and
    point to a slot that point names, and each slot a point names to such a word
    (`metadata::verify_allocation`). In a nest of loops the word a loop may make
    is a phi at each head, `nil` until the first turn makes it, so that the inner
-   loop makes it once and not once a turn of the outer: each has a slot of its
-   own, which costs a copy from slot to slot on the way into an inner loop and
-   one on the outer's back edge, none on a turn of the innermost. Twelve
-   unchanged floats stored in the innermost of 4, 8 and 12 loops take 6%, 11%
-   and 13% more code for it, in one loop next to none, in a build without debug
-   assertions. Maglev keeps a value's representations side by side as the
-   alternatives of its node's information, the tagged one among them, and reuses
+   loop makes it once and not once a turn of the outer. The phi takes the raw
+   slot of the value a way brings it, where that value dies there
+   (`Taken::excludes`), so that no way into a head copies the word; what is left
+   is the heads' entries, which fill the slots. Twelve unchanged floats stored in
+   the innermost of 4, 8 and 12 loops take 1%, 3% and 4% more code for the
+   cache, in one loop none, in a build without debug assertions. Maglev keeps a
+   value's representations side by side as the alternatives of its node's information, the tagged one among them, and reuses
    it for every later tagged use (`NodeInfo::AlternativeNodes`,
    `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
    `maglev/maglev-reducer-inl.h:1474`). Decided with the user on 2026-12-29.

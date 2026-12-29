@@ -1373,6 +1373,59 @@ fn the_held_registers_by_position_are_those_every_value_asked_finds() {
     assert!(held > 0, "some register holds a value");
 }
 
+/// A nest of loops that stores more unchanged `Float`s than the general
+/// registers hold: the phi of each cached word at each head, and the word the
+/// innermost loop goes on with, lie in one raw slot, so that no way into a head
+/// copies a word from slot to slot.
+// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
+#[test]
+fn a_cached_word_keeps_its_raw_slot_through_a_nest_of_loops() {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::build::build_represented;
+    use crate::jit::optimizing::plan::plan;
+
+    let each = |write: &dyn Fn(usize) -> String| -> String {
+        (1..=16).map(write).collect::<Vec<_>>().join(" ")
+    };
+    let declared = each(&|index| format!("float{index} = start * {index}.0e200."));
+    let stored = each(&|index| format!("store at: {index} put: float{index}."));
+    let source = indoc::formatdoc! {"
+        class Nest = Object new (| store = Array new: 16. |) (
+          nest: start = (
+            | {declared} first ::= 0. second ::= 0. third ::= 0. |
+            [first < 3] whileTrue: [
+              second:: 0.
+              [second < 3] whileTrue: [
+                third:: 0.
+                [third < 3] whileTrue: [
+                  {stored}
+                  third:: third + 1.
+                ].
+                second:: second + 1.
+              ].
+              first:: first + 1.
+            ].
+            ^store at: 1
+          )
+          public run = (
+            ^nest: 1.0e100
+          )
+        )
+    "};
+    let tree = crate::jit::optimizing::tree_of_run(&source, "nest:");
+    let graph = build_represented(&tree, &plan(&tree, Speculation::Traps), Speculation::Traps);
+    assert!(graph.float_words.len() >= 48, "a phi a word and a head");
+    for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+        let (allocation, described) = allocate_and_describe(&graph, &Roles::of_abi(abi));
+        assert_eq!(verify_allocation(&graph, &allocation, &described), Ok(()));
+        let copies = (allocation.moves.values().flatten())
+            .filter(|each| matches!(each, Move::CopyRaw { .. }))
+            .count();
+        assert_eq!(copies, 0, "under {abi:?}");
+    }
+}
+
 /// `run:with:flag:seed:` of a class that keeps `count` `SmallInteger`s live
 /// beside a `Float` one of two ways into a merge brings, up to a loop that
 /// stores it and computes the next.
