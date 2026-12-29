@@ -1578,7 +1578,12 @@ fn found_dead_sets(
         let found = std::mem::take(&mut answers);
         let asked = std::mem::take(&mut asks);
         for ((question, tainted), instruction) in asked.into_iter().zip(found).zip(&instructions) {
-            let in_send = leftovers::tainted_in_send(&tainted, instruction, code.register_count);
+            let in_send = leftovers::tainted_in_send(
+                &tainted,
+                instruction,
+                code.local_count,
+                code.register_count,
+            );
             asks.push(question);
             answers.push(tainted);
             if let Some(in_send) = in_send {

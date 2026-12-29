@@ -3765,6 +3765,69 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `kept` and `counted` answer the value of a setter assignment, which each
+/// reads from the argument's register once the setter `noted:` has returned:
+/// an object made before the send, and a number the code holds as a
+/// constant.
+const READS_ITS_ARGUMENT_AGAIN: &str = indoc! {"
+    class Reading = Object new (
+    ) (
+      class Setter = Object new (
+        |
+          public edits ::= 0.
+        |
+      ) (
+        noted: value = (
+          edits:: edits + 1.
+          edits = 40 ifTrue: [edits:: edits + 1000].
+          edits = 1079 ifTrue: [edits:: edits + 2000].
+        )
+        public kept = (
+          ^noted:: {1. 2. 3}
+        )
+        public counted = (
+          ^noted:: 5
+        )
+      )
+      public run = (
+        |
+          setter = Setter new.
+          sum ::= 0.
+        |
+        1 to: 40 do: [:turn | sum:: sum + setter kept size + setter counted].
+        ^sum + setter edits
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in the callee of a frame of optimized code leaves the frame
+    /// the argument it reads again once the callee has returned.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_stop_in_a_callee_leaves_its_sender_the_argument_it_reads_again(lowering) {
+        let (mut interpreter, class) = load(READS_ITS_ARGUMENT_AGAIN, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offsets = ["edits:: edits + 1000", "edits:: edits + 2000"]
+            .map(|statement| line_start(READS_ITS_ARGUMENT_AGAIN, statement));
+        let ((), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Reading", offsets.to_vec()),
+            move |remote| {
+                expect_breakpoints(remote, "Reading");
+                for _ in offsets {
+                    expect_breakpoint_stop(remote);
+                    continue_stopped(remote);
+                }
+            },
+        );
+        assert_eq!(answered(&mut interpreter, result), 40 * 8 + 3080);
+        assert!(interpreter.jit_statistics().optimized_bodies > 0);
+    }
+}
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
     /// A full collection keeps a patched body's code id, though no

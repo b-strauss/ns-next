@@ -34,6 +34,7 @@
 //! the address inside the code an exit or a leaf call
 //! hands over its body (`JitState::body_of`).
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::Value;
@@ -704,7 +705,7 @@ pub(crate) fn rebuild<'gc>(
     // Past a raw area lies the callee, and nothing but the frame's own words
     // before it: the arguments' slots hold copies the send needs no more.
     let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
-    let callee_from = (waits && past_the_raw_area.is_none()).then(|| {
+    let callee_arguments = (waits && past_the_raw_area.is_none()).then(|| {
         callee_of_call(
             innermost_scope.code,
             innermost_scope.program_counter,
@@ -718,8 +719,13 @@ pub(crate) fn rebuild<'gc>(
         // Its header's word is written; a block goes there once made.
         word_of(scope.receiver, &mut unmade, receiver);
         for (register, held) in &scope.registers {
+            // One of the callee's arguments may be named, which the frame
+            // reads again: its value is the word's, which the callee never
+            // writes.
             debug_assert!(
-                callee_from.is_none_or(|callee| *register < callee),
+                callee_arguments
+                    .as_ref()
+                    .is_none_or(|arguments| *register < arguments.end),
                 "internal: a frame that waits names register {register}, where its callee lies"
             );
             let slot = register_base.register(u32::from(*register));
@@ -736,6 +742,7 @@ pub(crate) fn rebuild<'gc>(
     }
     written.extend(kept.write_registers(mutator, register_base));
     written.sort_unstable();
+    let callee_from = callee_arguments.map(|arguments| arguments.start);
     drop_unwritten_registers(mutator, register_base, &scopes, &written, callee_from);
 
     let home_frame = |home: u16| {
@@ -1761,15 +1768,16 @@ fn inlined_depth(point: &Point) -> i64 {
         .expect("internal: a chain is bounded by the plan's limits")
 }
 
-/// The register from which on a callee's frame may lie of the call at
-/// `program_counter` of `code`, a scope whose register 0 is `offset` of its
-/// frame: where the call places its first argument, on its argument slots or
-/// above the window (`sends::call_slots`).
-fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> u16 {
+/// The registers that hold the arguments of the call at `program_counter` of
+/// `code`, a scope whose register 0 is `offset` of its frame: its argument
+/// slots or those above the window (`sends::call_slots`). A callee's frame
+/// may lie from the first on, its header right after the last.
+fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> Range<u16> {
     let Some(slots) = super::sends::call_slots(code, program_counter) else {
         unreachable!("internal: a compiled call's return address names a send or an initializer's");
     };
-    offset + slots.argument_base
+    let callee = offset + slots.argument_base;
+    callee..callee + slots.argument_count
 }
 
 /// `Leaf::MaterializeFrame`: the outermost frame the walk found and none
@@ -1916,7 +1924,7 @@ pub(super) fn argument_slots_of(
     mutator: &Mutator<'_>,
     body: super::BodyIndex,
     address: usize,
-) -> Option<std::ops::Range<u32>> {
+) -> Option<Range<u32>> {
     let call = mutator.jit.return_call(address)?;
     let installed = super::upgraded(mutator.jit.kept_body(body)?, body)?;
     let running = mutator.jit.running_at(&installed, address);

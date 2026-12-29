@@ -272,24 +272,24 @@ pub(crate) fn with_ended_temporaries(
 }
 
 /// `tainted`, what `Asked::Tainted` answers at `instruction` of a body of
-/// `register_count` registers, once its callee has the arguments; `None` for
-/// an instruction whose callee lies on none of them, a mirror send among
-/// them, whose callee lies above the window. Any other callee's frame lies on
-/// the argument slots and up, so that what an earlier instruction left there
-/// is gone: whoever writes a frame from the registers the answer leaves out
-/// would write over the callee's header
-/// (`r[vm.machine.optimized-frame-is-interpreters]`).
+/// `register_count` registers, `local_count` of them locals, once its callee
+/// has the arguments; `None` for an instruction whose callee lies on none of
+/// them, a mirror send among them, whose callee lies above the window. Any
+/// other callee's header and registers lie on what the instruction taints
+/// (`taint_start`), so that what an earlier one left there is gone: whoever
+/// writes a frame from the registers the answer leaves out would write over
+/// the callee's header (`r[vm.machine.optimized-frame-is-interpreters]`). A
+/// send's argument slots stay in the frame's use, since the body may read
+/// one again once the callee, which never writes them, has returned.
 pub(crate) fn tainted_in_send(
     tainted: &[Range<u16>],
     instruction: &Instruction,
+    local_count: u16,
     register_count: u16,
 ) -> Option<Vec<Range<u16>>> {
-    if matches!(instruction, Instruction::SendMirror { .. }) {
-        return None;
-    }
-    let (callee, _) = instruction.argument_slots()?;
+    let callee = taint_start(instruction, local_count, register_count)?;
     let mut ranges = tainted.to_vec();
-    ranges.push(callee..register_count.max(callee));
+    ranges.push(callee..register_count);
     Some(joined(ranges))
 }
 

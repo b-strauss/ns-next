@@ -146,6 +146,7 @@ impl BodyEvidence {
                     let in_send = leftovers::tainted_in_send(
                         &registers,
                         &instructions[*program_counter as usize],
+                        code.local_count,
                         code.register_count,
                     );
                     let in_send = in_send.unwrap_or_else(|| registers.clone());
