@@ -3739,6 +3739,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.optimized-frame-is-interpreters
     fn a_stop_in_a_callee_leaves_what_it_runs_on_beside_its_sender_s_leftovers(lowering) {
         let (mut interpreter, class) = load(WAITS_OVER_A_LEFTOVER, lowering);
+        interpreter.set_jit_enabled(true);
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -3761,7 +3762,9 @@ ns_runtime::for_each_lowering! {
         );
         assert_eq!(receivers[..2], ["Waiting", "Subject"]);
         assert_eq!(answered(&mut interpreter, result), 40 * 101 + 1040);
-        assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
     }
 }
 
@@ -3806,6 +3809,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.optimized-frame-is-interpreters
     fn a_stop_in_a_callee_leaves_its_sender_the_argument_it_reads_again(lowering) {
         let (mut interpreter, class) = load(READS_ITS_ARGUMENT_AGAIN, lowering);
+        interpreter.set_jit_enabled(true);
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -3824,7 +3828,9 @@ ns_runtime::for_each_lowering! {
             },
         );
         assert_eq!(answered(&mut interpreter, result), 40 * 8 + 3080);
-        assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
     }
 }
 
