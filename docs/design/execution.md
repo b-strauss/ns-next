@@ -15642,15 +15642,6 @@ from the first `MakeClosure` on, since a frame may come in at a loop's head
 with a block made before. A register no block names is kept as ever, in the
 same copy, and a copy whose blocks name none shares none.
 
-Such a register is read again only where it is used. Where ways meet and one of
-them passed a frame node, which left the register its frame word, it has its
-frame word past the merge too: a way that brings a value writes it back on its
-way in, and no phi is made (`build::Builder::merge`). With a phi, the way past
-the frame node read every shared register at every merge: *n* conditionals over
-*n* variables, each with its fallback block, made 315, 1,025 and 3,645 values
-for *n* = 10, 20 and 40, and make 124, 244 and 484. A loop's head keeps its own
-rule ("The graph"): not every way into it is built when it is decided.
-
 The `MakeClosure` of such a block, by the snapshot's `retains`
 (`closures::make_closure`), makes the frame's object, if it has none yet, with
 room for the registers, and then marks the frame as one that retains them, so
@@ -17759,7 +17750,9 @@ own, takes 1,001, 2,001, 4,001 and 8,001 steps, each a look at one block for
 one value, and 1.2 MB for the longest, whose 8,001 blocks hold 40,001 values.
 What lives at a top is bound to a register but for the few values one statement
 hands on, so `REGISTER_STEPS_LIMIT` bounds these lists as it bounds the
-bindings beside them, for the body the compile is for as well.
+bindings beside them, for the body the compile is for as well. The cached words
+of `Float64`s ("Numbers") are the exception: no register is bound to one, and
+the limit does not count them.
 
 **A body that makes many blocks is optimized in time quadratic in their
 number**, on `master` as here. A method that hands on 200, 400 and 800 blocks

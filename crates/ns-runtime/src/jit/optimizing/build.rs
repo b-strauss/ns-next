@@ -139,14 +139,13 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
     }
     let named = super::tree::named_of_snapshot(snapshot);
     flat.reifying = true;
-    flat.shared = if retaining {
-        named
-    } else {
-        SortedRanges::default()
-    };
+    flat.shares = retaining && !named.is_empty();
     let mut graph = build_flat(&flat, speculation);
     (graph.reifying, graph.retaining) = (true, retaining);
-    graph.takes_kept_blocks = flat.shares() && takes_kept_blocks(&graph);
+    if flat.shares {
+        graph.shared = named;
+    }
+    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
     graph
 }
 
@@ -244,11 +243,7 @@ pub(crate) fn build_inlined_copy(
     let (mut graph, retaining) = loop {
         let (reifying, retaining) = made;
         flat.reifying = reifying;
-        flat.shared = if reifying && (retaining || notes_retained) {
-            tree.root_named.clone()
-        } else {
-            SortedRanges::default()
-        };
+        flat.shares = reifying && (retaining || notes_retained) && !tree.root_named.is_empty();
         let graph = build_flat(&flat, speculation);
         let reached = graph.makes_own_block();
         if reached == made {
@@ -264,7 +259,10 @@ pub(crate) fn build_inlined_copy(
     graph.raw_start = plan.deepest_extent.max(tree.root.facts.window_end().into());
     graph.reifying = flat.reifying;
     graph.retaining = retaining;
-    graph.takes_kept_blocks = flat.shares() && takes_kept_blocks(&graph);
+    if flat.shares {
+        graph.shared = tree.root_named.clone();
+    }
+    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
     Ok(graph)
 }
 
@@ -1140,8 +1138,8 @@ struct Flat<'snapshot> {
     inlined_sites: u32,
     /// Whether the code may reify the body's own frame (`Graph::reifying`).
     reifying: bool,
-    /// The registers blocks share with the code (`Graph::shared`).
-    shared: SortedRanges,
+    /// Whether blocks share registers with the code (`Graph::shared`).
+    shares: bool,
 }
 
 impl Flat<'_> {
@@ -1159,12 +1157,7 @@ impl Flat<'_> {
     /// where blocks share registers with the code, whose values the node's
     /// write-back puts into the frame before the divorce copies them.
     fn returns_by_template(&self, scope: ScopeId) -> bool {
-        self.reifies_frame_of(scope) || self.shares()
-    }
-
-    /// Whether blocks share registers with the code.
-    fn shares(&self) -> bool {
-        !self.shared.is_empty()
+        self.reifies_frame_of(scope) || self.shares
     }
 }
 
@@ -1206,7 +1199,7 @@ impl<'snapshot> Flat<'snapshot> {
             arm_applications: Vec::new(),
             inlined_sites: 0,
             reifying: false,
-            shared: SortedRanges::default(),
+            shares: false,
         }
     }
 
@@ -1410,7 +1403,7 @@ impl<'snapshot> Flat<'snapshot> {
             arm_applications,
             inlined_sites,
             reifying: false,
-            shared: SortedRanges::default(),
+            shares: false,
         };
         // Every instruction laid out begins at the step laid out first for
         // it, so that the one decision of the program counter's store
@@ -3061,7 +3054,6 @@ impl<'flat> Builder<'flat> {
             .arm_applications
             .clone_from(&self.flat.arm_applications);
         graph.inlined_sites = self.flat.inlined_sites;
-        graph.shared = self.flat.shared.clone();
         if self.float_candidates {
             graph.built_step_starts = self
                 .step_starts
@@ -3446,24 +3438,6 @@ impl<'flat> Builder<'flat> {
             if frame_words && !loop_head {
                 continue;
             }
-            let dead = u16::try_from(register).is_ok_and(|register| dead_here.contains(register));
-            // A register a block names by reference is its frame word past
-            // every node that may run one, so where one way in passed such a
-            // node, the ways that bring a value write it back on their way in
-            // (`liveness::join`), and the register is read again at its next
-            // use. A phi would read it on this way at every merge, whether a
-            // use follows or not: as many reads as merges times registers.
-            // Of a loop's head not every way in is built yet: the rule below
-            // decides there.
-            if !loop_head
-                && !dead
-                && u16::try_from(register).is_ok_and(|register| flat.shared.contains(register))
-                && forward
-                    .iter()
-                    .any(|predecessor| self.edge_is_frame_word(*predecessor, block, register))
-            {
-                continue;
-            }
             // Around a loop, a register changes if the loop writes it, or
             // if a frame node in it leaves the register to its frame word
             // and the register came in bound to anything else.
@@ -3487,6 +3461,7 @@ impl<'flat> Builder<'flat> {
             // A register the frame needs no more at the head may hold
             // a word no way in writes back (`Binding::STALE`), so it keeps
             // its phi.
+            let dead = u16::try_from(register).is_ok_and(|register| dead_here.contains(register));
             if natural
                 && (frame_words || loop_changes)
                 && !dead
@@ -5868,7 +5843,7 @@ mod tests {
 /// trees made by hand.
 #[cfg(test)]
 pub(crate) mod inlining_tests {
-    use indoc::{formatdoc, indoc};
+    use indoc::indoc;
 
     use super::build_inlined;
     use crate::Symbol;
@@ -7345,67 +7320,6 @@ pub(crate) mod inlining_tests {
             expressed_primitive(Primitive::Number(NumberPrimitive::Divide), 1, false),
             None,
             "a copy that speculates nothing sends it"
-        );
-    }
-
-    /// A register blocks name by reference is read again only where it is
-    /// used. Each statement's conditional has a way that makes a block and
-    /// sends, past which the registers are their frame words, and one that
-    /// keeps their values: with a phi for each register at each merge, whose
-    /// input the first way reads, the values would grow with the statements
-    /// times the registers.
-    // spec: vm.machine.registers-held-between-frame-nodes
-    #[test]
-    fn a_register_blocks_share_is_read_again_only_where_it_is_used() {
-        use std::fmt::Write;
-
-        let values = |count: u32| {
-            let (mut declared, mut statements, mut sum) =
-                (String::new(), String::new(), String::from("0"));
-            for index in 0..count {
-                write!(declared, "v{index} ::= {index}. ").expect("a string takes it");
-                write!(statements, "keeper ifTrue: [v{index}:: v{index} + 1]. ")
-                    .expect("a string takes it");
-                write!(sum, " + v{index}").expect("a string takes it");
-            }
-            let source = formatdoc! {"
-                class Sharing = (|
-                  keeper = Keeper new.
-                |) (
-                  class Keeper = (|
-                    held ::= nil.
-                  |) (
-                    public ifTrue: aBlock = (
-                      held:: aBlock.
-                    )
-                  )
-
-                  public run = (
-                    | {declared} |
-                    {statements}
-                    ^{sum}
-                  )
-                )
-            "};
-            let tree = crate::jit::optimizing::tree_of_run(&source, "run");
-            let plan = crate::jit::optimizing::plan::plan(&tree, Speculation::Traps);
-            let graph = super::build_inlined(&tree, &plan, Speculation::Traps);
-            assert!(
-                graph
-                    .shared
-                    .iter()
-                    .map(ExactSizeIterator::len)
-                    .sum::<usize>()
-                    >= count as usize,
-                "every variable is shared: {:?}",
-                graph.shared
-            );
-            graph.values.len()
-        };
-        let (few, many) = (values(10), values(20));
-        assert!(
-            many <= 2 * few,
-            "{many} values for twice the statements and registers of {few}"
         );
     }
 }
