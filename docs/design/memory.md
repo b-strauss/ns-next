@@ -2469,9 +2469,12 @@ new spelling, per thread, for good, so a weak table of numbered symbols
 would let the object die but never its number or its text. Newspeak's own
 tests require a program-made symbol to be collectable
 (`testSymbolTableWeakness1` and `2`,
-`prior-art/newspeak/KernelWeakTests.ns:228-243`;
-`goldens/runtime/symbols/program_symbols_are_weak.ns`, where the second
-answers with the Ephemeron's refusal of a value as its key).
+`prior-art/newspeak/KernelWeakTests.ns:228-243`), which they observe
+through a `WeakArray` and an `Ephemeron`; both refuse a value here, a
+Symbol among them
+(`goldens/runtime/symbols/a_program_made_symbol_is_held_by_no_weak_structure.ns`),
+so the heap's own table is what shows it (`tests/builtins_text.rs`'s
+`a_dropped_program_symbol_dies_and_a_held_one_stays_the_one_of_its_text`).
 
 - **Why no number.** Recycling the number and the text cannot be built
   without `unsafe`: `Symbol::as_str` answers a `&'static str` that
@@ -3599,13 +3602,10 @@ whether a program is handed one object or a new one at every evaluation
 is not observable through `==` or a change: no operation of the four
 classes changes an instance in place and the bulk forward refuses every
 builtin instance (`builtins/reflection.rs`'s
-`no_row_writing_its_subject_changes_a_literal`). One consequence is
-observable, and is the specification's (`r[runtime.memory.weak]`): the
-row keeps the literal's object alive while its body lives, so a
-`WeakArray` element or an `Ephemeron` key that is a literal's object
-survives every collection until the body dies, as it would while any
-other strong reference holds it (pinned by
-`goldens/library/weak/a_weak_array_keeps_a_literal_while_its_body_lives.ns`).
+`no_row_writing_its_subject_changes_a_literal`). Nor is it observable that
+the row keeps the literal's object alive while its body lives: a
+`WeakArray` and an `Ephemeron`'s key hold no value
+(`r[runtime.memory.weak]`).
 
 The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
 address space, committed as it grows. A body is given a range of rows

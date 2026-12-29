@@ -3,9 +3,8 @@
 /// and `keysAndValuesDo:` walk the elements in order, `copyWith:` answers
 /// a new WeakArray one longer with the element last, and it answers
 /// `isKindOfArray` and `isKindOfWeakArray`. The collections facet hands
-/// out the kernel's class. Every element here is a value never collected
-/// or an object a local holds, so a collection at any point changes
-/// nothing.
+/// out the kernel's class. Every element here is an object a local holds,
+/// so a collection at any point changes nothing.
 class AWeakArrayAnswersItsSizeAndElements = Object new () (
   public main: platform args: arguments = (
     |
@@ -13,7 +12,8 @@ class AWeakArrayAnswersItsSizeAndElements = Object new () (
       WeakArray = platform kernel WeakArray.
       empty = WeakArray new: 0.
       weak = WeakArray new: 3.
-      text = 'th' , 'ree'.
+      first = Object new.
+      second = {'an Array'}.
       longer
     |
     transcript
@@ -25,14 +25,14 @@ class AWeakArrayAnswersItsSizeAndElements = Object new () (
         show: (weak at: 1) printString;
         newLine.
     transcript
-        show: (weak at: 2 put: 42) printString;
+        show: ((weak at: 2 put: first) == first) printString;
         show: ' ';
-        show: (weak at: 3 put: text) printString;
+        show: ((weak at: 3 put: second) == second) printString;
         newLine.
     transcript
-        show: (weak at: 2) printString;
+        show: ((weak at: 2) == first) printString;
         show: ' ';
-        show: ((weak at: 3) == text) printString;
+        show: ((weak at: 3) == second) printString;
         newLine.
     transcript
         show: empty isEmpty printString;
@@ -53,13 +53,13 @@ class AWeakArrayAnswersItsSizeAndElements = Object new () (
           show: ' '.
     ].
     transcript newLine.
-    longer:: weak copyWith: 7.
+    longer:: weak copyWith: weak.
     transcript
         show: longer size printString;
         show: ' ';
-        show: (longer at: 2) printString;
+        show: ((longer at: 2) == first) printString;
         show: ' ';
-        show: (longer at: 4) printString;
+        show: ((longer at: 4) == weak) printString;
         show: ' ';
         show: longer isKindOfWeakArray printString;
         show: ' ';
@@ -74,7 +74,8 @@ class AWeakArrayAnswersItsSizeAndElements = Object new () (
         show: ' ';
         show: (platform collections WeakArray == platform kernel WeakArray) printString;
         newLine.
-    /// The read that keeps `text` until every line is written.
-    text size.
+    /// The reads that keep both until every line is written.
+    first isNil.
+    second isNil.
   )
 )

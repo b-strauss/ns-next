@@ -1,0 +1,25 @@
+rules = ["runtime.install", "runtime.memory.weak", "runtime.memory.ephemeron"]
+stdout = '''
+an Object an Object an Object Nested an Object an Object 
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+cannot install: an instance of Item would pass as a value, but a value object is deeply immutable, and Item declares the mutable slot changing; nothing was installed
+an Object an Object an Object Nested an Object an Object 
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+false 'value' 'finalizer'
+#installed
+nil nil nil nil an Object nil 
+true nil nil
+true nil nil
+true nil nil
+true nil nil
+false 'value' 'finalizer'
+true 'value'
+at:put: requires an object that is not a value, got an Object
+'''

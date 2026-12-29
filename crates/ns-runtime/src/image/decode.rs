@@ -775,6 +775,16 @@ pub enum DecodeError {
         expected: usize,
         found: usize,
     },
+    /// An `OBJECT_WEAK_ARRAY` record's slot `index`, from 0, holds a value
+    /// other than nil, or a future. A `WeakArray` refuses a value, which
+    /// has no identity (§3.1.1), and takes a future only once it is
+    /// resolved, which an image holds as its value, so no program makes one.
+    WeakSlotHoldsAValue {
+        index: usize,
+    },
+    /// An `OBJECT_EPHEMERON` record's key is a value other than nil, or a
+    /// future, which an `Ephemeron` refuses as a `WeakArray` does.
+    EphemeronKeyIsAValue,
     /// An `OBJECT_MIXIN` record under a header whose class is not the
     /// kernel-private `Mixin`, or a record of any other body, `body`, under
     /// `Mixin`'s. The first would make an object of that class stand for a
@@ -1449,6 +1459,16 @@ impl std::fmt::Display for DecodeError {
             DecodeError::EphemeronFieldCount { expected, found } => write!(
                 f,
                 "an ephemeron record has {found} fields, but an Ephemeron has {expected}"
+            ),
+            DecodeError::WeakSlotHoldsAValue { index } => write!(
+                f,
+                "a weak-array record holds a value or a future in slot {}, but a WeakArray \
+                 holds nil or an object that is no value",
+                index + 1
+            ),
+            DecodeError::EphemeronKeyIsAValue => f.write_str(
+                "an ephemeron record is keyed by a value or a future, but an Ephemeron's key is \
+                 nil or an object that is no value",
             ),
             DecodeError::MixinRecordMismatch { body } if *body == OBJECT_MIXIN => {
                 f.write_str("a mixin record has a class other than Mixin")
@@ -4726,6 +4746,37 @@ fn check_under_construction<'gc>(
     Ok(())
 }
 
+/// Every weak array's slot and every ephemeron's key is `nil` or an object
+/// that is no value, and no future, which would be judged only once it is
+/// forced: what `WeakArray` and `Ephemeron` refuse, so that only a crafted
+/// image holds one. An instance of a value class the image marks under
+/// construction counts as a value. Checked after `rebuild_applications`,
+/// since whether a program class inherits `Value` is its application's.
+/// Reads each weak word once and follows none.
+fn check_weakly_held<'gc>(
+    heap: &Heap<'gc>,
+    objects: &[ObjectReference<'gc>],
+) -> Result<(), DecodeError> {
+    let refused = |held: Value<'gc>| {
+        crate::interpreter::instantiate::is_a_weakly_held_value(heap, held)
+            || held.as_object().is_some_and(|object| {
+                heap.class_builtin(heap.object_class(object))
+                    == Some(BuiltinClass::FutureImplementation)
+            })
+    };
+    for object in objects {
+        for index in 0..heap.weak_array_size(*object).unwrap_or(0) {
+            if heap.weak_array_element(*object, index).is_some_and(refused) {
+                return Err(DecodeError::WeakSlotHoldsAValue { index });
+            }
+        }
+        if heap.ephemeron_field(*object, 0).is_some_and(refused) {
+            return Err(DecodeError::EphemeronKeyIsAValue);
+        }
+    }
+    Ok(())
+}
+
 /// Every field the format types as a class reference really names a class
 /// object, and a class object's own `class` is its metaclass or, for a
 /// metaclass, `Metaclass`.
@@ -5879,6 +5930,7 @@ pub fn decode_graph_section<'gc>(
     check_class_references(&context.mutator.heap, &objects, &frames)?;
     check_program_instances(&context.mutator.heap, &objects)?;
     check_under_construction(&context.mutator.heap, &objects)?;
+    check_weakly_held(&context.mutator.heap, &objects)?;
     let roots = decode_values(reader, context, &tables)?;
     Ok(DecodedGraph {
         roots,

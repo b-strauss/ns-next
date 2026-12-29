@@ -981,7 +981,7 @@ fn everything() -> Sample {
         assert!(
             mutator
                 .heap_mut()
-                .weak_array_set_element(weak, 0, Value::object(module))
+                .weak_array_set_element(weak, 0, Value::object(marker))
         );
         held.push(Value::object(weak));
         let ephemeron_class = mutator.builtin_class(BuiltinClass::Ephemeron);
@@ -989,7 +989,7 @@ fn everything() -> Sample {
         assert!(
             mutator
                 .heap_mut()
-                .ephemeron_set_field(ephemeron, 0, Value::object(module))
+                .ephemeron_set_field(ephemeron, 0, Value::object(marker))
         );
         held.push(Value::object(ephemeron));
         let module_mixin = mutator

@@ -1,0 +1,58 @@
+/// A Symbol a program makes from a String is a value (§3.1.1): an equal
+/// one can always be made again, so whether one had vanished would depend
+/// on when the collector ran, and a WeakArray and an Ephemeron refuse it
+/// as an element and as a key. Newspeak's `testSymbolTableWeakness1` and
+/// `testSymbolTableWeakness2` hold such a symbol in one and in the other;
+/// the refusals are what they answer here. A symbol a slot holds survives
+/// a collection and is still the one object of its text, and so is one of
+/// a text whose first symbol a collection may have taken: made by a method
+/// of its own from a concatenation, no register of `main:` and no literal
+/// holds it.
+class AProgramMadeSymbolIsHeldByNoWeakStructure = Object new (
+  |
+    held ::= nil.
+  |
+) (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weakCell = kernel WeakArray new: 1.
+      ephemeron = kernel Ephemeron new.
+      show
+    |
+    show:: [:object |
+      transcript
+          show: object printString;
+          newLine.
+    ].
+    dropASymbol.
+    held:: symbolNumbered: 2.
+    show value: (refusalOf: [weakCell at: 1 put: (symbolNumbered: 1)] kernel: kernel).
+    show value: (refusalOf: [ephemeron key: (symbolNumbered: 3)] kernel: kernel).
+    kernel garbageCollect.
+    show value: (weakCell at: 1).
+    show value: ephemeron key.
+    show value: held.
+    show value: held == (symbolNumbered: 2).
+    show value: (symbolNumbered: 1) == (symbolNumbered: 1).
+  )
+
+  /// A symbol no literal names.
+  symbolNumbered: number = (
+    ^('Hopefully unique string' , number printString) asSymbol.
+  )
+
+  /// Makes a symbol nothing holds.
+  dropASymbol = (
+    symbolNumbered: 1.
+  )
+
+  /// Answers the text of the error `action` signals.
+  refusalOf: action kernel: kernel = (
+    ^[
+      action value.
+      'accepted'.
+    ] on: kernel ArgumentError do: [:error | error messageText].
+  )
+)

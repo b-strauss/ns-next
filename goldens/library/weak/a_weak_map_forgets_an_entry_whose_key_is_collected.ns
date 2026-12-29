@@ -44,7 +44,7 @@ class AWeakMapForgetsAnEntryWhoseKeyIsCollected = Object new (
   /// weakly in its first slot.
   fill: map watching: watch = (
     |
-      value = 'dropped' , ' value'.
+      value = Object new.
     |
     heldKey:: Object new.
     map at: heldKey put: 'held'.

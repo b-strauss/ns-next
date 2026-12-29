@@ -2133,16 +2133,17 @@ class Kernel vmMirror: mirror = Value (
   /// depends on its state: this class's own `=` and `hash`, the derived
   /// ones, and through them `==` and `identityHash`, signal rather than
   /// answer from the slots built so far, and so does asking whether it is
-  /// a value, as `Ephemeron>>key:` and `WeakMap>>at:put:` do; a subclass
-  /// that declares an `=` or a `hash` of its own decides that question for
-  /// itself. A question whose answer is fixed whatever its state is
-  /// answered: compared by the derived `=` as the argument of an object of
-  /// a class it cannot be equal to -- `nil = aPoint`, `3 = aPoint` -- it is
-  /// unequal to it. It may still be stored, in a slot of another
-  /// value among other places, and be the enclosing object of the classes
-  /// nested in it. A factory cut short -- by an unwind past it, or a signal
-  /// its initializer does not handle -- never returns, and an instance it
-  /// handed out stays under construction for good.
+  /// a value, as `Ephemeron>>key:`, `WeakArray>>at:put:` and
+  /// `WeakMap>>at:put:` do; a subclass that declares an `=` or a `hash` of
+  /// its own decides that question for itself. A question whose answer is
+  /// fixed whatever its state is answered: compared by the derived `=` as
+  /// the argument of an object of a class it cannot be equal to -- `nil =
+  /// aPoint`, `3 = aPoint` -- it is unequal to it. It may still be stored,
+  /// in a slot of another value among other places, and be the enclosing
+  /// object of the classes nested in it. A factory cut short -- by an
+  /// unwind past it, or a signal its initializer does not handle -- never
+  /// returns, and an instance it handed out stays under construction for
+  /// good.
   ///
   /// "Globally unique, in the sense that no other object is equal to it":
   /// a value is its state, so its equality is derived from its class and
@@ -6618,11 +6619,16 @@ class Kernel vmMirror: mirror = Value (
 
   /// A fixed-size sequence whose slots hold their objects weakly, indexed
   /// from 1, and a Collection: `WeakArray new: 3` makes one of nils. A
-  /// slot holds any object, a value included, without keeping it alive:
-  /// once nothing but weak slots reaches the object, a collection sets
-  /// every slot holding it to nil. An immediate -- an Integer that fits a
-  /// SmallInteger, nil, true, false -- is never collected, so a slot
-  /// holding one keeps it. No value: `=` and `hash` are identity.
+  /// slot holds an object without keeping it alive: once nothing but weak
+  /// slots reaches the object, a collection sets every slot holding it to
+  /// nil. No value: `=` and `hash` are identity.
+  ///
+  /// A slot holds nil or an object that is not a value (§3.1.1). A value
+  /// -- an Integer, a Float, true, false, a String, a Symbol, an instance
+  /// of a value class, a class object whose enclosing objects are values
+  /// -- has no identity: an equal one can always be made again, so whether
+  /// nothing else reaches it is no question about it. An object an install
+  /// makes a value leaves the slots that hold it, which become nil.
   ///
   /// Make one with the class side's `new:`, never with the factory
   /// `withoutSlots`. The factory exists only so that the class's factory
@@ -6672,20 +6678,41 @@ class Kernel vmMirror: mirror = Value (
       ^vmMirror weakArray: self at: index ifFail: [^super at: index].
     )
 
-    /// Stores `value` in the slot at `index`. A refused store leaves the
-    /// slot as it was.
+    /// Stores `value` in the slot at `index`. The index is checked before
+    /// the value, and a refused store leaves the slot as it was.
+    ///
+    /// The leaf that stores declines for a value, so that no store passes
+    /// the check; the refusal is signalled here, since its text ends in the
+    /// value's printString, which only Newspeak computes. A receiver
+    /// without weak slots, for which it declines too, is told apart by its
+    /// size, which its leaf declines to answer.
     ///
     /// @param index an Integer from 1 to `size`.
-    /// @param value any object; the slot holds it until a collection finds
-    /// nothing but weak slots reaching it.
+    /// @param value nil, or an object that is not a value (§3.1.1); the
+    /// slot holds it until a collection finds nothing but weak slots
+    /// reaching it.
     /// @answers `value`.
     /// @signals ArgumentError carrying `index`, 'index … out of range:
     /// valid indices are 1..size (size …)', for an Integer outside 1 to
     /// `size`, a LargeInteger included.
     /// @signals ArgumentError carrying `index`, 'at:put: requires an
     /// Integer index, got …', for an index that is no Integer.
+    /// @signals ArgumentError carrying `value`, 'at:put: requires an object
+    /// that is not a value, got …' followed by its printString, for a
+    /// value other than nil -- an Integer, a Float, true, false, a String,
+    /// an instance of a value class, a future whose value is one.
+    /// @signals Error 'cannot tell whether an instance of … is a value: it
+    /// is still under construction, and an instance of a value class is a
+    /// value only once its factory has returned', naming the class, while
+    /// `value` is an instance of a value class under construction.
     public at: index put: value = (
-      ^vmMirror weakArray: self at: index put: value ifFail: [^super at: index put: value].
+      ^vmMirror weakArray: self at: index put: value ifFail: [
+        vmMirror weakArraySize: self ifFail: [^super at: index put: value].
+        ^(outer
+            Kernel
+            ArgumentError value: value) signal: 'at:put: requires an object that is not a value, got '
+            , value printString.
+      ].
     )
 
     /// Counts the slots, a number fixed when the WeakArray was made; a
@@ -6743,9 +6770,15 @@ class Kernel vmMirror: mirror = Value (
     /// Copies the receiver with `element` added last. The receiver is
     /// unchanged.
     ///
-    /// @param element any object; the new WeakArray holds it weakly.
+    /// @param element nil, or an object that is not a value (§3.1.1); the
+    /// new WeakArray holds it weakly.
     /// @answers a new WeakArray one slot longer than the receiver, holding
     /// the receiver's objects in order and `element` last.
+    /// @signals ArgumentError carrying `element`, 'at:put: requires an
+    /// object that is not a value, got …', for a value other than nil, as
+    /// `at:put:` does.
+    /// @signals Error, `at:put:`'s, while `element` is an instance of a
+    /// value class under construction.
     public copyWith: element = (
       |
         result = outer Kernel WeakArray new: self size + 1.
@@ -6779,8 +6812,9 @@ class Kernel vmMirror: mirror = Value (
   /// its own sake: while something other than an ephemeron reaches the
   /// key, the value and the finalizer are kept alive through it, and once
   /// nothing but ephemerons reaches the key, a collection sets all three
-  /// to nil. `Ephemeron new` makes one whose three are nil. No value: `=`
-  /// and `hash` are identity.
+  /// to nil. An install that makes the key a value, which no ephemeron
+  /// holds, does the same at once. `Ephemeron new` makes one whose three
+  /// are nil. No value: `=` and `hash` are identity.
   ///
   /// The finalizer is held, never run. A key that is nil, the state an
   /// ephemeron is made in and the one a collected key leaves it in, keeps
@@ -6825,15 +6859,14 @@ class Kernel vmMirror: mirror = Value (
 
     /// Makes `newKey` the key. A refused key leaves the key as it was.
     ///
-    /// The value leaf answers a Boolean for any object but two: it
-    /// declines for a future it would answer false to, so that the send
-    /// asks again of the value the future stands for before the failure
-    /// block runs, and it
-    /// refuses an instance of a value class still under construction,
-    /// since that instance becomes a value once its factory returns. The
-    /// refusal of a value is signalled here rather
-    /// than by the leaf that stores the key, since its text ends in the
-    /// key's printString, which only Newspeak computes.
+    /// The leaf that stores the key declines for a value, so that no store
+    /// passes the check, and for a future not resolved yet, so that the
+    /// send asks again of the value the future stands for before the
+    /// failure block runs; and it refuses an instance of a value class
+    /// still under construction, since that instance becomes a value once
+    /// its factory returns. The refusal of a value is signalled here, since
+    /// its text ends in the key's printString, which only Newspeak
+    /// computes.
     ///
     /// @param newKey nil, or an object that is not a value (§3.1.1). A
     /// value has no identity -- an equal one can always be made again --
@@ -6849,15 +6882,15 @@ class Kernel vmMirror: mirror = Value (
     /// value only once its factory has returned', naming the class, while
     /// `newKey` is an instance of a value class under construction.
     public key: newKey = (
-      newKey isNil ifFalse: [
+      ^vmMirror ephemeron: self key: newKey ifFail: [
         (vmMirror objectIsValue: newKey ifFail: [false]) ifTrue: [
           ^(outer
               Kernel
               ArgumentError value: newKey) signal: 'key: requires an object that is not a value, got '
               , newKey printString.
         ].
+        ^super key: newKey.
       ].
-      ^vmMirror ephemeron: self key: newKey ifFail: [^super key: newKey].
     )
 
     /// Reads the value.
@@ -6904,7 +6937,8 @@ class Kernel vmMirror: mirror = Value (
   /// A map from keys to values that keeps neither alive for its own sake:
   /// an entry stays while something other than an ephemeron reaches its
   /// key, and once nothing does, a collection removes it, its value with
-  /// it. `WeakMap new` makes an empty one. Keys are compared by `==` and
+  /// it; an install that makes the key a value removes it at once.
+  /// `WeakMap new` makes an empty one. Keys are compared by `==` and
   /// hashed by `identityHash`; a key is an object that is not a value
   /// (§3.1.1). There is no enumeration and no `size`, since what the map
   /// holds changes with every collection. No value: `=` and `hash` are

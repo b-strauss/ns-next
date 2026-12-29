@@ -481,8 +481,9 @@ one it reaches, the equality one on a pair's receiver side, or on its
 argument side where the classes could be equal -- with
 `instantiate::under_construction_error`'s text, so that `valueEquals:`
 and `valueHashOfSlots` never compare or hash the slots built so far;
-`objectIsValue:ifFail:`, `Ephemeron`'s and `WeakMap`'s question about a
-key, refuses one through the same builder
+`objectIsValue:ifFail:`, `WeakMap`'s question about a key, and the leaves
+that store a `WeakArray`'s element and an `Ephemeron`'s key refuse one
+through the same builder
 ([object-model.md](object-model.md), "A value object's four conditions",
 `r[semantics.value.under-construction]`).
 
@@ -2558,7 +2559,7 @@ canonical implementation decides, and Primordial Soup's kernel
 and 2553-2718; its collector `vm/heap.cc`) is the API adopted, every body
 written here. The leaves are `builtins/weak.rs` (`WeakPrimitive`): four
 for `WeakArray`, `garbageCollect`, six for `Ephemeron`'s accessors, and
-`objectIsValue:`, the question a weak structure asks of a key.
+`objectIsValue:`, the question `WeakMap>>at:put:` asks of a key.
 
 **The classes, in one table:**
 
@@ -2614,8 +2615,13 @@ root sends the kernel instance it keeps, and one the instance understands
   `size`, indexed from 1 and refused out of range in `Array`'s texts;
   `do:`, `keysAndValuesDo:`, `isEmpty`, `copyWith:` (a new `WeakArray` one
   longer, the element last), `isKindOfArray` and `isKindOfWeakArray`
-  answering `true`. It holds any object, a value included, weakly
-  (`r[runtime.memory.weak]`; an immediate is never collected).
+  answering `true`. It holds `nil` and objects that are no values, weakly
+  (`r[runtime.memory.weak]`): `at:put:`, and `copyWith:` through it,
+  refuses a value other than `nil` ("A weak collection refuses a value"
+  under "The kernel completed to Primordial Soup's core API" below) with
+  an `ArgumentError` carrying it, "at:put: requires an object that is not
+  a value, got " followed by its `printString`, the index checked first
+  and nothing stored.
 - `Ephemeron new` answers one whose `key`, `value` and `finalizer` are
   `nil`; `key:`, `value:` and `finalizer:` answer the receiver. Its state
   is three private slots, `storedKey`, `storedValue` and
@@ -2626,48 +2632,66 @@ root sends the kernel instance it keeps, and one the instance understands
   give an `Ephemeron` its three fields and lay out a subclass's instance.
   The accessors are mirror forwarders -- `key` is `^vmMirror
   ephemeronKey: self ifFail: [^super key]`, and so on for `value`,
-  `finalizer`, `value:` and `finalizer:` -- which run with no activation;
-  `key:` is an ordinary method that checks its argument and then stores
-  it through `ephemeron:key:ifFail:`. `key:` refuses a value other than
-  `nil` ("A weak collection refuses a value as a key" under "The kernel
-  completed to Primordial Soup's core API" below) with an `ArgumentError`
-  carrying it, "key: requires an object that is not a value, got "
-  followed by its `printString`, signalled in Newspeak once the leaf
-  `objectIsValue:ifFail:` has answered `true` -- in Newspeak, not by the
-  leaf that stores the key, because the text ends in the key's
-  `printString`, which a program's class may define. That leaf sees through a
-  future: it declines where it would answer `false` and a future is its
-  subject, and the failure path asks again of the future's value
-  (`interpreter::future::declines_for_a_future`), so a future standing for
-  a value is refused as the value is. An instance of a value class still
-  under construction it neither accepts nor refuses as a value: the leaf
-  itself signals that the instance is under construction
-  (`r[semantics.value.under-construction]`). `nil` is the key of an ephemeron
-  that has none, the state it is made in and the one its collected key
-  leaves it in (`r[runtime.memory.ephemeron]`).
-  `isKindOfEphemeron` answers `true`.
+  `finalizer`, `value:` and `finalizer:` -- which run with no activation,
+  and so does `key:`, which refuses a value other than `nil` with an
+  `ArgumentError` carrying it, "key: requires an object that is not a value,
+  got " followed by its `printString`. `nil` is the key of an ephemeron that
+  has none, the state it is made in and the one its collected key leaves it in
+  (`r[runtime.memory.ephemeron]`). `isKindOfEphemeron` answers `true`.
 - `WeakMap new`: `at:` (answering `nil` for an absent key), `at:put:`
   (answering the value), `includesKey:`, `removeKey:` (answering the value
   removed, or `nil`), `isKindOfWeakMap`. Keys are compared by identity and
   hashed by `identityHash`; `at:put:` refuses `nil` or a value as a key,
-  through the same leaf, with an `ArgumentError` carrying it, "at:put:
-  requires a key that is not a value, got " followed by its `printString`,
-  where Primordial Soup's ends in a `doesNotUnderstand:`. It has no
-  enumeration and no `size`, since what it holds changes with every
-  collection. Each entry is an `Ephemeron` in a table probed linearly from
-  the key's identity hash, 256 slots to start with and always a power of
-  two. A removed or collected entry keeps its place with a `nil` key, so
-  that the chains through it stay unbroken, until `at:put:` reuses it --
-  having searched the whole chain for the key first, so that no key ends up
-  under two entries -- or a rehash drops it. `at:` and `removeKey:` read the
-  key once more after the entry's value, and `at:put:` after it stored a
-  value into the entry it found, so that no collection inside the call
-  clears an entry whose key only the call reaches before the value is out or
-  in. The read is `nil = key`: nil is asked, not the key, whose class may
-  declare `=`, so that no code of the program's runs. The table is rehashed once
-  more than three quarters of it hold entries, and doubled only when more
-  than half of it is live, so a map whose keys keep dying does not grow
-  without end.
+  which it asks of the leaf `objectIsValue:ifFail:`, with an `ArgumentError`
+  carrying it, "at:put: requires a key that is not a value, got " followed by
+  its `printString`, where Primordial Soup's ends in a `doesNotUnderstand:`.
+  It has no enumeration and no `size`, since what it holds changes with every
+  collection. Each entry is an `Ephemeron` in a table probed linearly from the
+  key's identity hash, 256 slots to start with and always a power of two. A
+  removed or collected entry keeps its place with a `nil` key, so that the
+  chains through it stay unbroken, until `at:put:` reuses it -- having
+  searched the whole chain for the key first, so that no key ends up under two
+  entries -- or a rehash drops it. `at:` and `removeKey:` read the key once
+  more after the entry's value, and `at:put:` after it stored a value into the
+  entry it found, so that no collection inside the call clears an entry whose
+  key only the call reaches before the value is out or in. The read is `nil =
+  key`: nil is asked, not the key, whose class may declare `=`, so that no
+  code of the program's runs. The table is rehashed once more than three
+  quarters of it hold entries, and doubled only when more than half of it is
+  live, so a map whose keys keep dying does not grow without end.
+
+**The leaf that stores decides** (`taken_weakly` in `builtins/weak.rs`).
+`weakArray:at:put:ifFail:` and `ephemeron:key:ifFail:` judge what they are
+handed right before they store it, by the one predicate of the value
+rules (`instantiate::is_a_value`), which the leaf `objectIsValue:` asks
+too, so that no store passes the check: not machine code's, whose mirror
+method stub calls the same leaf, not a debugger's evaluation, not a
+host's send, and no value class that declares an `isNil` of its own. For
+a value they decline, and the failure block signals the refusal in
+Newspeak, since its text ends in the value's `printString`, which a
+program's class may define. For a future not resolved yet they decline as
+well, which forces it and runs the store again
+(`interpreter::future::after_a_failed_leaf`), and a resolved one is judged
+by its value. An instance of a value class still under construction they
+neither accept nor refuse as a value: they signal that it is under
+construction (`r[semantics.value.under-construction]`). A debug build
+asserts the rule where the word is written
+(`Heap::weak_array_set_element`, `Heap::ephemeron_set_field`).
+
+**An install lets go of what it makes a value** (decided with the user on
+2026-12-29). An object that became a value -- by its class, a superclass
+or an applied mixin re-parented onto `Value`, a class object by its
+enclosing object -- would otherwise stand in a weak slot that refuses it.
+The commit clears it there as a collection clears a dead one: the slot
+becomes `nil`, and an ephemeron keyed by it loses key, value and
+finalizer, so that a `WeakMap` drops the entry and its chains stay whole
+(`Heap::let_go_of_values`). The install's one walk of the space collects
+the weak arrays and ephemerons beside the classes and instances it looks
+for (`heap::Reached`), and the commit reads each of their weak words once,
+after every chain is built and only where the install made something a
+value, so the cost is linear in the space (`r[runtime.install]`;
+`goldens/library/mirror-builder/a_class_made_a_value_leaves_no_weak_holder.ns`,
+`a_weak_map_loses_the_entry_whose_key_became_a_value.ns`).
 
 **The finalizer is held, never run** (decided with the user on
 2026-10-16). Running it needs a point at which code may run without
@@ -2819,21 +2843,21 @@ many of its words do.
 **A resolved future in a weak word or an ephemeron's key stands for its
 value** (`r[vm.heap.resolved-future-judged-by-value]`), in both
 collectors alike. `Ephemeron>>key:`, `WeakMap>>at:put:`
-and `WeakArray>>at:put:` store the future itself, though `objectIsValue:`
-and `==` see through it, so the entry lives as long as the value does, not
-the proxy. A full collection gets this from
+and `WeakArray>>at:put:` store the resolved future itself, having judged
+it by its value, and `==` sees through it, so the entry lives as long as the
+value does, not the proxy. A full collection gets this from
 `Heap::replace_resolved_futures`, which runs before it marks and rewrites
 every field naming a resolved future, weak ones included, to the value
 ([memory.md](memory.md), "A resolved future is traced as its value"). A
-scavenge has no such pass; instead `Scavenger::key_survives` judges a key
-that is a resolved future nothing has copied by its value, and
-`see_through_resolved_future` rewrites such a key once it survives, and
-such a weak word before it is settled, to the value -- the value's copy
-once settled, an old holder remembered if that copy is young. Both apply
-one test (`heap::ResolvedFutures`: the future class, the `RESOLVED`
-state, a value that is no future). A future the scavenge copied, or an
-old one, is kept as itself, and an unresolved future is judged as itself:
-`key:` resolves one before it stores it, but a weak slot may hold one
+scavenge has no such pass; instead `Scavenger::key_survives` judges a key that
+is a resolved future nothing has copied by its value, and
+`see_through_resolved_future` rewrites such a key once it survives, and such a
+weak word before it is settled, to the value -- the value's copy once settled,
+an old holder remembered if that copy is young. Both apply one test
+(`heap::ResolvedFutures`: the future class, the `RESOLVED` state, a value that
+is no future). A future the scavenge copied, or an old one, is kept as itself,
+and an unresolved future is judged as itself, though none stands there: `key:`
+and `at:put:` resolve one before they store it
 (`goldens/library/weak/a_weak_map_keyed_by_a_resolved_future_keeps_the_entry_for_its_value.ns`).
 
 Neither pass needs the write barrier (`r[vm.heap.barrier]`): they are
@@ -2869,20 +2893,13 @@ Soup's serializer does
 `image/encode.rs`): the ephemerons' fixpoint runs to the end of any chain,
 and every round scans in list order, so the encoding stays canonical.
 
-**What takes no record is kept, never cleared.** A weak word or an
-ephemeron's key holding an immediate, a shipped name -- which the loading
-world holds strongly -- or an object written by value -- a
-`LargeInteger`, a boxed `Float` or a `Fraction`, which take no object id
-and are written whole wherever they are referenced (§3.1.1) -- is written
-as it is. A collection's timing is unspecified, so keeping more than a
-collection would is never wrong, and a value has no identity a load could
-tell apart. A future is seen through first. The walk still meets what a
-weak array's slot or an ephemeron's key holds, so a shipped object there
-is listed among the shipped names and an unnamed shipped class, or the VM
-mirror, refuses the whole image. An ephemeron's value and finalizer are
-met only once its key is reached, so an unnamed shipped class or the
-mirror that only a mourned ephemeron's value or finalizer holds refuses
-nothing; the encoder writes a mourned ephemeron with every field `nil`.
+**A weak word but `nil` names a record.** What takes none -- an
+immediate, a value written by value, an object of the shipped world -- is
+a value, which no weak word holds. A future is seen through first. An
+ephemeron's value and finalizer are met only once its key is reached, so an
+unnamed shipped class or the mirror that only a mourned ephemeron's value or
+finalizer holds refuses nothing; the encoder writes a mourned ephemeron with
+every field `nil`.
 
 **The decoder holds each body to its class**
 (`r[image.verify.weak-records]`). It sizes both records from
@@ -2895,7 +2912,11 @@ instance held to the class's slot count, none
 `Ephemeron` and any other body under `Ephemeron`'s
 (`EphemeronRecordMismatch`); and an ephemeron record
 whose field count is not the class's (`EphemeronFieldCount`), checked
-before its values are read. It fills the placeholders in place
+before its values are read. Once the applications are rebuilt, which say
+whether a program class inherits `Value`, and before any decoded code
+runs, it reads every weak word once and refuses a value but `nil` or a
+future there (`check_weakly_held`; `WeakSlotHoldsAValue`,
+`EphemeronKeyIsAValue`). It fills the placeholders in place
 (`PlaceholderFormat::WeakArray`, `PlaceholderFormat::Ephemeron`); it
 allocates old and never collects while it decodes
 ([image-format.md](image-format.md), "The image under generations"), so
@@ -5599,12 +5620,16 @@ on its own (decided with the user on 2026-10-06):
   is the object's identity hash, the leaf `hash` uses; `Value` and
   `Behavior` answer their `hash` instead, since their identity is their
   equality.
-- **A weak collection refuses a value as a key.** `WeakMap` and
-  `Ephemeron` signal an `ArgumentError` for a key that is a value
-  (§3.1.1): a value has no identity, an equal one can always be made
-  again, so a weak entry under it would vanish or not as the collector
-  happened to run. JavaScript's `WeakMap`, which the canonical Newspeak's
-  is built on, refuses such keys too. `identityHash` of a value is its
+- **A weak collection refuses a value.** `WeakMap` and `Ephemeron` signal
+  an `ArgumentError` for a key that is a value (§3.1.1), and `WeakArray`
+  for an element that is one (decided with the user on 2026-12-29): a
+  value has no identity, an equal one can always be made again, so
+  whether nothing else reaches it is no question about it, and a weak
+  entry for it would vanish or not as the collector and the compiler
+  happened to keep an object of it. JavaScript's `WeakMap`, which the
+  canonical Newspeak's is built on, refuses such keys too, and its
+  `WeakRef` such targets. An object an install makes a value leaves every
+  weak holder ("Weak references" above). `identityHash` of a value is its
   `hash`, since `==` on a value is `=`.
 
 Not taken up here: tuple literals stay mutable `Array`s until
@@ -5636,7 +5661,7 @@ points. A Soup test that fails for any other reason is a defect.
 | `Array new`, `ByteArray new` | not understood | an empty one | `testArrayNew`, `testByteArrayNew` | "`ByteArray` in the heap, the movers and the image" |
 | A subclass of `Array`, `ByteArray` or `String` | refused | allowed, holding no elements | `testClassCannotSubclassArray`, `…ByteArray`, `…String` | [object-model.md](object-model.md), "A user subclass of a builtin inherits its methods but not its payload" |
 | A radix number's sign | `-16r12` | `16r-12` (`r[lex.number.radix]`), the language server warning at the other | `testSmallIntegerDigitAt`, `testSmallIntegerDigitLength` | [editor-support.md](editor-support.md), "A radix number's sign" |
-| A Symbol as a weak key | taken | refused, a value | `testSymbolTableWeakness2` | "A weak collection refuses a value as a key" |
+| A String or a Symbol held weakly | taken | refused, a value | `testSymbolTableWeakness1`, `testSymbolTableWeakness2`, `testWeakArrayAt`, `testWeakArrayAtPut`, `testWeakArrayDo`, `testWeakArrayKeysAndValuesDo` | "A weak collection refuses a value" |
 | `Object>>out`, `String>>out` | write to standard output | not adopted | -- | "What exists", the transcript |
 | `isKindOfFuture` | answered by the future | forwarded to its value | -- | [object-model.md](object-model.md), "Simultaneous slots" |
 
@@ -5701,7 +5726,7 @@ RandomTests and ActivationMirrorTesting need mirror protocol, `DateTime`,
    plan](../superpowers/plans/2026-10-16-1645-weak-references.md);
    "Weak references" above): `WeakArray`, `WeakMap` and `Ephemeron`, in
    the scavenger and the compaction, the image and the stress modes, a
-   weak collection refusing a value as a key, and `platform kernel
+   weak collection refusing a value, and `platform kernel
    garbageCollect`.
 
 ## Decisions

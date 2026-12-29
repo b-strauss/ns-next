@@ -1,0 +1,78 @@
+/// An install that makes a `WeakMap`'s keys values ends their entries, as
+/// a collection ends one whose key has died: the map finds none of them,
+/// refuses to store under them, still finds every other key, those whose
+/// chains run through the ended entries too, and takes hundreds of new
+/// ones, past the size its table is rebuilt at. Before the install every
+/// key is found.
+class AWeakMapLosesTheEntryWhoseKeyBecameAValue = Value () (
+  public class Item number: aNumber = Object new (
+    |
+      public number = aNumber.
+    |
+  ) ()
+
+  /// How many of `keys` `map` holds an entry under, each with its value
+  /// `offset` more than its position.
+  found: keys in: map offset: offset = (
+    |
+      count ::= 0.
+    |
+    1 to: keys size do: [:index |
+      ((map includesKey: (keys at: index)) and: [
+        (map at: (keys at: index)) = (index + offset).
+      ]) ifTrue: [count:: count + 1].
+    ].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      ClassMirror = platform mirrors ClassMirror.
+      map = kernel WeakMap new.
+      items = Array new: 90.
+      others = Array new: 90.
+      later = Array new: 500.
+      builder = (ClassMirror reflecting: Item) mixin declaration asBuilder.
+    |
+    1 to: 90 do: [:index |
+      items at: index put: (Item number: index).
+      others at: index put: Object new.
+      map at: (items at: index) put: index.
+      map at: (others at: index) put: index + 1000.
+    ].
+    transcript
+        print: (found: items in: map offset: 0);
+        show: ' ';
+        print: (found: others in: map offset: 1000);
+        newLine.
+    builder
+        header source: 'public class Item number: aNumber = Value new (| public number = aNumber. |)'.
+    builder install.
+    transcript
+        print: (found: items in: map offset: 0);
+        show: ' ';
+        print: (found: others in: map offset: 1000);
+        show: ' ';
+        print: (map removeKey: (items at: 1));
+        newLine;
+        show: ([
+          map at: (items at: 1) put: 1.
+          'accepted'.
+        ] on: kernel ArgumentError do: [:error | (error argument == (items at: 1)) printString]);
+        newLine.
+    1 to: 500 do: [:index |
+      later at: index put: Object new.
+      map at: (later at: index) put: index + 5000.
+    ].
+    kernel garbageCollect.
+    transcript
+        print: (found: items in: map offset: 0);
+        show: ' ';
+        print: (found: others in: map offset: 1000);
+        show: ' ';
+        print: (found: later in: map offset: 5000);
+        newLine.
+  )
+)

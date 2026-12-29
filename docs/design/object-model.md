@@ -1212,10 +1212,13 @@ the instance will have):
 - **Whether it is a value**, `objectIsValue:ifFail:` (`builtins/weak.rs`,
   after its decline for a future). `false` would be wrong too: the instance
   becomes a value the moment its factory returns, so an `Ephemeron` or a
-  `WeakMap` that keyed it would hold a value as a weak key from then on.
-  Refusing it there is what lets `Ephemeron>>key:` and `WeakMap>>at:put:`,
-  which ask the question, go without a check of their own
-  (`goldens/library/value/a_value_under_construction_is_no_weak_key.ns`).
+  `WeakMap` that keyed it, or a `WeakArray` whose slot named it, would hold
+  a value weakly from then on. Refusing it there lets `WeakMap>>at:put:`,
+  which asks the question, go without a check of its own; the leaves
+  behind `Ephemeron>>key:` and `WeakArray>>at:put:` refuse it with the
+  same text (`taken_weakly`;
+  `goldens/library/value/a_value_under_construction_is_no_weak_key.ns`,
+  `a_value_under_construction_is_no_weak_element.ns`).
 
 What stays allowed is storing the instance and using it as an enclosing
 object. A value module's own slots build its nested values while the module

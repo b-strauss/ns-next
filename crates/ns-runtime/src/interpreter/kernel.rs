@@ -1330,9 +1330,6 @@ mod tests {
         ("WeakArray", "do:"),
         ("WeakArray", "keysAndValuesDo:"),
         ("WeakArray", "copyWith:"),
-        // `Ephemeron>>key:` asks the value leaf and signals its refusal
-        // before it sends the store on: no leaf answers for it.
-        ("Ephemeron", "key:"),
         // `WeakMap` is Newspeak over an `Array` of `Ephemeron`s: each
         // member probes its table by sends, and `at:put:` asks the value
         // leaf before it searches. No leaf answers for any of them.

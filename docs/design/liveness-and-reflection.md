@@ -909,7 +909,10 @@ decides the verdict of every class object of the space again,
 superclasses first, since the walk of `check_value_class` trusts the
 record of a value class above it (`redecide_every_value_class`), so that
 a recorded refusal goes where the enclosing object became a value and
-one is recorded where it stopped being one. A class *with*
+one is recorded where it stopped being one. Where something became a
+value, the commit then lets go of every value held weakly
+(`Heap::let_go_of_values`; [core-library.md](core-library.md), "Weak
+references"). A class *with*
 instances is held by the install's value check
 (`r[runtime.install.values]`; `interpreter/install/values.rs`), because
 §3.1.1 defines when an *object* is a value and an instance that passes

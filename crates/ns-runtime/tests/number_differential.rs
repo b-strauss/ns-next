@@ -3,8 +3,8 @@
 //! machine code computes on a number -- unboxed in a float register, kept
 //! in the raw area across a send, boxed into an `Array` or a slot, checked
 //! at a loop's entry -- is what the interpreter's leaves compute, at the
-//! bounds of every representation a number has; and a number stored into
-//! a `WeakArray` is the very object the frame goes on holding.
+//! bounds of every representation a number has; and a number handed to a
+//! `WeakArray` is refused as itself.
 //!
 //! The methods are drawn from a fixed seed, so a failure is reproducible:
 //! the assertion names the method whose lines differ and prints its
@@ -30,11 +30,12 @@ const SENDS_PER_METHOD: usize = 3000;
 /// The seed every method is drawn from.
 const SEED: u64 = 0x5EED_F10A_7000_0009;
 
-/// How many methods past `METHOD_COUNT` store into a `WeakArray`, drawn
-/// from a seed of their own so that the others stay as they were.
+/// How many methods past `METHOD_COUNT` hand their numbers to a
+/// `WeakArray`, drawn from a seed of their own so that the others stay as
+/// they were.
 const WEAK_METHOD_COUNT: usize = 40;
 
-/// The seed the methods that store into a `WeakArray` are drawn from.
+/// The seed the methods that hand numbers to a `WeakArray` are drawn from.
 const WEAK_SEED: u64 = 0x5EED_F10A_7000_0010;
 
 /// How many methods the program of loop-carried floats holds
@@ -220,12 +221,11 @@ impl Generator {
         (*self.random.pick(&["0", "0.0", "a", "1.5", "b"])).to_owned()
     }
 
-    /// The body of a method that stores its loop's accumulator into the
-    /// module's `WeakArray` each turn and, past a send of a factory -- a
-    /// frame node, at which a collection may run -- answers whether the
-    /// array holds the very object the accumulator does, and the
-    /// accumulator: a number the code holds unboxed stands for one object,
-    /// which the array keeps while the frame does.
+    /// The body of a method that hands its loop's accumulator to the
+    /// module's `WeakArray` each turn, which refuses every number, and,
+    /// past a send of a factory -- a frame node, at which a collection may
+    /// run -- answers the last refusal's text, which ends in the number
+    /// the array was handed, and the accumulator.
     fn weak_body(&mut self) -> String {
         let names = &["a", "b", "c", "accumulator"];
         let start = self.start();
@@ -234,14 +234,14 @@ impl Generator {
         let operations = self.random.between(2, 6);
         let operand = self.expression(operations - 1, names);
         format!(
-            "    | accumulator ::= {start}. turn ::= 0. |\n    \
+            "    | accumulator ::= {start}. refusal ::= nil. turn ::= 0. |\n    \
              [turn < {turns}] whileTrue: [\n      \
              accumulator:: accumulator {binary} {operand}.\n      \
-             weak at: 1 put: accumulator.\n      \
+             refusal:: self storeWeakly: accumulator.\n      \
              turn:: turn + 1.\n    \
              ].\n    \
              Opaque new.\n    \
-             ^((weak at: 1) == accumulator) printString , ' ' , accumulator printString\n"
+             ^refusal , ' ' , accumulator printString\n"
         )
     }
 
@@ -486,7 +486,7 @@ impl Generator {
 }
 
 /// The generated module, and each method's source by its index, the last
-/// `WEAK_METHOD_COUNT` of them storing into a `WeakArray`. Method
+/// `WEAK_METHOD_COUNT` of them handing numbers to a `WeakArray`. Method
 /// `m<n>:with:with:` is sent by `r<n>:with:with:times:`, which appends a
 /// line whenever the printed result differs from the one before, and by
 /// `d<n>`, which runs it on a few arguments in turn: its first ones most
@@ -636,6 +636,9 @@ fn assemble(
          ) (\n  \
          class Opaque = () ()\n\n\
          {methods}  \
+         storeWeakly: number = (\n    \
+         ^[weak at: 1 put: number. 'accepted'] on: Error do: [:error | error messageText]\n  \
+         )\n\n  \
          warm = (\n    \
          | values = {{'text'. #text. 7. 18446744073709551616. 2.5. 1 / 2. true. false. nil}}. |\n    \
          1 to: 50 do: [:round | values do: [:each | each == each]].\n  \

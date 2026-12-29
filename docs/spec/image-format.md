@@ -723,7 +723,15 @@ r[image.verify.weak-records]
     count, none, as the instance `withoutSlots` makes. An ephemeron record
     is written only under `Kernel Ephemeron`, and `Kernel Ephemeron` is
     the class of no other record. An ephemeron record holds exactly as
-    many values as its class has slots, the key first.
+    many values as its class has slots, the key first. Each value of a
+    weak-array record and an ephemeron record's key is `nil` or an object
+    that is no value
+    ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)), judged by
+    the classes as the image makes them: no immediate but `nil`, no value
+    written by value, no instance of a value class, whether or not its
+    record marks it under construction, and no class object whose
+    enclosing objects are values, a shipped class among them; and it is no
+    future, which would be judged only once it is resolved.
 
 r[image.verify.mixin-records]
 21. A mixin record is written only under `Kernel Mixin`, and `Kernel
@@ -1227,14 +1235,12 @@ strongly otherwise, wherever in the walk that strong path lies, and is
 written `nil` if not. An ephemeron's value and finalizer are walked only
 once its key is reached -- through another ephemeron's value too, however
 long the chain -- and an ephemeron whose key the graph never reaches is
-written with every field `nil`. A weak slot holding what takes no record
--- an immediate, a shipped name, or a value written by value -- is
-written as it is, whether or not anything else reaches it: a
-collection's timing is unspecified, and keeping what a collection might
-clear is never wrong. What a weak slot holds is still met by the walk for
-what it refuses: a weak slot holding the VM mirror or its class refuses
-the write as a strong one does
-([`image.write.refusals`](#r-image.write.refusals)).
+written with every field `nil`. What takes no record -- an immediate, a
+value written by value, an object of the shipped world that a shipped name
+names -- is a value, `nil` apart, which neither a weak slot nor an
+ephemeron's key holds
+([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)), so every
+weak word but `nil` names a record.
 
 r[image.write.lazy-slots]
 A lazy slot ([`semantics.slot.lazy`](language/semantics.md#r-semantics.slot.lazy))
@@ -1360,8 +1366,6 @@ refuses:
   -- `image encoding refuses Kernel Top as a value: no program may name it there, and the loader refuses an image that does`
   among them -- and a module's instance outside a frame's registers, with
   `image encoding refuses the module instance <module> outside a frame: it holds the core library's state`.
-  A weak slot holding the mirror or its class is refused as a strong one
-  is ([`image.write.weak`](#r-image.write.weak)).
 - **A shipped object no shipped name names**
   ([`image.verify.shipped-names`](#r-image.verify.shipped-names)): a class
   object compiled from shipped source that the shipped world does not

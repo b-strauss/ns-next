@@ -117,7 +117,11 @@ impl<'gc> Mutator<'gc> {
             .enumerate()
             .map(|(index, reparenting)| (self.heap.object_identity_key(reparenting.class), index))
             .collect();
-        let (classes, instances) = self.heap.classes_and_instances_over(
+        let crate::heap::Reached {
+            classes,
+            instances,
+            weak_holders,
+        } = self.heap.classes_and_instances_over(
             |candidate| fresh_by_id.contains_key(&candidate),
             |class| self.follows_a_reparenting(class, &reparented),
         );
@@ -204,6 +208,16 @@ impl<'gc> Mutator<'gc> {
         // value or stopped being one.
         if value_status_change.lost || value_status_change.gained {
             self.redecide_every_value_class();
+        }
+        // A value has no identity, so nothing holds one weakly: what became
+        // one leaves every weak holder, as though it had died. Judged by
+        // the chains as they are now, so an instance whose factory is still
+        // running counts, and before the migration, which then forwards no
+        // slot that is emptied.
+        if value_status_change.gained {
+            for holder in &weak_holders {
+                self.heap.let_go_of_values(*holder);
+            }
         }
         #[cfg(debug_assertions)]
         prediction.verify_against_commit(self, &classes);
@@ -2336,6 +2350,108 @@ mod tests {
           public capture: item = ( ^[ item ] )
         )
     "};
+
+    /// An install that makes instances values empties the weak words naming
+    /// them, in young and old holders of young and old instances alike,
+    /// the instances migrated to a new layout or not, and leaves every
+    /// other word: the remembered set stays exact, and both collectors go
+    /// over the holders afterwards.
+    #[cfg(debug_assertions)]
+    // spec: runtime.install
+    // spec: runtime.memory.weak
+    // spec: runtime.memory.ephemeron
+    // spec: vm.heap.weak-words-hold-no-value
+    // spec: vm.heap.remembered-set-exact
+    #[test]
+    fn what_an_install_makes_a_value_leaves_the_weak_holders_of_both_generations() {
+        for third in ["", " public third = 3."] {
+            let (mut interpreter, _, outer, item_class, old_item) =
+                values_instance("Pair", "first:second:", &[1, 2]);
+            let other_class = send(&mut interpreter, &outer, "Holder");
+            // A weak array of `[item, other]` and one ephemeron keyed by
+            // each, their values Strings nothing else reaches.
+            let hold = |interpreter: &mut Interpreter, item: &Root, other: &Root| {
+                interpreter.enter(|mutator| {
+                    let held = [mutator.fetch(item), mutator.fetch(other)];
+                    let weak_class = mutator.builtin_class(BuiltinClass::WeakArray);
+                    let ephemeron_class = mutator.builtin_class(BuiltinClass::Ephemeron);
+                    let weak = mutator.heap_mut().allocate_weak_array(weak_class, 2);
+                    let mut holders = vec![mutator.stash(Value::object(weak))];
+                    for (index, held) in held.into_iter().enumerate() {
+                        assert!(mutator.heap_mut().weak_array_set_element(weak, index, held));
+                        let value = mutator.new_string("guarded".to_string());
+                        let ephemeron = mutator.heap_mut().allocate_ephemeron(ephemeron_class, 3);
+                        let heap = mutator.heap_mut();
+                        assert!(heap.ephemeron_set_field(ephemeron, 0, held));
+                        assert!(heap.ephemeron_set_field(ephemeron, 1, Value::object(value)));
+                        assert!(heap.ephemeron_set_field(ephemeron, 2, Value::object(value)));
+                        holders.push(mutator.stash(Value::object(ephemeron)));
+                    }
+                    holders
+                })
+            };
+            let old_other = send(&mut interpreter, &other_class, "new");
+            let mut all = vec![hold(&mut interpreter, &old_item, &old_other)];
+            interpreter.collect_now();
+            // An old holder of young objects, and a young one of old ones.
+            let numbers = [1, 2].map(|number| integer_root(&mut interpreter, number));
+            let young_item = send_with(&mut interpreter, &item_class, "first:second:", &numbers);
+            let young_other = send(&mut interpreter, &other_class, "new");
+            all.push(hold(&mut interpreter, &old_item, &old_other));
+            interpreter.enter(|mutator| {
+                let weak = mutator.fetch(&all[0][0]).as_object().expect("a WeakArray");
+                let ephemeron = mutator.fetch(&all[0][1]).as_object().expect("an Ephemeron");
+                let item = mutator.fetch(&young_item);
+                let other = mutator.fetch(&young_other);
+                let heap = mutator.heap_mut();
+                assert!(heap.weak_array_set_element(weak, 0, item));
+                assert!(heap.weak_array_set_element(weak, 1, other));
+                assert!(heap.ephemeron_set_field(ephemeron, 0, item));
+            });
+            let header = format!(
+                "public class Pair first: aFirst second: aSecond = Value new (| public first = \
+                 aFirst. public second = aSecond.{third} |)"
+            );
+            assert_eq!(
+                install_header(&mut interpreter, &outer, &item_class, &header),
+                "installed"
+            );
+            interpreter.enter(|mutator| mutator.heap().verify_remembered_set());
+            let check = |when: &str, interpreter: &mut Interpreter| {
+                interpreter.enter(|mutator| {
+                    let heap = mutator.heap();
+                    for (holders, other) in all.iter().zip([&young_other, &old_other]) {
+                        let object = |root| mutator.fetch(root).as_object().expect("an object");
+                        let elements = heap
+                            .weak_array_elements(object(&holders[0]))
+                            .expect("a weak array");
+                        assert!(elements[0].is_nil(), "{when}: the element became a value");
+                        assert!(elements[1].as_object().is_some(), "{when}");
+                        assert!(
+                            elements[1]
+                                .as_object()
+                                .expect("an Other")
+                                .same(object(other)),
+                            "{when}: the other element stays"
+                        );
+                        let emptied = heap
+                            .ephemeron_fields(object(&holders[1]))
+                            .expect("an ephemeron");
+                        assert!(emptied.iter().all(|field| field.is_nil()), "{when}");
+                        let kept = heap
+                            .ephemeron_fields(object(&holders[2]))
+                            .expect("an ephemeron");
+                        assert!(kept.iter().all(|field| !field.is_nil()), "{when}");
+                    }
+                });
+            };
+            check("after the install", &mut interpreter);
+            interpreter.scavenge_now();
+            check("after a scavenge", &mut interpreter);
+            interpreter.collect_now();
+            check("after a collection", &mut interpreter);
+        }
+    }
 
     /// A migrated instance is replaced in an instance's slot, an `Array`, a
     /// closure's copied value, a running activation's receiver and

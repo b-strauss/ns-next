@@ -16213,9 +16213,9 @@ solves for every node after such a merge (below, and
    at the next way into a merge. A phi a fold or this repair relied on
    stays a `Float64` in every later choice, though a fold that drops a way
    back takes what grounded it, and a conversion whose input became one is
-   removed (`r[vm.machine.relied-on-float-stays]`). Such a value is the one kind that lives across a
-   frame node, in its raw slot; at a merge its place is its raw slot,
-   never its frame word.
+   removed (`r[vm.machine.relied-on-float-stays]`). Such a value is the one
+   kind that lives across a frame node, in its raw slot; at a merge its
+   place is its raw slot, never its frame word.
 
    Where the graph still leaves for the frame word, a `Float64` is
    written back tagged (`tag_write_backs`): at a frame node that does
@@ -16368,8 +16368,9 @@ the shadows and the marks at every interrupt point; and
 `tests/number_differential.rs` runs 240 methods of generated arithmetic
 over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at
 the 61-bit, 64-bit and `SmallFloat64` bounds, optimized and interpreted,
-the printed lines compared, 40 of them storing into a `WeakArray` the
-float the frame goes on holding; 60 methods whose loops carry `Float`s
+the printed lines compared, 40 of them handing a method that stores it
+into a `WeakArray`, which refuses it, the float the frame goes on
+holding; 60 methods whose loops carry `Float`s
 from turn to turn, rotated, swapped and more than the registers hold;
 and the probes, 80 methods whose loops run long enough for a copy
 compiled as a program's is -- its budget spent with a long run's

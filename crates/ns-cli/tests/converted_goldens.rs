@@ -141,11 +141,12 @@ const TO_NEWSPEAK3_SOURCE_AS_DATA: [&str; 1] =
 /// prints is Newspeak3's however its own module is written: converted,
 /// each runs otherwise than recorded, which `source_as_data_runs_otherwise`
 /// holds it to, so that the list stays exact.
-const SOURCE_AS_DATA: [&str; 86] = [
+const SOURCE_AS_DATA: [&str; 90] = [
     "library/mirror-builder/a_body_less_class_made_a_value_checks_its_instances",
     "library/mirror-builder/a_builder_of_a_removed_class_is_refused",
     "library/mirror-builder/a_changed_clause_list_pairs_levels_by_the_classes_its_clauses_name",
     "library/mirror-builder/a_changed_slot_initializer_reaches_only_new_instances",
+    "library/mirror-builder/a_class_made_a_value_leaves_no_weak_holder",
     "library/mirror-builder/a_class_object_made_during_the_evaluation_fails_the_commit",
     "library/mirror-builder/a_class_reparented_off_value_under_a_value_s_slot_is_refused",
     "library/mirror-builder/a_class_side_method_is_added_and_removed",
@@ -173,6 +174,7 @@ const SOURCE_AS_DATA: [&str; 86] = [
     "library/mirror-builder/a_module_and_an_edit_install_as_one",
     "library/mirror-builder/a_module_named_by_as_keeps_its_given_id",
     "library/mirror-builder/a_module_reparented_off_value_under_its_values_is_refused",
+    "library/mirror-builder/a_module_root_made_a_value_leaves_no_weak_holder",
     "library/mirror-builder/a_mutable_slot_added_to_a_value_class_with_instances_is_refused",
     "library/mirror-builder/a_nested_class_is_added",
     "library/mirror-builder/a_nested_class_is_replaced_and_its_instances_migrate",
@@ -198,6 +200,7 @@ const SOURCE_AS_DATA: [&str; 86] = [
     "library/mirror-builder/a_value_class_reparented_over_a_mutable_slot_is_refused",
     "library/mirror-builder/a_value_class_without_instances_takes_a_mutable_slot",
     "library/mirror-builder/a_version_change_is_installed_in_place",
+    "library/mirror-builder/a_weak_map_loses_the_entry_whose_key_became_a_value",
     "library/mirror-builder/an_access_change_is_installed",
     "library/mirror-builder/an_added_method_is_invisible_until_install",
     "library/mirror-builder/an_added_nested_class_with_a_clause",
@@ -211,6 +214,7 @@ const SOURCE_AS_DATA: [&str; 86] = [
     "library/mirror-builder/an_implicit_send_is_rebound_by_an_enclosing_edit",
     "library/mirror-builder/an_install_from_the_clause_of_a_creation_in_progress_is_refused",
     "library/mirror-builder/an_instance_whose_class_becomes_a_value_while_its_factory_runs_is_under_construction",
+    "library/mirror-builder/an_instance_whose_factory_runs_while_its_class_becomes_a_value_leaves_its_weak_slot",
     "library/mirror-builder/an_interrupted_initializer_raises_when_its_slots_changed",
     "library/mirror-builder/an_interrupted_initializer_runs_on_when_its_slots_stayed",
     "library/mirror-builder/an_old_closure_keeps_its_code",

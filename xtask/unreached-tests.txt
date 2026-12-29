@@ -3485,7 +3485,6 @@ ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_subclass_of_eph
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_subclass_of_ephemeron_reads_and_writes_through_its_accessors
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_array_answers_its_size_and_elements
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_array_forgets_an_object_after_a_collection
-ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_array_keeps_a_literal_while_its_body_lives
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_array_refuses_a_bad_index_or_size
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_map_answers_a_key_read_last_in_the_call
 ns-cli::debug_metadata debug_metadata::optimized::library/weak/a_weak_map_answers_what_it_was_given
@@ -3567,8 +3566,6 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_made
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
-ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_a_loop_carries_unchanged_stays_the_weakly_held_one
-ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_lives_across_a_send
@@ -3578,9 +3575,7 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_read
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_unary_self_send
-ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_stored_and_then_weakly_stored_is_one_float
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_through_a_trap
-ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_two_variables_hold_is_one_float
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_accumulator_of_unknown_kind_traps_once
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_accumulator_started_by_an_integer_stays_tagged
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_carrying_a_previous_and_a_current_float
@@ -3624,7 +3619,6 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/type_case_wi
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/types_changing_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/unrun_branch_taken_late
 ns-cli::debug_metadata debug_metadata::optimized::runtime/symbols/program_symbol_identity
-ns-cli::debug_metadata debug_metadata::optimized::runtime/symbols/program_symbols_are_weak
 ns-cli::debug_metadata debug_metadata::optimized::tool/manifest/a_project_reaches_its_modules_through_the_manifest
 ns-cli::debug_metadata debug_metadata::optimized::tool/manifest/a_range_no_version_matches_is_an_error_naming_the_versions
 ns-cli::debug_metadata debug_metadata::optimized::tool/manifest/a_request_main_makes_that_matches_several_versions_is_warned_of
@@ -4218,7 +4212,6 @@ ns-cli::debug_metadata debug_metadata::reference::library/weak/a_subclass_of_eph
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_subclass_of_ephemeron_reads_and_writes_through_its_accessors
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_array_answers_its_size_and_elements
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_array_forgets_an_object_after_a_collection
-ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_array_keeps_a_literal_while_its_body_lives
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_array_refuses_a_bad_index_or_size
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_map_answers_a_key_read_last_in_the_call
 ns-cli::debug_metadata debug_metadata::reference::library/weak/a_weak_map_answers_what_it_was_given
@@ -4300,8 +4293,6 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_made
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
-ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_a_loop_carries_unchanged_stays_the_weakly_held_one
-ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_a_weak_array_holds_lives_through_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_lives_across_a_send
@@ -4311,9 +4302,7 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_read
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_unary_self_send
-ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_stored_and_then_weakly_stored_is_one_float
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_through_a_trap
-ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_two_variables_hold_is_one_float
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_accumulator_of_unknown_kind_traps_once
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_accumulator_started_by_an_integer_stays_tagged
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_carrying_a_previous_and_a_current_float
@@ -4357,7 +4346,6 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/type_case_wi
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/types_changing_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/unrun_branch_taken_late
 ns-cli::debug_metadata debug_metadata::reference::runtime/symbols/program_symbol_identity
-ns-cli::debug_metadata debug_metadata::reference::runtime/symbols/program_symbols_are_weak
 ns-cli::debug_metadata debug_metadata::reference::tool/manifest/a_project_reaches_its_modules_through_the_manifest
 ns-cli::debug_metadata debug_metadata::reference::tool/manifest/a_range_no_version_matches_is_an_error_naming_the_versions
 ns-cli::debug_metadata debug_metadata::reference::tool/manifest/a_request_main_makes_that_matches_several_versions_is_warned_of
@@ -5617,7 +5605,7 @@ ns-runtime heap::tests::an_ephemeron_whose_key_the_last_scan_copies_after_it_is_
 ns-runtime heap::tests::an_ephemeron_whose_key_the_last_scan_reaches_after_it_is_kept_in_a_collection
 ns-runtime heap::tests::an_ephemeron_with_a_dead_key_is_mourned
 ns-runtime heap::tests::an_ephemeron_with_a_live_key_keeps_its_value
-ns-runtime heap::tests::an_ephemeron_with_an_immediate_or_nil_key_holds_its_value
+ns-runtime heap::tests::an_ephemeron_with_a_nil_key_holds_its_value
 ns-runtime heap::tests::an_evaluation_draws_from_its_own_counter_and_leaves_the_programs
 ns-runtime heap::tests::an_identity_hash_is_assigned_on_first_request_not_at_allocation
 ns-runtime heap::tests::an_instance_field_past_its_word_count_answers_none

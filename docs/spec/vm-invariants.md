@@ -580,6 +580,17 @@ answers only marked objects.
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron)
 
+r[vm.heap.weak-words-hold-no-value]
+A `WeakArray`'s slot and an ephemeron's key hold nil, an object that is
+no value, or a resolved future standing for either: the leaves that store
+one judge it right before the store, a load refuses an image holding any
+other, and the commit of an install that makes an object a value clears
+every such word naming it, in both generations, before anything runs.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
+[`runtime.install`](runtime.md#r-runtime.install)
+
 r[vm.heap.weak-settled-before-nursery-vacated]
 A scavenge forwards every young weak word to its object's copy or sets
 it to nil, and mourns each ephemeron whose key did not survive, before
@@ -4391,6 +4402,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | occupied-range check of marking | debug | Marking refuses every word it follows, and the clearing of weak slots every word it keeps, that names an offset outside the space's occupied ranges, so a stale or stray word is reported where it is first followed, not where it is next used. | `vm.heap.barrier`, `vm.heap.forwarding-table-exact`, `vm.handle.stored-only-when-current` |
 | block bound check | debug | Every object access through a handle checks the header -- refusing a forwarded or free format -- and that the index ends where the header's word count says. | `vm.heap.no-forwarder-reached`, `vm.heap.objects-never-grow`, `vm.heap.access-within-object` |
 | old fill check | debug | The image decoder checks at every placeholder fill that the stored word names an old object. | `vm.heap.old-allocations-born-remembered`, `vm.image.nothing-collects-while-placeholders` |
+| weak store check | debug | Every store of a `WeakArray`'s element and of an ephemeron's key asserts that what it stores is nil or no value, a resolved future judged by its value. | `vm.heap.weak-words-hold-no-value` |
 | new object poison check | debug | No word of a newly allocated closure, frame or boxed float may still be the nursery's poison when it is first read. | `vm.heap.allocation-initialized-before-read` |
 | precomputed guard check | debug | Each precomputed allocation header's guard is compared with the one a lookup of the object's class answers, and an instance header's under-construction mark with whether its class inherits from `Value`; setting the mark asserts the object is an ordinary instance. | `vm.heap.precomputed-header-matches`, `vm.heap.under-construction-only-on-value-instances` |
 | dispatch id recomputation | debug | Every read of an object's dispatch id recomputes it from the object's class and asserts that the header agrees. | `vm.dispatch.header-guard-stamped`, `vm.dispatch.reserved-guards`, `vm.image.code-runs-after-stamping` |

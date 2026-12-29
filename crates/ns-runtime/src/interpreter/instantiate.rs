@@ -2201,7 +2201,21 @@ pub(crate) fn initialize_checked_slot<'gc>(
 /// about everything this one accepts and that one unfolds, and they
 /// disagreed about `Value new` until 2026-09-23.
 pub(crate) fn is_a_value<'gc>(mutator: &Mutator<'gc>, object: ObjectReference<'gc>) -> bool {
-    is_a_value_in(mutator, object, &CurrentView(mutator.heap()))
+    is_a_value_in(mutator.heap(), object, &CurrentView(mutator.heap()))
+}
+
+/// Whether `held` may stand in no weak holder -- a `WeakArray`'s slot or an
+/// ephemeron's key: every value but `nil`, which has no identity, so that
+/// whether nothing else reaches it is no question about it. A resolved
+/// future is judged by its value; an instance of a value class still under
+/// construction counts as a value, since it is one once its factory has
+/// returned. The predicate is `is_a_value`'s, asked of the heap alone.
+pub(crate) fn is_a_weakly_held_value<'gc>(heap: &Heap<'gc>, held: Value<'gc>) -> bool {
+    let held = super::future::seen_through(heap, held);
+    match held.as_object() {
+        Some(object) => is_a_value_in(heap, object, &CurrentView(heap)),
+        None => !held.is_nil(),
+    }
 }
 
 /// What the value predicate asks of a class object beyond what the heap
@@ -2251,13 +2265,12 @@ impl<'gc> ValueView<'gc> for CurrentView<'_, 'gc> {
 /// `is_a_value` over `view`: whether `object` is a value object when its
 /// classes are as `view` answers them.
 pub(crate) fn is_a_value_in<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     object: ObjectReference<'gc>,
     view: &impl ValueView<'gc>,
 ) -> bool {
-    let heap = mutator.heap();
     if heap.is_class(object) {
-        return class_object_is_a_value_in(mutator, object, view);
+        return class_object_is_a_value_in(heap, object, view);
     }
     view.inherits_value(heap.object_class(object))
 }
@@ -2280,16 +2293,15 @@ pub(crate) fn class_object_is_a_value<'gc>(
     mutator: &Mutator<'gc>,
     class: ClassReference<'gc>,
 ) -> bool {
-    class_object_is_a_value_in(mutator, class, &CurrentView(mutator.heap()))
+    class_object_is_a_value_in(mutator.heap(), class, &CurrentView(mutator.heap()))
 }
 
 /// `class_object_is_a_value` over `view`.
 fn class_object_is_a_value_in<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     class: ClassReference<'gc>,
     view: &impl ValueView<'gc>,
 ) -> bool {
-    let heap = mutator.heap();
     // An enclosing object is always an instance, never a class object, so
     // this does not recurse -- and an image that claims otherwise gets
     // `false`, the answer that refuses rather than accepts.

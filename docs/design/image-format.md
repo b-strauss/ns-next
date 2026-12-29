@@ -1087,27 +1087,25 @@ naming `Kernel WeakArray`; and `OBJECT_EPHEMERON` (13), a `u32` field count
 and that many values, the key first, under a header naming `Kernel
 Ephemeron`. **The encoder writes what a collection would keep**
 (`r[image.write.weak]`; `GraphTable::build`, `GraphTable::weakly_held` in
-`encode.rs`). The exception is what takes no record: a weak word holding an
-immediate, a
-shipped name or an object written by value -- a `LargeInteger`, a boxed
-`Float`, a `Fraction` -- is written as it is whether or not anything else
-reaches it, since a collection's timing is unspecified and keeping more
-than one would is never wrong. An ephemeron's key holds none of them in a
-program: `Ephemeron>>key:` refuses a value, and every shipped object a
-key could otherwise name is one -- a module's instance, since every
-shipped root is `= Value`, and a shipped class, whose enclosing object
-that instance is; the encoder would write one as it is all the same. What a weak
-array's slot or an ephemeron's key holds is still met by the walk, so an
-unnamed shipped class or the VM mirror there refuses the image as a
-strongly held one does; an ephemeron's value and finalizer are met only
-once its key is reached, so one that only a mourned ephemeron holds there
-refuses nothing, and nothing of it is written either way. The decoder
-holds each record to its header both ways (`r[image.verify.weak-records]`:
-`WeakArrayRecordMismatch`, `WeakArrayInstanceFieldCount`,
-`EphemeronRecordMismatch`, `EphemeronFieldCount`). Nothing is cleared
-at load (`r[image.load.weak]`), since the decoder never collects ("The image
-under generations"), and `inspect` prints the records as "weak array [...]" and
-"ephemeron {...}" ([core-library.md](core-library.md), "Weak
+`encode.rs`): a weak word whose object has a record names it, and every
+other is `nil`. What takes no record is a value, `nil` apart -- an
+immediate, a `LargeInteger`, a boxed `Float`, a `Fraction`, and every
+object a shipped name names, a module's instance since every shipped root
+is `= Value` and a shipped class since that instance is its enclosing
+object --, and neither a `WeakArray`'s slot nor an `Ephemeron`'s key holds
+one (`r[runtime.memory.weak]`). So the walk passes a weak word by. An
+ephemeron's value and finalizer are met only once its key is reached, so
+one that only a mourned ephemeron holds there refuses nothing, and nothing
+of it is written either way. The decoder holds each record to its header both
+ways (`r[image.verify.weak-records]`: `WeakArrayRecordMismatch`,
+`WeakArrayInstanceFieldCount`, `EphemeronRecordMismatch`,
+`EphemeronFieldCount`), and refuses a weak word that holds a value or a
+future, judged by the classes as the image makes them once they are linked and
+before any decoded code runs (`check_weakly_held`: `WeakSlotHoldsAValue`,
+`EphemeronKeyIsAValue`), so that whatever the encoder writes, loads. Nothing
+is cleared at load (`r[image.load.weak]`), since the decoder never collects
+("The image under generations"), and `inspect` prints the records as "weak
+array [...]" and "ephemeron {...}" ([core-library.md](core-library.md), "Weak
 references").
 
 **A reified mixin is a record of its own**, `OBJECT_MIXIN` (body tag 14;
@@ -3327,10 +3325,7 @@ shipped world.
   the object or the key, as Primordial Soup's serializer does
   (`prior-art/primordialsoup/newspeak/Serialization.ns:548-561, 718-726,
   793-795`), so a snapshot carries no object only weak references hold.
-  What takes no record -- an immediate, a shipped name, a value written by
-  value -- is kept whether or not anything else reaches it: keeping more
-  than a collection would is never wrong, since a collection's timing is
-  unspecified.
+  What takes no record is a value, which no weak word holds.
 - **A reified mixin is a record naming its mixin, not its id** (designed
   with the user on 2026-10-17, built on 2026-10-18; "A reified mixin is a
   record of its own"): `OBJECT_MIXIN` (14), the next free body tag, the

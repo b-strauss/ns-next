@@ -1,0 +1,7 @@
+rules = ["runtime.memory.weak", "semantics.slot.simultaneous"]
+stdout = '''
+at:put: requires an object that is not a value, got 2e+300
+at:put: requires an object that is not a value, got 'text'
+accepted
+2 true
+'''

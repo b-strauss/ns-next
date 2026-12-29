@@ -67,7 +67,7 @@ class AVariableKeepsNothingAfterItsLastRead = Object new () (
 
   secondValueIn: weak kernel: kernel = (
     |
-      value ::= 7.
+      value ::= Array new: 1.
     |
     weak at: 1 put: value.
     value:: Object new.

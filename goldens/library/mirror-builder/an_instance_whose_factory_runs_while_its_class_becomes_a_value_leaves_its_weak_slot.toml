@@ -1,0 +1,7 @@
+rules = ["runtime.install", "semantics.value.under-construction", "runtime.memory.weak", "runtime.memory.ephemeron"]
+stdout = '''
+false false
+true true nil
+cannot tell whether an instance of Pair is a value: it is still under construction, and an instance of a value class is a value only once its factory has returned
+2 true
+'''

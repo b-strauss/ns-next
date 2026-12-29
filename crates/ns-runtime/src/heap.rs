@@ -945,6 +945,19 @@ pub(crate) struct StackExtent {
     innermost: u32,
 }
 
+/// What an install's one walk of the space finds
+/// (`Heap::classes_and_instances_over`), each in the space's order.
+pub(crate) struct Reached<'gc> {
+    /// The class objects over a mixin the install replaces.
+    pub(crate) classes: Vec<ClassReference<'gc>>,
+    /// The instances of those classes.
+    pub(crate) instances: Vec<ObjectReference<'gc>>,
+    /// Every `WeakArray` and `Ephemeron`, whatever they hold: which of
+    /// their objects become values is known only once the install has built
+    /// its chains.
+    pub(crate) weak_holders: Vec<ObjectReference<'gc>>,
+}
+
 /// The optimized copy a trap threw a frame out of, and when: what decides
 /// how long the frame stays out of that copy (`jit::held_out_of`). Names
 /// no object, frame or body, so that nothing has to rewrite it.
@@ -5765,13 +5778,18 @@ impl<'gc> Heap<'gc> {
     /// Answers whether the write happened, mirroring `array_set_element`.
     /// Through the write barrier like every store: an old weak array naming
     /// a young object must be remembered, so that a scavenge forwards or
-    /// clears the word.
+    /// clears the word. `value` is `nil` or no value, which the leaf that
+    /// stores it decides (`builtins/weak.rs`) and a debug build checks here.
     pub fn weak_array_set_element(
         &mut self,
         object: ObjectReference<'gc>,
         index: usize,
         value: Value<'gc>,
     ) -> bool {
+        debug_assert!(
+            !crate::interpreter::instantiate::is_a_weakly_held_value(self, value),
+            "internal: a weak array holds no value but nil"
+        );
         self.set_pointer_word(object, Format::WeakPointers, index, value)
     }
 
@@ -5800,13 +5818,19 @@ impl<'gc> Heap<'gc> {
     /// Answers whether the write happened, mirroring `instance_set_field`.
     /// Through the write barrier like every store: an old ephemeron naming
     /// a young object must be remembered, so that a scavenge forwards the
-    /// word or mourns the ephemeron.
+    /// word or mourns the ephemeron. A key is `nil` or no value, which the
+    /// leaf that stores it decides (`builtins/weak.rs`) and a debug build
+    /// checks here.
     pub fn ephemeron_set_field(
         &mut self,
         object: ObjectReference<'gc>,
         index: usize,
         value: Value<'gc>,
     ) -> bool {
+        debug_assert!(
+            index != 0 || !crate::interpreter::instantiate::is_a_weakly_held_value(self, value),
+            "internal: an ephemeron's key is no value but nil"
+        );
         self.set_pointer_word(object, Format::Ephemeron, index, value)
     }
 
@@ -9337,7 +9361,9 @@ impl<'gc> Heap<'gc> {
     /// Every class object whose chain -- the class and its superclass
     /// links -- holds an application `replaced` answers true for (by the
     /// application's mixin's id), and every object whose class word
-    /// names one of them, in one walk of the space; changes nothing.
+    /// names one of them, in one walk of the space, which finds every
+    /// `WeakArray` and `Ephemeron` as well, of which the install empties
+    /// what it makes values (`Reached`); changes nothing.
     ///
     /// The install's walk: there is no registry of a mixin's applications
     /// or a class's instances, so the space is the one place that holds
@@ -9356,7 +9382,7 @@ impl<'gc> Heap<'gc> {
         &self,
         replaced: impl Fn(MixinId) -> bool,
         reparented: impl Fn(ClassReference<'gc>) -> bool,
-    ) -> (Vec<ClassReference<'gc>>, Vec<ObjectReference<'gc>>) {
+    ) -> Reached<'gc> {
         // Per class object, by offset, whether its chain holds a replaced
         // level: every instance of a class asks the same question.
         let mut verdicts: IdentityMap<u64, bool> = IdentityMap::default();
@@ -9379,6 +9405,7 @@ impl<'gc> Heap<'gc> {
         };
         let mut classes = Vec::new();
         let mut instances = Vec::new();
+        let mut weak_holders = Vec::new();
         let words = self.space.words();
         for range in self.space.occupied() {
             let mut position = range.start / 8;
@@ -9393,12 +9420,48 @@ impl<'gc> Heap<'gc> {
                 if format == Format::Class && over(object) {
                     classes.push(object);
                 }
+                if matches!(format, Format::WeakPointers | Format::Ephemeron) {
+                    weak_holders.push(object);
+                }
                 if over(self.object_class(object)) {
                     instances.push(object);
                 }
             }
         }
-        (classes, instances)
+        Reached {
+            classes,
+            instances,
+            weak_holders,
+        }
+    }
+
+    /// Lets go of every value `holder` holds weakly, a `WeakArray` or an
+    /// `Ephemeron`, as though it had died: a slot naming one becomes `nil`,
+    /// and an ephemeron keyed by one loses its key, its value and its
+    /// finalizer (`Reached::weak_holders`). `nil` is stored, which needs no
+    /// barrier; the holder stays remembered until a scavenge drops it, as
+    /// after a program's own store of `nil`.
+    pub(crate) fn let_go_of_values(&mut self, holder: ObjectReference<'gc>) {
+        use crate::interpreter::instantiate::is_a_weakly_held_value;
+        if let Some(key) = self.ephemeron_field(holder, 0) {
+            if is_a_weakly_held_value(self, key) {
+                let fields = self
+                    .ephemeron_fields(holder)
+                    .map_or(0, |fields| fields.len());
+                for index in 0..fields {
+                    self.ephemeron_set_field(holder, index, Value::nil());
+                }
+            }
+            return;
+        }
+        for index in 0..self.weak_array_size(holder).unwrap_or(0) {
+            let held = self
+                .weak_array_element(holder, index)
+                .expect("internal: a weak array has the slots its size counts");
+            if is_a_weakly_held_value(self, held) {
+                self.weak_array_set_element(holder, index, Value::nil());
+            }
+        }
     }
 
     /// Hands every object of the space to `visit`, in the space's order:
@@ -17499,7 +17562,7 @@ mod tests {
     }
 
     /// A collection keeps what something else holds strongly, forgets an
-    /// object only the weak array holds, and leaves an immediate alone.
+    /// object only the weak array holds, and leaves nil alone.
     // spec: vm.heap.weak-settled-before-compaction
     #[test]
     fn a_weak_array_keeps_a_strongly_held_object_and_forgets_the_rest() {
@@ -17510,11 +17573,7 @@ mod tests {
         let forgotten = heap.allocate_instance(class, 0);
         let held = heap.allocate_instance(class, 0);
         let weak = heap.allocate_weak_array(weak_class, 3);
-        let elements = [
-            Value::object(held),
-            Value::object(forgotten),
-            Value::small_integer(7),
-        ];
+        let elements = [Value::object(held), Value::object(forgotten), Value::nil()];
         for (index, element) in elements.into_iter().enumerate() {
             assert!(heap.weak_array_set_element(weak, index, element));
         }
@@ -17534,12 +17593,42 @@ mod tests {
             elements[1].is_nil(),
             "an object only the array held is gone"
         );
-        assert_eq!(elements[2].as_small_integer(), Some(7));
+        assert!(elements[2].is_nil());
         assert!(names(
             heap.weak_array_element(weak, 0).unwrap_or(Value::nil()),
             held
         ));
         assert!(heap.weak_array_element(weak, 3).is_none());
+    }
+
+    /// A value but nil never reaches a weak word: the leaves that store one
+    /// refuse it before, and a debug build holds every store to that.
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a weak array holds no value but nil")]
+    // spec: vm.heap.weak-words-hold-no-value
+    // spec: runtime.memory.weak
+    #[test]
+    fn a_value_stored_into_a_weak_array_is_a_defect() {
+        let mut heap = Heap::new();
+        let class = named_class(&mut heap, "WeakArray");
+        let weak = heap.allocate_weak_array(class, 1);
+        heap.weak_array_set_element(weak, 0, Value::small_integer(7));
+    }
+
+    /// The same of an ephemeron's key, whose value and finalizer hold any
+    /// object.
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "an ephemeron's key is no value but nil")]
+    // spec: vm.heap.weak-words-hold-no-value
+    // spec: runtime.memory.ephemeron
+    #[test]
+    fn a_value_stored_as_an_ephemerons_key_is_a_defect() {
+        let mut heap = Heap::new();
+        let class = named_class(&mut heap, "Ephemeron");
+        let ephemeron = heap.allocate_ephemeron(class, 3);
+        assert!(heap.ephemeron_set_field(ephemeron, 1, Value::small_integer(7)));
+        assert!(heap.ephemeron_set_field(ephemeron, 2, Value::small_integer(7)));
+        heap.ephemeron_set_field(ephemeron, 0, Value::small_integer(7));
     }
 
     /// A live key keeps the ephemeron's value alive, though nothing else
@@ -17601,41 +17690,34 @@ mod tests {
         assert!(fields.iter().all(|field| field.is_nil()));
     }
 
-    /// An immediate or nil key is never collected, so the value it guards
-    /// is held strongly.
+    /// A nil key is never collected, so the value it guards is held
+    /// strongly.
     #[test]
-    fn an_ephemeron_with_an_immediate_or_nil_key_holds_its_value() {
+    fn an_ephemeron_with_a_nil_key_holds_its_value() {
         let mut heap = Heap::new();
         let class = named_class(&mut heap, "Object");
         let ephemeron_class = named_class(&mut heap, "Ephemeron");
-        let mut roots = Vec::new();
-        for (key, payload) in [(Value::nil(), 1), (Value::small_integer(7), 2)] {
-            let value = heap.allocate_instance(class, 1);
-            assert!(heap.instance_set_field(value, 0, Value::small_integer(payload)));
-            let ephemeron = heap.allocate_ephemeron(ephemeron_class, 3);
-            assert!(heap.ephemeron_set_field(ephemeron, 0, key));
-            assert!(heap.ephemeron_set_field(ephemeron, 1, Value::object(value)));
-            roots.push(Value::object(ephemeron));
-        }
-        let [mut first, mut second] = [roots[0], roots[1]];
-        heap.collect_for_test(&mut [&mut first, &mut second]);
-        for (ephemeron, key, payload) in [(first, None, 1), (second, Some(7), 2)] {
-            let ephemeron = rooted(ephemeron);
-            let key_read = heap
-                .ephemeron_field(ephemeron, 0)
-                .expect("an ephemeron has a key");
-            assert_eq!(key_read.as_small_integer(), key);
-            assert_eq!(key_read.is_nil(), key.is_none());
-            let value = rooted(
-                heap.ephemeron_field(ephemeron, 1)
-                    .expect("an ephemeron has a value"),
-            );
-            assert_eq!(
-                heap.instance_field(value, 0)
-                    .and_then(Value::as_small_integer),
-                Some(payload)
-            );
-        }
+        let value = heap.allocate_instance(class, 1);
+        assert!(heap.instance_set_field(value, 0, Value::small_integer(1)));
+        let ephemeron = heap.allocate_ephemeron(ephemeron_class, 3);
+        assert!(heap.ephemeron_set_field(ephemeron, 1, Value::object(value)));
+        let mut root = Value::object(ephemeron);
+        heap.collect_for_test(&mut [&mut root]);
+        let ephemeron = rooted(root);
+        assert!(
+            heap.ephemeron_field(ephemeron, 0)
+                .expect("an ephemeron has a key")
+                .is_nil()
+        );
+        let value = rooted(
+            heap.ephemeron_field(ephemeron, 1)
+                .expect("an ephemeron has a value"),
+        );
+        assert_eq!(
+            heap.instance_field(value, 0)
+                .and_then(Value::as_small_integer),
+            Some(1)
+        );
     }
 
     /// 512 ephemerons, each one's value the next one's key: while the first
@@ -19779,7 +19861,7 @@ mod tests {
     fn a_record_of_fields_filled_in_place_is_the_block_its_allocation_writes() {
         let mut heap = frame_heap();
         let class = named_class(&mut heap, "Thing");
-        let values = [Value::small_integer(7), Value::nil(), Value::object(class)];
+        let held = heap.allocate_instance(class, 0);
         for format in [
             PlaceholderFormat::Instance,
             PlaceholderFormat::InstanceUnderConstruction,
@@ -19787,6 +19869,12 @@ mod tests {
             PlaceholderFormat::WeakArray,
             PlaceholderFormat::Ephemeron,
         ] {
+            // A weak word holds no value.
+            let first = match format {
+                PlaceholderFormat::WeakArray | PlaceholderFormat::Ephemeron => Value::object(held),
+                _ => Value::small_integer(7),
+            };
+            let values = [first, Value::nil(), Value::object(held)];
             let placeholder = heap.allocate_placeholder(class, values.len());
             heap.shape_placeholder(placeholder, class, 42, format);
             for (index, value) in values.iter().enumerate() {
@@ -22368,11 +22456,7 @@ mod tests {
         let forgotten = heap.allocate_string(class, crate::CodePoints::from("forgotten"));
         let weak = heap.allocate_weak_array(class, 3);
         assert!(space::is_young(weak.offset));
-        let elements = [
-            Value::object(kept),
-            Value::object(forgotten),
-            Value::small_integer(7),
-        ];
+        let elements = [Value::object(kept), Value::object(forgotten), Value::nil()];
         for (index, element) in elements.into_iter().enumerate() {
             assert!(heap.weak_array_set_element(weak, index, element));
         }
@@ -22393,7 +22477,7 @@ mod tests {
             elements[1].is_nil(),
             "an object only the array held is gone"
         );
-        assert_eq!(elements[2].as_small_integer(), Some(7));
+        assert!(elements[2].is_nil());
         verify_remembered_set_if_debug(&heap);
     }
 

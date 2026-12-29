@@ -4262,7 +4262,7 @@ const WEAK_HOLDER: &str = indoc! {"
         weak:: platform kernel WeakArray new: 3.
         weak at: 1 put: held.
         weak at: 2 put: Object new.
-        weak at: 3 put: 7.
+        weak at: 3 put: weak.
         bare:: platform kernel WeakArray withoutSlots.
       )
 
@@ -4357,8 +4357,8 @@ fn same_value_object<'gc>(value: Value<'gc>, other: Value<'gc>) -> bool {
 
 /// The encoder writes what a collection would keep: the object the
 /// holder's `held` slot reaches too stays, the one only the weak array
-/// reaches is written `nil`, and the integer, which no collection clears,
-/// stays. `WeakArray withoutSlots`, an ordinary instance of the class,
+/// reaches is written `nil`, and the weak array itself, which it holds
+/// too, stays. `WeakArray withoutSlots`, an ordinary instance of the class,
 /// travels as one.
 // spec: image.graph.record
 // spec: image.load.weak
@@ -4380,7 +4380,7 @@ fn a_weak_array_round_trips_its_strongly_reached_elements() {
             "the strongly held object"
         );
         assert!(elements[1].is_nil(), "the object held only weakly");
-        assert_eq!(elements[2].as_small_integer(), Some(7));
+        assert!(same_value_object(elements[2], Value::object(weak)));
         let bare = object(holder_field(mutator, holder, 4));
         assert!(heap.object_class(bare).same(weak_array_class));
         assert_eq!(heap.weak_array_size(bare), None);
@@ -4506,58 +4506,6 @@ fn an_ephemeron_whose_key_is_reached_only_through_another_ephemeron_is_written_a
     });
 }
 
-/// What takes no record is written as it is where it stands weakly: a
-/// weak array's slots holding a shipped class, a `LargeInteger` and a
-/// `Fraction`, which nothing else in the graph reaches, keep them. An
-/// ephemeron's key is never a value (`key:` refuses one), so a weak array
-/// is where a program puts them.
-// spec: image.write.weak
-#[test]
-fn a_weak_word_holding_what_takes_no_record_is_written_as_it_is() {
-    let (mut interpreter, class) = load(indoc! {"
-        class Holder = Object new (
-          | public weak |
-        ) (
-          public fill: platform = (
-            weak:: platform kernel WeakArray new: 3.
-            weak at: 1 put: Array.
-            weak at: 2 put: (10 raisedTo: 30).
-            weak at: 3 put: 1 / 3.
-          )
-        ) : ()
-    "});
-    let holder = expect_ok(interpreter.instantiate(&class, &[]), "Holder new");
-    let platform = interpreter.platform();
-    expect_ok(
-        interpreter.send(&holder, Symbol::intern("fill:"), &[platform]),
-        "fill:",
-    );
-    let bytes = interpreter.enter(|mutator| {
-        let class = class_reference(mutator, &class);
-        let holder = mutator.fetch(&holder);
-        snapshot_one(mutator, false, "t.ns", class, &[holder]).expect("snapshot")
-    });
-    let mut loaded = image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
-    loaded.interpreter.enter(|mutator| {
-        let heap = mutator.heap();
-        let holder = object(mutator.fetch(&loaded.roots[0]));
-        let array_class = Value::object(mutator.builtin_class(BuiltinClass::Array));
-        let weak = object(holder_field(mutator, holder, 0));
-        let elements = heap
-            .weak_array_elements(weak)
-            .expect("a weak array decodes as one");
-        assert!(
-            same_value_object(elements[0], array_class),
-            "the shipped class"
-        );
-        assert_eq!(
-            heap.describe(elements[1]),
-            "1000000000000000000000000000000"
-        );
-        assert_eq!(heap.describe(elements[2]), "(1/3)");
-    });
-}
-
 /// `inspect` reads both records as the loader does and shows their values.
 /// `fillReached:` gives `held` a new object, so the one the weak array
 /// held first is reached by nothing else and shows as `nil`.
@@ -4582,14 +4530,10 @@ fn inspect_shows_a_weak_array_and_an_ephemeron() {
         snapshot_one(mutator, false, "t.ns", class, &[instance]).expect("snapshot")
     });
     let report = image::inspect::inspect(&bytes).expect("inspect");
-    let shown = |expected: &str| {
-        report
-            .graph_objects
-            .iter()
-            .any(|object| object.ends_with(expected))
-    };
     assert!(
-        shown("Kernel WeakArray, hash 0, weak array [nil, nil, 7]"),
+        report.graph_objects.iter().any(|object| {
+            object.contains("Kernel WeakArray, hash 0, weak array [nil, nil, object ")
+        }),
         "{:?}",
         report.graph_objects
     );
@@ -6247,8 +6191,7 @@ fn a_crafted_weak_array_and_ephemeron_decode_to_their_values() {
         writer.write_u32(2);
         writer.write_u8(VALUE_OBJECT_ID);
         writer.write_u32(1);
-        writer.write_u8(VALUE_SMALL_INTEGER);
-        writer.write_i64(5);
+        writer.write_u8(VALUE_NIL);
         writer.write_shipped(EPHEMERON_NAME);
         writer.write_u32(2); // identity hash
         writer.write_u8(OBJECT_EPHEMERON);
@@ -6264,7 +6207,7 @@ fn a_crafted_weak_array_and_ephemeron_decode_to_their_values() {
         let ephemeron = graph.objects[1];
         let elements = heap.weak_array_elements(weak).expect("a weak array");
         assert!(same_value_object(elements[0], Value::object(ephemeron)));
-        assert_eq!(elements[1].as_small_integer(), Some(5));
+        assert!(elements[1].is_nil());
         assert_eq!(heap.object_identity_hash(weak), 1);
         assert_eq!(heap.object_shape(ephemeron), ObjectShape::Ephemeron);
         let fields = heap.ephemeron_fields(ephemeron).expect("an ephemeron");
@@ -6273,6 +6216,123 @@ fn a_crafted_weak_array_and_ephemeron_decode_to_their_values() {
         assert!(fields[2].is_nil());
         assert_eq!(heap.object_identity_hash(ephemeron), 2);
     });
+}
+
+/// What a weak array's slot and an ephemeron's key hold is `nil` or an
+/// object that is no value: `WeakArray` and `Ephemeron` refuse a value and
+/// judge a future by its own, so a record holding either is refused, in
+/// the second slot as in the first, for a value of every kind a record
+/// can write -- an immediate, one written by value, a string's record, a
+/// program value class's instance, one still under construction among
+/// them, that class itself and a shipped one, which are values as their
+/// enclosing objects are.
+// spec: image.verify.weak-records
+#[test]
+fn a_weakly_held_value_is_refused() {
+    type Written = fn(&mut encode::Writer);
+    let values: [(&str, Written); 9] = [
+        ("an Integer", |writer| {
+            writer.write_u8(VALUE_SMALL_INTEGER);
+            writer.write_i64(5);
+        }),
+        ("a Float", |writer| {
+            writer.write_u8(VALUE_FLOAT);
+            writer.write_f64(2.0e300);
+        }),
+        ("true", |writer| writer.write_u8(VALUE_TRUE)),
+        ("a String", |writer| {
+            writer.write_u8(VALUE_OBJECT_ID);
+            writer.write_u32(1);
+        }),
+        ("a value class's instance", |writer| {
+            writer.write_u8(VALUE_OBJECT_ID);
+            writer.write_u32(2);
+        }),
+        ("one under construction", |writer| {
+            writer.write_u8(VALUE_OBJECT_ID);
+            writer.write_u32(4);
+        }),
+        ("a program class", |writer| {
+            writer.write_u8(VALUE_OBJECT_ID);
+            writer.write_u32(5);
+        }),
+        ("a shipped class", |writer| {
+            writer.write_u8(VALUE_CLASS_TAG);
+            writer.write_shipped(OBJECT_NAME);
+        }),
+        ("a future", |writer| {
+            writer.write_u8(VALUE_OBJECT_ID);
+            writer.write_u32(3);
+        }),
+    ];
+    for (name, write) in values {
+        for ephemeron in [false, true] {
+            let bytes = class_records(7, |writer| {
+                writer.write_shipped(if ephemeron {
+                    EPHEMERON_NAME
+                } else {
+                    WEAK_ARRAY_NAME
+                });
+                writer.write_u32(0);
+                if ephemeron {
+                    writer.write_u8(OBJECT_EPHEMERON);
+                    writer.write_u32(3);
+                } else {
+                    writer.write_u8(OBJECT_WEAK_ARRAY);
+                    writer.write_u32(3);
+                    writer.write_u8(VALUE_NIL);
+                }
+                write(writer);
+                writer.write_u8(VALUE_NIL);
+                if ephemeron {
+                    writer.write_u8(VALUE_NIL);
+                }
+                writer.write_shipped(STRING_NAME); // 1
+                writer.write_u32(0);
+                writer.write_u8(OBJECT_STRING);
+                writer.write_str("held");
+                let instance = |writer: &mut encode::Writer, body: u8| {
+                    writer.write_u8(CLASS_RECORD);
+                    writer.write_u32(5);
+                    writer.write_u32(0);
+                    writer.write_u8(body);
+                    writer.write_u32(0); // no fields
+                };
+                instance(writer, OBJECT_INSTANCE); // 2
+                writer.write_shipped(FUTURE_IMPLEMENTATION_NAME); // 3
+                writer.write_u32(0);
+                writer.write_u8(OBJECT_INSTANCE);
+                writer.write_u32(2);
+                writer.write_u8(VALUE_NIL);
+                writer.write_u8(VALUE_SMALL_INTEGER);
+                writer.write_i64(0);
+                instance(writer, OBJECT_INSTANCE_UNDER_CONSTRUCTION); // 4
+                class_record(writer, 6, 0, |writer| {
+                    writer.write_boolean(true);
+                    writer.write_shipped(VALUE_NAME); // superclass: Value
+                    writer.write_boolean(false); // no enclosing object
+                    writer.write_boolean(false); // no declaring class
+                }); // 5
+                metaclass_record(writer, 5); // 6
+            });
+            let error = GraphFixture::new().decode_error(&bytes);
+            let (expected, text) = if ephemeron {
+                (
+                    decode::DecodeError::EphemeronKeyIsAValue,
+                    "an ephemeron record is keyed by a value or a future, but an Ephemeron's \
+                     key is nil or an object that is no value",
+                )
+            } else {
+                (
+                    decode::DecodeError::WeakSlotHoldsAValue { index: 1 },
+                    "a weak-array record holds a value or a future in slot 2, but a WeakArray \
+                     holds nil or an object that is no value",
+                )
+            };
+            assert_eq!(error, expected, "{name}");
+            assert_eq!(error.to_string(), text, "{name}");
+        }
+    }
 }
 
 /// A whole image whose weak array and ephemeron are the only holders of
@@ -6296,8 +6356,7 @@ fn a_loaded_weak_array_and_ephemeron_hold_what_their_records_wrote() {
     writer.write_u32(2);
     writer.write_u8(VALUE_OBJECT_ID);
     writer.write_u32(2);
-    writer.write_u8(VALUE_SMALL_INTEGER);
-    writer.write_i64(5);
+    writer.write_u8(VALUE_NIL);
     writer.write_shipped(EPHEMERON_NAME); // 1: the ephemeron
     writer.write_u32(2);
     writer.write_u8(OBJECT_EPHEMERON);
@@ -6331,7 +6390,7 @@ fn a_loaded_weak_array_and_ephemeron_hold_what_their_records_wrote() {
             3,
             "the weakly held element is kept"
         );
-        assert_eq!(elements[1].as_small_integer(), Some(5));
+        assert!(elements[1].is_nil());
         let fields = heap
             .ephemeron_fields(object(mutator.fetch(&ephemeron)))
             .expect("an ephemeron");
@@ -14357,69 +14416,6 @@ fn a_frame_running_code_no_module_carries_is_refused() {
              carries compiled"
         )
     );
-}
-
-/// A weak slot is walked as a strong one is for what it refuses: the VM
-/// mirror and its class held only weakly refuse the write as they do
-/// held strongly, though neither would be written.
-// spec: image.write.weak
-// spec: image.write.refusals
-#[test]
-fn a_weak_slot_holding_the_mirror_or_its_class_is_refused() {
-    let (mut interpreter, class) = load(indoc! {"
-        class Holder = Object new (
-          | public weak |
-        ) (
-          public fill: platform = ( weak:: platform kernel WeakArray new: 1 )
-        ) : ()
-    "});
-    let holder = expect_ok(interpreter.instantiate(&class, &[]), "Holder new");
-    let platform = interpreter.platform();
-    expect_ok(
-        interpreter.send(&holder, Symbol::intern("fill:"), &[platform]),
-        "fill:",
-    );
-    for (held_class, expected) in [
-        (
-            false,
-            "image encoding refuses the VM mirror: it is a capability the bootstrap hands to \
-             the core library alone, and an artifact that carried it would hand it to whatever \
-             loaded it",
-        ),
-        (
-            true,
-            "image encoding refuses the VM mirror's class: it has no declaration, so no shipped \
-             name names it",
-        ),
-    ] {
-        let result = interpreter.enter(|mutator| {
-            let mirror_class = mutator.builtin_class(BuiltinClass::VmMirror);
-            let object_class = mutator.builtin_class(BuiltinClass::Object);
-            let heap = mutator.heap();
-            let kernel = heap
-                .class_enclosing(object_class)
-                .expect("the kernel instance encloses Object");
-            let mirror = (0..heap.instance_field_count(kernel).unwrap_or(0))
-                .filter_map(|index| heap.instance_field(kernel, index))
-                .find(|field| {
-                    field
-                        .as_object()
-                        .is_some_and(|field| heap.object_class(field).same(mirror_class))
-                })
-                .expect("the kernel holds the mirror");
-            let held = if held_class {
-                Value::object(mirror_class)
-            } else {
-                mirror
-            };
-            let holder_object = object(mutator.fetch(&holder));
-            let weak = object(holder_field(mutator, holder_object, 0));
-            mutator.heap_mut().weak_array_set_element(weak, 0, held);
-            let class = class_reference(mutator, &class);
-            snapshot_one(mutator, false, "t.ns", class, &[mutator.fetch(&holder)])
-        });
-        assert_eq!(result.err().as_deref(), Some(expected));
-    }
 }
 
 /// A class object compiled from shipped source that no shipped name names
@@ -22924,9 +22920,10 @@ fn an_image_applying_1025_mixins_is_refused() {
     }
 }
 
-/// The register a `key:` send's callee, `Ephemeron>>key:`, holds the VM
-/// mirror in when it answers, as the sender numbers it: the callee lowers
-/// `vmMirror` into a scratch register of its own for its last
+/// The register a `key:` send's callee, `Ephemeron>>key:` run as an
+/// activation -- as while a breakpoint stands in it, when no leaf answers
+/// for it --, holds the VM mirror in, as the sender numbers it: the callee
+/// lowers `vmMirror` into a scratch register of its own for its last
 /// `SendMirror`, whose answer it returns, and is laid on the send's slots,
 /// from `argument_base` on.
 fn mirror_register_of_ephemeron_key<'gc>(
@@ -22950,13 +22947,14 @@ fn mirror_register_of_ephemeron_key<'gc>(
 }
 
 /// The capability barrier the analysis protects: a crafted method sends
-/// `key: nil` to an `Ephemeron`, whose shipped method stores the key by a
-/// `SendMirror` and so holds the VM mirror in one of its registers until
-/// it answers -- a register of the sender's above the send's slots, where
-/// the callee is laid; then the crafted method returns that register. No
-/// compiled body reads a register above a send's slots before writing it,
-/// so the image carrying the method is refused at load, before any of its
-/// code runs, whatever the pop leaves in that register.
+/// `key: nil` to an `Ephemeron`, whose shipped method, where it runs as an
+/// activation, stores the key by a `SendMirror` and so holds the VM mirror
+/// in one of its registers until it answers -- a register of the sender's
+/// above the send's slots, where the callee is laid; then the crafted
+/// method returns that register. No compiled body reads a register above a
+/// send's slots before writing it, so the image carrying the method is
+/// refused at load, before any of its code runs, whatever the pop leaves
+/// in that register.
 // spec: bytecode.register.leftovers
 // spec: bytecode.verify.leftovers
 #[test]

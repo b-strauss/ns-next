@@ -1111,11 +1111,9 @@ impl<'gc> GraphTable<'gc> {
     /// Answers the object `value` names if it is one the graph would make
     /// a record of, which only its id, once the walk has given it one,
     /// keeps reachable; `None` for everything else, which needs no record:
-    /// an immediate, a value written by value, a shipped name -- the
-    /// loading world holds those strongly, so a weak word or an
-    /// ephemeron's key holding one always keeps it -- and what is refused.
-    /// Notes a shipped name, the VM mirror or an unnamed shipped class
-    /// wherever the walk meets one, weakly held or not.
+    /// an immediate, a value written by value, a shipped name, which the
+    /// loading world holds, and what is refused. Notes a shipped name, the
+    /// VM mirror or an unnamed shipped class wherever the walk meets one.
     fn admit(
         &mut self,
         heap: &Heap<'gc>,
@@ -1261,14 +1259,8 @@ impl<'gc> GraphTable<'gc> {
                     }
                 }
                 // Not followed: a slot names its object only if something
-                // else reaches it (`GraphTable::weakly_held`). Admitted all
-                // the same, so a shipped name a slot holds is listed and
-                // the mirror refused.
-                ObjectShape::WeakArray => {
-                    for element in heap.weak_array_elements(object).unwrap_or_default() {
-                        self.admit(heap, element, named);
-                    }
-                }
+                // else reaches it (`GraphTable::weakly_held`).
+                ObjectShape::WeakArray => {}
                 ObjectShape::Ephemeron => {
                     let fields = heap.ephemeron_fields(object).unwrap_or_default();
                     // An ephemeron without fields has no key; only a
@@ -1286,24 +1278,15 @@ impl<'gc> GraphTable<'gc> {
         stack[before..].reverse();
     }
 
-    /// What a weak word holding `value` is written as: `value` if the graph
-    /// writes it otherwise (`admit`), else `nil`, as a collection would
-    /// leave it. `shipped` is the shipped world's entries by object.
-    fn weakly_held(
-        &self,
-        heap: &Heap<'gc>,
-        shipped: &HashMap<usize, usize>,
-        value: Value<'gc>,
-    ) -> Value<'gc> {
+    /// What a weak array's slot holding `value` is written as: `value` if
+    /// the walk gave its object an id, else `nil`, as a collection would
+    /// leave it. A slot holds no value (`Heap::weak_array_set_element`), so
+    /// what the graph writes without a record -- an immediate, a value
+    /// written by value, a shipped name -- never stands there.
+    fn weakly_held(&self, heap: &Heap<'gc>, value: Value<'gc>) -> Value<'gc> {
         match future::seen_through(heap, value).as_object() {
-            Some(object)
-                if !written_by_value(heap, object)
-                    && !shipped.contains_key(&heap.object_identity_key(object))
-                    && !self.has_id(heap, object) =>
-            {
-                Value::nil()
-            }
-            _ => value,
+            Some(object) if self.has_id(heap, object) => value,
+            _ => Value::nil(),
         }
     }
 
@@ -1971,11 +1954,7 @@ fn encode_object<'gc>(
                 .weak_array_elements(object)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|element| {
-                    context
-                        .table
-                        .weakly_held(heap, context.shipped_by_object, element)
-                })
+                .map(|element| context.table.weakly_held(heap, element))
                 .collect();
             encode_values(writer, &elements, NamePosition::Value, context)?;
         }

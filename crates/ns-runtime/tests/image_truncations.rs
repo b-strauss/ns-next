@@ -164,7 +164,6 @@ const WEAK_SOURCE: &str = indoc! {"
       public fill: platform = (
         weak:: platform kernel WeakArray new: 3.
         weak at: 1 put: held.
-        weak at: 3 put: 5.
         ephemeron:: platform kernel Ephemeron new.
         ephemeron
             key: held;
