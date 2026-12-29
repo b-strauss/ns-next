@@ -2103,6 +2103,13 @@ pub(crate) fn materialize_at_entry(
     }
     let (copy, point) = description_at(mutator, &installed, address, false);
     let frame = Heap::physical_frame_of(entry);
+    // Only a frame that waits for a callee is told to leave its code.
+    debug_assert!(
+        (mutator.jit.leaving)
+            .get(frame.register_base(installed.code.argument_count))
+            .is_none(),
+        "internal: the entry frame an exit left has no record"
+    );
     let trapped = note_trap(mutator, &installed, frame);
     let inlined = inlined_depth(&point);
     let left = LeftFrame {

@@ -1122,12 +1122,12 @@ a block a closure stub calls, laid just past the slots
 laid there too, the method that handles a message not understood, which
 the interpreter runs above the compiled sender
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)),
-no register past a send's slots being live. Every
-other push -- a does-not-understand handler above an interpreted sender,
-a reified message's send, a forcing, an unwind block, a host's entry, a resumed frame, an
-initializer a factory enters, a leaf's push -- copies its arguments
-above the sender's whole window. So no live register of the sender is
-overwritten.
+no register past a send's slots being live. Every other push -- a
+does-not-understand handler above an interpreted sender, a reified
+message's send, a forcing, an unwind block, a host's entry, a resumed
+frame, an initializer a factory enters, a leaf's push -- copies its
+arguments above the sender's whole window. So no live register of the
+sender is overwritten.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),

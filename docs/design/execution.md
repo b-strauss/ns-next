@@ -14065,23 +14065,23 @@ and, counted, would abandon a body stopped at often; a call whose callee has no
 machine code, whatever keeps it from it, since the caller's code is no worse for
 its callee (`JitState::refused_for_an_uncompiled_callee`, for the few such calls
 that are exits: "The interpreter runs above standing frames"); and a push a
-callee's prologue refused at the depth limit word while a real safepoint request stands
--- the request lowered the word to 0, and it is often the optimization request
-of a callee whose budget just ran out, so that, counted, it would abandon a hot
-caller of callees optimized one after another. The prologue's refusal names
-itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and `resumption_after_exit`
-reads whether a real request stands (`Heap::real_safepoint_requested`); the
-interpreter's push at the safepoint decides the depth limit, and a refusal at
-the word with no request standing is a real overflow and counts, as one past the
-stack's room does. So one body that leaves often is abandoned alone, and its
-callers stay in their code: counted, each of their calls of it spent their
-budgets too, and the abandonment spread from callee to caller. The code zone
-frees optimized code whenever it frees
-its baseline body, and with it; a compaction moves each copy on its own and
-judges the pair by its more used copy, since the cells and the row raise the
-optimized code's usage (`jit/zone.rs`). A compaction that frees a live body
-clears its budget row (`Heap::forget_optimization_budget`), which its next
-compile arms afresh ([issue
+callee's prologue refused at the depth limit word while a real safepoint request
+stands -- the request lowered the word to 0, and it is often the optimization
+request of a callee whose budget just ran out, so that, counted, it would
+abandon a hot caller of callees optimized one after another. The prologue's
+refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and
+`resumption_after_exit` reads whether a real request stands
+(`Heap::real_safepoint_requested`); the interpreter's push at the safepoint
+decides the depth limit, and a refusal at the word with no request standing is a
+real overflow and counts, as one past the stack's room does. So one body that
+leaves often is abandoned alone, and its callers stay in their code: counted,
+each of their calls of it spent their budgets too, and the abandonment spread
+from callee to caller. The code zone frees optimized code whenever it frees its
+baseline body, and with it; a compaction moves each copy on its own and judges
+the pair by its more used copy, since the cells and the row raise the optimized
+code's usage (`jit/zone.rs`). A compaction that frees a live body clears its
+budget row (`Heap::forget_optimization_budget`), which its next compile arms
+afresh ([issue
 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md)).
 `--jit-statistics` prints the tier's counters: requests, bodies optimized and
 customized copies, the compile time, optimized exits, of them `FORCE_DEOPTS`'s

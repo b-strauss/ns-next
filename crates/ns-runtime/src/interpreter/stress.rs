@@ -203,12 +203,13 @@ impl Interpreter {
     /// suspension, a compaction, a stop, a step that stopped, a patch gone
     /// past, an install checked, an exit forced, a round that freed a copy, a
     /// poll that left with no safepoint requested, a safepoint whose frames
-    /// were made to leave, a call the interpreter ran for optimized code; for `WIDEN_INSTRUCTIONS` an instruction widened by
-    /// the thread, by whichever interpreter's compile; and for
-    /// `COMPILE_EARLY`, `OPTIMIZE_EARLY` and `REENTER_LOOPS`, whose events come
-    /// without them too, only later, a body compiled, a run-out that left to ask
-    /// for an optimization, which may end in a switch with `REENTER_LOOPS` on,
-    /// and one that left for a switch, while the mode decided when.
+    /// were made to leave, a call the interpreter ran for optimized code; for
+    /// `WIDEN_INSTRUCTIONS` an instruction widened by the thread, by whichever
+    /// interpreter's compile; and for `COMPILE_EARLY`, `OPTIMIZE_EARLY` and
+    /// `REENTER_LOOPS`, whose events come without them too, only later, a body
+    /// compiled, a run-out that left to ask for an optimization, which may end
+    /// in a switch with `REENTER_LOOPS` on, and one that left for a switch,
+    /// while the mode decided when.
     #[doc(hidden)]
     pub fn stress_count(&self, mode: StressMode) -> usize {
         self.world.stress().count(mode)

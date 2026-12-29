@@ -13381,10 +13381,10 @@ ns_runtime::for_each_lowering! {
 
 ns_runtime::for_each_lowering! {
     /// A loop whose every turn leaves machine code -- a send its receiver
-    /// answers by the setter of a slot `doesNotUnderstand`, which machine code hands to the
-    /// interpreter -- switches back at each backward jump only until its
-    /// body has spent its exit budget: the JIT then abandons it, and the
-    /// rest of the 10,000 turns run interpreted, not an exit and an entry
+    /// answers by the setter of a slot `doesNotUnderstand`, which machine code
+    /// hands to the interpreter -- switches back at each backward jump only
+    /// until its body has spent its exit budget: the JIT then abandons it, and
+    /// the rest of the 10,000 turns run interpreted, not an exit and an entry
     /// each.
     fn a_loop_that_always_exits_is_abandoned_not_reentered(lowering) {
         let source = indoc! {"
