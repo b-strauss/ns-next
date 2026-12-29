@@ -2620,8 +2620,9 @@ root sends the kernel instance it keeps, and one the instance understands
   refuses a value other than `nil` ("A weak collection refuses a value"
   under "The kernel completed to Primordial Soup's core API" below) with
   an `ArgumentError` carrying it, "at:put: requires an object that is not
-  a value, got " followed by its `printString`, the index checked first
-  and nothing stored.
+  a value, got " followed by its `printString`, and nothing stored: a
+  future not resolved yet is resolved first, then the index is checked,
+  then the value.
 - `Ephemeron new` answers one whose `key`, `value` and `finalizer` are
   `nil`; `key:`, `value:` and `finalizer:` answer the receiver. Its state
   is three private slots, `storedKey`, `storedValue` and

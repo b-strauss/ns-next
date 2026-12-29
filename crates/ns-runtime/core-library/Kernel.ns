@@ -6678,8 +6678,11 @@ class Kernel vmMirror: mirror = Value (
       ^vmMirror weakArray: self at: index ifFail: [^super at: index].
     )
 
-    /// Stores `value` in the slot at `index`. The index is checked before
-    /// the value, and a refused store leaves the slot as it was.
+    /// Stores `value` in the slot at `index`. A future not resolved yet,
+    /// as either argument, is resolved first; then the index is checked,
+    /// then the value, a future judged by the value it stands for. A
+    /// refused store leaves the slot as it was, and so does an error the
+    /// future's computation signals, which passes through.
     ///
     /// The leaf that stores declines for a value, so that no store passes
     /// the check; the refusal is signalled here, since its text ends in the
@@ -6857,7 +6860,9 @@ class Kernel vmMirror: mirror = Value (
       ^vmMirror ephemeronKey: self ifFail: [^super key].
     )
 
-    /// Makes `newKey` the key. A refused key leaves the key as it was.
+    /// Makes `newKey` the key. A refused key leaves the key as it was, and
+    /// so does an error the computation of a future given as the key
+    /// signals, which passes through.
     ///
     /// The leaf that stores the key declines for a value, so that no store
     /// passes the check, and for a future not resolved yet, so that the

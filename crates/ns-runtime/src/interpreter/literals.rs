@@ -35,13 +35,11 @@ pub(crate) fn made_once(literal: &Literal) -> bool {
 /// at the literal's first evaluation (`heap/literal_rows.rs`;
 /// `r[bytecode.instruction.load-literal]`). A value object has no
 /// identity of its own, so no `==` tells this one object from an object
-/// made at every evaluation, which a body the table has no room for gets;
-/// only its liveness differs, the row keeping it while the body lives
-/// (`r[runtime.memory.weak]`). Never called by a checked evaluation, which makes a literal
-/// afresh and fills no row: the table is the program's
-/// (`interpreter::checked`). Out of line, so that the run loop's arm,
-/// which `vm::load_literal_into` is inlined into, stays a call
-/// (`xtask/src/codegen.rs`'s budgets).
+/// made at every evaluation, which a body the table has no room for gets.
+/// Never called by a checked evaluation, which makes a literal afresh and
+/// fills no row: the table is the program's (`interpreter::checked`). Out
+/// of line, so that the run loop's arm, which `vm::load_literal_into` is
+/// inlined into, stays a call (`xtask/src/codegen.rs`'s budgets).
 #[inline(never)]
 pub(crate) fn literal_object<'gc>(
     mutator: &mut Mutator<'gc>,

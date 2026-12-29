@@ -4954,6 +4954,24 @@ mod tests {
         install_refusal(interpreter, &[InstallEntry::Edit(id, edit.clone())])
     }
 
+    /// The bulk forward rewrites weak words past the check of their stores,
+    /// so a debug build holds it to the same: no object that is no value is
+    /// forwarded to one that is.
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the bulk forward puts no value")]
+    // spec: vm.heap.weak-words-hold-no-value
+    #[test]
+    fn a_forward_of_an_object_to_a_value_is_a_defect() {
+        let (mut interpreter, _, outer, _, point) = values_instance("Point", "new", &[]);
+        let holder_class = send(&mut interpreter, &outer, "Holder");
+        let holder = send(&mut interpreter, &holder_class, "new");
+        interpreter.enter(|mutator| {
+            let old = mutator.fetch(&holder).as_object().expect("a Holder");
+            let new = mutator.fetch(&point).as_object().expect("a Point");
+            let _ = mutator.heap_mut().forward_identity(&[old], &[new]);
+        });
+    }
+
     /// A mutable slot added to a value class that has an instance would
     /// leave the instance passing as a value with a slot that can change:
     /// the install is refused and changes nothing.

@@ -15548,6 +15548,21 @@ impl<'gc> Heap<'gc> {
                 return Err(ForwardRefusal::Chain);
             }
         }
+        // The walk below rewrites weak words past their stores' check
+        // (`r[vm.heap.weak-words-hold-no-value]`). Asked while every old
+        // object still has its class word.
+        debug_assert!(
+            old.iter().zip(new).all(|(old_object, new_object)| {
+                let is_a_value = |object| {
+                    crate::interpreter::instantiate::is_a_weakly_held_value(
+                        self,
+                        Value::object(object),
+                    )
+                };
+                !is_a_value(*new_object) || is_a_value(*old_object)
+            }),
+            "internal: the bulk forward puts no value in the place of an object that is none"
+        );
         for (old_object, new_object) in old.iter().zip(new) {
             let hash = self.header(*old_object).identity_hash();
             self.object_set_identity_hash(*new_object, hash);

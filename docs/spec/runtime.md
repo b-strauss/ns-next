@@ -723,9 +723,11 @@ and `copyWith:` through it, signals an `ArgumentError` carrying the value,
 `at:put: requires an object that is not a value, got ` followed by its
 `printString`, and stores nothing, for every value but `nil` -- a number,
 a Boolean, a `String`, a `Symbol`, an instance of a value class, a class
-object whose enclosing objects are values. The index is checked before the
-value. A future is judged by the value it stands for, resolved first if it
-is not, and an object under construction is refused as
+object whose enclosing objects are values. A future among the arguments
+that is not resolved yet is resolved first; then the index is checked, then
+the value, a future judged by the value it stands for. An error the
+future's computation signals is the send's, and nothing is stored. An
+object under construction is refused as
 [`runtime.value.is-value`](#r-runtime.value.is-value) says. An element an
 install makes a value leaves its slot
 ([`runtime.install`](#r-runtime.install)).
@@ -738,8 +740,9 @@ ephemerons whose keys only each other reach dies together. A key is `nil`
 or an object that is no value, judged as a `WeakArray`'s element is
 ([`runtime.memory.weak`](#r-runtime.memory.weak)): `key:` signals an
 `ArgumentError` carrying the value, `key: requires an object that is not a
-value, got ` followed by its `printString`, for every other, and an
-install that makes a key a value sets all three to `nil`
+value, got ` followed by its `printString`, for every other, and a future
+whose computation signals leaves the key as it was. An install that makes
+a key a value sets all three to `nil`
 ([`runtime.install`](#r-runtime.install)). An instance of a program's
 subclass of `Ephemeron` is an ordinary object, which holds all three
 strongly: its `key:` refuses a value alike, and an install clears nothing

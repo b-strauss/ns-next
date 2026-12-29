@@ -14816,6 +14816,73 @@ mod evaluation {
         }
     }
 
+    /// A `WeakArray` and an `Ephemeron` that hold one plain object, which
+    /// the instance keeps.
+    const HOLDING_WEAKLY: &str = indoc! {"
+        class HoldingWeakly on: platform = Object new (
+          | plain = Object new.
+            weak = platform kernel WeakArray new: 1.
+            ephemeron = platform kernel Ephemeron new. |
+          weak at: 1 put: plain.
+          ephemeron key: plain.
+        ) (
+          public run = (
+            self sink: 1.
+            (weak at: 1) == plain ifFalse: [^1].
+            ephemeron key == plain ifFalse: [^2].
+            ^0
+          )
+          sink: value = (
+            ^value
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// An evaluation stores no value weakly: it is refused as the
+        /// program's own store is, and what was held stays; a plain object
+        /// and nil are taken.
+        // spec: runtime.memory.weak
+        // spec: runtime.memory.ephemeron
+        fn an_evaluation_stores_no_value_weakly(lowering) {
+            let (mut interpreter, class) = interpreted(HOLDING_WEAKLY, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("on:"), &[platform]),
+                "on:",
+            );
+            let offset = line_start(HOLDING_WEAKLY, "self sink: 1.");
+            let (descriptions, result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "HoldingWeakly", vec![offset]),
+                |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "HoldingWeakly"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    for taken in [
+                        "weak at: 1 put: nil",
+                        "weak at: 1 put: plain",
+                        "ephemeron key: nil",
+                        "ephemeron key: plain",
+                    ] {
+                        value_label(remote, 0, taken);
+                    }
+                    let descriptions = ["weak at: 1 put: 'text'", "ephemeron key: 3"]
+                        .map(|store| error_description(remote, 0, store));
+                    continue_stopped(remote);
+                    descriptions
+                },
+            );
+            for (description, refusal) in descriptions.iter().zip([
+                "at:put: requires an object that is not a value, got 'text'",
+                "key: requires an object that is not a value, got 3",
+            ]) {
+                assert!(description.contains(refusal), "{description}");
+            }
+            assert_eq!(answered(&mut interpreter, result), 0);
+        }
+    }
+
     /// A send inside a protected block, whose handler notes a catch.
     const HANDLING: &str = indoc! {"
         class Handling = Object new (
