@@ -906,6 +906,13 @@ impl Emitter<'_> {
                 Move::StoreWordRaw { from, slot, .. } => {
                     macro_assembler.store_raw_word(slot, spot(from));
                 }
+                // Through the register a raw copy goes through, which holds
+                // nothing between two moves.
+                Move::CopyWordRaw { register, slot, .. } => {
+                    let [copied, ..] = macro_assembler.roles().float_scratch;
+                    macro_assembler.load_physical_raw(copied, register);
+                    macro_assembler.store_float(slot, copied);
+                }
                 Move::LoadWordRaw { slot, into, .. } => macro_assembler.load_raw_word(into, slot),
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);

@@ -1,0 +1,93 @@
+/// A `Float` one of two ways into a merge brings, beside more
+/// `SmallInteger`s than the processor has registers, then the start of a
+/// loop that stores the `Float` it holds and computes the next: the loop's
+/// entry reads the `Float`'s word and makes its double, so that the word is
+/// one the loop goes on with, while every register is taken where the ways
+/// meet and the word lies in the frame alone on one of them.
+class ATaggedFloatAtAMergeUnderRegisterPressure = Object new (
+  |
+    store = Array new: 3.
+  |
+) (
+  run: first with: second flag: flag turns: turns seed: seed = (
+    |
+      value ::= first.
+      sum ::= 0.
+      turn ::= 0.
+      local0 ::= 0.
+      local1 ::= 0.
+      local2 ::= 0.
+      local3 ::= 0.
+      local4 ::= 0.
+      local5 ::= 0.
+      local6 ::= 0.
+      local7 ::= 0.
+      local8 ::= 0.
+      local9 ::= 0.
+      local10 ::= 0.
+      local11 ::= 0.
+      local12 ::= 0.
+      local13 ::= 0.
+      local14 ::= 0.
+      local15 ::= 0.
+    |
+    local0:: seed + 1.
+    local1:: seed + 2.
+    local2:: seed + 3.
+    local3:: seed + 4.
+    local4:: seed + 5.
+    local5:: seed + 6.
+    local6:: seed + 7.
+    local7:: seed + 8.
+    local8:: seed + 9.
+    local9:: seed + 10.
+    local10:: seed + 11.
+    local11:: seed + 12.
+    local12:: seed + 13.
+    local13:: seed + 14.
+    local14:: seed + 15.
+    local15:: seed + 16.
+    flag ifTrue: [value:: second].
+    sum:: local0
+        + local1
+        + local2
+        + local3
+        + local4
+        + local5
+        + local6
+        + local7
+        + local8
+        + local9
+        + local10
+        + local11
+        + local12
+        + local13
+        + local14
+        + local15.
+    [turn < turns] whileTrue: [
+      store at: 1 put: value.
+      value:: value + 0.5.
+      turn:: turn + 1.
+    ].
+    store at: 2 put: value.
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      sum ::= 0.
+    |
+    1 to: 3000 do: [:each |
+      sum:: sum
+          + (self run: each * 1.0 with: each * 1.0e290 flag: each \\ 2 = 0 turns: 5 seed: each).
+    ].
+    transcript
+        show: sum printString;
+        newLine;
+        show: (store at: 1) printString;
+        newLine;
+        show: (store at: 2) printString;
+        newLine.
+  )
+)

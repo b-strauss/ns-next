@@ -1226,6 +1226,25 @@ fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
     });
 }
 
+/// A loop that stores an unchanged `Float64` across a call.
+const STORED: &str = indoc! {"
+    class Stored = Object new () (
+      public down: count = (
+        count = 0 ifTrue: [^count].
+        ^self down: count - 1
+      )
+      public run = (
+        | store = Array new: 1. large = 1.0e200 * 1.0e100. index ::= 0. |
+        [index < 40] whileTrue: [
+          self down: 9.
+          store at: 1 put: large.
+          index:: index + 1.
+        ].
+        ^store at: 1
+      )
+    )
+"};
+
 /// Of a graph whose loop stores an unchanged `Float64` across a call, it
 /// refuses a map that leaves out the slot the value's cached word lies in,
 /// which a collection the frame stands through would leave stale.
@@ -1233,23 +1252,6 @@ fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
 // spec: vm.machine.standing-frames
 #[test]
 fn the_replay_refuses_a_map_without_a_cached_word() {
-    const STORED: &str = indoc! {"
-        class Stored = Object new () (
-          public down: count = (
-            count = 0 ifTrue: [^count].
-            ^self down: count - 1
-          )
-          public run = (
-            | store = Array new: 1. large = 1.0e200 * 1.0e100. index ::= 0. |
-            [index < 40] whileTrue: [
-              self down: 9.
-              store at: 1 put: large.
-              index:: index + 1.
-            ].
-            ^store at: 1
-          )
-        )
-    "};
     let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
     let replayed = Replayed::of_tree(&tree);
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
@@ -1278,6 +1280,62 @@ fn the_replay_refuses_a_map_without_a_cached_word() {
         let stop = stops.find(|stop| !stop.raw_slots.is_empty());
         stop.is_some_and(|stop| stop.raw_slots.pop().is_some())
     });
+}
+
+/// It refuses a call, a poll and a trap that name to the collector a raw
+/// slot that holds a `Float64`'s bits, or nothing: the collector would trace
+/// whatever they are.
+// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
+// spec: vm.machine.standing-frames
+#[test]
+fn the_replay_refuses_a_slot_named_without_a_word() {
+    use crate::jit::optimizing::allocate::PointKind;
+
+    let tree = crate::jit::optimizing::tree_of_run(STORED, "run");
+    let replayed = Replayed::of_tree(&tree);
+    let allocation = &replayed.allocation;
+    let doubles: Vec<u16> = (0..)
+        .map(crate::jit::optimizing::graph::ValueId)
+        .zip(&allocation.raw_slot_of)
+        .filter(|(value, _)| replayed.graph.is_float(*value))
+        .filter_map(|(_, slot)| *slot)
+        .collect();
+    assert!(!doubles.is_empty(), "a Float64 lies in the raw area");
+    // Past the area's last slot nothing is ever stored.
+    let empty = allocation.raw_slots;
+    let mut refused = [0; 3];
+    for (index, point) in allocation.dirty_at.iter().enumerate() {
+        for slot in doubles.iter().copied().chain([empty]) {
+            let mut changed = allocation.clone();
+            let (kind, named) = match point.kind {
+                PointKind::Frame { .. } => (0, &mut changed.dirty_at[index].word_slots),
+                PointKind::Poll | PointKind::Trap { .. } => {
+                    let standing = changed.standing_at.get_mut(&point.position);
+                    let named = &mut standing.expect("the point's words").raw_slots;
+                    (if point.kind == PointKind::Poll { 1 } else { 2 }, named)
+                }
+            };
+            if named.contains(&slot) {
+                continue;
+            }
+            named.push(slot);
+            let described = metadata(&replayed.graph, &changed);
+            let checked = verify_allocation(&replayed.graph, &changed, &described, &replayed.lives);
+            assert_eq!(
+                checked,
+                Err(VerifyError::NamedWithoutWord {
+                    slot,
+                    position: point.position
+                })
+            );
+            refused[kind] += 1;
+        }
+    }
+    assert!(
+        refused.iter().all(|count| *count > 0),
+        "a call, a poll and a trap: {refused:?}"
+    );
 }
 
 /// Of a trap that leaves values in machine registers, it refuses a

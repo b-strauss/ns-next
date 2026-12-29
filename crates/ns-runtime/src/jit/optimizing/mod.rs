@@ -1558,6 +1558,7 @@ mod tests {
                     | Move::LoadRaw { .. }
                     | Move::CopyRaw { .. }
                     | Move::StoreWordRaw { .. }
+                    | Move::CopyWordRaw { .. }
                     | Move::LoadWordRaw { .. }
                     | Move::TransferFloat { .. } => {}
                 }

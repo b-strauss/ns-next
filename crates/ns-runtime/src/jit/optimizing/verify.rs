@@ -39,6 +39,11 @@ pub(crate) enum VerifyError {
     /// A use, a move or a store at `position` does not find `value` where
     /// the allocation says it is (`metadata::verify_allocation`).
     Misplaced { value: ValueId, position: u32 },
+    /// The interrupt point at `position` names the raw slot `slot` to the
+    /// collector, which holds no tagged word there the code goes on with:
+    /// a `Float64`'s bits, a word an earlier collection left as it was, or
+    /// nothing. The collector would take it for a value and trace it.
+    NamedWithoutWord { slot: u16, position: u32 },
     /// A frame read or a reload at `position` reads `register`'s frame
     /// word where it does not hold the value it is taken for.
     StaleFrameWord { register: u16, position: u32 },

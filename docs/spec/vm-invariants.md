@@ -2640,23 +2640,23 @@ nodes, since a frame node may run code that writes the frame's registers by
 reference, moves every object or reifies the frame; after one every register is
 read again from its frame word, a phi is made only for a register some path
 still reads, and between two frame nodes nothing writes a register a value is
-held in but that value's own. The one exception beside a cached word, which is
-bound to no register (`vm.machine.float-shadow`), is a `Float64` a frame node
-keeps: a raw double, which no object move reaches, bound to a register the node
-cannot write -- not its destination, not on or past its callee's argument slots,
-not one the frame needs no more after it, at a node that falls through, none a
-block may read or write by reference: where the code makes a block of its body's
-own scope that names registers, or notes one it eliminated beside one it makes,
-every register of that scope that any block of the body names, from the entry
-on, since a frame may come in with a block made elsewhere; nor one the node
-reads without naming it: no header binding of the node's inlined scope, its
-receiver or its current class, which a template is handed as the words of the
-scope's header -- a send to `self`, a lexical, `super` or outer send, an own
-slot's access -- so that the header holds the tagged word the interpreter's
-would; it lives across the node in its raw slot (`vm.machine.raw-area`), the
-reads of the register after the node read the value, and the node's description
-names the raw slot. Every other `Float64` bound at a frame node is tagged and
-written back before it.
+held in but that value's own. The one exception beside a cached word, which
+crosses a frame node in its raw slot (`vm.machine.float-shadow`), is a `Float64`
+a frame node keeps: a raw double, which no object move reaches, bound to a
+register the node cannot write -- not its destination, not on or past its
+callee's argument slots, not one the frame needs no more after it, at a node
+that falls through, none a block may read or write by reference: where the code
+makes a block of its body's own scope that names registers, or notes one it
+eliminated beside one it makes, every register of that scope that any block of
+the body names, from the entry on, since a frame may come in with a block made
+elsewhere; nor one the node reads without naming it: no header binding of the
+node's inlined scope, its receiver or its current class, which a template is
+handed as the words of the scope's header -- a send to `self`, a lexical,
+`super` or outer send, an own slot's access -- so that the header holds the
+tagged word the interpreter's would; it lives across the node in its raw slot
+(`vm.machine.raw-area`), the reads of the register after the node read the
+value, and the node's description names the raw slot. Every other `Float64`
+bound at a frame node is tagged and written back before it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2852,11 +2852,13 @@ tagged word that lies there across a frame node. No exit needs either. While a
 frame stands ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
 what is recorded of the poll or the allocation it stopped at, or the description
 of the call it waits in, names every such slot the code goes on to read, and the
-collection reads and rewrites it; a slot nothing names is not read. The moves on
-a way into a merge are one parallel move: each reads what its place -- a
-register, a frame word or a raw slot -- held before any of them wrote, so that a
-loop's phis that take one another's values on its back edge each take the value
-of the turn before.
+collection reads and rewrites it; a slot nothing names is not read, and one that
+is named holds such a word there, never a `Float64`'s bits, which the
+allocation's replay (`metadata::verify_allocation`) refuses. The moves on a way
+into a merge are one parallel move: each reads what its place -- a register, a
+frame word or a raw slot -- held before any of them wrote, so that a loop's phis
+that take one another's values on its back edge each take the value of the turn
+before.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2927,14 +2929,15 @@ brings each phi from its own register's frame word, in the kind the phi has,
 every other value live at the head from a frame word the frame kept or a
 constant -- a `Float64` decoded into its raw slot, never read from a raw area a
 frame left --, and goes to the head itself. A head where a value the code reads
-on lies in no such word has no entry, nor has one where a value the code holds
-lies only in words two activations of the chain keep for blocks alone, one of
-which may have dropped it; a head whose scopes hold a block the compile
-eliminated, or run one, takes no such frame; a poll at a loop's head describes
-the looping scope at the head's own instruction, its first included -- which
-neither lowering makes a loop's head, but a body an image carries may -- since a
-backward jump to a scope's first instruction stands past the inlined scope's
-entry, which a poll describes at the sender's send. A frame that goes on
+on lies in no such word has no entry, nor has one where a tagged value the code
+holds lies only in words activations of the chain keep for blocks alone, which
+one that made none may have dropped; a `Float64` no code reads on is brought
+from each such word that still holds a `Float`. A head whose scopes hold a block
+the compile eliminated, or run one, takes no such frame; a poll at a loop's head
+describes the looping scope at the head's own instruction, its first included --
+which neither lowering makes a loop's head, but a body an image carries may --
+since a backward jump to a scope's first instruction stands past the inlined
+scope's entry, which a poll describes at the sender's send. A frame that goes on
 interpreted tries the switch at its next backward jump into machine code, and
 one that leaves baseline code for a safepoint at a backward jump's poll at that
 jump. Any other frame going on in baseline code tries once its body's budget has
@@ -3344,20 +3347,22 @@ loop that needs the word of an unchanged `Float` at every turn makes one object
 and not one a turn; where the ways into a merge bring the word on some alone, it
 is `nil` there, and the tagging makes one. An absent word is never wrong; a
 present one always is a `Float` of exactly the value's bits. It is a tagged
-value of the graph, bound to no register of the frame, that may live across a
-frame node, in a slot of the raw area which the collector reads and rewrites
-while the frame stands ([`vm.machine.raw-area`](#r-vm.machine.raw-area)). An
-exit knows nothing of it: it boxes a double that lies raw, once for all the
-registers that name its one place, and a register whose own value is a tagged
-word keeps that word, so that one double may come back to the interpreter in two
-objects; what asks afterwards whether two registers hold one value, the entry at
-a loop's head, compares two `Float`s by their bits. Where the code leaves its
-frame word to a register that nothing but a block naming it by reference may
-still read, it stores a `Float` there only in a frame that made such a block,
-and `nil`, which nobody reads, in any other. The graph's verifier refuses a
-cached word that is another value's or is called present where it may be `nil`,
-and the allocation's replay (`metadata::verify_allocation`) one that is live
-past an interrupt point in a slot nothing names there.
+value of the graph that may live across a frame node, in a slot of the raw area
+which the collector reads and rewrites while the frame stands
+([`vm.machine.raw-area`](#r-vm.machine.raw-area)), whatever registers of the
+interpreter's frame it is the value of besides. An exit knows nothing of it: it
+boxes a double that lies raw, once for all the registers that name its one
+place, and a register whose own value is a tagged word keeps that word, so that
+one double may come back to the interpreter in two objects; what asks afterwards
+whether two registers hold one value, the entry at a loop's head, compares two
+`Float`s by their bits. Where the code leaves its frame word to a register that
+nothing but a block naming it by reference may still read, it makes a `Float`
+for it only in a frame that made such a block; in any other it stores the cached
+word there, or `nil` where there is none, and nobody reads either. The graph's
+verifier refuses a cached word that is another value's or is called present
+where it may be `nil`, and the allocation's replay
+(`metadata::verify_allocation`) one that is live past an interrupt point in a
+slot nothing names there.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)

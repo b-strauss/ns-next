@@ -1035,6 +1035,12 @@ fn replay(
                         });
                     }
                 }
+                names_only_words(
+                    &replay,
+                    &point.word_slots,
+                    (lives, definition),
+                    use_position,
+                )?;
                 replay.raw.retain(|slot, value| {
                     if graph.is_float(*value) {
                         kept_values.contains(value)
@@ -1292,7 +1298,8 @@ fn replay(
 
 /// Checks that every raw slot that holds a tagged word live at the poll or
 /// the trap at `position` is named for a frame that stands there
-/// (`allocate::StandingValues`): a collection leaves any other as it was.
+/// (`allocate::StandingValues`), since a collection leaves any other as it
+/// was, and no other slot (`names_only_words`).
 fn names_words(
     replay: &Replay<'_>,
     allocation: &Allocation,
@@ -1306,6 +1313,31 @@ fn names_words(
     match unnamed {
         Some((_, value)) => Err(VerifyError::Misplaced {
             value: *value,
+            position,
+        }),
+        None => names_only_words(replay, named, (lives, position), position),
+    }
+}
+
+/// Checks that each raw slot of `named`, which the interrupt point at
+/// `position` names to the collector, holds a tagged word live at `past`,
+/// where the code goes on: the collector traces the word it finds there,
+/// whatever it is.
+fn names_only_words(
+    replay: &Replay<'_>,
+    named: &[u16],
+    (lives, past): (&Intervals, u32),
+    position: u32,
+) -> Result<(), VerifyError> {
+    let holds_word = |slot: &u16| {
+        replay
+            .raw
+            .get(slot)
+            .is_some_and(|value| !replay.graph.is_float(*value) && lives.live_at(*value, past))
+    };
+    match named.iter().find(|slot| !holds_word(slot)) {
+        Some(slot) => Err(VerifyError::NamedWithoutWord {
+            slot: *slot,
             position,
         }),
         None => Ok(()),
@@ -1337,8 +1369,8 @@ pub(crate) enum HeadPlace {
     /// (`Holds::Float`). The raw area the entry reserves holds nothing of the
     /// frame's.
     Raw(u16),
-    /// The raw slot of a tagged value bound to no register: a `Float64`'s
-    /// cached word, brought as it is.
+    /// The raw slot of a tagged value: a `Float64`'s cached word, brought as it
+    /// is.
     WordSlot(u16),
     /// In the frame words alone.
     Words,
@@ -1561,8 +1593,8 @@ struct HeadValue {
 
 /// Every value live at the top of `head`, its phis among them, in the order of
 /// the values: what the state every way in brings (`allocate::Entry`) says of
-/// it. A cached word is bound to no register: the frame holds it where it
-/// holds the `Float64` it is the word of.
+/// it. The frame holds a cached word no register is bound to where it holds the
+/// `Float64` it is the word of.
 fn values_at_head(graph: &Graph, allocation: &Allocation, head: BlockId) -> Option<Vec<HeadValue>> {
     let entry = allocation.entries[head.index()].as_ref()?;
     debug_assert!(
@@ -2193,6 +2225,16 @@ fn apply_move(
             }
             if replay.machine.get(&from) != Some(&value) {
                 return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.raw.insert(slot, value);
+        }
+        Move::CopyWordRaw {
+            value,
+            register,
+            slot,
+        } => {
+            if !replay.holds_word_of(usize::from(register), value) {
+                return Err(VerifyError::StaleFrameWord { register, position });
             }
             replay.raw.insert(slot, value);
         }

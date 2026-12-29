@@ -2555,11 +2555,7 @@ fn cache_words(graph: &mut Graph) {
                 .push((index, position, word));
         }
     }
-    // A map of a point names a word of the raw area by its number in the
-    // frame, which has sixteen bits: a frame that may reach past them goes
-    // without the cache.
-    let frame_ends = u64::from(graph.raw_start) + graph.values.len() as u64;
-    if conversions.is_empty() || frame_ends > u64::from(u16::MAX) {
+    if conversions.is_empty() {
         return;
     }
     let before = |float: ValueId, block: usize, position: usize| {
@@ -2618,6 +2614,19 @@ fn cache_words(graph: &mut Graph) {
         let inputs: Vec<KnownWord> = joined[&word].iter().map(|input| resolve(*input)).collect();
         pending.extend_from_slice(&inputs);
         phis.insert(word, inputs);
+    }
+    // A map of a point names a word of the raw area by its number in the
+    // frame, which has sixteen bits: a frame that may reach past them, each
+    // value in a slot of its own, goes without the cache. The values made
+    // here are among them: a phi for each merge, and a constant for an input
+    // that is one.
+    let made = phis.len()
+        + (phis.values().flatten())
+            .filter(|input| matches!(input, KnownWord::Nil | KnownWord::Constant(_)))
+            .count();
+    let slots = graph.values.len() + made;
+    if u64::from(graph.raw_start) + slots as u64 > u64::from(u16::MAX) {
+        return;
     }
     // The words that may be `nil`: `nil` itself, what joins one that may
     // be, and the word a block alone reads, where none made before it is
@@ -2939,6 +2948,63 @@ mod tests {
         assert!(!graph.float_words[&word].certain, "{graph:#?}");
         let certain = graph.float_words.values().filter(|word| word.certain);
         assert!(certain.count() > 0, "{graph:#?}");
+    }
+
+    /// A frame whose raw area may reach past the number a point's map names a
+    /// word by goes without cached words, every value the cache makes counted:
+    /// at each frame's end around the bound, a graph with cached words has room
+    /// for a slot a value, one without converts afresh, and both allocate as
+    /// the replay asks.
+    // spec: vm.machine.float-shadow
+    // spec: vm.machine.raw-area
+    #[test]
+    fn a_frame_too_wide_for_a_map_to_name_a_word_goes_without_the_cache() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::build::build_inlined;
+        use crate::jit::optimizing::liveness::intervals_knowing;
+        use crate::jit::optimizing::metadata::{allocate_and_describe, verify_allocation};
+
+        let tree = tree_of_run(
+            indoc! {"
+                class Stored = Object new () (
+                  public run = (
+                    | store = Array new: 1. large ::= 1.0e200 * 1.0e100. index ::= 0. |
+                    [index < 40] whileTrue: [
+                      store at: 1 put: large.
+                      index > 20 ifTrue: [large:: large + 1.0e299].
+                      store at: 1 put: large.
+                      index:: index + 1.
+                    ].
+                    ^store at: 1
+                  )
+                )
+            "},
+            "run",
+        );
+        let plan = plan(&tree, Speculation::Traps);
+        let mut widths = [0; 2];
+        for raw_start in (u32::from(u16::MAX) - 200)..=u32::from(u16::MAX) {
+            let mut graph = build_inlined(&tree, &plan, Speculation::Traps);
+            graph.raw_start = raw_start;
+            super::choose_representations(&mut graph, Speculation::Traps);
+            assert_eq!(verify(&graph), Ok(()));
+            let cached = !graph.float_words.is_empty();
+            let slots = u32::try_from(graph.values.len()).expect("a value's id");
+            assert!(
+                !cached || raw_start + slots <= u32::from(u16::MAX),
+                "a frame of {raw_start} registers names {slots} slots"
+            );
+            widths[usize::from(cached)] += 1;
+            assert!(!float_to_tagged(&graph).is_empty(), "{graph:#?}");
+            let roles = Roles::of_abi(Abi::host());
+            let (allocation, described) = allocate_and_describe(&graph, &roles);
+            let lives = intervals_knowing(&graph, &allocation.positions.order);
+            assert_eq!(
+                verify_allocation(&graph, &allocation, &described, &lives),
+                Ok(())
+            );
+        }
+        assert!(widths.iter().all(|count| *count > 0), "{widths:?}");
     }
 
     const SLOT_STARTED: &str = indoc! {"

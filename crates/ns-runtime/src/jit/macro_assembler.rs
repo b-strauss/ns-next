@@ -1444,6 +1444,23 @@ impl MacroAssembler {
         self.assembler.load(Width::Word64, target, slot);
     }
 
+    /// `target :=` the 64 bits of the frame word of the physical frame's
+    /// register `physical`, unchanged: a tagged word on its way into the raw
+    /// area where no general register is free for it. The word is never a dead
+    /// register's: the allocation's replay holds every move to reading a word
+    /// that holds its value. Wherever the frame register stands. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn load_physical_raw(&mut self, target: FloatRegister, physical: u16) {
+        let slot = self.physical_slot(physical);
+        self.assembler.load_float(target, slot);
+    }
+
     /// `target :=` the physical frame's header word `physical`, which is
     /// never dead, wherever the frame register stands. Keeps the flags.
     pub(crate) fn load_physical_header(&mut self, target: Register, physical: u16) {

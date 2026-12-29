@@ -13798,7 +13798,8 @@ register only between two frame nodes
 (`r[vm.machine.registers-held-between-frame-nodes]`), and after one every
 register is read again from its frame word (`Node::FrameRead`) -- but for
 a raw `Float64` the node keeps in its raw slot, which no object move
-reaches ("Numbers", decision 5).
+reaches ("Numbers", decision 5), and the word cached for one, whose raw slot the
+collector rewrites ("Numbers", decision 8).
 
 **A loop's head leaves a register its frame word** where every way in
 from before the loop brings a value that frame word holds, or the loop
@@ -15234,12 +15235,12 @@ from a word bound to it, a constant from its word -- to where the head takes it:
 a machine register; a `Float64`'s raw slot, the word decoded ("Numbers",
 decision 5); the raw slot of its cached word, the word as it is (decision 8);
 and any frame word the head reads it from that
-the pre-pass may have dropped. Then it jumps to the head, past the moves and the
-marks of every back edge. The words it reads are those the frame keeps where it
-stands, which the pre-pass leaves and the collector keeps current, and the
-receiver and current class of each scope. A value bound but dead at the head
-asks for nothing. One read on that no such word and no constant gives leaves the
-head without an entry
+the pre-pass may have dropped. Then it jumps to the head, past the moves of
+every back edge. The words it reads are those the frame keeps where it stands,
+which the pre-pass leaves and the collector keeps current, and the receiver and
+current class of each scope. A value bound but dead at the head asks for
+nothing. One read on that no such word and no constant gives leaves the head
+without an entry
 ([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)).
 
 **The trigger is the budget.** An install arms the body's row to run out at once
@@ -16203,8 +16204,8 @@ solves for every node after such a merge (below, and
    or this repair relied on stays a `Float64` in every later choice, though a
    fold that drops a way back takes what grounded it, and a conversion whose
    input became one is removed (`r[vm.machine.relied-on-float-stays]`). Such a
-   value is the one kind that lives across a frame node, in its raw slot; at a
-   merge its place is its raw slot, never its frame word.
+   value and its cached word (decision 8) alone live across a frame node, in
+   their raw slots; at a merge its place is its raw slot, never its frame word.
 
    Where the graph still leaves for the frame word, a `Float64` is
    written back tagged (`tag_write_backs`): at a frame node that does
@@ -16275,21 +16276,32 @@ solves for every node after such a merge (below, and
    a frame node, each with its `Float64` and whether it is `nil` on some way.
    Where no machine register holds one it lies in a raw slot of its own, and it
    crosses a frame node there, which costs one store where it is made and a load
-   where it is used again. The collector finds the slot by the map of the frame
+   where it is used again. A cached word may be a register's value too, as one a
+   loop's entry decoded is: at a merge no machine register is free at it enters
+   in its raw slot all the same, and a way that has its input in a frame word
+   alone copies it from there, through a float scratch register
+   (`Move::CopyWordRaw`). The collector finds the slot by the map of the frame
    node (`DirtyPoint::word_slots`) or by what is recorded of the stop
-   (`StandingValues`), and rewrites it with the frame's other words; an entry at a
-   loop's head brings it from a frame word that holds the value's `Float`, or
-   `nil` where none does (`HeadPlace::WordSlot`). No exit reads it: the exit boxes
-   a raw double anew, once for its one place, though the cache may hold a box,
-   and the interpreter may come to hold two boxes of one double, which the entry
-   at a loop's head takes for one value (`Holds::SameAs`).
+   (`StandingValues`), and rewrites it with the frame's other words; an entry at
+   a loop's head brings it from a frame word that holds the value's `Float`, or
+   `nil` where none does (`HeadPlace::WordSlot`). No exit reads it: the exit
+   boxes a raw double anew, once for its one place, though the cache may hold a
+   box, and the interpreter may come to hold two boxes of one double, which the
+   entry at a loop's head takes for one value (`Holds::SameAs`).
 
    A debug build's verifier holds each cached word to its `Float64`
    (`verify::check_float_words`), and the replay each one live past an interrupt
-   point to a slot that point names (`metadata::verify_allocation`). Maglev keeps
-   a value's representations side by side as the alternatives of its node's
-   information, the tagged one among them, and reuses it for every later tagged
-   use (`NodeInfo::AlternativeNodes`,
+   point to a slot that point names, and each slot a point names to such a word
+   (`metadata::verify_allocation`). In a nest of loops the word a loop may make
+   is a phi at each head, `nil` until the first turn makes it, so that the inner
+   loop makes it once and not once a turn of the outer: each has a slot of its
+   own, which costs a copy from slot to slot on the way into an inner loop and
+   one on the outer's back edge, none on a turn of the innermost. Twelve
+   unchanged floats stored in the innermost of 4, 8 and 12 loops take 6%, 11%
+   and 13% more code for it, in one loop next to none, in a build without debug
+   assertions. Maglev keeps a value's representations side by side as the
+   alternatives of its node's information, the tagged one among them, and reuses
+   it for every later tagged use (`NodeInfo::AlternativeNodes`,
    `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
    `maglev/maglev-reducer-inl.h:1474`). Decided with the user on 2026-12-29.
    Rejected: a box kept in the frame words of the registers bound to the value,
@@ -16359,16 +16371,14 @@ statements before the loop, sends that stay sends, expressions on a
 `Float` receiver whose callees are inlined, copies and rotations, and
 arrays of every float: the shapes in which three reviews' probes found
 silent wrong results or refused allocations. Of their two modules, the
-module 95 holds an instance of each: taking out any one of the four
-fixes -- an inlined scope's header binding never kept raw across a
-frame node, a copy over a boxed `Float`, a value
-bound to no register spilled to a raw slot, a block's definitions
-placed when a pass lays it again -- fails the run in a debug build, the
-first and the last also in one without debug assertions. A
-sweep of thousands of them is the same test with
-`NS_NEXT_DIFFERENTIAL_SWEEP` set to a number of modules of 40, in a
-debug build under a stress mode or in a build without debug
-assertions.
+module 95 holds an instance of each, a copy over a boxed `Float` among them:
+taking out any one of the three fixes the code rests on -- an inlined scope's
+header binding never kept raw across a frame node, a value bound to no register
+spilled to a raw slot, a block's definitions placed when a pass lays it again --
+fails the run in a debug build, the first and the last also in one without debug
+assertions. A sweep of thousands of them is the same test with
+`NS_NEXT_DIFFERENTIAL_SWEEP` set to a number of modules of 40, in a debug build
+under a stress mode or in a build without debug assertions.
 
 Open: [issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md),
 optimized code computes every `SmallInteger` chain tagged.
@@ -16861,9 +16871,10 @@ word of such a register as it is, wherever it stands, and checks that it is
 and the saved registers (`trace_standing`) and goes on below the entry with the
 interpreter's frames. The return addresses are no part of either
 (`r[vm.machine.no-return-address-at-safepoint]`), nor are the raw areas but for
-a tagged word that waits in a slot of the innermost frame's, which
-`StandingExit` names (`r[vm.machine.raw-area]`). Tagged values in machine
-registers are written back into the saved ones
+the tagged words that wait in their slots: a cached word across the call a frame
+waits in, which the map of the call names, and at the stop those of the
+innermost frame, which `StandingExit` names (`r[vm.machine.raw-area]`). Tagged
+values in machine registers are written back into the saved ones
 (`r[vm.machine.standing-registers-traced]`).
 
 **What a full collection keeps.** The description notes what the frames name by

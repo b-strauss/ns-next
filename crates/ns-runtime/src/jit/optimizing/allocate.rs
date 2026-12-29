@@ -28,8 +28,10 @@
 //! `r[vm.machine.float-shadow]`) is a tagged value that may outlive
 //! its registers and a frame node: where no machine register holds it, it is
 //! in its raw slot, whatever frame words hold it too. It enters a merge there
-//! where no register is bound to it, and a frame node it lives past finds it
-//! there. While the frame stands, every such slot whose value the code goes
+//! where no register is bound to it or no machine register is free, each way
+//! in bringing it from where it has it, its frame word included
+//! (`Move::CopyWordRaw`), and a frame node it lives past finds it there.
+//! While the frame stands, every such slot whose value the code goes
 //! on with is named -- at a poll or a trap by `StandingValues`, at a frame
 //! node by `DirtyPoint::word_slots` -- and the collector reads no other word
 //! of the area.
@@ -86,8 +88,8 @@ pub(crate) enum Location {
     FloatRegister(FloatRegister),
     /// A `Float64` in its raw slot, the word of the frame's raw area this
     /// many words above the stack pointer -- or, in the allocation only,
-    /// the word of a value bound to no register, put there where no
-    /// register is free for it.
+    /// the word of a tagged value bound to no register, or of a cached word
+    /// (`Graph::float_words`), put there where no register is free for it.
     RawSlot(u16),
     /// The frame word of every bytecode register bound to the value.
     FrameWord,
@@ -153,7 +155,7 @@ pub(crate) enum Move {
         slot: u16,
         into: FloatRegister,
     },
-    /// Copies `value` -- a `Float64`, or one bound to no register -- from
+    /// Copies `value` -- a `Float64`, or a tagged value -- from
     /// one raw slot, or the raw copies' scratch, to another, through a float
     /// scratch register.
     CopyRaw {
@@ -161,15 +163,22 @@ pub(crate) enum Move {
         from: RawSpot,
         into: RawSpot,
     },
-    /// Stores `value`, bound to no register and held in `from`, into its
-    /// raw slot `slot`.
+    /// Stores the tagged value `value`, held in `from`, into its raw slot
+    /// `slot`.
     StoreWordRaw {
         value: ValueId,
         from: Spot,
         slot: u16,
     },
-    /// Loads `value`, bound to no register, from its raw slot `slot` into
-    /// `into`.
+    /// Copies `value`, a tagged value, from `register`'s frame word into the
+    /// raw slot `slot`, through a float scratch register: a way into a merge
+    /// brings in a frame word alone what the merge holds in a raw slot.
+    CopyWordRaw {
+        value: ValueId,
+        register: u16,
+        slot: u16,
+    },
+    /// Loads the tagged value `value` from its raw slot `slot` into `into`.
     LoadWordRaw {
         value: ValueId,
         slot: u16,
@@ -193,8 +202,7 @@ pub(crate) struct Entry {
     pub(crate) bindings: Vec<Binding>,
     /// The `Float64`s in float registers.
     pub(crate) floats: Vec<(FloatRegister, ValueId)>,
-    /// The values their raw slots hold: `Float64`s, and values bound to no
-    /// register.
+    /// The values their raw slots hold: `Float64`s, and tagged values.
     pub(crate) in_slot: Vec<ValueId>,
 }
 
@@ -280,8 +288,8 @@ pub(crate) struct Allocation {
     pub(crate) float_allocatable: &'static [FloatRegister],
     /// How many of `float_allocatable`, its last, survive a leaf call.
     pub(crate) float_survive_leaf_calls: usize,
-    /// Each `Float64`'s raw slot, and each raw slot of a value bound to no
-    /// register (`Location::RawSlot`), by its id, `None` for a value never
+    /// Each raw slot of a `Float64` and of a tagged value
+    /// (`Location::RawSlot`), by the value's id, `None` for a value never
     /// stored.
     pub(crate) raw_slot_of: Vec<Option<u16>>,
     /// The raw area's size in words: one past the highest slot.
@@ -303,7 +311,7 @@ pub(crate) struct StandingValues {
     /// The bytecode registers whose frame words the code takes to hold a
     /// live value, ascending.
     pub(crate) words: Vec<u16>,
-    /// The raw slots of the values bound to no register.
+    /// The raw slots of the tagged values in one.
     pub(crate) raw_slots: Vec<u16>,
     /// The bytecode registers whose values a trap leaves in machine
     /// registers (`DirtyPoint::left_in_registers`), ascending: their frame
@@ -640,8 +648,7 @@ struct State {
     machine: Vec<Option<ValueId>>,
     /// The `Float64` in each of `Roles::float_allocatable`, by its index.
     floats: Vec<Option<ValueId>>,
-    /// The values whose raw slots hold them: `Float64`s, and values bound
-    /// to no register.
+    /// The values whose raw slots hold them: `Float64`s and tagged ones.
     in_slot: BTreeSet<ValueId>,
     /// Where each placed value is.
     placed: BTreeMap<ValueId, Location>,
@@ -815,7 +822,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let bound = |value: ValueId| bindings.iter().any(|binding| binding.value == Some(value));
         // Every `Float64`, and every value bound to no register, enters in
         // its raw slot, where each way in leaves it: a loop that reads
-        // neither on a turn moves nothing for it.
+        // neither on a turn moves nothing for it. A cached word no machine
+        // register is free for does so too (below), whatever is bound to it.
         let (slotted, mut live): (Vec<Brought>, Vec<Brought>) = block
             .phis
             .iter()
@@ -917,6 +925,19 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// into its slot -- all of them one parallel move (`parallel`), since
     /// a loop phi's old value, which its slot or register holds on the back
     /// edge, may be another phi's input there.
+    ///
+    /// Every place a way may bring a value in has a move into every place the
+    /// merge may ask it in. A phi's inputs are of its representation, so that a
+    /// `Float64` is brought in a float register or its raw slot, and asked in a
+    /// raw slot alone. A tagged value is brought in a machine register, in the
+    /// frame words bound to it or in its raw slot, and asked in any of the
+    /// three; the merge asks a cached word that is a register's too for its
+    /// raw slot where no register is free, while its input there, no cached
+    /// word itself, may lie in the frame word alone. A frame word is asked of a
+    /// value in a machine register or in that very word: one in neither would
+    /// be bound to a register whose word does not hold it, and whatever takes a
+    /// value out of its machine register writes those words first (`store_away`,
+    /// a frame node's write-back).
     fn edge_moves(&self, predecessor: BlockId, merge: BlockId, mut exit: State) -> Vec<Move> {
         let block = self.graph.block(merge);
         let way = block
@@ -1026,7 +1047,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         });
                     }
                 }
-                _ => panic!("internal: a value live into a merge is placed on every way in"),
+                Some(Location::FrameWord) => {
+                    if !kept {
+                        moves.push(Move::CopyWordRaw {
+                            value: source,
+                            register: exit.frame_word_of(source),
+                            slot: into,
+                        });
+                    }
+                }
+                Some(Location::EliminatedBlock(_) | Location::Register(_)) | None => {
+                    panic!("internal: a value live into a merge is placed on every way in")
+                }
             }
         }
         parallel(moves)
@@ -1269,9 +1301,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .collect()
     }
 
-    /// The raw slot of `value`, given one the first time it
-    /// is asked for: the lowest slot no value it interferes with holds
-    /// (`interference`).
+    /// The raw slot of `value`, given one the first time it is asked for: the
+    /// lowest slot no value it interferes with holds (`interference`).
     fn slot_for(&mut self, value: ValueId) -> u16 {
         if let Some(slot) = self.allocation.raw_slot_of[value.index()] {
             return slot;
@@ -1788,7 +1819,9 @@ enum Place {
 fn read_by(each: Move) -> Option<Place> {
     match each {
         Move::Store { from, .. } => Some(Place::Machine(Spot::Machine(from))),
-        Move::Load { register, .. } => Some(Place::Word(register)),
+        Move::Load { register, .. } | Move::CopyWordRaw { register, .. } => {
+            Some(Place::Word(register))
+        }
         Move::Transfer { from, .. } | Move::StoreWordRaw { from, .. } => Some(Place::Machine(from)),
         Move::StoreRaw { from, .. } | Move::TransferFloat { from, .. } => Some(Place::Float(from)),
         Move::LoadRaw { slot, .. } | Move::LoadWordRaw { slot, .. } => {
@@ -1806,9 +1839,9 @@ fn written_by(each: Move) -> Place {
             Place::Machine(Spot::Machine(into))
         }
         Move::Transfer { into, .. } => Place::Machine(into),
-        Move::StoreRaw { slot, .. } | Move::StoreWordRaw { slot, .. } => {
-            Place::Raw(RawSpot::Slot(slot))
-        }
+        Move::StoreRaw { slot, .. }
+        | Move::StoreWordRaw { slot, .. }
+        | Move::CopyWordRaw { slot, .. } => Place::Raw(RawSpot::Slot(slot)),
         Move::LoadRaw { into, .. } | Move::TransferFloat { into, .. } => Place::Float(into),
         Move::CopyRaw { into, .. } => Place::Raw(into),
     }
@@ -1823,9 +1856,12 @@ fn written_by(each: Move) -> Place {
 /// from there. Transfers, raw copies, and the stores and loads of a value
 /// bound to no register between a machine register and its raw slot form
 /// the cycles, every one of which has a move besides the loads: every other
-/// move reads a place no move of an edge writes -- a frame word a load
-/// reads is one its binding holds clean, which no store writes -- or a
-/// place of a kind only these write.
+/// move reads a place no move of an edge writes -- a frame word a load or a
+/// copy into a raw slot reads is one its binding holds clean, which no store
+/// writes -- or a place of a kind only these write. Neither scratch is ever
+/// short: one place is saved at a time, the next cycle broken only once
+/// every reader of the last is made, and a copy into a raw slot goes through a
+/// float scratch register of its own, which holds nothing between two moves.
 fn parallel(mut moves: Vec<Move>) -> Vec<Move> {
     debug_assert!(
         moves

@@ -451,6 +451,15 @@ fn parallel_moves_hold(
                 Some(Held::Machine(from)),
                 Held::Raw(RawSpot::Slot(slot)),
             ),
+            Move::CopyWordRaw {
+                value,
+                register,
+                slot,
+            } => (
+                value,
+                Some(Held::Word(register)),
+                Held::Raw(RawSpot::Slot(slot)),
+            ),
             Move::LoadWordRaw { value, slot, into } => (
                 value,
                 Some(Held::Raw(RawSpot::Slot(slot))),
@@ -555,8 +564,10 @@ fn a_back_edge_s_raw_copies_are_made_at_once() {
 
 /// An edge's moves of every kind made at once: a store reads a register
 /// before a transfer overwrites it, a load writes a register only after
-/// the transfer that reads it, and a value bound to no register goes into
-/// its raw slot before a register it was in is overwritten.
+/// the transfer that reads it, a value bound to no register goes into
+/// its raw slot before a register it was in is overwritten, and a frame
+/// word goes into a raw slot only after the slot's old word went where
+/// another value is asked, a cycle of slots beside it.
 // spec: vm.machine.raw-area
 #[test]
 fn an_edge_s_moves_of_every_kind_are_made_at_once() {
@@ -564,9 +575,23 @@ fn an_edge_s_moves_of_every_kind_are_made_at_once() {
     use ns_assembler::Register;
 
     let [first, second, third] = [1, 2, 3].map(Register);
-    let values: Vec<ValueId> = (0..4).map(ValueId).collect();
+    let values: Vec<ValueId> = (0..8).map(ValueId).collect();
+    let slot = |number| Held::Raw(RawSpot::Slot(number));
+    let copy = |value, from, into| Move::CopyRaw {
+        value,
+        from: RawSpot::Slot(from),
+        into: RawSpot::Slot(into),
+    };
     let (held, _) = parallel_moves_hold(
         vec![
+            Move::CopyWordRaw {
+                value: values[4],
+                register: 8,
+                slot: 3,
+            },
+            copy(values[5], 3, 4),
+            copy(values[6], 5, 6),
+            copy(values[7], 6, 5),
             Move::Load {
                 value: values[3],
                 register: 7,
@@ -598,8 +623,16 @@ fn an_edge_s_moves_of_every_kind_are_made_at_once() {
             (Held::Machine(Spot::Machine(second)), values[1]),
             (Held::Machine(Spot::Machine(third)), values[2]),
             (Held::Word(7), values[3]),
+            (Held::Word(8), values[4]),
+            (slot(3), values[5]),
+            (slot(5), values[6]),
+            (slot(6), values[7]),
         ],
     );
+    assert_eq!(held[&slot(3)], values[4]);
+    assert_eq!(held[&slot(4)], values[5]);
+    assert_eq!(held[&slot(6)], values[6]);
+    assert_eq!(held[&slot(5)], values[7]);
     assert_eq!(held[&Held::Machine(Spot::Machine(first))], values[3]);
     assert_eq!(held[&Held::Machine(Spot::Machine(second))], values[0]);
     assert_eq!(held[&Held::Raw(RawSpot::Slot(2))], values[1]);
@@ -1338,6 +1371,97 @@ fn the_held_registers_by_position_are_those_every_value_asked_finds() {
         }
     }
     assert!(held > 0, "some register holds a value");
+}
+
+/// `run:with:flag:seed:` of a class that keeps `count` `SmallInteger`s live
+/// beside a `Float` one of two ways into a merge brings, up to a loop that
+/// stores it and computes the next.
+fn a_float_at_a_merge_beside(count: usize) -> Graph {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::build::build_represented;
+    use crate::jit::optimizing::plan::plan;
+
+    let written = |write: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(write).collect::<Vec<_>>().join(" ")
+    };
+    let declared = written(&|index| format!("local{index} ::= 0."));
+    let computed = written(&|index| format!("local{index}:: seed + {index}."));
+    let summed = written(&|index| format!("sum:: sum + local{index}."));
+    let source = indoc::formatdoc! {"
+        class Pressed = Object new (| store = Array new: 1. |) (
+          run: first with: second flag: flag seed: seed = (
+            | value ::= first. sum ::= 0. turn ::= 0. {declared} |
+            {computed}
+            flag ifTrue: [value:: second].
+            {summed}
+            [turn < 5] whileTrue: [
+              store at: 1 put: value.
+              value:: value + 0.5.
+              turn:: turn + 1.
+            ].
+            ^sum
+          )
+          public run = (
+            run: 1.5 with: 1.0e290 flag: true seed: 1.
+            ^run: 1.5 with: 1.0e290 flag: false seed: 1
+          )
+        )
+    "};
+    let tree = crate::jit::optimizing::tree_of_run(&source, "run:with:flag:seed:");
+    build_represented(&tree, &plan(&tree, Speculation::Traps), Speculation::Traps)
+}
+
+/// A cached word that is a register's value too, at a merge every machine
+/// register is taken at: it enters in its raw slot, and a way that holds its
+/// input in a frame word alone copies the word there, whatever the count of
+/// values beside it and the convention's registers. The replay refuses the
+/// allocation without that copy, and one that reads another frame word.
+// spec: vm.machine.float-shadow
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn a_frame_word_goes_into_a_cached_word_s_raw_slot_at_a_merge() {
+    let conventions = [Abi::Windows64, Abi::SystemV, Abi::Aapcs64];
+    let mut copied = [0; 3];
+    for count in 0..=20 {
+        let graph = a_float_at_a_merge_beside(count);
+        for (abi, copied) in conventions.into_iter().zip(&mut copied) {
+            let roles = Roles::of_abi(abi);
+            let (allocation, described) = allocate_and_describe(&graph, &roles);
+            assert_eq!(
+                verify_allocation(&graph, &allocation, &described),
+                Ok(()),
+                "{count} values under {abi:?}"
+            );
+            let places: Vec<(u32, usize)> = (allocation.moves.iter())
+                .flat_map(|(position, moves)| {
+                    (0..moves.len())
+                        .filter(|index| matches!(moves[*index], Move::CopyWordRaw { .. }))
+                        .map(|index| (*position, index))
+                })
+                .collect();
+            for (position, index) in places {
+                *copied += 1;
+                let mut without = allocation.clone();
+                let moves = without.moves.get_mut(&position).expect("the way's moves");
+                moves.remove(index);
+                assert!(verify_allocation(&graph, &without, &described).is_err());
+                let mut elsewhere = allocation.clone();
+                let moves = elsewhere.moves.get_mut(&position).expect("the way's moves");
+                let Move::CopyWordRaw { register, .. } = &mut moves[index] else {
+                    unreachable!("the copy found above");
+                };
+                *register += 1;
+                assert!(matches!(
+                    verify_allocation(&graph, &elsewhere, &described),
+                    Err(VerifyError::StaleFrameWord { .. })
+                ));
+            }
+        }
+    }
+    assert!(
+        copied.iter().all(|count| *count > 0),
+        "each convention runs out of registers: {copied:?}"
+    );
 }
 
 /// A graph without a `Float64` is allocated over no float register --

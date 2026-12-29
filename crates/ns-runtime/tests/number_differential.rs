@@ -917,7 +917,8 @@ const PROBE_SEED: u64 = 0x5EED_F10A_7000_0012;
 /// across a frame node, a copy of a boxed `Float` into a register before
 /// a loop that converts both, more taggings live in one step than the
 /// general registers hold, and a constant tagged after an earlier block
-/// was laid again -- each failing the run with its fix taken out.
+/// was laid again --, the first and the last two failing the run with their
+/// fix taken out.
 const PROBE_MODULES: &[u64] = &[0, 95];
 
 /// The variable that sets how many probe modules a run of
