@@ -455,4 +455,5 @@ copy.
 | [454](0454-a-body-past-one-mebibyte-of-code-stays-interpreted-on-aarch64.md) | A body past one mebibyte of machine code stays interpreted on AArch64 | performance | jit | P3 |
 | [455](0455-a-baseline-body-that-makes-a-block-is-compiled-twice.md) | A baseline body that makes a block is compiled twice | performance | jit | P3 |
 | [458](0458-markdown-prose-is-not-held-to-80-columns.md) | Most Markdown prose is not held to 80 columns | enhancement | tooling | P3 |
+| [461](0461-an-evaluation-searches-the-outer-frames-variables-once-per-variable.md) | An evaluation at a stop searches the outer frame's variables once per variable | performance | debugger | P3 |
 <!-- end index -->

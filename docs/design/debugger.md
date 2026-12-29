@@ -4926,6 +4926,11 @@ outputs differ. Moving the frame into a layout where the variable lives
 in a vector, through edit-and-continue, would not reach a copy a block
 already made, which names no frame when its `outer_reach` is 0.
 
+Open: [issue
+461](../issues/0461-an-evaluation-searches-the-outer-frames-variables-once-per-variable.md),
+an evaluation at a stop searches the outer frame's variables once per
+variable.
+
 ### Evaluation never reaches the VM mirror
 
 **Built** for the debugger's evaluation (`debugger::evaluation::compile`,
