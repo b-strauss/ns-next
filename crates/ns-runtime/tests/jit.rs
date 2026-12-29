@@ -12454,9 +12454,9 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `count` methods `leave0`, `leave1`, ..., each looping and then sending
-/// a message the setter of the class's slot `doesNotUnderstand` answers,
-/// which machine code leaves to the interpreter, and for each a `drive` sending it 70 times,
-/// past the exit budget; and `hot`, which loops and leaves nowhere.
+/// a message the setter of the class's slot `doesNotUnderstand` answers, which
+/// machine code leaves to the interpreter, and for each a `drive` sending it 70
+/// times, past the exit budget; and `hot`, which loops and leaves nowhere.
 fn leaving_bodies(count: usize) -> String {
     let methods: String = (0..count)
         .map(|index| {
@@ -12656,9 +12656,9 @@ ns_runtime::for_each_lowering! {
 
 /// `leave:`, which loops and then, when its argument is 0, sends a message
 /// the setter of the class's slot `doesNotUnderstand` answers, which
-/// machine code leaves to the interpreter; `callLeave:`, which sends it ten times from a loop;
-/// and `drive:`, which sends it a thousand times, its argument 0 -- an
-/// exit -- only at the turn `drive:`'s argument names.
+/// machine code leaves to the interpreter; `callLeave:`, which sends it ten
+/// times from a loop; and `drive:`, which sends it a thousand times, its
+/// argument 0 -- an exit -- only at the turn `drive:`'s argument names.
 #[cfg(debug_assertions)]
 const DECAYING: &str = indoc! {"
     class Subject = Object new (

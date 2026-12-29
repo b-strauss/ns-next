@@ -16,8 +16,9 @@
 //! object or writes a register of (`held::reified`, `held::set_register`) gets
 //! its own without a step over the others. They live exactly as long
 //! as their frames stand in machine code: the cut drops those of the frames it
-//! pops (`jit::cut`), an exit that writes a frame that frame's, and what it
-//! leaves standing takes the rest along (`HeldStretch::leaving`). An unwind, an
+//! pops (`jit::cut`), an exit that writes a frame takes that frame's out and
+//! hands it to whoever writes it (`JitState::take_record`), and what it leaves
+//! standing takes the rest along (`HeldStretch::leaving`). An unwind, an
 //! abandoned run and the host's end have a frame written before they pop it.
 
 use ns_memory::CodeOffset;
@@ -210,15 +211,23 @@ impl super::JitState {
         }
     }
 
-    /// The record of the frame whose register 0 lies at `registers`, which an
-    /// exit or whoever rebuilds a held frame is about to write.
-    pub(super) fn record_of(&self, registers: StackPosition) -> Option<&LeavingFrame> {
-        if let Some(record) = &self.left_record
-            && record.registers == registers
-        {
-            return Some(record);
-        }
-        self.leaving.get(registers)
+    /// The record of the frame an exit is about to write, whose register 0 lies
+    /// at `registers`, where its callee would have returned to `return_address`:
+    /// taken out for good, since another frame may begin at the same place once
+    /// this one is gone. `None` for a frame that has none.
+    pub(super) fn take_record(
+        &mut self,
+        registers: StackPosition,
+        return_address: u64,
+    ) -> Option<LeavingFrame> {
+        let record = self.leaving.remove(registers);
+        debug_assert!(
+            (record.as_ref()).is_none_or(|record| {
+                self.zone_address() + u64::from(record.original.0) == return_address
+            }),
+            "internal: a record is of the frame that stands where it says"
+        );
+        record
     }
 
     /// The address of the code zone's start; 0 without a zone.

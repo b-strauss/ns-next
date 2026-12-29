@@ -9,7 +9,7 @@ use indoc::indoc;
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
 use super::optimizing::graph::ScopeId;
 use super::standing::AskedBy;
-use super::standing_tests::{A_CALLER, A_LOOP, Subject, a_stress_mode_is_on, expect_ok};
+use super::standing_tests::{A_CALLER, A_LOOP, Ran, Subject, a_stress_mode_is_on, expect_ok};
 use super::{BodyState, Tier};
 use crate::bytecode::CompiledCode;
 use crate::interpreter::inline_cache::MethodSide;
@@ -1497,7 +1497,7 @@ crate::for_each_lowering! {
 /// `many:` recurses as deep as its argument says and signals there a hundred
 /// times what a handler up there resumes, `far:` once what one at its foot
 /// does, and `past:` the same past a handler at every depth that takes none.
-const SEARCHES_AT_THE_TOP: &str = indoc! {"
+pub(super) const SEARCHES_AT_THE_TOP: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | signalled ::= 0. |
     ) (
@@ -2733,6 +2733,74 @@ crate::for_each_lowering! {
                 noted.iter().any(|scope| *scope != ScopeId::ROOT),
                 "no inlined scope's note was tested: {noted:?}"
             );
+        }
+    }
+}
+
+/// `guarded:` calls `on:do:`, whose register the search for a handler writes
+/// while its frame stands, in a register the block's trap leaves the
+/// interpreter above; the frame so leaves its code once the block returns.
+/// `after:`, shaped alike, calls `victim:with:` where `on:do:` was called, whose
+/// variable `kept` lies in the register that was written, and which traps for
+/// 1 with no compiled frame above it.
+const A_FRAME_AT_THE_SAME_PLACE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      class Note = Exception new () ()
+
+      public guarded: signals = (
+        ^[signals = 1 ifTrue: [Note new signal] ifFalse: [0]] on: Note do: [:note | note resume: 1]
+      )
+
+      public after: signals = (
+        ^self itself victim: 10 with: signals
+      )
+
+      public victim: first with: second = (
+        | kept = first + 1. |
+        second = 1 ifTrue: [self never: first].
+        ^kept + second
+      )
+
+      public victim: second = (
+        ^(self victim: 10 with: second) + 0
+      )
+
+      itself = (
+        ^self
+      )
+
+      never: value = (
+        ^value
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// What was recorded of a frame that left its code goes with it: another
+    /// frame that begins at the same place later, and exits with nothing above
+    /// it, so that no walk is made, is written as its own code says.
+    // spec: vm.machine.leaving-frames
+    fn a_record_ends_with_its_frame(lowering) {
+        let mut subject = Subject::new(A_FRAME_AT_THE_SAME_PLACE, lowering, true);
+        subject.warm("guarded:", 0, 0);
+        subject.warm("victim:", 0, 11);
+        // `after:` runs interpreted, so that its call begins a stretch.
+        subject.interpreter.set_stress(StressMode::OptimizeEarly, false);
+        subject.interpreter.set_stress(StressMode::CompileEarly, false);
+        let guarded = subject.send("guarded:", 1);
+        assert_eq!(guarded.answer, 1);
+        // Under the reference lowering no machine code waits for a call.
+        let leaves = lowering == Lowering::Optimized && !a_stress_mode_is_on();
+        let left = |ran: &Ran| {
+            ran.after.exits_at_a_return - ran.before.exits_at_a_return
+        };
+        if leaves {
+            assert_eq!(left(&guarded), 1, "`on:do:` left its code at the block's return");
+        }
+        let after = subject.send("after:", 1);
+        assert_eq!(after.answer, 12);
+        if leaves {
+            assert_eq!(after.after.exits - after.before.exits, 1, "`victim:with:` trapped");
         }
     }
 }

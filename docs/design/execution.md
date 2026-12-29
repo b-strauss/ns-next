@@ -13288,49 +13288,45 @@ calling into it, so nothing re-enters the loop from Rust ("No re-entry
 from Rust" above) -- when it takes a safepoint whose poll found a
 request, sends to a body that has no machine code, which the interpreter then
 runs above the frame that sent ("The interpreter runs above standing frames"),
-meets a continuation other than `Deliver`, unwinds what it cannot cut itself ("Non-local
-return and unwinding" below), raises an error, or calls a leaf that
+meets a continuation other than `Deliver`, unwinds what it cannot cut itself
+("Non-local return and unwinding" below), raises an error, or calls a leaf that
 reads or writes another activation. Before it leaves, the exit writes the
 topmost physical frame as the interpreter's and leaves those that called it
 standing ("The interpreter runs above standing frames"); at a poll, and while a
-debugger is attached, it walks the
-compiled frames from the innermost down to the stretch's entry frame and
-writes every one. It writes a compiled frame's header but the two words its call wrote: its code, its program counter, its
-caller word, its flags with the compiled bit, its continuation (`Deliver`),
-its feedback base, for code that addresses no own slot its guard
-(none) and entered level (`UNREGISTERED`), as the push records them --
-code that does had its prologue write both, the current class's
-application and the receiver's guard when the receiver's own class is
-that level (the push's first compare) and none otherwise, which the
-cold check then records, and its own-slot
-instructions may have recorded a guard since, so the walk leaves them
-("Own slots in machine code", under "The baseline JIT's foundation"
-below) -- and its reified word, nil unless the frame reified
-itself, whose reification wrote it then ("Returns" below). Everything it writes is derived: a return
-address names a call site, the call site its code and program counter
-and where it lays its callee, so that the callee's register 0 and the
-call give the caller's (`materialize::caller_of`, the one place that knows
-a caller's position), and the caller word follows. A callee lies on its
-send's argument slots, counted from the register 0 of the scope that sends
--- in an inlined scope that scope's window in the physical frame --, a
-block entered through a closure stub past the arguments besides, a passed
-level's initializer on the slots though it takes no argument. The walk
-begins at the frame register an exit hands over, which the exiting code
-moves back from an inlined scope's register 0 to its frame's own, and which
-a refused call leaves where the callee would lie; it ends at the frame
-whose register 0 the entry gave the frame register (the block's
-`RegisterBase`; `materialize::entry_registers`). Each frame's return
-address it reads from the frame's own header, whose place its register 0
-and its body's argument count give, and a frame's raw area where its
-code's layout says it lies. Each compiled frame's registers hold
-by then every value an observer can need, spilled at its send. In an
-optimized frame the walk writes, beside, the whole header of every
-inlined scope the interrupt point's metadata names, and makes the
-blocks the compile eliminated that the point finds live ("Inlining",
-"The exit that writes the scopes"). The exit
-then writes 0 over the return address of every frame it leaves to the
-interpreter, and the exit stub gives the thread's stack back as the entry
-found it.
+debugger is attached, it walks the compiled frames from the innermost down to
+the stretch's entry frame and writes every one. It writes a compiled frame's
+header but the two words its call wrote: its code, its program counter, its
+caller word, its flags with the compiled bit, its continuation (`Deliver`), its
+feedback base, for code that addresses no own slot its guard (none) and entered
+level (`UNREGISTERED`), as the push records them -- code that does had its
+prologue write both, the current class's application and the receiver's guard
+when the receiver's own class is that level (the push's first compare) and none
+otherwise, which the cold check then records, and its own-slot instructions may
+have recorded a guard since, so the walk leaves them ("Own slots in machine
+code", under "The baseline JIT's foundation" below) -- and its reified word, nil
+unless the frame reified itself, whose reification wrote it then ("Returns"
+below). Everything it writes is derived: a return address names a call site, the
+call site its code and program counter and where it lays its callee, so that the
+callee's register 0 and the call give the caller's (`materialize::caller_of`,
+the one place that knows a caller's position), and the caller word follows. A
+callee lies on its send's argument slots, counted from the register 0 of the
+scope that sends -- in an inlined scope that scope's window in the physical
+frame --, a block entered through a closure stub past the arguments besides, a
+passed level's initializer on the slots though it takes no argument. The walk
+begins at the frame register an exit hands over, which the exiting code moves
+back from an inlined scope's register 0 to its frame's own, and which a refused
+call leaves where the callee would lie; it ends at the frame whose register 0
+the entry gave the frame register (the block's `RegisterBase`;
+`materialize::entry_registers`). Each frame's return address it reads from the
+frame's own header, whose place its register 0 and its body's argument count
+give, and a frame's raw area where its code's layout says it lies. Each compiled
+frame's registers hold by then every value an observer can need, spilled at its
+send. In an optimized frame the walk writes, beside, the whole header of every
+inlined scope the interrupt point's metadata names, and makes the blocks the
+compile eliminated that the point finds live ("Inlining", "The exit that writes
+the scopes"). The exit then writes 0 over the return address of every frame it
+leaves to the interpreter, and the exit stub gives the thread's stack back as
+the entry found it.
 
 From the exit on, **a frame it wrote reads as an
 interpreted frame**, word for word: a baseline frame as it lies, an
@@ -16981,14 +16977,19 @@ stub's address takes the next one inwards (`LeavingFrames`) -- the exit's walk,
 the description of the stretch, the cut and the compaction read the original
 there -- and a frame in their midst gets one at the cost of the logarithm of
 their number. A record is dropped once, with its word: the cut drops those of
-the frames it pops, an exit that writes a frame that frame's, and the held
-stretch takes the rest (`HeldStretch::leaving`) and gives them back when it is
-returned into. A return into Rust finds none, since each record's frame returns
-through the stub. The unwinder, an abandoned run and the host's end drop a
-frame's record as they pop it. A record names no object: what the frame keeps
-lies in the frame, where the description at the original address says, and the
-collections, the stress mode `MOVE_OBJECTS` and the bulk forward's exit find it
-there.
+the frames it pops, the write of a frame as the interpreter's takes that frame's
+out (`JitState::take_record`), and the held stretch takes the rest
+(`HeldStretch::leaving`) and gives them back when it is returned into. Nothing
+else holds one meanwhile. A place on the stack names a frame only while that
+frame stands, and most exits of a frame with nothing compiled above it walk no
+frames, so a record kept past its frame's write would be written into whichever
+frame begins there next. A debug build holds each record taken out to the
+address its frame waits at, and every new stretch to finding none. A return into
+Rust finds none, since each record's frame returns through the stub. The
+unwinder, an abandoned run and the host's end drop a frame's record as they pop
+it. A record names no object: what the frame keeps lies in the frame, where the
+description at the original address says, and the collections, the stress mode
+`MOVE_OBJECTS` and the bulk forward's exit find it there.
 
 **No frame goes round.** A frame that left goes on in baseline code, whose next
 copy it enters by the switch at a loop's head, under the version and the waits
@@ -17021,9 +17022,9 @@ compiled frames that called it stay as machine code left them, a **held
 stretch** (`HeldStretch`), in optimized and in baseline code, while the
 interpreter runs above them and enters machine code again there, whose exits may
 hold further stretches. A call into a callee without machine code writes no
-frame at all ("A callee without machine code", below). So an exit costs what its frame costs, however deep the
-program stands: at the top of a recursion the same program takes the same steps
-at five thousand frames as at twenty
+frame at all ("A callee without machine code", below). So an exit costs what its
+frame costs, however deep the program stands: at the top of a recursion the same
+program takes the same steps at five thousand frames as at twenty
 (`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). At a poll the
 same holds, and a safepoint that needs every frame then writes the others itself
 (`held::settle`). The full exit, which writes every frame of the stretch, is
@@ -17782,16 +17783,15 @@ step is measured before the next.
 
 Splitting comes after step 5, which gives its values a place.
 
-The calls of step 3 were built after step 5's parts: the descriptions by which the collector
-reads an optimized frame, and the exit at the return by which such a
-frame leaves its code. Built the other way round, a collection inside
-the callee would meet optimized frames that are not yet the
-interpreter's -- scopes without their headers, raw floats, blocks not
-made -- and whose return addresses lead into optimized code, every one
-of the stretch and not the callee's direct caller alone. That would need
-a way out of its own, which step 5 takes away again: a test after every
-call that is not inlined, frames finished in place, or optimized callers
-that go on exiting. The plan's order leaves none of it.
+The calls of step 3 were built after step 5's parts: the descriptions by which
+the collector reads an optimized frame, and the exit at the return by which such
+a frame leaves its code. Built the other way round, a collection inside the
+callee would meet optimized frames that are not yet the interpreter's -- scopes
+without their headers, raw floats, blocks not made -- and whose return addresses
+lead into optimized code, every one of the stretch and not the callee's direct
+caller alone. That would need a way out of its own, which step 5 takes away
+again: a test after every call that is not inlined, frames finished in place, or
+optimized callers that go on exiting. The plan's order leaves none of it.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;

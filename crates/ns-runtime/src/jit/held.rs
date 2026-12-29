@@ -467,9 +467,7 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     }
     let record = mutator.jit.held[index].leaving.remove(step.frame.registers);
     debug_assert_eq!(record.is_some(), step.leaves);
-    mutator.jit.left_record = record;
-    super::materialize::rebuild_standing(mutator, &step.frame, callee);
-    mutator.jit.left_record = None;
+    super::materialize::rebuild_standing(mutator, &step.frame, callee, record.as_ref());
     let Some(innermost) = mutator.heap.top_activation() else {
         unreachable!("internal: the frame just written is the stack's");
     };

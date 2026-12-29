@@ -2194,10 +2194,6 @@ pub(crate) struct JitState {
     /// innermost last (`leaving`).
     #[cfg(ns_jit)]
     pub(crate) leaving: leaving::LeavingRecords,
-    /// The record of the one frame being written as the interpreter's, taken
-    /// from its stretch's (`JitState::record_of`).
-    #[cfg(ns_jit)]
-    pub(crate) left_record: Option<leaving::LeavingFrame>,
     /// The stretches of compiled frames that stand below frames the
     /// interpreter runs, the innermost last (`held`).
     #[cfg(ns_jit)]
@@ -2550,8 +2546,6 @@ impl JitState {
             standing: None,
             #[cfg(ns_jit)]
             leaving: leaving::LeavingRecords::default(),
-            #[cfg(ns_jit)]
-            left_record: None,
             #[cfg(ns_jit)]
             held: Vec::new(),
             #[cfg(ns_jit)]
@@ -3757,8 +3751,6 @@ impl JitState {
             standing: None,
             #[cfg(ns_jit)]
             leaving: leaving::LeavingRecords::default(),
-            #[cfg(ns_jit)]
-            left_record: None,
             #[cfg(ns_jit)]
             held: Vec::new(),
             #[cfg(ns_jit)]
@@ -5349,10 +5341,10 @@ impl JitState {
     /// Answers whether one was revived, here or by its entries since the
     /// last such answer (`note_abandoned_entry`), in which case the caller
     /// writes the cells that name the refusing stub afresh from their
-    /// entries (`InlineCaches::refresh_all_cells`),
-    /// so that a cell that refused the call of a revived body names the
-    /// miss stub again, which compiles it, and its callers stop spending
-    /// their budgets on it.
+    /// entries (`InlineCaches::refresh_all_cells`), so that a cell that named
+    /// the refusing stub for a revived body names the miss stub again, which
+    /// compiles it, and its callers call its machine code rather than have the
+    /// interpreter run it above them.
     ///
     /// Run after every scavenge and full collection (`World::scavenge`,
     /// `World::collect`): the run's periodic event, as Strongtalk's zone
@@ -9872,9 +9864,43 @@ fn enter_machine_code(
     );
     mutator.jit.statistics.machine_entries += 1;
     forget_last_exit(mutator);
+    #[cfg(debug_assertions)]
+    mutator.jit.verify_no_record();
     mutator.heap.note_entered_frame(activation);
     let kind = enter_block(mutator, &code, entry_stub, &block);
     left_a_push(mutator, activation, &block, kind)
+}
+
+#[cfg(all(ns_jit, debug_assertions))]
+impl JitState {
+    /// A debug build's check at every entry into machine code that whoever an
+    /// exit noted something for has taken it: each names a frame by where it
+    /// lies, and another may lie there once code runs again. What the run loop
+    /// may leave untaken `forget_last_exit` drops.
+    fn verify_last_exit_served(&self) {
+        assert!(
+            self.to_hold.is_none(),
+            "internal: the frames an exit left standing are held before the next entry"
+        );
+        assert!(
+            self.interpreted_callee.is_none(),
+            "internal: a callee pushed for the interpreter runs before the next entry"
+        );
+        assert!(
+            self.trapped_out.is_empty(),
+            "internal: the frames a trap threw out are marked before the next entry"
+        );
+    }
+
+    /// A debug build's check that a stretch the run loop is about to begin
+    /// finds no record of a frame: each is of one that stands, and none of this
+    /// stretch does (`r[vm.machine.leaving-frames]`).
+    fn verify_no_record(&self) {
+        assert!(
+            self.leaving.is_empty(),
+            "internal: a new stretch of machine code finds no record of a frame"
+        );
+    }
 }
 
 /// Forgets what the last exit left behind, before machine code runs again.
@@ -10137,6 +10163,8 @@ fn call_through(
     );
     mutator.jit.statistics.called_entries += 1;
     forget_last_exit(mutator);
+    #[cfg(debug_assertions)]
+    mutator.jit.verify_no_record();
     let kind = enter_block(mutator, &zone_code, call_stub, &block);
     left_a_call(mutator, sender, &block, kind, counted)
 }
@@ -10468,6 +10496,7 @@ fn enter_block(
             "internal: an entry into machine code nests in another"
         );
         mutator.jit.verify_unlinked_asked();
+        mutator.jit.verify_last_exit_served();
         mutator.jit.entries_in_progress += 1;
     }
     // The leaves the code calls: the counting copies while the profile

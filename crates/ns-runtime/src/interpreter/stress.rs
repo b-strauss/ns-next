@@ -25,7 +25,8 @@ impl Interpreter {
     ///
     /// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS`, `LEAVE_CALLERS`
     /// and `INTERPRET_CALLEES` turn `OPTIMIZE_EARLY` on with them and leave it
-    /// on when they are turned off; `OPTIMIZE_EARLY` turned off turns the first three off.
+    /// on when they are turned off; `OPTIMIZE_EARLY` turned off turns the first
+    /// three off.
     ///
     /// # Panics
     ///

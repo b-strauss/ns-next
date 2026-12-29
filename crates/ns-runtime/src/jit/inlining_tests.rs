@@ -4978,6 +4978,7 @@ mod polls {
                 installed: &installed,
                 copy: &stopped.copy,
                 header: FrameHeader::Waiting,
+                record: None,
             };
             let resumption = rebuild(mutator, &left, point, result);
             mutator.heap.adjust_counted_depth(i64::from(inlined));
@@ -5342,6 +5343,7 @@ mod polls {
                 header: FrameHeader::Unwritten {
                     caller: Heap::physical_frame_of(caller),
                 },
+                record: None,
             };
             let Resumption::Interpreted { activation, .. } = rebuild(mutator, &left, &point, None)
             else {
@@ -6767,8 +6769,8 @@ mod leftover_armings {
         assert!(after.returns_into_standing > before.returns_into_standing);
     }
 
-    /// Below the copy a send exits at every turn from the 20th on: what is left of an arming
-    /// sends the caller back once and no more.
+    /// Below the copy a send exits at every turn from the 20th on: what is left
+    /// of an arming sends the caller back once and no more.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_callee_that_exits_at_every_turn_has_an_arming_taken_once() {
@@ -7373,13 +7375,14 @@ mod trapped_frames {
     /// past its loop, where a collection throws its frame out with nothing of
     /// the loop left; `Second`'s `allocate:` is a loop small enough to be
     /// inlined, which runs its own budget out there. The `weight` of `exiting`
-    /// sends what the setter of a slot `doesNotUnderstand` answers, an exit each time, and a `Leaving`'s last
-    /// leaves the loop by a non-local return from the frame that called it.
-    /// `driving:`'s copy inlines `held:with:`, which has one of its own too,
-    /// and both inline `spin:at:`. `drivingHeld:` has a collection throw the
-    /// driving frame out and then calls `held:with:`, which traps on
-    /// `ArmingSteps`, has an activation of its own body arm its row at turn 5,
-    /// and spins the budget of `spin:at:` out at turn 7.
+    /// sends what the setter of a slot `doesNotUnderstand` answers, an exit
+    /// each time, and a `Leaving`'s last leaves the loop by a non-local return
+    /// from the frame that called it. `driving:`'s copy inlines `held:with:`,
+    /// which has one of its own too, and both inline `spin:at:`. `drivingHeld:`
+    /// has a collection throw the driving frame out and then calls
+    /// `held:with:`, which traps on `ArmingSteps`, has an activation of its own
+    /// body arm its row at turn 5, and spins the budget of `spin:at:` out at
+    /// turn 7.
     const LOOPS: &str = indoc! {"
         class Subject = Object new (
           |

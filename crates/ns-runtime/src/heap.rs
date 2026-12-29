@@ -1923,11 +1923,13 @@ impl<'code> LastSet<'code> {
     /// stub placed past the slots (`jit::targets::ClosureStub`) and for a
     /// callee without machine code that takes other arguments than a compiled
     /// send's, the kernel's `doesNotUnderstand:` (`jit::interpreted_calls`),
-    /// at its first word, or, for an initializer that takes no
-    /// arguments, as a passed level's takes none of the invocation's,
-    /// begin at its header (`jit::leaves`' initializer leaf) -- decoding the
-    /// instruction once per body and program counter, never once per frame.
-    /// Inline, so that a frame whose answer is decoded costs a comparison.
+    /// at its first word -- which the check lets every method do, since nothing
+    /// here says how many arguments the call placed --, or, for an initializer
+    /// that takes no arguments, as a passed level's takes none of the
+    /// invocation's, begin at its header (`jit::leaves`' initializer leaf) --
+    /// decoding the instruction once per body and program counter, never once
+    /// per frame. Inline, so that a frame whose answer is decoded costs a
+    /// comparison.
     #[cfg(debug_assertions)]
     #[inline(always)]
     fn check_callee(&mut self, start: usize, callee: Option<CalleeOnSlots>) {

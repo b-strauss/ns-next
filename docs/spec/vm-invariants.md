@@ -2549,28 +2549,29 @@ callee, a debugger's stop, an image writer -- runs only after machine code has
 exited to the run loop. From that exit on the topmost physical frame reads as
 interpreted frames word for word, but where it called a callee without machine
 code, and so stands with the others
-([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), one for each scope it stands for, its program
-counter written by the exit; the frames that called it stand below the
-interpreter ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and
-an observer reads one of them where it stands: the headers of its scopes,
-written in place, and a register where the description of its code says. No word
-the code goes on to read is changed: where a scope's receiver is no object yet
--- a `Float64` held raw, whose word says so to the code, or a block that was not
-made -- its word is left as it is, and where the block a scope runs was not
-made, its word is written `nil`, which the code reads nowhere; an observer asks
-whether there is an object before it reads either. A header is read only until
-the next collection, move of the objects, compaction or change of a word a frame
-returns by, before each of which what was read is forgotten. An observer that
-needs a frame in the interpreter's layout has it, and each above it in its
-stretch, written so, stopped at its call: one that asks for a block the code
-never made or for a `Float64` it holds raw, a switch into optimized code that
-takes the frame in, and a suspension, a debugger's stop and a breakpoint's
-decision, which have every one written. An install and a bulk forward leave them
-standing. An exit writes every frame of its stretch while a step is in progress,
-an expression is evaluated or a method breakpoint is set. An exit makes each
-block its frame's code never made and that is live there, at a poll as anywhere
-else, before anything reads or rebuilds the stack, and an image carries no
-machine state.
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), one for
+each scope it stands for, its program counter written by the exit; the frames
+that called it stand below the interpreter
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and an observer
+reads one of them where it stands: the headers of its scopes, written in place,
+and a register where the description of its code says. No word the code goes on
+to read is changed: where a scope's receiver is no object yet -- a `Float64`
+held raw, whose word says so to the code, or a block that was not made -- its
+word is left as it is, and where the block a scope runs was not made, its word
+is written `nil`, which the code reads nowhere; an observer asks whether there
+is an object before it reads either. A header is read only until the next
+collection, move of the objects, compaction or change of a word a frame returns
+by, before each of which what was read is forgotten. An observer that needs a
+frame in the interpreter's layout has it, and each above it in its stretch,
+written so, stopped at its call: one that asks for a block the code never made
+or for a `Float64` it holds raw, a switch into optimized code that takes the
+frame in, and a suspension, a debugger's stop and a breakpoint's decision, which
+have every one written. An install and a bulk forward leave them standing. An
+exit writes every frame of its stretch while a step is in progress, an
+expression is evaluated or a method breakpoint is set. An exit makes each block
+its frame's code never made and that is live there, at a poll as anywhere else,
+before anything reads or rebuilds the stack, and an image carries no machine
+state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
@@ -2752,9 +2753,10 @@ loop, the exit having written 0 over its return address, that of a frame a
 return into the return stub threw out among them; a frame that machine code
 pushed and that no one made the interpreter's, one an exit or a call of a callee
 without machine code left standing among them, returns to the address its own
-frame holds, is counted against the depth limit and is reified only by its own code, so only code with an
-instruction that reifies its own frame tests for a divorce. A divorce leaves the
-address as it is, since the frame still returns to it.
+frame holds, is counted against the depth limit and is reified only by its own
+code, so only code with an instruction that reifies its own frame tests for a
+divorce. A divorce leaves the address as it is, since the frame still returns to
+it.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.method.return`](language/semantics.md#r-semantics.method.return),
@@ -3231,18 +3233,19 @@ compiled frame below it, standing as they are
 the one the interpreter's own send would push, with the arguments the call
 placed, and lies where a compiled one would: on the call's slots, or just past
 them if it takes other arguments than the call placed, as a block does and the
-handler of a message not understood. The one run loop runs it, after the code has returned to it, so that no native frame is held
-for it and callers and callees may alternate to the depth limit. Its return
-enters the caller's code where the call returns to, with the value where a
-compiled callee's return leaves it. The depth counts the caller's scopes and the
-callee as it would interpreted, the limit is asked before the push, and a call
-refused there, or for want of room, changes nothing and is run by the interpreter
-from its start, as one is that pushes no activation or not one alone, or that is
-made while a step is in progress, an expression is evaluated or a method
-breakpoint is set. The return address the call wrote lies in no register
-afterwards. Whatever keeps the callee from machine code, the call counts against
-no exit budget of its caller's. A callee that gets machine code while it runs
-returns the same way, and its next call goes where its cell then says
+handler of a message not understood. The one run loop runs it, after the code
+has returned to it, so that no native frame is held for it and callers and
+callees may alternate to the depth limit. Its return enters the caller's code
+where the call returns to, with the value where a compiled callee's return
+leaves it. The depth counts the caller's scopes and the callee as it would
+interpreted, the limit is asked before the push, and a call refused there, or
+for want of room, changes nothing and is run by the interpreter from its start,
+as one is that pushes no activation or not one alone, or that is made while a
+step is in progress, an expression is evaluated or a method breakpoint is set.
+The return address the call wrote lies in no register afterwards. Whatever keeps
+the callee from machine code, the call counts against no exit budget of its
+caller's. A callee that gets machine code while it runs returns the same way,
+and its next call goes where its cell then says
 ([`vm.machine.cells-follow-entries`](#r-vm.machine.cells-follow-entries)).
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -3255,31 +3258,30 @@ An instruction is lowered as a leaf only if its step runs no Newspeak
 code, cannot collect, reads no other activation's frame -- but for an outer
 local, below -- and pushes nothing: the one leaf that pushes belongs to no
 instruction, but to the exit stub, for a callee without machine code
-([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)); a leaf that allocates places as the interpreter's cold path does, its
-scavenge left to the next poll's exit, only the miss, initializer,
-forcing and twin leaves compile and install code, and a leaf answers
-"run again" only before it changed anything but a send's argument slots,
-so a mirror row that ends the run or whose effect must not repeat stays
-an exit. A leaf is handed the values of its instruction's operands and
-answers the result, so that the operands may lie anywhere: it writes no
-word of the frame, and reads none but the arguments a call has placed in
-its callee's slots, or that a mirror send's lie in, one after another, or
-were placed in its argument slots, and, for a lexical or a
-`super` send no cell decided, what the current class of the sending code is
-found from -- the header of the frame whose code it is, or the receiver of
-a scope optimized code inlined. The one leaf that takes a frame is the
-divorce of a reified frame that retains its registers, at its return: it
-keeps them for the frame object. No other leaf has a handle of the
-running frame, so that none can reify one. The outer-local leaf alone
-reaches a register of another activation, one a row of the suspension table
-names, and is handed that activation's frame object. It reads or writes the
-register where the row has it: in the register array, or, where the
-activation runs with other registers apart and this one lies on the stack
-(`vm.activation.registers-apart`), in that activation's frame. That is safe
-because the position is the row's, which holds for as long as the activation
-runs, the activation stands below the running one and has its registers in
-their places, as every outer access finds them, and the leaf neither pushes,
-pops nor moves a frame.
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)); a leaf
+that allocates places as the interpreter's cold path does, its scavenge left to
+the next poll's exit, only the miss, initializer, forcing and twin leaves
+compile and install code, and a leaf answers "run again" only before it changed
+anything but a send's argument slots, so a mirror row that ends the run or whose
+effect must not repeat stays an exit. A leaf is handed the values of its
+instruction's operands and answers the result, so that the operands may lie
+anywhere: it writes no word of the frame, and reads none but the arguments a
+call has placed in its callee's slots, or that a mirror send's lie in, one after
+another, or were placed in its argument slots, and, for a lexical or a `super`
+send no cell decided, what the current class of the sending code is found from
+-- the header of the frame whose code it is, or the receiver of a scope
+optimized code inlined. The one leaf that takes a frame is the divorce of a
+reified frame that retains its registers, at its return: it keeps them for the
+frame object. No other leaf has a handle of the running frame, so that none can
+reify one. The outer-local leaf alone reaches a register of another activation,
+one a row of the suspension table names, and is handed that activation's frame
+object. It reads or writes the register where the row has it: in the register
+array, or, where the activation runs with other registers apart and this one
+lies on the stack (`vm.activation.registers-apart`), in that activation's frame.
+That is safe because the position is the row's, which holds for as long as the
+activation runs, the activation stands below the running one and has its
+registers in their places, as every outer access finds them, and the leaf
+neither pushes, pops nor moves a frame.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -3654,21 +3656,21 @@ collection's too. A bulk forward rewrites the same words.
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
 callee without machine code leaves all of them. The continuation of the frame
-above -- the rebuilt one, or the callee's -- says so, and its return enters the frame that called it again, in
-the code its call returns to, with the value where the callee's own return would
-have left it. That frame is made the interpreter's instead, whose send takes the
-value, where a stack has no room for the entry and where a collection, a
-scavenge, a compaction of the code zone or a debugger's stop, pause or held step
-waits, or anything of a debugger's while an expression is evaluated; a compile
-or a debugger's command waits for the frame's next poll or push. Such stretches
-lie above one another, and every collection, move and compaction reads each as
-it does the one that stopped, but that all their frames wait for a callee, the
-interpreter's frame above lying on the slots of the topmost. An unwind takes a
-frame of one off the stack as its return would have, unless it is the unwind's
-target, carries a marker, has an object, or is the one the run loop pushed. A
-frame of one is made the interpreter's only as the topmost of its stretch. It
-counts in the depth as before, its inlined scopes too, and what an exit costs
-does not grow with the frames it leaves standing.
+above -- the rebuilt one, or the callee's -- says so, and its return enters the
+frame that called it again, in the code its call returns to, with the value
+where the callee's own return would have left it. That frame is made the
+interpreter's instead, whose send takes the value, where a stack has no room for
+the entry and where a collection, a scavenge, a compaction of the code zone or a
+debugger's stop, pause or held step waits, or anything of a debugger's while an
+expression is evaluated; a compile or a debugger's command waits for the frame's
+next poll or push. Such stretches lie above one another, and every collection,
+move and compaction reads each as it does the one that stopped, but that all
+their frames wait for a callee, the interpreter's frame above lying on the slots
+of the topmost. An unwind takes a frame of one off the stack as its return would
+have, unless it is the unwind's target, carries a marker, has an object, or is
+the one the run loop pushed. A frame of one is made the interpreter's only as
+the topmost of its stretch. It counts in the depth as before, its inlined scopes
+too, and what an exit costs does not grow with the frames it leaves standing.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
@@ -3714,8 +3716,11 @@ the compaction's and the cut's. A record lives exactly as long as its word: the
 cut drops those of the frames it pops, whoever has a frame made the
 interpreter's that frame's, and the frames an exit leaves standing keep theirs,
 which are the stretch's again once it is returned into, so that every other
-entry into machine code finds none. The body of a frame that has a record
-is unlinked and not reclaimed before the frame is gone.
+entry into machine code finds none. What it says is written into its own frame
+and no other: whoever writes the frame takes the record out of the stretch's
+with that write, since another frame may begin at the same place once it is
+gone. The body of a frame that has a record is unlinked and not reclaimed before
+the frame is gone.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.install`](runtime.md#r-runtime.install),
