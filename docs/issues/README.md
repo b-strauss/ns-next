@@ -456,4 +456,5 @@ copy.
 | [455](0455-a-baseline-body-that-makes-a-block-is-compiled-twice.md) | A baseline body that makes a block is compiled twice | performance | jit | P3 |
 | [458](0458-markdown-prose-is-not-held-to-80-columns.md) | Most Markdown prose is not held to 80 columns | enhancement | tooling | P3 |
 | [461](0461-an-evaluation-searches-the-outer-frames-variables-once-per-variable.md) | An evaluation at a stop searches the outer frame's variables once per variable | performance | debugger | P3 |
+| [462](0462-the-rust-code-has-grown-without-its-modules-being-cut-anew.md) | The Rust code has grown without its modules being cut anew | code-quality | jit, memory, interpreter, compiler, debugger, syntax, analyzer, tooling | P3 |
 <!-- end index -->

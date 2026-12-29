@@ -205,6 +205,10 @@ and at [execution.md](execution.md), "Activations", for the stack.
 lexer nor the grammar under `crates/ns-syntax`; what it may add there is an
 entry into the existing parser, as the debugger's `parse_code_body` is.
 
+Open: [issue
+462](../issues/0462-the-rust-code-has-grown-without-its-modules-being-cut-anew.md),
+the Rust code has grown without its modules being cut anew.
+
 ### From source to a running program
 
 ```
