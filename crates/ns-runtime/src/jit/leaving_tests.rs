@@ -1366,8 +1366,9 @@ fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
     let peeled = mutator.jit.statistics.frames_peeled;
     let shown = super::held::reified(mutator, scope);
     let rebuilt = mutator.jit.statistics.frames_peeled > peeled;
-    let running = mutator.heap.frame_activation(shown).expect("it runs");
-    let closure = mutator.heap.activation_closure(running).expect("a block's");
+    let running = crate::heap::walk::ScopeCursor::of_running_frame(&mutator.heap, shown);
+    let closure = running.expect("it runs").closure(&mutator.heap);
+    let closure = closure.expect("a block's");
     let closure = mutator.stash(crate::Value::object(closure));
     BLOCKS.with_borrow_mut(|blocks| blocks.push((closure, rebuilt)));
 }
@@ -1535,6 +1536,152 @@ crate::for_each_lowering! {
                 assert!(after.frames_passed > before.frames_passed, "{after:?}");
             }
         }
+    }
+}
+
+/// What a reader finds of a scope: where it is, what it runs and on what, and
+/// what each register holds that holds an object.
+#[derive(Debug, PartialEq)]
+struct ReadOfAScope {
+    position: Option<crate::heap::walk::StackPosition>,
+    code: crate::heap::CodeId,
+    program_counter: u32,
+    feedback_base: crate::interpreter::FeedbackBase,
+    class: Option<u64>,
+    /// The receiver, the closure and the kind; `None` where one is no object
+    /// yet.
+    runs_on: Option<(u64, Option<u64>, String)>,
+    /// `Ok` a value, `Err` one the code made no object of. The interpreter's
+    /// has whatever its callee left in one it needs no more.
+    registers: Vec<(u16, Result<u64, ()>)>,
+    is_optimized: bool,
+}
+
+/// What a reader finds of every scope on the stack, each in optimized code where
+/// it stands, and how many of them are in it.
+fn read_every_scope(mutator: &crate::interpreter::Mutator<'_>) -> (Vec<ReadOfAScope>, usize) {
+    use crate::heap::read_scopes::ReadRegister;
+    let heap = &mutator.heap;
+    let word = |value| heap.machine_word_of(value);
+    let mut compiled = 0;
+    let read = (heap.standing_scopes())
+        .map(|scope| {
+            let code = scope.code(heap);
+            let standing = scope.compiled().map(|running| heap.read_scope(running));
+            compiled += usize::from(standing.is_some());
+            let header =
+                code.argument_count..code.argument_count + crate::bytecode::HEADER_REGISTERS;
+            let past = usize::from(header.end) + code.registers_above_header();
+            let registers = (0..u16::try_from(past).unwrap())
+                .filter(|register| !header.contains(register))
+                .filter_map(|register| {
+                    let held = match standing {
+                        Some(standing) => match standing.held(register)? {
+                            ReadRegister::Value(value) => Ok(word(value)),
+                            ReadRegister::NotMade => Err(()),
+                        },
+                        None => Ok(word(scope.held(heap, register)?)),
+                    };
+                    Some((register, held))
+                });
+            let made = standing.is_none_or(|standing| standing.runs_on_objects());
+            ReadOfAScope {
+                position: scope.position(heap),
+                code: scope.code_id(heap),
+                program_counter: scope.program_counter(heap),
+                feedback_base: scope.feedback_base(heap),
+                class: (scope.current_class(heap)).map(|class| word(crate::Value::object(class))),
+                runs_on: made.then(|| {
+                    let closure = scope.closure(heap);
+                    let closure = closure.map(|closure| word(crate::Value::object(closure)));
+                    let kind = format!("{:?}", scope.kind(heap));
+                    (word(scope.receiver(heap)), closure, kind)
+                }),
+                registers: registers.collect(),
+                is_optimized: standing.is_some(),
+            }
+        })
+        .collect();
+    (read, compiled)
+}
+
+thread_local! {
+    /// How many scopes of optimized code `hold_what_is_read` read.
+    static READ_SCOPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads every scope on the stack where it stands, holds the words of every
+/// frame of optimized code to what they were, and then what was read to the
+/// interpreter's frames, which each is rebuilt as.
+fn hold_what_is_read(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let top = mutator.heap.activation_stack_top();
+    let words = |mutator: &crate::interpreter::Mutator<'_>| -> Vec<u64> {
+        let bottom = crate::heap::walk::StackPosition::OUTERMOST;
+        let count = bottom.register_at(top).expect("it lies above");
+        (0..count)
+            .map(|word| mutator.heap.walked_word(bottom.register(word)))
+            .collect()
+    };
+    let before = words(mutator);
+    super::held::read_all(mutator);
+    let (read, compiled) = read_every_scope(mutator);
+    let after = words(mutator);
+    for range in super::held::words_of_optimized(mutator) {
+        assert_eq!(before[range.clone()], after[range], "a read writes no word");
+    }
+    READ_SCOPES.set(READ_SCOPES.get() + compiled);
+    super::held::settle(mutator);
+    let (rebuilt, none) = read_every_scope(mutator);
+    assert_eq!((read.len(), none), (rebuilt.len(), 0));
+    for (read, rebuilt) in read.iter().zip(&rebuilt) {
+        assert_eq!(
+            (read.position, read.code, read.program_counter),
+            (rebuilt.position, rebuilt.code, rebuilt.program_counter)
+        );
+        assert_eq!(
+            (read.feedback_base, read.class),
+            (rebuilt.feedback_base, rebuilt.class)
+        );
+        if read.runs_on.is_some() {
+            assert_eq!(read.runs_on, rebuilt.runs_on);
+        }
+        for (register, held) in (read.registers.iter()).filter(|_| read.is_optimized) {
+            let found = rebuilt.registers.iter().find(|(each, _)| each == register);
+            let (_, found) = found.expect("the interpreter's holds it too");
+            assert!(
+                held.is_err() || held == found,
+                "r{register}: {held:?}, {found:?}"
+            );
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// What a reader finds of the scopes of frames that stand is what it finds
+    /// once each is rebuilt as the interpreter's, and it changes no word of
+    /// theirs, whatever the frames hold: doubles and blocks no object was made
+    /// of, registers a block shares, and handlers and unwind blocks between.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.observers-after-exit
+    fn a_scope_that_stands_is_read_as_the_interpreters(lowering) {
+        let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+        let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
+        subject.warm("run:", 0, expected[0]);
+        subject.warm("run:", 1, expected[1]);
+        READ_SCOPES.set(0);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
+        for how in 0..7 {
+            let answer = subject.send("run:", how).answer;
+            assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{how}");
+        }
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert!(no_frame_leaves(&mut subject));
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(READ_SCOPES.get() > 40, "{}", READ_SCOPES.get());
     }
 }
 

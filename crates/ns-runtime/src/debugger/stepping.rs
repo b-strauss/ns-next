@@ -1114,19 +1114,17 @@ fn index_of<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> usize {
 /// The name the step holds `scope` by, a suspended one's key taken for it
 /// if it has none yet.
 fn holder_of<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Holder {
-    match scope.scope() {
-        Scope::Standing(activation) => Holder::running(activation),
-        Scope::Compiled(running) => Holder::Running(running),
-        Scope::Suspended(frame) => Holder::Suspended(hold(mutator, frame)),
+    match scope.named() {
+        Ok(running) => Holder::Running(running),
+        Err(frame) => Holder::Suspended(hold(mutator, frame)),
     }
 }
 
 /// `holder_of`, `None` for a suspended frame the step does not hold.
 fn known_holder<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> Option<Holder> {
-    match scope.scope() {
-        Scope::Standing(activation) => Some(Holder::running(activation)),
-        Scope::Compiled(running) => Some(Holder::Running(running)),
-        Scope::Suspended(frame) => suspended_key(mutator, frame).map(Holder::Suspended),
+    match scope.named() {
+        Ok(running) => Some(Holder::Running(running)),
+        Err(frame) => suspended_key(mutator, frame).map(Holder::Suspended),
     }
 }
 

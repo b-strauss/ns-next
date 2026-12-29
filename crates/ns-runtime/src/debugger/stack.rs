@@ -50,10 +50,9 @@ impl StackFrame {
 
     /// The frame `cursor` stands at, kept for a stop.
     pub(crate) fn of_scope<'gc>(heap: &Heap<'gc>, cursor: ScopeCursor<'gc>) -> StackFrame {
-        match cursor.scope() {
-            Scope::Standing(activation) => StackFrame::running(activation),
-            Scope::Compiled(running) => StackFrame::Running(running),
-            Scope::Suspended(frame) => {
+        match cursor.named() {
+            Ok(running) => StackFrame::Running(running),
+            Err(frame) => {
                 StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
             }
         }

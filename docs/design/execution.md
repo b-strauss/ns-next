@@ -17022,38 +17022,40 @@ for one in baseline code. An inlined callee, an accessor and a leaf run as
 always.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
-place that names the readers. A frame of machine code uses few of the fourteen
-words the interpreter keeps its header in, and so does each scope it inlined:
-the receiver, the current class, the object of code that reifies, the noted bit
-and the return address. `held::read_next` writes the others there from what the
-code's description says, one physical frame a step, the topmost first
-(`materialize::write_headers_in_place`), and a cursor walks through the stretch
-from then on (`Heap::cross_stretch`, `ScopeCursor::below`). The receiver, and
-the block a scope runs, are values of the code's, which the allocation may keep
-raw or unmade: the receiver's word is then left as it is, and the header notes
-that it names no object (`Heap::note_runs_on_no_object`). So it is written only where there is an object,
-and who needs one asks first (`Described::runs_on_objects`), which has the frame
-rebuilt otherwise (`held::receiver`, `held::reified`); a debug build refuses a
-read of the header without it. The registers are not moved: `held::register`
-reads one where the description says it lies. The code goes on past its return
-as if nothing had been written. What the headers name is no root, so that
+place that names the readers. `held::read_next` reads the frames of a stretch,
+one physical frame a step, the topmost first, and a cursor walks through the
+stretch from then on (`ScopeCursor::below`). A frame of optimized code has no
+words for the headers of the scopes it inlined, and nothing is written into it:
+a cursor names a scope by the frame and the scope's number in the copy
+(`RunningScope`), and is answered from what the code's description says at the
+frame's return address (`heap::read_scopes`, `ReadScope`), with the code's own
+words behind it: the values, the class its call wrote, the noted bits. The
+receiver, the block a scope runs and a register may be values the allocation
+keeps raw or never made: who needs one asks first (`ReadScope::runs_on_objects`,
+`ReadRegister::NotMade`), and has the frame rebuilt otherwise (`held::receiver`,
+`held::register`, `held::reified`). A frame of baseline code is the
+interpreter's but for its header, whose words nobody else uses:
+`materialize::complete_header` writes the missing ones, and the code goes on past
+its return as if nothing had been written. What was read is no root, so that
 whoever collects, moves objects or code, or swaps a word a frame returns by has
-what was read forgotten first (`held::forget_what_was_read`).
+it forgotten first (`held::forget_what_was_read`).
 
 | Reader | What it reads |
 |---|---|
-| the leaves on an activation (`builtins/activation.rs`) | the headers down to the scope, and to its sender's for `sender`; an unwind marker's registers |
-| the handler search (`next_active_handler`) | the headers it passes and each marker's registers |
-| the last unhandled stack, an overrun of the depth limit's reserve | every header |
-| what stands above the reserve's frame (`held::scope_above`) | the headers of its stretch |
+| the leaves on an activation (`builtins/activation.rs`) | the scopes down to the one asked for, and to its sender for `sender`; an unwind marker's registers |
+| the handler search (`next_active_handler`) | the scopes it passes and each marker's registers |
+| the last unhandled stack, an overrun of the depth limit's reserve | every scope |
+| what stands above the reserve's frame (`held::scope_above`) | the scopes of its stretch |
 | the search for the body to compile, and for a copy to switch into | the headers of baseline callers, up to the first frame of optimized code (`make_baseline_callers_readable`) |
-| the unwinder (`held::uncover`) | code, marker and record of each frame it passes, whose header it leaves alone |
-| an install, a bulk forward (`held::keep_classes`) | every header, for the classes of the inlined scopes |
+| the unwinder (`held::uncover`) | code, marker and record of each frame it passes |
+| an install, a bulk forward (`held::keep_classes`) | every scope, for the classes of the inlined ones |
 
 - **What is shown once keeps its identity.** A scope's frame object is made at
-  the first question and named by the scope's header (`held::reified`); the
-  frame's record lists the word, so that every collection follows it and
-  whoever writes the frame keeps it. The code neither knows of the object nor
+  the first question and kept in the frame's record by the scope's number
+  (`held::reified`, `KeptOfScopes`), so that every collection follows it and
+  whoever writes the frame names it in the scope's header. An inlined scope's
+  object is married to where the scope's register 0 would lie, and says how far
+  that is past the physical frame's. The code neither knows of the object nor
   ends it, and so the frame leaves its code at its callee's return. A handler's
   active state, written in a frame that stands, lies in the record
   (`held::set_register`).
@@ -17071,8 +17073,8 @@ what was read forgotten first (`held::forget_what_was_read`).
 - **An install and a bulk forward change what a scope's class is found from.** The
   code finds an inlined scope's current class from its receiver
   (`materialize::scope_class`), where the interpreter's scope runs on in the class
-  it was entered at. So both have the classes kept first, in the headers, listed
-  by the records (`LeavingFrame::classes`). The words a frame holds are forwarded
+  it was entered at. So both have the classes kept first, in the frames' records
+  (`KeptOfScopes::classes`). The words a frame holds are forwarded
   by the collector's description of it. A scope that addresses its own slots
   keeps the guard of its push as well, which nothing here holds: with one inlined,
   which no program compiled from source has, all are rebuilt.
@@ -17158,7 +17160,8 @@ its copy is given up, one walk of the whole stretch for each body.
 
 ### A stop leaves the frames standing
 
-**Decided with the user on 2026-12-29, not built.** Today a stop, a step, an
+**Decided with the user on 2026-12-29; built is that a frame of optimized code
+is read where it stands, with nothing written into it.** Today a stop, a step, an
 evaluation and a method breakpoint have every frame that stands rebuilt first
 ("Which safepoints they stand through", the rows that say "leave, all of
 them"). A stop then costs a rebuild for each frame below it, though the user

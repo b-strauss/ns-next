@@ -12,16 +12,14 @@
 //! between (`Continuation::IntoStanding`), so that the pops pay nothing for
 //! it.
 //!
-//! Whoever reads one of the frames of a stretch reads it where it stands. Its
-//! code uses few of the words the interpreter keeps a frame's header in, so
-//! that the header of every scope of it is written there, once a frame, from
-//! what the code's description says (`make_readable`,
-//! `materialize::write_headers_in_place`), and a `ScopeCursor` walks through
-//! the stretch from then on (`Heap::cross_stretch`). A register of a frame of
-//! optimized code lies where the description says (`register`). A scope's
-//! frame object is named by its header, whose word the frame's record says a
-//! collection is to follow, and the frame then leaves its code at its return,
-//! as one the interpreter ends (`reified`).
+//! Whoever reads one of the frames of a stretch reads it where it stands
+//! (`make_readable`): a `ScopeCursor` walks through the stretch, a frame of
+//! optimized code answered from what the code's description says of it
+//! (`heap::read_scopes`), with nothing written into it, and one of baseline
+//! code, whose frame is the interpreter's but for its header, once that is
+//! completed. A scope's frame object is kept in the frame's record, which a
+//! collection follows, and the frame then leaves its code at its return, as one
+//! the interpreter ends (`reified`).
 //!
 //! A frame is made the interpreter's once it is on top (`uncover`,
 //! `returned_into`), and under others where a reader needs an object that the
@@ -34,7 +32,8 @@
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
 
-use crate::heap::standing::ReadFrame as CrossedFrame;
+use crate::heap::read_scopes::{ReadFrame as CrossedFrame, ReadRegister};
+use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{PhysicalFrame, RunningScope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, FrameReference, Heap, Value};
 use crate::interpreter::Mutator;
@@ -43,13 +42,13 @@ use ns_memory::CodeOffset;
 use super::leaving::{LeavingFrame, LeavingRecords};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::{
-    Callee, Described, WalkedFrame, caller_of, return_address_of, return_address_place,
-    write_headers_in_place,
+    Callee, Described, WalkedFrame, caller_of, complete_header, return_address_of,
+    return_address_place,
 };
-use super::optimizing::description::DescribedPlace;
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
 use super::{BodyIndex, Passes, Resumption};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -94,12 +93,11 @@ pub(crate) struct HeldStretch {
     leaving: LeavingRecords,
     /// What is known of the bodies its frames stand in.
     known: Known,
-    /// Those of its frames whose headers are written.
+    /// Those of its frames that are read.
     read: ReadFrames,
 }
 
-/// The frames of a held stretch whose headers are written where they stand,
-/// from the topmost down, or from one that a reader had met before, as far as
+/// The frames of a held stretch that are read where they stand, from the topmost down, or from one that a reader had met before, as far as
 /// a reader came. Forgotten where the words may name what is gone or has moved
 /// (`forget_what_was_read`), and with the stretch once it is returned into.
 #[derive(Default)]
@@ -117,7 +115,7 @@ struct ReadFrames {
 struct ReadFrame {
     registers: StackPosition,
     header: PhysicalFrame,
-    /// The header of its innermost scope.
+    /// Where the header of its innermost scope would lie.
     innermost: PhysicalFrame,
     /// Where its callee returns to, whatever word says so now.
     return_address: u64,
@@ -527,6 +525,27 @@ pub(crate) fn settle(mutator: &mut Mutator<'_>) {
     }
 }
 
+/// Which words of the stack lie in a frame of optimized code that stands and was
+/// read.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn words_of_optimized(mutator: &Mutator<'_>) -> Vec<std::ops::Range<usize>> {
+    let number = |position: StackPosition| {
+        let number = StackPosition::OUTERMOST.register_at(position);
+        number.expect("nothing lies below the outermost end") as usize
+    };
+    let mut words = Vec::new();
+    for held in &mutator.jit.held {
+        let mut end = held.callee.registers;
+        for read in &held.read.frames {
+            if read.described.optimized.is_some() {
+                words.push(number(read.registers)..number(end));
+            }
+            end = read.registers;
+        }
+    }
+    words
+}
+
 /// The held stretch `frame` stands in, found by a binary search: the
 /// stretches lie above one another, in their order.
 fn index_holding(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<usize> {
@@ -542,10 +561,10 @@ fn index_below(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<usize> {
     (held.get(index)?.callee.header == frame).then_some(index)
 }
 
-/// Has the headers of `frame`, and of those of its stretch above it, written
-/// where it stands in a held one, and with `sender` those of the frame it
-/// returns to as well, so that a cursor reads each as any of the
-/// interpreter's.
+/// Has the frame a scope of which has, or would have, its header at `frame`
+/// read, and those of its stretch above it, where it stands in a held one, and
+/// with `sender` the frame it returns to as well, so that a cursor reads each
+/// as any of the interpreter's.
 #[inline]
 pub(crate) fn make_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sender: bool) {
     if !mutator.jit.held.is_empty() {
@@ -562,16 +581,6 @@ pub(crate) fn make_sender_readable<'gc>(mutator: &mut Mutator<'gc>, scope: Scope
     {
         make_readable(mutator, name.frame(), true);
     }
-}
-
-/// Where the header of `scope` is, one on the stack.
-fn header_of(mutator: &Mutator<'_>, scope: ScopeCursor<'_>) -> Option<PhysicalFrame> {
-    let name = scope.name()?;
-    Some(if name.is_own() {
-        name.frame()
-    } else {
-        Heap::physical_frame_of(mutator.heap.header_of_scope(name))
-    })
 }
 
 #[cold]
@@ -640,7 +649,7 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     let step = step_of(mutator, registers, return_address, call, true);
     let described = Rc::new(Described::frame_of(mutator, &step.frame));
     // The frame may be another, above the one with the record.
-    if described.arguments_of(registers, frame).is_none() {
+    if !described.has_scope_at(registers, frame) {
         return false;
     }
     forget_read(mutator, index);
@@ -671,7 +680,8 @@ pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
     read_all(mutator);
     let addresses_own_slots = (mutator.jit.held.iter())
         .flat_map(|held| &held.read.frames)
-        .any(|read| (read.described.inlined_headers(read.registers)).any(|(_, own)| own));
+        .flat_map(|read| read.described.scopes())
+        .any(|scope| scope.is_inlined_with_own_slots());
     if addresses_own_slots {
         settle(mutator);
         return;
@@ -679,29 +689,17 @@ pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
     for index in 0..mutator.jit.held.len() {
         for number in 0..mutator.jit.held[index].read.frames.len() {
             let read = &mutator.jit.held[index].read.frames[number];
-            let registers = read.registers;
-            let classes: Vec<u16> = (read.described.inlined_headers(registers))
-                .map(|(header, _)| register_of(registers, Heap::class_word_of(header)))
-                .collect();
+            let mut classes = mutator.heap.read_classes(read.header);
+            classes.retain(|(scope, _)| *scope != RunningScope::OWN);
             if !classes.is_empty() {
-                record_of_read(mutator, index, number).classes = classes;
+                kept_of_read(mutator, index, number).borrow_mut().classes = classes;
             }
         }
     }
 }
 
-/// The number `word` of a scope's header has among the registers of its frame,
-/// whose register 0 lies at `registers`.
-fn register_of(registers: StackPosition, word: StackPosition) -> u16 {
-    let register = registers.register_at(word);
-    let Some(register) = register.and_then(|register| u16::try_from(register).ok()) else {
-        unreachable!("internal: a scope's header lies among its frame's registers");
-    };
-    register
-}
-
-/// Writes the headers of the next frame of the stretch at `index` where it
-/// stands, and has cursors go on into it; answers whether there was one. Costs
+/// Reads the next frame of the stretch at `index` where it stands, and has
+/// cursors go on into it; answers whether there was one. Costs
 /// what the one frame does, what its code says of its return address found once
 /// for all that stand there.
 fn read_next(mutator: &mut Mutator<'_>, index: usize) -> bool {
@@ -738,32 +736,37 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
         _ => None,
     };
     let (above, below) = (held.callee.header, held.below());
-    let record = held.leaving.get(walked.registers);
-    let (objects, classes): (Vec<StackPosition>, Vec<StackPosition>) = match record {
-        Some(record) => (
-            record.object_words().collect(),
-            record.class_words().collect(),
-        ),
-        None => (Vec::new(), Vec::new()),
+    let kept = (held.leaving.get(walked.registers)).and_then(|record| record.kept.clone());
+    let header = step.next.header;
+    let crossed = if described.optimized.is_some() {
+        let classes = {
+            let kept = kept.as_ref().map(|kept| kept.borrow());
+            let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
+            described.classes(mutator, walked.registers, kept)
+        };
+        described.name_codes(&mut mutator.heap);
+        Some(CrossedFrame {
+            registers: walked.registers,
+            described: Rc::clone(&described),
+            classes,
+            kept,
+            pushed,
+            below: None,
+        })
+    } else {
+        let object = kept.and_then(|kept| KeptOfScopes::found_for(&kept.borrow().objects, 0));
+        complete_header(mutator, &walked, &described.installed, pushed, object);
+        None
     };
-    let kept = (objects.as_slice(), classes.as_slice());
-    let innermost = write_headers_in_place(mutator, &walked, &described, pushed, kept);
     if let Some(callee) = mutator.jit.held[index].read.last {
-        (mutator.heap).link_standing(callee.header, callee.registers, step.next.header);
+        (mutator.heap).link_read(above, (callee.header, callee.registers), header);
     }
-    if is_entry && pushed.is_none() {
-        let sender = Heap::physical_frame_of(below);
-        (mutator.heap).link_standing(step.next.header, walked.registers, sender);
-    }
-    let crossed = (described.optimized.is_some()).then(|| CrossedFrame {
-        scopes: described.scopes_at(walked.registers),
-        pushed,
-    });
     let read = &mut mutator.jit.held[index].read;
     (read.described).insert(walked.return_address, Rc::clone(&described));
+    let innermost = described.innermost_at(walked.registers);
     read.frames.push(ReadFrame {
         registers: walked.registers,
-        header: step.next.header,
+        header,
         innermost,
         return_address: walked.return_address,
         returned_by,
@@ -772,7 +775,11 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
     read.last = Some(step.next);
     let is_topmost = read.from_the_topmost && read.frames.len() == 1;
     let place = (is_topmost, is_entry);
-    (mutator.heap).cross_into(above, step.next.header, place, crossed);
+    (mutator.heap).cross_into(above, header, place, crossed);
+    if is_entry && pushed.is_none() {
+        let sender = Heap::physical_frame_of(below);
+        (mutator.heap).link_read(above, (header, walked.registers), sender);
+    }
     mutator.jit.statistics.frames_read += 1;
 }
 
@@ -787,27 +794,28 @@ fn forget_read(mutator: &mut Mutator<'_>, index: usize) {
     }
 }
 
-/// Forgets which held frames were read: what their headers name is no root, so
-/// that whoever moves or reclaims objects, or moves code, says so first.
+/// Forgets which held frames were read: what was read of them is no root, so that
+///  whoever moves or reclaims objects, or moves code, says so first.
 pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     for index in 0..mutator.jit.held.len() {
         forget_read(mutator, index);
     }
 }
 
-/// Makes the frame of `scope`, whose header is `frame` and which was read, and
-/// those of its stretch above it, the interpreter's. The cursor stands at the
-/// scope's own frame from there on.
+/// Makes the frame of `running`, a scope of optimized code that was read, and
+/// those of its stretch above it, the interpreter's. The cursor `scope`, which
+/// stands there, stands at the scope's own frame from there on.
 #[cold]
 fn make_interpreted<'gc>(
     mutator: &mut Mutator<'gc>,
     scope: &mut ScopeCursor<'gc>,
-    frame: PhysicalFrame,
+    running: RunningScope,
 ) {
-    while let Some(index) = index_holding(mutator, frame) {
+    let header = mutator.heap.read_scope(running).header();
+    while let Some(index) = index_holding(mutator, running.frame()) {
         peel(mutator, index, false);
     }
-    *scope = ScopeCursor::running(&mutator.heap, RunningScope::own_of(frame));
+    *scope = ScopeCursor::running(&mutator.heap, RunningScope::own_of(header));
 }
 
 /// Makes `frame`, and every frame above it on the stack, the interpreter's, for
@@ -820,8 +828,8 @@ pub(super) fn make_all_interpreted_down_to(mutator: &mut Mutator<'_>, frame: Phy
     }
 }
 
-/// The held stretch `scope` stands in, which was read as far, and the number of
-/// its frame there.
+/// The held stretch `frame` stands in, which was read as far, and its number
+/// there.
 fn read_frame_of(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(usize, usize)> {
     if mutator.jit.held.is_empty() {
         return None;
@@ -833,13 +841,13 @@ fn read_frame_of(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(usize, 
     Some((index, number))
 }
 
-/// The record of the frame `number` of those read of the stretch at `index`,
-/// made where it has none: the frame leaves its code at its callee's return.
-fn record_of_read<'mutator>(
-    mutator: &'mutator mut Mutator<'_>,
+/// What is kept of the frame `number` of those read of the stretch at `index`,
+/// which leaves its code at its callee's return from here on.
+fn kept_of_read(
+    mutator: &mut Mutator<'_>,
     index: usize,
     number: usize,
-) -> &'mutator mut LeavingFrame {
+) -> Rc<RefCell<KeptOfScopes>> {
     let return_stub = mutator.jit.leaving_frames().return_stub();
     let zone = mutator.jit.zone_address();
     let held = &mut mutator.jit.held[index];
@@ -860,72 +868,63 @@ fn record_of_read<'mutator>(
     let Some(record) = held.leaving.get_mut(registers) else {
         unreachable!("internal: it has one now");
     };
-    record
+    let kept = Rc::clone(record.kept.get_or_insert_default());
+    (mutator.heap).read_with(held.callee.header, frame.header, &kept);
+    kept
 }
 
 /// The frame object of `scope`, made on the first call and the same on every
-/// later one. One of a scope that stands is named by the scope's header, which
-/// the frame's record has every collection follow and every rebuilding keep;
-/// the frame's code neither knows it nor ends it, so that the frame leaves the
-/// code at its return. A scope that runs on what is no object yet, a block its
-/// code never made or a raw `Float64`, is made the interpreter's first, whose
-/// frame object names it.
+/// later one. One of a scope that stands is kept in the frame's record, which
+/// has every collection follow it and every rebuilding name it in the scope's
+/// header; the frame's code neither knows it nor ends it, so that the frame
+/// leaves the code at its return. A scope that runs on what is no object yet, a
+/// block its code never made or a raw `Float64`, is made the interpreter's
+/// first, whose frame object names it.
 pub(crate) fn reified<'gc>(
     mutator: &mut Mutator<'gc>,
     mut scope: ScopeCursor<'gc>,
 ) -> FrameReference<'gc> {
-    let standing = header_of(mutator, scope);
-    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
-    let Some((frame, (index, number))) = found else {
+    let found = scope
+        .name()
+        .and_then(|name| read_frame_of(mutator, name.frame()));
+    let Some((index, number)) = found else {
         return scope.reified(&mut mutator.heap);
     };
-    let read = &mutator.jit.held[index].read.frames[number];
-    let registers = read.registers;
-    if !read.described.runs_on_objects(registers, frame) {
-        make_interpreted(mutator, &mut scope, frame);
-        return scope.reified(&mut mutator.heap);
-    }
-    let object = scope.reified(&mut mutator.heap);
-    let word = register_of(registers, Heap::object_word_of(frame));
-    let objects = &mut record_of_read(mutator, index, number).objects;
-    if !objects.contains(&word) {
-        objects.push(word);
+    let (object, scope) = match scope.compiled() {
+        None => (scope.reified(&mut mutator.heap), RunningScope::OWN),
+        Some(running) => {
+            let read = mutator.heap.read_scope(running);
+            if let Some(object) = read.object() {
+                return object;
+            }
+            if !read.runs_on_objects() {
+                make_interpreted(mutator, &mut scope, running);
+                return scope.reified(&mut mutator.heap);
+            }
+            (mutator.heap.reify_read_scope(running), running.number())
+        }
+    };
+    let word = mutator.heap.frame_word(object);
+    let kept = kept_of_read(mutator, index, number);
+    let objects = &mut kept.borrow_mut().objects;
+    if !objects.contains(&(scope, word)) {
+        objects.push((scope, word));
     }
     object
 }
 
-/// The receiver of `scope`: of a frame of optimized code that stands, which may
-/// hold a double it made no object of, from its header only where it is one, and
-/// from the interpreter's frame made of it otherwise.
+/// The receiver of `scope`: a frame of optimized code that stands may hold a
+/// double it made no object of, whose frame is made the interpreter's then.
 pub(crate) fn receiver<'gc>(
     mutator: &mut Mutator<'gc>,
     scope: &mut ScopeCursor<'gc>,
 ) -> Value<'gc> {
-    let standing = header_of(mutator, *scope);
-    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
-    let Some((frame, (index, number))) = found else {
-        return scope.receiver(&mutator.heap);
-    };
-    let read = &mutator.jit.held[index].read.frames[number];
-    if read.described.runs_on_objects(read.registers, frame) {
-        return scope.receiver(&mutator.heap);
+    if let Some(running) = scope.compiled()
+        && !mutator.heap.read_scope(running).runs_on_objects()
+    {
+        make_interpreted(mutator, scope, running);
     }
-    make_interpreted(mutator, scope, frame);
     scope.receiver(&mutator.heap)
-}
-
-/// The number in its frame of the register `register` of the scope whose header
-/// is `frame`, the frame `number` of those read of the stretch at `index`, and
-/// where it lies; `None` for one of baseline code, whose registers are the
-/// interpreter's.
-fn place_of(
-    mutator: &Mutator<'_>,
-    (index, number): (usize, usize),
-    frame: PhysicalFrame,
-    register: u16,
-) -> Option<(u16, Option<DescribedPlace>)> {
-    let read = &mutator.jit.held[index].read.frames[number];
-    read.described.place_of(read.registers, frame, register)
 }
 
 /// Register `register` of `scope`, which the caller knows to hold a value: of a
@@ -936,31 +935,13 @@ pub(crate) fn register<'gc>(
     scope: &mut ScopeCursor<'gc>,
     register: u16,
 ) -> Value<'gc> {
-    let standing = header_of(mutator, *scope);
-    let found = standing.and_then(|frame| Some((frame, read_frame_of(mutator, frame)?)));
-    let Some((frame, found)) = found else {
-        return scope.register(&mutator.heap, register);
-    };
-    let Some((word, place)) = place_of(mutator, found, frame, register) else {
-        return scope.register(&mutator.heap, register);
-    };
-    let held = &mutator.jit.held[found.0];
-    let registers = held.read.frames[found.1].registers;
-    let mut written = (held.leaving.get(registers).into_iter()).flat_map(|record| &record.written);
-    if let Some((_, bits)) = written.find(|(written, _)| *written == word) {
-        return mutator.heap.machine_value(*bits);
-    }
-    match place {
-        Some(DescribedPlace::Tagged(slot)) => {
-            let slot = registers.register(u32::from(slot.0));
-            mutator.heap.machine_value(mutator.heap.walked_word(slot))
+    if let Some(running) = scope.compiled() {
+        if let Some(ReadRegister::Value(value)) = mutator.heap.read_scope(running).held(register) {
+            return value;
         }
-        Some(DescribedPlace::Constant(bits)) => mutator.heap.machine_value(bits),
-        _ => {
-            make_interpreted(mutator, scope, frame);
-            scope.register(&mutator.heap, register)
-        }
+        make_interpreted(mutator, scope, running);
     }
+    scope.register(&mutator.heap, register)
 }
 
 /// Stores `value`, which is no object, in register `register` of `scope`. A
@@ -973,23 +954,23 @@ pub(crate) fn set_register<'gc>(
     register: u16,
     value: Value<'gc>,
 ) {
-    let place = header_of(mutator, scope).and_then(|frame| {
-        let found = read_frame_of(mutator, frame)?;
-        let (word, _) = place_of(mutator, found, frame, register)?;
-        Some((found, word))
-    });
-    let Some(((index, number), word)) = place else {
+    let Some(running) = scope.compiled() else {
         return scope.set_register(&mut mutator.heap, register, value);
+    };
+    let Some((index, number)) = read_frame_of(mutator, running.frame()) else {
+        unreachable!("internal: a frame of optimized code that is read stands in a stretch");
     };
     debug_assert!(
         value.as_object().is_none(),
         "internal: a record names no object of the program's"
     );
+    let register = mutator.heap.read_scope(running).number_in_frame(register);
     let bits = mutator.heap.machine_word_of(value);
-    let written = &mut record_of_read(mutator, index, number).written;
-    match written.iter_mut().find(|(each, _)| *each == word) {
+    let kept = kept_of_read(mutator, index, number);
+    let written = &mut kept.borrow_mut().written;
+    match written.iter_mut().find(|(each, _)| *each == register) {
         Some((_, before)) => *before = bits,
-        None => written.push((word, bits)),
+        None => written.push((register, bits)),
     }
 }
 
@@ -1045,7 +1026,11 @@ pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {
         let step = step_below(mutator, &held.callee, &mut leaving);
         let frame = step.frame;
         let has_object = (held.leaving.get(frame.registers))
-            .is_some_and(|record| !(record.objects.is_empty() && record.written.is_empty()));
+            .and_then(|record| record.kept.as_ref())
+            .is_some_and(|kept| {
+                let kept = kept.borrow();
+                !(kept.objects.is_empty() && kept.written.is_empty())
+            });
         let header = step.next.header;
         let is_target = target.is_some_and(|target| !header.is_above(target));
         let said = described

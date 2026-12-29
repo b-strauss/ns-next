@@ -1249,8 +1249,9 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 r[vm.activation.reify-once]
 Reifying an activation is idempotent: the first reification allocates
 its frame object, marries it to the stack frame and records it in the
-frame's header, and every later one answers that same object, so one
-activation is one frame object for its whole life.
+frame's header -- in the frame's record where the frame is compiled code's and
+stands -- and every later one answers that same object, so one activation is one
+frame object for its whole life.
 
 Protects:
 [`runtime.memory.identity-hash`](runtime.md#r-runtime.memory.identity-hash),
@@ -3646,8 +3647,8 @@ is not reclaimed. Below the stretch's entry frame the trace goes on with the
 interpreter's frames, and where others stand below one of those, with them.
 
 Where a frame has a record ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)),
-the words that name its scopes' objects and the classes kept for them are the
-collection's too. A bulk forward rewrites the same words.
+its scopes' objects and the classes kept for them, which the record names, are
+the collection's too. A bulk forward rewrites the same words.
 
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
@@ -3697,13 +3698,14 @@ a loop's head
 which has the patch as an exit.
 
 A frame that stands leaves its code in the same way where an observer changed
-what the code knows nothing of, and its record says what: an object made of one
-of its scopes, which the scope's header names; a register written, whose value
+what the code knows nothing of, and its record says what, by the scopes' numbers
+in the copy: an object made of one of its scopes; a register written, whose value
 the record holds where it names no object, since the code may keep no word for
 it; and, before an install or a bulk forward gives an object another class or a
-class another superclass, the current class of each scope it inlined, which the
-scope's header names, since the code would find another from its receiver
-afterwards. Whoever writes the frame as the interpreter's writes those in place
+class another superclass, the current class of each scope it inlined, since the
+code would find another from its receiver afterwards. A collection follows what
+the record names. No word of a frame of optimized code is written for any of it,
+nor for a reader. Whoever writes the frame as the interpreter's writes those in place
 of what the description says.
 
 The records are kept by where their frames begin, and every walk of a stretch

@@ -281,7 +281,7 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
         // One that has an object made while it stood, which neither its code
         // nor the cut ends, is the unwinder's to pop.
         if let Some(outermost) = mutator.jit.cut.leaving
-            && (mutator.jit.leaving.from(outermost)).any(|record| !record.objects.is_empty())
+            && (mutator.jit.leaving.from(outermost)).any(|record| record.has_object())
         {
             mutator.jit.cut.reset();
             return u64::from(EXIT);

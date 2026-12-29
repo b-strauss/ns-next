@@ -1,0 +1,609 @@
+//! The compiled frames that stand below frames of the interpreter, as a walk of
+//! the stack reads them (`jit::held`): from what their code's description says
+//! and what is kept of them, nothing written into them. A frame of optimized
+//! code has scopes that are nowhere else than there.
+
+use super::standing::KeptOfScopes;
+use super::walk::{FromOutermost, PhysicalFrame, Place, RunningScope, Scope, StackPosition};
+use super::{
+    ActivationReference, ClassReference, CodeId, FrameFields, FrameReference, Heap,
+    ObjectReference, Value, Word, frame_field, frame_header, frames,
+};
+use crate::bytecode::{CodeKind, CompiledCode, UnwindMarker};
+use crate::interpreter::inline_cache::FeedbackBase;
+use crate::jit::materialize::{Described, ScopeAt};
+use crate::jit::optimizing::description::DescribedPlace;
+use crate::types::ActivationKind;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ops::Bound;
+use std::rc::Rc;
+
+/// The frames of a held stretch that are read (`jit::held::make_readable`):
+/// what a cursor needs to go from the interpreter's frame above into them, and
+/// what it finds there.
+#[derive(Default)]
+pub(crate) struct ReadStretch {
+    /// The topmost; `None` while the frames read begin further down.
+    topmost: Option<PhysicalFrame>,
+    /// The outermost.
+    #[cfg(any(test, debug_assertions))]
+    last: Option<PhysicalFrame>,
+    /// Whether that is the stretch's outermost.
+    #[cfg(debug_assertions)]
+    complete: bool,
+    /// Those of optimized code. One of baseline code is read as the
+    /// interpreter's, whose header it has.
+    optimized: BTreeMap<FromOutermost, ReadFrame>,
+}
+
+/// A frame of optimized code that is read: nothing is written into it.
+pub(crate) struct ReadFrame {
+    /// Where its register 0 lies.
+    pub(crate) registers: StackPosition,
+    /// What its code says of it where it waits.
+    pub(crate) described: Rc<Described>,
+    /// The current classes of its scopes, by their numbers, as words that are
+    /// current until the next collection.
+    pub(crate) classes: Vec<(u16, u64)>,
+    /// What is kept of it beside that, where it is to leave its code.
+    pub(crate) kept: Option<Rc<RefCell<KeptOfScopes>>>,
+    /// Its activation where the run loop pushed it, whose header says whom it
+    /// returns to.
+    pub(crate) pushed: Option<ActivationReference>,
+    /// The frame it returns to; `None` until that one is read, and for the
+    /// one the run loop pushed.
+    pub(crate) below: Option<PhysicalFrame>,
+}
+
+impl<'gc> Heap<'gc> {
+    /// Has cursors go on into `frame`, one of the stretch below `above`, the
+    /// interpreter's frame: `optimized` says what it is where it runs optimized
+    /// code. `is_topmost` and `is_outermost` say where in the stretch it
+    /// stands.
+    pub(crate) fn cross_into(
+        &mut self,
+        above: PhysicalFrame,
+        frame: PhysicalFrame,
+        (is_topmost, is_outermost): (bool, bool),
+        optimized: Option<ReadFrame>,
+    ) {
+        let read = self.stack.read_stretches.entry(above.into()).or_default();
+        if is_topmost {
+            read.topmost = Some(frame);
+        }
+        #[cfg(any(test, debug_assertions))]
+        {
+            read.last = Some(frame);
+        }
+        #[cfg(debug_assertions)]
+        {
+            read.complete = is_outermost;
+        }
+        let _ = is_outermost;
+        if let Some(optimized) = optimized {
+            read.optimized.insert(frame.into(), optimized);
+        }
+    }
+
+    /// Says that `callee`, one read of the stretch below `above`, whose
+    /// arguments begin at `start`, returns to `caller`: in the caller word of
+    /// one of baseline code, which is read as the interpreter's.
+    pub(crate) fn link_read(
+        &mut self,
+        above: PhysicalFrame,
+        (callee, start): (PhysicalFrame, StackPosition),
+        caller: PhysicalFrame,
+    ) {
+        let read = (self.stack.read_stretches.get_mut(&above.into()))
+            .and_then(|read| read.optimized.get_mut(&callee.into()));
+        match read {
+            Some(read) => read.below = Some(caller),
+            None => self.link_standing(callee, start, caller),
+        }
+    }
+
+    /// Has whoever reads `frame`, one read of the stretch below `above`, find
+    /// what is `kept` of it.
+    pub(crate) fn read_with(
+        &mut self,
+        above: PhysicalFrame,
+        frame: PhysicalFrame,
+        kept: &Rc<RefCell<KeptOfScopes>>,
+    ) {
+        let read = (self.stack.read_stretches.get_mut(&above.into()))
+            .and_then(|read| read.optimized.get_mut(&frame.into()));
+        if let Some(read) = read {
+            read.kept = Some(Rc::clone(kept));
+        }
+    }
+
+    /// Forgets that the stretch below `above` was read, if it was.
+    pub(crate) fn forget_crossing(&mut self, above: PhysicalFrame) {
+        self.stack.read_stretches.remove(&above.into());
+    }
+
+    /// The frame of optimized code whose own header is `frame`, where it stands
+    /// and was read.
+    fn read_frame(&self, frame: PhysicalFrame) -> Option<&ReadFrame> {
+        let frame = FromOutermost::from(frame);
+        self.read_stretch_of(frame)?.optimized.get(&frame)
+    }
+
+    /// What was read of the stretch a frame at `frame` is one of, if it is of
+    /// any: that below the next frame of the interpreter above it. The frame a
+    /// stretch was entered at may be the one another stands below.
+    #[inline]
+    fn read_stretch_of(&self, frame: FromOutermost) -> Option<&ReadStretch> {
+        if self.stack.read_stretches.is_empty() {
+            return None;
+        }
+        let above = (Bound::Excluded(frame), Bound::Unbounded);
+        let (_, read) = self.stack.read_stretches.range(above).next()?;
+        Some(read)
+    }
+
+    /// What a cursor at the scope `running` stands at.
+    pub(super) fn standing_scope(&self, running: RunningScope) -> Scope<'gc> {
+        if self.read_frame(running.frame()).is_some() {
+            return Scope::Compiled(running);
+        }
+        debug_assert!(
+            running.is_own(),
+            "internal: whoever keeps the name of an inlined scope is told of its frame's rebuilding"
+        );
+        Scope::Standing(self.activation_handle(running.frame().offset()))
+    }
+
+    /// What a cursor stands at that came to `frame` from its callee.
+    pub(super) fn innermost_scope_of(&self, frame: PhysicalFrame) -> Scope<'gc> {
+        let read = self.read_frame(frame);
+        match read.and_then(|read| read.described.scopes().next()) {
+            Some(innermost) => Scope::Compiled(RunningScope::inlined(frame, innermost.number())),
+            None => Scope::Standing(self.activation_handle(frame.offset())),
+        }
+    }
+
+    /// The activation of `running` where the run loop pushed its frame and it
+    /// is the frame's own body.
+    pub(super) fn pushed_scope(&self, running: RunningScope) -> Option<ActivationReference> {
+        let read = self
+            .read_frame(running.frame())
+            .filter(|_| running.is_own())?;
+        read.pushed
+    }
+
+    /// What a cursor stands at below `running`, one that machine code sent
+    /// from.
+    pub(super) fn scope_below(&self, running: RunningScope) -> Scope<'gc> {
+        let read = self.known_frame(running.frame());
+        let mut scopes = read.described.scopes().map(|scope| scope.number());
+        let _ = scopes.find(|number| *number == running.number());
+        if let Some(caller) = scopes.next() {
+            return Scope::Compiled(RunningScope::inlined(running.frame(), caller));
+        }
+        let Some(caller) = read.below else {
+            unreachable!(
+                "internal: whoever walks down compiled frames that stand has the next read first"
+            );
+        };
+        self.innermost_scope_of(caller)
+    }
+
+    /// Whether `activation`'s header says what it is: not where its frame is one
+    /// of optimized code that was read where it stands, but for what the run
+    /// loop wrote there of one it pushed.
+    #[cfg(debug_assertions)]
+    pub(super) fn has_a_header(&self, activation: ActivationReference) -> bool {
+        let read = self.read_frame(PhysicalFrame::of_header(activation.offset));
+        read.is_none_or(|read| read.pushed.is_some())
+    }
+
+    /// `read_frame` of one a cursor stands at.
+    fn known_frame(&self, frame: PhysicalFrame) -> &ReadFrame {
+        let Some(read) = self.read_frame(frame) else {
+            unreachable!("internal: a cursor stands at a scope that was read");
+        };
+        read
+    }
+
+    /// What `running`, a scope of optimized code that was read, is.
+    pub(crate) fn read_scope(&self, running: RunningScope) -> ReadScope<'_, 'gc> {
+        let frame = self.known_frame(running.frame());
+        ReadScope {
+            heap: self,
+            running,
+            frame,
+            scope: frame.described.scope(running.number()),
+        }
+    }
+
+    /// The current classes of the scopes of `frame`, by their numbers; none of
+    /// one that is no frame of optimized code that was read.
+    pub(crate) fn read_classes(&self, frame: PhysicalFrame) -> Vec<(u16, u64)> {
+        (self.read_frame(frame)).map_or_else(Vec::new, |read| read.classes.clone())
+    }
+
+    /// The word that names `frame`.
+    pub(crate) fn frame_word(&self, frame: FrameReference<'gc>) -> u64 {
+        Word::with_object_offset(frame.offset).bits()
+    }
+
+    /// Where the frame object of `running`, one that was read and has none,
+    /// is made: named from here on by whoever keeps it (`KeptOfScopes`).
+    pub(crate) fn reify_read_scope(&mut self, running: RunningScope) -> FrameReference<'gc> {
+        let read = self.read_scope(running);
+        let scope = read.scope;
+        let code = read.code_id();
+        let kind = read.kind();
+        let home = match kind {
+            ActivationKind::Closure(closure) => self.closure_home(closure),
+            _ => None,
+        };
+        // As `reify` counts them.
+        let register_count = if read.retains() {
+            usize::from(scope.code().argument_count) + scope.code().registers_above_header()
+        } else {
+            0
+        };
+        let fields = FrameFields {
+            sender: None,
+            home,
+            receiver: read.receiver(),
+            current_class: read.current_class(),
+            program_counter: read.program_counter() as usize,
+            code: Some(code),
+            kind: self.frame_kind_of_activation(kind, code),
+            uncontinuable: false,
+        };
+        let distance = u32::from(scope.offset());
+        let start = read.position();
+        let object = self.allocate_frame(fields, &[], register_count);
+        self.marry(object, start, distance);
+        object
+    }
+
+    /// Where the header of `frame` holds the object of its scope.
+    fn object_word_of(frame: PhysicalFrame) -> StackPosition {
+        StackPosition::of_words(frame.offset() as usize + frame_header::REIFIED)
+    }
+
+    /// Names the frame object `object` in the header of the frame of its scope,
+    /// which was just written and whose register 0 lies at `registers`: from
+    /// here on that frame is its activation, as any of the interpreter's.
+    pub(crate) fn give_object_back(
+        &mut self,
+        header: PhysicalFrame,
+        registers: StackPosition,
+        object: u64,
+    ) {
+        self.set_walked_word(Heap::object_word_of(header), object);
+        let Some(object) = Word::from_bits(object).object_offset() else {
+            unreachable!("internal: what is kept of a scope that has an object is the object");
+        };
+        let object = self.frame_handle(object);
+        if self.is_inlined(object) {
+            self.marry(object, registers, 0);
+        }
+    }
+
+    /// Marries `frame` to the scope whose register 0 lies at `start`, `distance`
+    /// past its physical frame's.
+    pub(crate) fn marry(
+        &mut self,
+        frame: FrameReference<'gc>,
+        start: StackPosition,
+        distance: u32,
+    ) {
+        let word = super::standing_word(frames::stack_offset(start.words()), distance);
+        self.frame_words_mut(frame)[frame_field::MARRIED] = word.bits();
+    }
+
+    /// The scope that `frame`'s activation is, where it is on the stack: of a
+    /// frame of optimized code that stands, one that was read. One the code
+    /// inlined is known by its object, which is kept with the frame.
+    pub(crate) fn running_scope(&self, frame: FrameReference<'gc>) -> Option<RunningScope> {
+        let header = self.married_physical_frame(frame)?;
+        let from = FromOutermost::from(header);
+        let read =
+            (self.read_stretch_of(from)).and_then(|read| read.optimized.range(..=from).next_back());
+        let inlined = read.and_then(|(_, read)| {
+            let kept = read.kept.as_ref()?.borrow();
+            let object = self.frame_word(frame);
+            let (number, _) = kept.objects.iter().find(|(_, each)| *each == object)?;
+            Some(RunningScope::inlined(read.header(), *number))
+        });
+        debug_assert!(
+            inlined.is_some() || !self.is_inlined(frame),
+            "internal: whoever asks which scope an object is of has its frame read first"
+        );
+        Some(inlined.unwrap_or(RunningScope::own_of(header)))
+    }
+
+    /// What a cursor stands at that came from `activation` to the compiled frame
+    /// that called it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn innermost_standing_below(&self, activation: ActivationReference) -> Scope<'gc> {
+        let above = Heap::physical_frame_of(activation);
+        let read = self.stack.read_stretches.get(&above.into());
+        let Some(topmost) = read.and_then(|read| read.topmost) else {
+            unreachable!(
+                "internal: whoever walks into compiled frames that stand has them read first"
+            );
+        };
+        self.innermost_scope_of(topmost)
+    }
+
+    /// A debug build's check that the frame below `frame`, one that
+    /// machine code called, was read where it stands.
+    #[inline(always)]
+    pub(super) fn check_frame_below_is_read(&self, frame: PhysicalFrame) {
+        #[cfg(debug_assertions)]
+        {
+            let mut above = (self.stack.read_stretches).range(FromOutermost::from(frame)..);
+            assert!(
+                !(above.next()).is_some_and(|(_, each)| !each.complete && each.last == Some(frame)),
+                "internal: whoever walks down compiled frames that stand has the next read first"
+            );
+        }
+        let _ = frame;
+    }
+}
+
+impl ReadFrame {
+    fn header(&self) -> PhysicalFrame {
+        let own = self.described.installed.code.argument_count;
+        self.registers.header(own)
+    }
+}
+
+/// A scope of a frame of optimized code that stands, as the code's description
+/// and what is kept of the frame say it is: what a cursor at it answers.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadScope<'heap, 'gc> {
+    heap: &'heap Heap<'gc>,
+    running: RunningScope,
+    frame: &'heap ReadFrame,
+    scope: ScopeAt<'heap>,
+}
+
+impl<'gc> ReadScope<'_, 'gc> {
+    /// Where its register 0 would lie of the interpreter's frame of it.
+    pub(crate) fn position(self) -> StackPosition {
+        (self.frame.registers).register(u32::from(self.scope.offset()))
+    }
+
+    /// Its activation where the run loop pushed its frame and it is the frame's
+    /// own body.
+    pub(crate) fn pushed(self) -> Option<ActivationReference> {
+        self.heap.pushed_scope(self.running)
+    }
+
+    pub(crate) fn code(self) -> Rc<CompiledCode> {
+        Rc::clone(self.scope.code())
+    }
+
+    pub(crate) fn code_id(self) -> CodeId {
+        let id = self.heap.minted_code_id(self.scope.code());
+        id.expect("internal: whoever reads a frame names the bodies its scopes run")
+    }
+
+    pub(crate) fn program_counter(self) -> u32 {
+        self.scope.said.program_counter
+    }
+
+    pub(crate) fn feedback_base(self) -> FeedbackBase {
+        self.scope.feedback_base()
+    }
+
+    pub(crate) fn unwind_marker(self) -> Option<UnwindMarker> {
+        self.scope.code().unwind_marker
+    }
+
+    /// What the word of `scope` among those kept of the frame that `listed`
+    /// picks is.
+    fn kept(self, listed: impl Fn(&KeptOfScopes) -> &Vec<(u16, u64)>) -> Option<u64> {
+        let kept = self.frame.kept.as_ref()?.borrow();
+        KeptOfScopes::found_for(listed(&kept), self.scope.number())
+    }
+
+    /// The word at `place`, `None` for a value the code made no object of. One
+    /// that names no value is a register the collector's pre-pass dropped.
+    fn word_at(self, place: DescribedPlace) -> Option<Word> {
+        let bits = match place {
+            DescribedPlace::Tagged(slot) => {
+                let slot = self.frame.registers.register(u32::from(slot.0));
+                self.heap.walked_word(slot)
+            }
+            DescribedPlace::Constant(bits) => bits,
+            _ => return None,
+        };
+        Some(Word::from_bits(bits))
+    }
+
+    /// Where its header would lie.
+    pub(crate) fn header(self) -> PhysicalFrame {
+        self.position().header(self.scope.code().argument_count)
+    }
+
+    /// The number of `register` among those of its frame.
+    pub(crate) fn number_in_frame(self, register: u16) -> u16 {
+        self.scope.offset() + register
+    }
+
+    /// Whether what it runs on, its receiver and the block it runs, are
+    /// objects: one that its code keeps as a raw `Float64`, or never made, is
+    /// not, and whoever reads it asks first.
+    pub(crate) fn runs_on_objects(self) -> bool {
+        let said = self.scope.said;
+        let is_object = |place| self.word_at(place).is_some();
+        is_object(said.receiver) && said.runs.is_none_or(is_object)
+    }
+
+    fn object_at(self, place: DescribedPlace) -> Value<'gc> {
+        let Some(word) = self.word_at(place) else {
+            unreachable!(
+                "internal: whoever asks what a frame that stands runs on asks first whether it is \
+                 made"
+            );
+        };
+        self.heap.load(word)
+    }
+
+    pub(crate) fn receiver(self) -> Value<'gc> {
+        self.object_at(self.scope.said.receiver)
+    }
+
+    pub(crate) fn current_class(self) -> Option<ClassReference<'gc>> {
+        let word = KeptOfScopes::found_for(&self.frame.classes, self.scope.number())?;
+        self.heap.load(Word::from_bits(word)).as_object()
+    }
+
+    pub(crate) fn runs_a_block(self) -> bool {
+        self.scope.code().kind == CodeKind::Block
+    }
+
+    /// The closure it runs, if it runs one.
+    pub(crate) fn closure(self) -> Option<ObjectReference<'gc>> {
+        let runs = self.scope.said.runs?;
+        self.object_at(runs).as_object()
+    }
+
+    pub(crate) fn kind(self) -> ActivationKind<'gc> {
+        if let Some(method) = self.scope.method() {
+            return ActivationKind::Method(method.selector);
+        }
+        if let Some(closure) = self.closure() {
+            return ActivationKind::Closure(closure);
+        }
+        let Some(class) = self.current_class() else {
+            unreachable!("internal: a body that is no method's and no block's is a class's");
+        };
+        match self.scope.code().kind {
+            CodeKind::Method => ActivationKind::Factory(class),
+            CodeKind::SuperclassClause => ActivationKind::SuperclassClause(class),
+            CodeKind::Initializer => {
+                // The prologue notes which of the three it is.
+                let tag = self.heap.walked_flags(self.running.frame()).kind_tag;
+                let Some(body) = super::initializer_body(tag) else {
+                    unreachable!("internal: an initializer's frame says which it runs");
+                };
+                ActivationKind::Initializer(class, body)
+            }
+            CodeKind::Block => unreachable!("internal: a block's scope says what it runs"),
+        }
+    }
+
+    /// Whether a block that names its registers by reference was made of it.
+    pub(crate) fn retains(self) -> bool {
+        if self.running.is_own() {
+            let installed = &self.frame.described.installed;
+            let notes = installed.reifies || installed.notes_retained;
+            return (notes || self.frame.pushed.is_some())
+                && (self.heap.walked_flags(self.running.frame())).retains_registers;
+        }
+        self.keeps_retained()
+    }
+
+    /// Whether its code notes that it made such a block, so that it keeps what
+    /// that one alone still reads.
+    fn keeps_retained(self) -> bool {
+        (self.scope.said.retained.as_ref()).is_some_and(|retained| {
+            let slot = (self.frame.registers).register(u32::from(retained.noted.slot.0));
+            self.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
+        })
+    }
+
+    /// The frame object made of it, if one was: while it stood, or before
+    /// machine code took the frame over, which then has it in its header.
+    pub(crate) fn object(self) -> Option<FrameReference<'gc>> {
+        let in_header = self.running.is_own()
+            && (self.frame.pushed.is_some() || self.frame.described.installed.reifies);
+        let word = self.kept(|kept| &kept.objects).or_else(|| {
+            in_header.then(|| {
+                self.heap
+                    .walked_word(Heap::object_word_of(self.running.frame()))
+            })
+        })?;
+        let object = Word::from_bits(word).object_offset()?;
+        Some(self.heap.frame_handle(object))
+    }
+
+    /// Where the code says `register` lies; `None` for one the scope needs no
+    /// more.
+    fn described_place(self, register: u16) -> Option<DescribedPlace> {
+        let listed = |registers: &[(u16, DescribedPlace)]| {
+            let found = registers.binary_search_by_key(&register, |(number, _)| *number);
+            found.ok().map(|index| registers[index].1)
+        };
+        let said = self.scope.said;
+        listed(&said.registers).or_else(|| {
+            let retained = said.retained.as_ref().filter(|_| self.keeps_retained())?;
+            listed(&retained.registers)
+        })
+    }
+
+    /// What a reader wrote into `register` while the frame stood.
+    fn written(self, register: u16) -> Option<Word> {
+        let kept = self.frame.kept.as_ref()?.borrow();
+        let register = self.number_in_frame(register);
+        KeptOfScopes::found_for(&kept.written, register).map(Word::from_bits)
+    }
+
+    /// Where `register` lies.
+    pub(crate) fn place(self, register: u16) -> Place {
+        if let Some(written) = self.written(register) {
+            return Place::Constant(written.bits());
+        }
+        let position = |slot: u16| self.frame.registers.register(u32::from(slot));
+        match self.described_place(register) {
+            None => Place::Dead,
+            Some(DescribedPlace::Tagged(slot)) => Place::Tagged(position(slot.0)),
+            Some(DescribedPlace::Constant(bits)) => Place::Constant(bits),
+            Some(DescribedPlace::Virtual(number)) => Place::Virtual(number),
+            Some(DescribedPlace::Raw(slot)) => {
+                let raw_area = self.frame.described.installed.layout.raw_start;
+                let raw_area = self.frame.registers.register(raw_area);
+                Place::Raw(raw_area.register(u32::from(slot.0)))
+            }
+            Some(DescribedPlace::Register(_) | DescribedPlace::FloatRegister(_)) => {
+                unreachable!("internal: no value waits for a call in a machine register")
+            }
+        }
+    }
+
+    /// What `register` holds, `None` for one the scope needs no more: a value,
+    /// or that the code made no object of it.
+    pub(crate) fn held(self, register: u16) -> Option<ReadRegister<'gc>> {
+        let word = match self.written(register) {
+            Some(written) => written,
+            None => match self.word_at(self.described_place(register)?) {
+                Some(word) => word,
+                None => return Some(ReadRegister::NotMade),
+            },
+        };
+        (!word.is_dead_register()).then(|| ReadRegister::Value(self.heap.load(word)))
+    }
+}
+
+/// What a register of a scope of optimized code that stands holds.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadRegister<'gc> {
+    Value(Value<'gc>),
+    /// A raw `Float64`, or a block, that the code made no object of.
+    NotMade,
+}
+
+impl<'gc> ReadRegister<'gc> {
+    /// The value, for whoever knows that it is one.
+    pub(crate) fn made(self) -> Value<'gc> {
+        match self {
+            ReadRegister::Value(value) => value,
+            ReadRegister::NotMade => unreachable!(
+                "internal: whoever reads a register of a frame that stands asks first whether its \
+                 value is made"
+            ),
+        }
+    }
+}

@@ -23,13 +23,16 @@
 
 use ns_memory::CodeOffset;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::rc::Rc;
 #[cfg(all(test, debug_assertions))]
 use std::rc::Weak;
 
 #[cfg(all(test, debug_assertions))]
 use crate::bytecode::CompiledCode;
+use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{FromOutermost, PhysicalFrame, StackPosition};
 #[cfg(all(test, debug_assertions))]
 use crate::interpreter::Mutator;
@@ -42,19 +45,10 @@ pub(crate) struct LeavingFrame {
     pub(super) registers: StackPosition,
     /// Where its callee would have returned to, from the zone's start.
     pub(super) original: CodeOffset,
-    /// The registers of the frame whose words are its scopes' own objects,
-    /// made while it stood (`held::reified`): its code neither knows them nor
-    /// ends them at its return, which is why it leaves.
-    pub(super) objects: Vec<u16>,
-    /// The registers of the frame a reader wrote while it stood that its code
-    /// keeps nowhere it could be written to, with what each holds now: a word
-    /// that names no object (`held::set_register`).
-    pub(super) written: Vec<(u16, u64)>,
-    /// The registers of the frame whose words name the current classes of the
-    /// scopes it inlined, written before what the code finds them from, a
-    /// receiver's class or a superclass, was replaced
-    /// (`held::keep_classes`).
-    pub(super) classes: Vec<u16>,
+    /// What is kept of its scopes that its code does not know, once there is
+    /// something: shared with who reads the frame where it stands
+    /// (`heap::read_scopes`).
+    pub(super) kept: Option<Rc<RefCell<KeptOfScopes>>>,
 }
 
 impl LeavingFrame {
@@ -62,20 +56,14 @@ impl LeavingFrame {
         LeavingFrame {
             registers,
             original,
-            objects: Vec::new(),
-            written: Vec::new(),
-            classes: Vec::new(),
+            kept: None,
         }
     }
 
-    /// Where the words lie that name its scopes' objects.
-    pub(super) fn object_words(&self) -> impl Iterator<Item = StackPosition> + '_ {
-        (self.objects.iter()).map(|register| self.registers.register(u32::from(*register)))
-    }
-
-    /// Where the words lie that name its inlined scopes' current classes.
-    pub(super) fn class_words(&self) -> impl Iterator<Item = StackPosition> + '_ {
-        (self.classes.iter()).map(|register| self.registers.register(u32::from(*register)))
+    /// Whether a scope of it was given an object, which its code neither knows
+    /// nor ends at its return.
+    pub(super) fn has_object(&self) -> bool {
+        (self.kept.as_ref()).is_some_and(|kept| !kept.borrow().objects.is_empty())
     }
 }
 

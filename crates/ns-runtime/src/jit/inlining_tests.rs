@@ -9,6 +9,7 @@ use crate::StressMode;
 use indoc::indoc;
 
 use crate::bytecode::CodeKind;
+use crate::heap::read_scopes::ReadRegister;
 use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
@@ -394,22 +395,24 @@ struct RecordedFrame {
     class_is_the_receiver_s: Option<bool>,
 }
 
-fn describe(heap: &Heap<'_>, activation: ActivationReference) -> RecordedFrame {
+fn describe<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> RecordedFrame {
     // An inlined block's activation names no closure until its exit made it:
-    // its kind is read only of a method's.
-    let selector = heap.activation_method_selector(activation);
-    let class_is_the_receiver_s = if heap.runs_on_no_object(activation) {
-        None
-    } else {
-        let (receiver, class) = heap.activation_receiver_and_current_class(activation);
-        let object = receiver.as_object();
+    // whether it is a method's is asked of its body.
+    let code = scope.code_id(heap);
+    let selector = heap.code_method(code).map(|method| method.selector);
+    let reads = scope.compiled().map(|running| heap.read_scope(running));
+    let class_is_the_receiver_s = if reads.is_none_or(|read| read.runs_on_objects()) {
+        let class = scope.current_class(heap);
+        let object = scope.receiver(heap).as_object();
         object.map(|object| class.is_some_and(|class| class.same(heap.object_class(object))))
+    } else {
+        None
     };
     RecordedFrame {
         selector,
-        code: heap.activation_code_id(activation),
-        program_counter: heap.activation_program_counter(activation),
-        compiled: heap.activation_is_compiled(activation),
+        code,
+        program_counter: scope.program_counter(heap) as usize,
+        compiled: scope.is_compiled(heap),
         class_is_the_receiver_s,
     }
 }
@@ -443,14 +446,6 @@ impl Drop for EveryFrameRebuilt {
     }
 }
 
-/// The activation at the header of `scope`, one on the stack.
-fn header_of<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> ActivationReference {
-    match scope.scope() {
-        crate::heap::walk::Scope::Compiled(running) => heap.header_of_scope(running),
-        _ => scope.standing_activation(),
-    }
-}
-
 /// Records the stack an exit left, from `innermost` down to the bottom;
 /// `inlined` when it left an inlined scope, `trapped` when it is a trap.
 pub(crate) fn record_exit(
@@ -475,24 +470,26 @@ pub(crate) fn record_exit(
     let mut placements = Vec::new();
     let innermost = ScopeCursor::standing(innermost);
     for scope in std::iter::successors(Some(innermost), |scope| scope.below(&mutator.heap)) {
-        let activation = header_of(&mutator.heap, scope);
-        frames.push(describe(&mutator.heap, activation));
-        let code = mutator.heap.activation_code(activation);
-        let base = mutator.heap.activation_register_base(activation);
-        let program_counter = u32::try_from(mutator.heap.activation_program_counter(activation))
-            .expect("a program counter fits 32 bits");
+        frames.push(describe(&mutator.heap, scope));
+        let code = scope.code(&mutator.heap);
+        let program_counter = scope.program_counter(&mutator.heap);
         placements.push(Placement {
-            registers: Heap::register_base_position(base),
+            registers: scope.position(&mutator.heap).expect("it is on the stack"),
             is_block: code.kind == CodeKind::Block,
             is_initializer: code.kind == CodeKind::Initializer,
             argument_count: code.argument_count,
             call: crate::jit::sends::call_slots(&code, program_counter)
                 .map(|slots| (slots.argument_base, slots.argument_count)),
         });
-        let takes_one = code.argument_count > 0;
-        first_arguments.push(takes_one.then(|| {
-            let base = mutator.heap.activation_register_base(activation);
-            mutator.heap.frame_word_bits(base, 0)
+        first_arguments.push((code.argument_count > 0).then(|| match scope.compiled() {
+            Some(running) => match mutator.heap.read_scope(running).held(0) {
+                Some(ReadRegister::Value(value)) => mutator.heap.machine_word_of(value),
+                Some(ReadRegister::NotMade) | None => crate::heap::Word::DEAD_REGISTER_BITS,
+            },
+            None => {
+                let base = (mutator.heap).activation_register_base(scope.standing_activation());
+                mutator.heap.frame_word_bits(base, 0)
+            }
         }));
     }
     let depth = mutator.heap.activation_depth();

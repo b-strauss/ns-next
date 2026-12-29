@@ -26,6 +26,8 @@
 //! - the running activation, which the run loop holds
 //!   (`Heap::top_activation`).
 
+#[cfg(ns_jit)]
+use super::read_scopes::{ReadRegister, ReadScope};
 use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
     FrameReference, Heap, NO_FRAME, ObjectReference, StoredRegisters, Suspension, Value, Word,
@@ -277,21 +279,28 @@ pub(crate) enum Scope<'gc> {
     /// baseline code, which is the interpreter's word for word.
     Standing(ActivationReference),
     /// A scope of a frame of optimized code that stands (`jit::held`).
-    #[cfg_attr(
-        not(ns_jit),
-        expect(dead_code, reason = "without a JIT every frame is the interpreter's")
-    )]
+    #[cfg(ns_jit)]
     Compiled(RunningScope),
     /// An activation suspended into its frame object.
     Suspended(FrameReference<'gc>),
 }
 
 /// Where the words are that say what a scope runs and where it stands.
-enum Where<'gc> {
+enum Where<'heap, 'gc> {
     /// In the header on the stack.
     Header(ActivationReference),
+    /// Nowhere on the stack: its code's description says so.
+    #[cfg(ns_jit)]
+    Read(ReadScope<'heap, 'gc>),
     /// In the frame object of a suspended one.
     Object(FrameReference<'gc>),
+    /// Never: it names the lifetime a build without a JIT has no use for.
+    #[cfg(not(ns_jit))]
+    #[expect(dead_code, reason = "it is only named")]
+    Nowhere(
+        std::convert::Infallible,
+        std::marker::PhantomData<&'heap ()>,
+    ),
 }
 
 /// A scope of a run -- a method's, a block's, an initializer's activation
@@ -362,19 +371,30 @@ impl<'gc> ScopeCursor<'gc> {
     /// The name of the scope the cursor stands at; `None` for a suspended one.
     #[inline(always)]
     pub(crate) fn name(self) -> Option<RunningScope> {
+        self.named().ok()
+    }
+
+    /// The name of the scope the cursor stands at, or, of a suspended one, the
+    /// frame object it lives in.
+    #[inline(always)]
+    pub(crate) fn named(self) -> Result<RunningScope, FrameReference<'gc>> {
         match self.scope {
-            Scope::Standing(activation) => Some(RunningScope::of_activation(activation)),
-            Scope::Compiled(running) => Some(running),
-            Scope::Suspended(_) => None,
+            Scope::Standing(activation) => Ok(RunningScope::of_activation(activation)),
+            #[cfg(ns_jit)]
+            Scope::Compiled(running) => Ok(running),
+            Scope::Suspended(frame) => Err(frame),
         }
     }
 
     /// Where what the scope runs is read.
     #[inline(always)]
-    fn found_at(self, heap: &Heap<'gc>) -> Where<'gc> {
+    fn found_at<'heap>(self, heap: &'heap Heap<'gc>) -> Where<'heap, 'gc> {
+        #[cfg(not(ns_jit))]
+        let _ = heap;
         match self.scope {
             Scope::Standing(activation) => Where::Header(activation),
-            Scope::Compiled(running) => Where::Header(heap.header_of_scope(running)),
+            #[cfg(ns_jit)]
+            Scope::Compiled(running) => Where::Read(heap.read_scope(running)),
             Scope::Suspended(frame) => Where::Object(frame),
         }
     }
@@ -392,7 +412,9 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn activation(self) -> Option<ActivationReference> {
         match self.scope {
             Scope::Standing(activation) => Some(activation),
-            Scope::Compiled(_) | Scope::Suspended(_) => None,
+            #[cfg(ns_jit)]
+            Scope::Compiled(_) => None,
+            Scope::Suspended(_) => None,
         }
     }
 
@@ -415,6 +437,7 @@ impl<'gc> ScopeCursor<'gc> {
                 }),
                 None => self.below(heap),
             },
+            #[cfg(ns_jit)]
             Scope::Compiled(running) => match heap.pushed_scope(running) {
                 Some(pushed) => ScopeCursor::standing(pushed).sender(heap),
                 None => self.below(heap),
@@ -451,8 +474,6 @@ impl<'gc> ScopeCursor<'gc> {
                     });
                 }
             },
-            #[cfg(not(ns_jit))]
-            Scope::Compiled(_) => return None,
             Scope::Suspended(_) => return None,
         };
         heap.check_activation(activation);
@@ -512,8 +533,18 @@ impl<'gc> ScopeCursor<'gc> {
         match self.scope {
             Scope::Standing(activation) => heap.lies_above(activation, floor),
             // No frame but one of the run's has its header past the floor.
+            #[cfg(ns_jit)]
             Scope::Compiled(running) => !floor.is_above(running.frame.0),
             Scope::Suspended(_) => false,
+        }
+    }
+
+    /// Its name, where it is a scope of optimized code that stands.
+    #[cfg(ns_jit)]
+    pub(crate) fn compiled(self) -> Option<RunningScope> {
+        match self.scope {
+            Scope::Compiled(running) => Some(running),
+            _ => None,
         }
     }
 
@@ -522,6 +553,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn position(self, heap: &Heap<'gc>) -> Option<StackPosition> {
         match self.found_at(heap) {
             Where::Header(activation) => Some(heap.position_of(activation)),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => Some(scope.position()),
             Where::Object(_) => None,
         }
     }
@@ -531,6 +564,7 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn is_at(self, other: ScopeCursor<'gc>) -> bool {
         match (self.scope, other.scope) {
             (Scope::Standing(first), Scope::Standing(second)) => first.names(second),
+            #[cfg(ns_jit)]
             (Scope::Compiled(first), Scope::Compiled(second)) => first == second,
             (Scope::Suspended(first), Scope::Suspended(second)) => first.same(second),
             _ => false,
@@ -543,6 +577,7 @@ impl<'gc> ScopeCursor<'gc> {
             Scope::Standing(activation) => heap
                 .frame_activation(frame)
                 .is_some_and(|married| married.same(activation)),
+            #[cfg(ns_jit)]
             Scope::Compiled(running) => heap.running_scope(frame) == Some(running),
             Scope::Suspended(suspended) => suspended.same(frame),
         }
@@ -552,6 +587,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn code(self, heap: &Heap<'gc>) -> Rc<CompiledCode> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_code(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.code(),
             Where::Object(frame) => heap.frame_code(frame).unwrap_or_else(|| {
                 unreachable!("internal: a suspended frame names its code, as its resumption needs")
             }),
@@ -563,6 +600,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn program_counter(self, heap: &Heap<'gc>) -> u32 {
         let program_counter = match self.found_at(heap) {
             Where::Header(activation) => heap.activation_program_counter(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => return scope.program_counter(),
             Where::Object(frame) => heap.frame_stored_program_counter(frame),
         };
         u32::try_from(program_counter).expect("internal: a program counter fits its frame word")
@@ -572,6 +611,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn code_id(self, heap: &Heap<'gc>) -> CodeId {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_code_id(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.code_id(),
             Where::Object(frame) => heap.frame_code_id_field(frame).unwrap_or_else(|| {
                 unreachable!("internal: a suspended frame names its code, as its resumption needs")
             }),
@@ -583,6 +624,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn entered_level(self, heap: &Heap<'gc>) -> ApplicationIndex {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_entered_level(activation),
+            #[cfg(ns_jit)]
+            Where::Read(_) => {
+                unreachable!("internal: the ids a frame that stands names are its code's to say")
+            }
             Where::Object(frame) => heap
                 .suspension_of(frame)
                 .map_or(ApplicationIndex::UNREGISTERED, |suspension| {
@@ -596,6 +641,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn recorded_guard(self, heap: &Heap<'gc>) -> DispatchId {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_receiver_and_recorded_guard(activation).1,
+            #[cfg(ns_jit)]
+            Where::Read(_) => {
+                unreachable!("internal: the ids a frame that stands names are its code's to say")
+            }
             Where::Object(_) => DispatchId::NONE,
         }
     }
@@ -605,6 +654,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn feedback_base(self, heap: &Heap<'gc>) -> FeedbackBase {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_feedback_base(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.feedback_base(),
             Where::Object(_) => FeedbackBase::NOT_ASSIGNED,
         }
     }
@@ -613,6 +664,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn receiver(self, heap: &Heap<'gc>) -> Value<'gc> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_receiver(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.receiver(),
             Where::Object(frame) => heap.frame_receiver(frame),
         }
     }
@@ -621,6 +674,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn kind(self, heap: &Heap<'gc>) -> ActivationKind<'gc> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_kind(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.kind(),
             Where::Object(frame) => heap.frame_kind(frame).activation_kind(),
         }
     }
@@ -643,6 +698,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn runs_a_block(self, heap: &Heap<'gc>) -> bool {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_runs_a_block(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.runs_a_block(),
             Where::Object(_) => matches!(self.kind(heap), ActivationKind::Closure(_)),
         }
     }
@@ -651,6 +708,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn is_compiled(self, heap: &Heap<'gc>) -> bool {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_is_compiled(activation),
+            #[cfg(ns_jit)]
+            Where::Read(_) => true,
             Where::Object(_) => false,
         }
     }
@@ -659,6 +718,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn current_class(self, heap: &Heap<'gc>) -> Option<ClassReference<'gc>> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_current_class(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.current_class(),
             Where::Object(frame) => heap.frame_current_class(frame),
         }
     }
@@ -668,6 +729,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn captured(self, heap: &Heap<'gc>) -> Option<FrameReference<'gc>> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_captured(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => {
+                (scope.closure()).and_then(|closure| heap.closure_captured_frame(closure))
+            }
             Where::Object(frame) => heap.frame_captured(frame),
         }
     }
@@ -676,6 +741,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn closure(self, heap: &Heap<'gc>) -> Option<ObjectReference<'gc>> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_closure(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.closure(),
             Where::Object(frame) => heap.frame_closure(frame),
         }
     }
@@ -686,6 +753,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn reified(self, heap: &mut Heap<'gc>) -> FrameReference<'gc> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.reify(activation),
+            #[cfg(ns_jit)]
+            Where::Read(_) => {
+                unreachable!("internal: whoever has an object made of it keeps that one")
+            }
             Where::Object(frame) => frame,
         }
     }
@@ -704,6 +775,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn place(self, heap: &Heap<'gc>, register: u16) -> Place {
         let retaining = match self.found_at(heap) {
             Where::Header(activation) => heap.stack.flags(activation.offset).retains_registers,
+            #[cfg(ns_jit)]
+            Where::Read(scope) => return scope.place(register),
             Where::Object(frame) => heap.suspended_retains_registers(frame),
         };
         let asked = heap.stack.asks(retaining, self.callee_delivers);
@@ -717,6 +790,8 @@ impl<'gc> ScopeCursor<'gc> {
                     heap.register_slot(activation.offset, register),
                 )),
             },
+            #[cfg(ns_jit)]
+            Where::Read(_) => unreachable!("internal: it has answered already"),
             // A register the `Array` has no element for reads as nil
             // (`Heap::frame_local`).
             Where::Object(frame) => heap
@@ -739,6 +814,11 @@ impl<'gc> ScopeCursor<'gc> {
             Where::Header(activation) => heap
                 .apart_local(activation, register)
                 .unwrap_or_else(|| heap.activation_local(activation, register)),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => match scope.held(register) {
+                Some(held) => held.made(),
+                None => unreachable!("internal: r{register} is read of a scope that dropped it"),
+            },
             Where::Object(frame) => heap.frame_local(frame, register),
         }
     }
@@ -751,6 +831,8 @@ impl<'gc> ScopeCursor<'gc> {
                     heap.activation_set_local(activation, register, value);
                 }
             }
+            #[cfg(ns_jit)]
+            Where::Read(_) => unreachable!("internal: what is written into it is kept beside it"),
             Where::Object(frame) => heap.frame_set_local(frame, register, value),
         }
     }
@@ -761,6 +843,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn held(self, heap: &Heap<'gc>, register: u16) -> Option<Value<'gc>> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_held(activation, register),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.held(register).map(ReadRegister::made),
             Where::Object(frame) => heap.frame_held(frame, register),
         }
     }
@@ -783,6 +867,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn unwind_marker(self, heap: &Heap<'gc>) -> Option<UnwindMarker> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_unwind_marker(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.unwind_marker(),
             Where::Object(frame) => heap.frame_unwind_marker(frame),
         }
     }
@@ -792,6 +878,8 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn signalled_vm_error(self, heap: &Heap<'gc>) -> Option<NewspeakError<'gc>> {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_signalled_vm_error(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => heap.activation_signalled_vm_error(scope.pushed()?),
             Where::Object(frame) => heap.frame_signalled_vm_error(frame),
         }
     }
@@ -800,6 +888,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn signals_a_vm_error(self, heap: &Heap<'gc>) -> bool {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_signals_a_vm_error(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => {
+                (scope.pushed()).is_some_and(|pushed| heap.activation_signals_a_vm_error(pushed))
+            }
             Where::Object(frame) => heap.frame_signalled_vm_error(frame).is_some(),
         }
     }
@@ -809,6 +901,10 @@ impl<'gc> ScopeCursor<'gc> {
     pub(crate) fn is_evaluation_base(self, heap: &Heap<'gc>) -> bool {
         match self.found_at(heap) {
             Where::Header(activation) => heap.activation_is_evaluation_base(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => {
+                (scope.pushed()).is_some_and(|pushed| heap.activation_is_evaluation_base(pushed))
+            }
             Where::Object(frame) => heap.frame_is_evaluation_base(frame),
         }
     }
@@ -823,14 +919,6 @@ impl<'gc> Heap<'gc> {
 
     fn innermost_scope_of(&self, frame: PhysicalFrame) -> Scope<'gc> {
         Scope::Standing(self.activation_handle(frame.0.0))
-    }
-
-    fn pushed_scope(&self, _running: RunningScope) -> Option<ActivationReference> {
-        None
-    }
-
-    fn header_of_scope(&self, _running: RunningScope) -> ActivationReference {
-        unreachable!("internal: no scope is compiled")
     }
 
     pub(crate) fn running_scope(&self, frame: FrameReference<'gc>) -> Option<RunningScope> {

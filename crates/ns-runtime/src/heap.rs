@@ -54,6 +54,8 @@ mod optimization_budgets;
 #[cfg(ns_jit)]
 pub(crate) mod optimized_copies;
 mod pending;
+#[cfg(ns_jit)]
+pub(crate) mod read_scopes;
 pub(crate) mod reclaim;
 mod records;
 mod scavenge;
@@ -889,11 +891,7 @@ struct ActivationStack {
     /// of which are read, so that a cursor crosses them
     /// (`jit::held::make_readable`), by the interpreter's frame above.
     #[cfg(ns_jit)]
-    read_stretches: BTreeMap<walk::FromOutermost, standing::ReadStretch>,
-    /// The scopes of those frames whose header names no receiver, or no block,
-    /// since their code made no object of it: a debug build's check asks.
-    #[cfg(all(ns_jit, any(test, debug_assertions)))]
-    on_no_object: std::collections::BTreeSet<walk::FromOutermost>,
+    read_stretches: BTreeMap<walk::FromOutermost, read_scopes::ReadStretch>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -2240,8 +2238,6 @@ impl ActivationStack {
             standing_below: Vec::new(),
             #[cfg(ns_jit)]
             read_stretches: BTreeMap::new(),
-            #[cfg(all(ns_jit, any(test, debug_assertions)))]
-            on_no_object: std::collections::BTreeSet::new(),
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -2480,6 +2476,17 @@ impl ActivationStack {
     }
 }
 
+/// The initializer body a frame's kind tag says it runs.
+#[inline]
+fn initializer_body(tag: u8) -> Option<InitializerBody> {
+    match tag {
+        kind_tag::INITIALIZER_FULL => Some(InitializerBody::Full),
+        kind_tag::INITIALIZER_OWN_PART => Some(InitializerBody::OwnPart),
+        kind_tag::INITIALIZER_STANDALONE => Some(InitializerBody::Standalone),
+        _ => None,
+    }
+}
+
 /// What a frame object's married word says: where the activation's registers
 /// are, and so what state it is in (`frame_field::MARRIED`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2524,10 +2531,11 @@ impl Married {
     }
 }
 
-/// The married word of the frame object of an activation whose own body's
-/// register 0 lies at `start` on the activation stack.
-fn standing_word(start: u32) -> Word {
-    frames::number_word(u64::from(start))
+/// The married word of the frame object of an activation whose register 0 lies
+/// at `start` on the activation stack, `distance` past its physical frame's: 0
+/// for the frame's own body.
+fn standing_word(start: u32, distance: u32) -> Word {
+    frames::number_word(u64::from(distance) << 32 | u64::from(start))
 }
 
 /// Where a register of a frame object is read and written, once its married
@@ -5353,6 +5361,11 @@ impl<'gc> Heap<'gc> {
                 self.frame_generation(activation.offset),
                 Some(activation.generation),
                 "stale activation handle: its activation has returned"
+            );
+            #[cfg(ns_jit)]
+            assert!(
+                self.has_a_header(activation),
+                "internal: a frame of optimized code that stands has no header to read"
             );
         }
         let _ = activation;
@@ -9625,7 +9638,9 @@ impl<'gc> Heap<'gc> {
 
     /// The stack offset of the frame `frame` is married to, or `None` while
     /// its activation is suspended and once it has returned. An activation
-    /// whose registers lie apart runs as any other.
+    /// whose registers lie apart runs as any other. Of a scope that a compiled
+    /// frame inlined and that stands, where its frame's header will lie once it
+    /// is rebuilt: there is none until then (`frame_activation`).
     fn married_offset(&self, frame: FrameReference<'gc>) -> Option<u32> {
         let married = match self.married(frame) {
             Married::Row(row) => match self.suspensions.row(row) {
@@ -9634,13 +9649,9 @@ impl<'gc> Heap<'gc> {
             },
             married => married,
         };
-        let Married::Standing { start, distance } = married else {
+        let Married::Standing { start, .. } = married else {
             return None;
         };
-        debug_assert_eq!(
-            distance, 0,
-            "internal: only the physical frame's own body has a frame object while it runs"
-        );
         // The header follows the arguments, which the frame object's body
         // counts (`reify`).
         Some(start + frames::stack_offset(self.frame_argument_count(frame)))
@@ -11286,7 +11297,7 @@ impl<'gc> Heap<'gc> {
             register_count,
         );
         let start = frames::stack_offset(self.stack.frame_start(offset));
-        self.frame_words_mut(handle)[frame_field::MARRIED] = standing_word(start).bits();
+        self.frame_words_mut(handle)[frame_field::MARRIED] = standing_word(start, 0).bits();
         // The object names its activation by its register 0, and a returned
         // or suspended one's registers above the header are found the same
         // way: the header's place among them is its code's argument count
@@ -11598,7 +11609,7 @@ impl<'gc> Heap<'gc> {
         let range = block_range(space_words, header_index(frame.offset));
         let words_of_frame = &mut space_words[range][FIELDS..];
         words_of_frame[frame_field::SENDER] = Word::NIL.bits();
-        words_of_frame[frame_field::MARRIED] = standing_word(frames::stack_offset(start)).bits();
+        words_of_frame[frame_field::MARRIED] = standing_word(frames::stack_offset(start), 0).bits();
         self.stack.innermost = offset;
         self.stack.live += 1;
         #[cfg(debug_assertions)]
@@ -11931,32 +11942,10 @@ impl<'gc> Heap<'gc> {
 
     pub fn activation_receiver(&self, activation: ActivationReference) -> Value<'gc> {
         self.check_activation(activation);
-        self.check_runs_on_objects(activation);
         self.load(
             self.stack
                 .header_word(activation.offset, frame_header::RECEIVER),
         )
-    }
-
-    /// A debug build's check that the header of `activation` names what it runs
-    /// on: one of compiled code that stands may not
-    /// (`jit::materialize::Described::runs_on_objects`).
-    #[inline(always)]
-    fn check_runs_on_objects(&self, activation: ActivationReference) {
-        #[cfg(all(ns_jit, debug_assertions))]
-        assert!(
-            !self.runs_on_no_object(activation),
-            "internal: whoever asks what a frame that stands runs on asks first whether it is made"
-        );
-        let _ = activation;
-    }
-
-    /// Whether the header of `activation` was read and names no object it runs
-    /// on (`note_runs_on_no_object`).
-    #[cfg(all(ns_jit, any(test, debug_assertions)))]
-    pub(crate) fn runs_on_no_object(&self, activation: ActivationReference) -> bool {
-        let noted = &self.stack.on_no_object;
-        !noted.is_empty() && noted.contains(&Heap::physical_frame_of(activation).into())
     }
 
     /// The receiver and `current_class` together. `decide_lexical_send`'s
@@ -11969,7 +11958,6 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, Option<ClassReference<'gc>>) {
         self.check_activation(activation);
-        self.check_runs_on_objects(activation);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let current_class = header.word(frame_header::CURRENT_CLASS);
@@ -12001,7 +11989,6 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, DispatchId) {
         self.check_activation(activation);
-        self.check_runs_on_objects(activation);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let guard = frames::number_as_u32(header.word(frame_header::GUARD));
@@ -12577,19 +12564,25 @@ impl<'gc> Heap<'gc> {
             }
             kind_tag::CLOSURE => ActivationKind::Closure(object()),
             kind_tag::TOP_LEVEL => ActivationKind::TopLevel,
-            kind_tag::INITIALIZER_FULL => {
-                ActivationKind::Initializer(object(), InitializerBody::Full)
-            }
-            kind_tag::INITIALIZER_OWN_PART => {
-                ActivationKind::Initializer(object(), InitializerBody::OwnPart)
-            }
-            kind_tag::INITIALIZER_STANDALONE => {
-                ActivationKind::Initializer(object(), InitializerBody::Standalone)
+            kind_tag::INITIALIZER_FULL
+            | kind_tag::INITIALIZER_OWN_PART
+            | kind_tag::INITIALIZER_STANDALONE => {
+                let body = initializer_body(tag);
+                ActivationKind::Initializer(object(), body.expect("internal: it is one of three"))
             }
             kind_tag::SUPERCLASS_CLAUSE => ActivationKind::SuperclassClause(object()),
             kind_tag::FACTORY => ActivationKind::Factory(object()),
             _ => unreachable!("internal: a frame's kind tag is one `kind_words` wrote"),
         }
+    }
+
+    /// What the flags word of `frame`, one of machine code that stands, says:
+    /// of an initializer which of the three it is, noted by its prologue, and
+    /// whether a frame that notes it retains its registers.
+    #[cfg(ns_jit)]
+    fn walked_flags(&self, frame: PhysicalFrame) -> FrameFlags {
+        let place = frame.offset() as usize + frame_header::FLAGS;
+        FrameFlags::of_word(Word::from_bits(self.stack.frames.committed_word(place)))
     }
 
     /// The `FrameKind` a frame of a running activation of `kind`, whose
@@ -12755,7 +12748,22 @@ impl<'gc> Heap<'gc> {
     /// running at all is `frame_is_running`.
     pub fn frame_activation(&self, frame: FrameReference<'gc>) -> Option<ActivationReference> {
         self.married_offset(frame)
+            .filter(|_| !self.is_inlined(frame))
             .map(|offset| self.activation_handle(offset))
+    }
+
+    /// Whether the activation of `frame`, which is on the stack, is a scope that
+    /// a compiled frame inlined and that stands.
+    #[inline]
+    fn is_inlined(&self, frame: FrameReference<'gc>) -> bool {
+        let married = match self.married(frame) {
+            Married::Row(row) => match self.suspensions.row(row) {
+                StoredRegisters::Apart(apart) => Married::of_word(apart.married),
+                StoredRegisters::Suspended(_) => return false,
+            },
+            married => married,
+        };
+        matches!(married, Married::Standing { distance, .. } if distance != 0)
     }
 
     /// The physical frame `frame`'s activation runs in, as `frame_activation`
@@ -13655,23 +13663,6 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// The selector of `activation`'s method, if it is a method's: what a
-    /// test reads of any activation, an inlined block's whose closure no
-    /// exit made yet among them, which `activation_kind` refuses.
-    #[cfg(all(test, ns_jit))]
-    pub(crate) fn activation_method_selector(
-        &self,
-        activation: ActivationReference,
-    ) -> Option<Symbol> {
-        self.check_activation(activation);
-        let offset = activation.offset;
-        (self.stack.flags(offset).kind_tag == kind_tag::METHOD).then(|| {
-            Symbol::from_index(frames::number_as_u32(
-                self.stack.header_word(offset, frame_header::OPERAND),
-            ))
-        })
-    }
-
     /// The closure of `activation`, if it is a closure's and its closure
     /// exists: an inlined block's waits for the exit to make it. What a
     /// step out asks of a stopped block's frame, whose closure the send it
@@ -13685,7 +13676,6 @@ impl<'gc> Heap<'gc> {
         if self.stack.flags(offset).kind_tag != kind_tag::CLOSURE {
             return None;
         }
-        self.check_runs_on_objects(activation);
         self.stack
             .header_word(offset, frame_header::OPERAND)
             .object_offset()

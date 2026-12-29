@@ -819,7 +819,7 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
         &mut standing_frames,
         &mut names,
     );
-    mark_objects(&mut standing_frames, &mutator.jit.leaving);
+    add_kept(&mut standing_frames, &mutator.jit.leaving);
     names.bodies = description.maps.iter().map(|map| map.body).collect();
     names.bodies.push(body);
     names.name_codes(mutator);
@@ -896,7 +896,7 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     if mutator.jit.held.is_empty() {
         return;
     }
-    // The headers written where the frames stand name objects no map lists.
+    // What was read of the frames names objects no map lists.
     super::held::forget_what_was_read(mutator);
     let held = std::mem::take(&mut mutator.jit.held);
     let mut description = std::mem::take(&mut mutator.jit.last_held);
@@ -939,7 +939,7 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
             Some(above),
         );
         description.apply(mutator, frames, &mut standing, &mut names);
-        mark_objects(&mut standing, stretch.leaving());
+        add_kept(&mut standing, stretch.leaving());
         stretches.push(standing);
     }
     names.bodies = description.maps.iter().map(|map| map.body).collect();
@@ -950,14 +950,11 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     mutator.heap.stand_below(stretches);
 }
 
-/// Marks the words that name the objects `records` say were made of scopes of
-/// their frames, and the classes kept for them, which no map of the code lists.
-fn mark_objects(standing: &mut StandingFrames, records: &LeavingRecords) {
-    for word in records.iter().flat_map(|record| record.object_words()) {
-        standing.mark(word);
-    }
-    for word in records.iter().flat_map(|record| record.class_words()) {
-        standing.mark(word);
+/// Has a trace find what `records` keep of their frames, which no map of the
+/// code lists.
+fn add_kept(standing: &mut StandingFrames, records: &LeavingRecords) {
+    for kept in records.iter().filter_map(|record| record.kept.as_ref()) {
+        standing.add_kept(kept);
     }
 }
 
