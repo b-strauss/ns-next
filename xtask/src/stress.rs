@@ -233,11 +233,15 @@ pub(crate) const STRESS_RUNS: [StressRun; 7] = [
         reference_at_night: Pacing::Thin,
         listed_tests: ListedTests::ButTheOptimizers,
     },
-    // A collection, a move and a suspension over a caller that stands below
-    // the callee the interpreter runs. INTERPRET_CALLEES stays out of the runs
-    // with FORCE_DEOPTS or DISCARD_OPTIMIZED, which have optimized code leave
-    // before it calls, and has optimized code run no callee's prologue, which
-    // `moving-code` runs. The reference lowering's sends are no calls.
+    // A collection, a move and a suspension over a caller that stands below the
+    // callee the interpreter runs, and one that is to leave its code once that
+    // callee returns. INTERPRET_CALLEES stays out of the runs with FORCE_DEOPTS
+    // or DISCARD_OPTIMIZED, which have optimized code leave before it calls, and
+    // has optimized code run no callee's prologue, which `moving-code` runs.
+    // COMPACT_CODE stays out: dense, its compactions free the optimized copies
+    // the run is about, and the run's tests take 2.6 times as long; goldens
+    // name it beside INTERPRET_CALLEES instead. The reference lowering's sends
+    // are no calls, so that no caller stands there.
     StressRun {
         name: "suspended-frames",
         modes: &[
@@ -247,7 +251,7 @@ pub(crate) const STRESS_RUNS: [StressRun; 7] = [
             "SUSPEND_FRAMES",
             "OPTIMIZE_EARLY",
         ],
-        optimized_only_modes: &["INTERPRET_CALLEES"],
+        optimized_only_modes: &["INTERPRET_CALLEES", "LEAVE_CALLERS"],
         without_jit: false,
         lowerings: Lowerings::Both,
         reference_at_night: Pacing::Dense,
@@ -598,11 +602,12 @@ pub(crate) fn profiles() -> Vec<Profile> {
 
 /// How the stress runs divide the machine's threads among them: how long each
 /// one's tests ran in seconds, summed over them, thin, alone on 24 threads
-/// (2026-12-28; `suspended-frames`'s scaled by what `INTERPRET_CALLEES` added to
-/// it the day after, 21%). Only their ratios matter.
+/// (2026-12-28; `suspended-frames`'s scaled by what `INTERPRET_CALLEES` and then
+/// `LEAVE_CALLERS` added to it the day after, 21% and 14%). Only their ratios
+/// matter.
 const STRESS_RUN_SECONDS: [(&str, u32); 7] = [
     ("moving-code", 2064),
-    ("suspended-frames", 1470),
+    ("suspended-frames", 1680),
     ("debugger-pauses", 1437),
     ("debugger-steps", 1351),
     ("patched-code", 1090),
@@ -1353,7 +1358,7 @@ mod tests {
                     "SUSPEND_FRAMES",
                     "OPTIMIZE_EARLY",
                 ],
-                &["INTERPRET_CALLEES"],
+                &["INTERPRET_CALLEES", "LEAVE_CALLERS"],
                 false,
                 Lowerings::Both,
             ),

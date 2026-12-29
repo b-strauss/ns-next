@@ -361,7 +361,7 @@ const RUNS: [Run; 7] = [
             StressMode::SuspendFrames,
             StressMode::OptimizeEarly,
         ],
-        optimized_only: &[StressMode::InterpretCallees],
+        optimized_only: &[StressMode::InterpretCallees, StressMode::LeaveCallers],
         halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },

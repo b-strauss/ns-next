@@ -646,7 +646,7 @@ The groups `stress` and `stress-nightly` run the suite under them in seven
 | Run | Modes | Lowerings |
 |---|---|---|
 | `moving-code` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `COMPACT_CODE`, `DISCARD_OPTIMIZED`, `FORCE_DEOPTS`, `LEAVE_CALLERS`, `WIDEN_INSTRUCTIONS`, `VERIFY_CACHES` | both |
-| `suspended-frames` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`, `OPTIMIZE_EARLY`; `INTERPRET_CALLEES` in the optimized half | both |
+| `suspended-frames` | `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`, `OPTIMIZE_EARLY`; `INTERPRET_CALLEES`, `LEAVE_CALLERS` in the optimized half | both |
 | `debugger-pauses` | `PAUSE_DEBUGGER`, `OPTIMIZE_EARLY` | both |
 | `debugger-steps` | `STEP_DEBUGGER`; `CLEAR_CACHES` in the optimized half | both |
 | `patched-code` | `PATCH_STATEMENTS`, `WIDEN_INSTRUCTIONS` | both |
@@ -662,14 +662,23 @@ its run, under each lowering, both pacings and several seeds, is held by
 `ns-runtime`'s `every_mode_of_a_stress_run_acts_beside_the_others`, over a table
 `xtask` compares with its own. The reference lowering runs every send uncached,
 so its half of `debugger-steps` has no `CLEAR_CACHES` and its half of
-`suspended-frames` no `INTERPRET_CALLEES`. `REENTER_LOOPS` stays out
-of `moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the
-728 golden programs, thin and optimized, and no defect needed the two together
+`suspended-frames`, where no caller stands below what it calls, no
+`INTERPRET_CALLEES` or `LEAVE_CALLERS`. `REENTER_LOOPS` stays out of
+`moving-code`: beside it `LEAVE_CALLERS` acts in 405 instead of 693 of the 728
+golden programs, thin and optimized, and no defect needed the two together
 (2026-12-28). `INTERPRET_CALLEES` is in `suspended-frames`, whose collections,
 moves and suspensions then come while the interpreter runs above callers that
-stand; `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` have optimized code leave before
-it calls, and `moving-code` runs the callees' own prologues, which the mode
-leaves none of.
+stand, and `LEAVE_CALLERS` with it, so that a caller also leaves its code once
+such a callee returns; `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` have optimized
+code leave before it calls, and `moving-code` runs the callees' own prologues,
+which `INTERPRET_CALLEES` leaves none of. `COMPACT_CODE` stays out of
+`suspended-frames`: dense, its compactions free the optimized copies the run is
+about, tests that ask for one fail, and the tests take 2.6 times as long
+(2026-12-29). Code compacted while a caller stands in it below an interpreted
+callee is held at every commit instead, by the golden
+`runtime/optimizer/exception_through_an_optimized_frame` under
+`INTERPRET_CALLEES+COMPACT_CODE` and under both with `LEAVE_CALLERS` and
+`SUSPEND_FRAMES`.
 
 **What the runs find.** Five defects were put into the runtime one at a time and
 the suite run over each, thin from seed 7 (2026-12-28). The branch of standing

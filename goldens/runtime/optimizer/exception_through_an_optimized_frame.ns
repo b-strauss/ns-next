@@ -4,6 +4,11 @@
 /// optimized frame, or, on every 100th turn, returns from the `on:do:`,
 /// which unwinds that frame. `Exception` is resumable, so `signal:` answers
 /// the value the handler resumes with.
+///
+/// Its two sets of stress modes compact the code of a frame that waits in it
+/// while the interpreter runs what it called, one of them where frames are also
+/// suspended and told to leave their code: the callee returns to where the code
+/// lies now.
 class ExceptionThroughAnOptimizedFrame = Object new () (
   adjust: value = (
     ^value \\ 50 = 0 ifTrue: [(Exception signal: 'fifty') + value] ifFalse: [value + 1].
