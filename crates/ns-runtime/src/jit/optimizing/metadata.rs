@@ -153,10 +153,10 @@ fn is_its_own_word(graph: &Graph, register: u16) -> bool {
     graph.shared.contains(register) || header.contains(&register)
 }
 
-/// The chain of scopes a point that stops in `scope` at `program_counter`
-/// and resumes as `resumes` describes (`ScopeAtPoint`), each with the
-/// registers the point names, all but `unnamed`, and where they are: the block the
-/// compile eliminated that one holds (`eliminated_at`), its own frame word
+/// The chain of scopes a point that stops in `scope` at `program_counter` and
+/// resumes as `resumes` describes (`ScopeAtPoint`), each with the registers the
+/// point names, all but `unnamed`, and where they are: the block the compile
+/// eliminated that one holds (`eliminated_at`), its own frame word
 /// (`is_its_own_word`), or what `places`, ascending, says of it.
 fn chain_at(
     graph: &Graph,
@@ -1146,12 +1146,12 @@ fn define(
     Ok(())
 }
 
-/// Checks what a frame that stands at the poll or the trap at `position`
-/// names to the collector (`allocate::StandingValues`): every word of the
-/// frame that holds a tagged value the code or the frame goes on with, and
-/// a machine register for one no word holds, since a collection leaves any
-/// other as it was, and no register nothing goes on with. A value kept for a block alone lies in its slot, which the
-/// description lists apart.
+/// Checks what a frame that stands at the poll or the trap at `position` names
+/// to the collector (`allocate::StandingValues`): every word of the frame that
+/// holds a tagged value the code or the frame goes on with, and a machine
+/// register for one no word holds, since a collection leaves any other as it
+/// was, and no register nothing goes on with. A value kept for a block alone
+/// lies in its slot, which the description lists apart.
 fn names_values(
     replay: &Replay<'_>,
     allocation: &Allocation,

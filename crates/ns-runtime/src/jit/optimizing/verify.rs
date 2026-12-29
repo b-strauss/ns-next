@@ -135,9 +135,9 @@ pub(crate) enum Stage {
 
 /// Checks that every value is defined once, every use is dominated by its
 /// definition, every way into a block brings each register the value the
-/// block's top binds it to, every phi has one input per predecessor and every block reachable from block 0 ends as its
-/// nodes allow, its edges naming blocks that exist and its predecessors
-/// those with an edge to it.
+/// block's top binds it to, every phi has one input per predecessor and every
+/// block reachable from block 0 ends as its nodes allow, its edges naming
+/// blocks that exist and its predecessors those with an edge to it.
 pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
     let stage = if graph.representations_chosen {
         Stage::Chosen

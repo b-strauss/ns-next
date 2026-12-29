@@ -381,10 +381,10 @@ pub(in crate::jit) fn emit(
 
 /// The index of the last of the `count` nodes of the root's run of
 /// `CheckAppliedClause` that the entry block `entry` opens with, where the
-/// allocation makes no move from the block's top to the run's end: a jump
-/// from the prologue there finds the frame and the registers as the run
-/// leaves them, where a skipped store would leave a slot stale that every
-/// later frame node takes as written. `None` for a body without the run, or one laid out
+/// allocation makes no move from the block's top to the run's end: a jump from
+/// the prologue there finds the frame and the registers as the run leaves them,
+/// where a skipped store would leave a slot stale that every later frame node
+/// takes as written. `None` for a body without the run, or one laid out
 /// otherwise.
 fn clause_checks_end(
     graph: &Graph,
@@ -1877,7 +1877,8 @@ impl Emitter<'_> {
             .flatten();
         body.macro_assembler.set_program_counter(program_counter);
         // Under the stress mode `FORCE_DEOPTS` the point may hand its
-        // instruction to the interpreter here, before the template, exactly where the template's own exits leave.
+        // instruction to the interpreter here, before the template, exactly
+        // where the template's own exits leave.
         body.macro_assembler
             .count_down_to_deoptimize(program_counter);
         // A template's own jump goes where the graph says: a mirror send's

@@ -425,18 +425,18 @@ pub(crate) struct Roles {
     /// exit stub resets, and, where a call pushes (`Abi::calls_push`),
     /// machine code's own on the activation stack in between.
     pub(crate) stack_pointer: Register,
-    /// The registers optimized code keeps its values in between two
-    /// interrupt points (`jit::optimizing::allocate`), those a leaf call
-    /// preserves first. Every one but the first two is a scratch register
-    /// some role above takes, which is sound because a role is played
-    /// only inside a frame node's template, and every frame node clobbers
-    /// every allocatable register: what the code goes on with lies in a slot
-    /// of the frame by then, and it reads it there after. So nothing
-    /// optimized code emits between two frame nodes -- a simple node's code,
-    /// a store, a reload, a phi's move -- may take one of them as a temporary: only `idiom_scratch`,
-    /// `dividend`, `remainder`, `leaf_result` and the other registers no
-    /// value is allocated to. `MacroAssembler::hold_values` lets a debug
-    /// build refuse a temporary or a leaf call that breaks it.
+    /// The registers optimized code keeps its values in between two interrupt
+    /// points (`jit::optimizing::allocate`), those a leaf call preserves first.
+    /// Every one but the first two is a scratch register some role above takes,
+    /// which is sound because a role is played only inside a frame node's
+    /// template, and every frame node clobbers every allocatable register: what
+    /// the code goes on with lies in a slot of the frame by then, and it reads
+    /// it there after. So nothing optimized code emits between two frame nodes
+    /// -- a simple node's code, a store, a reload, a phi's move -- may take one
+    /// of them as a temporary: only `idiom_scratch`, `dividend`, `remainder`,
+    /// `leaf_result` and the other registers no value is allocated to.
+    /// `MacroAssembler::hold_values` lets a debug build refuse a temporary or a
+    /// leaf call that breaks it.
     pub(crate) allocatable: &'static [Register],
     /// How many of `allocatable`'s first registers keep their values
     /// across a leaf call (`MacroAssembler::call_leaf`): those the
@@ -1369,9 +1369,9 @@ impl MacroAssembler {
         }
     }
 
-    /// The register `operand` is in: its own, or `through`, into which a
-    /// slot's word or a constant is loaded (`load_operand`). For a template that keeps the
-    /// register as it is, since the operand's own must outlast every
+    /// The register `operand` is in: its own, or `through`, into which a slot's
+    /// word or a constant is loaded (`load_operand`). For a template that keeps
+    /// the register as it is, since the operand's own must outlast every
     /// decline (`Operand::Register`).
     pub(crate) fn operand_in_register(&mut self, operand: Operand, through: Register) -> Register {
         match operand {
@@ -1558,22 +1558,21 @@ impl MacroAssembler {
         self.cold_paths.push(cold_path);
     }
 
-    /// Records that optimized code holds values in `registers`, all of
-    /// them `Roles::allocatable`, and `Float64`s in `floats`, all of them
-    /// `Roles::float_allocatable`, where the code emitted next runs, until
-    /// the next `hold_values`; the baseline holds none, and a frame node's
-    /// template is emitted after `hold_values(&[], &[])`, since every value the
-    /// code goes on with lies in the frame by then. A cold path queued meanwhile keeps the set
-    /// held where it was queued. Only a debug build keeps it, to refuse
-    /// what would clobber one of them -- and only at the entry points that
-    /// check it: `temporary`, `call_leaf`, and the out-of-line leaf calls
-    /// (`call_leaf_out_of_line`, `call_leaf_out_of_line_or_exit`), whose
-    /// result register is taken as a temporary. An idiom that writes a
-    /// register through `assembler()`, or a scratch register a template
-    /// names through its roles, is not checked: every idiom optimized code
-    /// emits between two frame nodes takes each register it writes,
-    /// other than the one its own value is allocated to, through
-    /// `temporary`.
+    /// Records that optimized code holds values in `registers`, all of them
+    /// `Roles::allocatable`, and `Float64`s in `floats`, all of them
+    /// `Roles::float_allocatable`, where the code emitted next runs, until the
+    /// next `hold_values`; the baseline holds none, and a frame node's template
+    /// is emitted after `hold_values(&[], &[])`, since every value the code
+    /// goes on with lies in the frame by then. A cold path queued meanwhile
+    /// keeps the set held where it was queued. Only a debug build keeps it, to
+    /// refuse what would clobber one of them -- and only at the entry points
+    /// that check it: `temporary`, `call_leaf`, and the out-of-line leaf calls
+    /// (`call_leaf_out_of_line`, `call_leaf_out_of_line_or_exit`), whose result
+    /// register is taken as a temporary. An idiom that writes a register
+    /// through `assembler()`, or a scratch register a template names through
+    /// its roles, is not checked: every idiom optimized code emits between two
+    /// frame nodes takes each register it writes, other than the one its own
+    /// value is allocated to, through `temporary`.
     pub(crate) fn hold_values(&mut self, registers: &[Register], floats: &[FloatRegister]) {
         debug_assert!(
             registers
@@ -6217,10 +6216,10 @@ impl MacroAssembler {
 
     /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown:
     /// one taken off `MachineWord::DeoptCountdown`, and the exit that
-    /// re-executes the instruction at `program_counter`, out of line, when
-    /// that brought it to zero, so that the frame, described there as at any
-    /// of the point's own exits, goes on interpreted. Emits nothing outside the mode. Clobbers the
-    /// flags and the idiom scratch register.
+    /// re-executes the instruction at `program_counter`, out of line, when that
+    /// brought it to zero, so that the frame, described there as at any of the
+    /// point's own exits, goes on interpreted. Emits nothing outside the mode.
+    /// Clobbers the flags and the idiom scratch register.
     pub(crate) fn count_down_to_deoptimize(&mut self, program_counter: u32) {
         if !self.deoptimize_by_countdown {
             return;

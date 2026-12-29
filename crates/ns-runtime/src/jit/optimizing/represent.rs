@@ -642,13 +642,13 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
         }
     }
     place_values(graph);
-    // A `Float64` phi of a loop whose back edges went took its tagged
-    // inputs from before the loop to the entry's conversion, which
+    // A `Float64` phi of a loop whose back edges went took its tagged inputs
+    // from before the loop to the entry's conversion, which
     // `convert_loop_entries` makes only at a loop's head. So its ways in
-    // convert those inputs now, as they would have into the loop, however many ways
-    // there are -- a conditional's arms both may lead to the head -- each
-    // trapping at the head's instruction as the entry's would. From the
-    // last back, so that a split moves only heads already converted.
+    // convert those inputs now, as they would have into the loop, however many
+    // ways there are -- a conditional's arms both may lead to the head -- each
+    // trapping at the head's instruction as the entry's would. From the last
+    // back, so that a split moves only heads already converted.
     for &head in former_heads.iter().rev() {
         convert_entries_of(graph, head);
     }

@@ -8702,13 +8702,13 @@ struct Met {
     of_every_kind: usize,
 }
 
-/// Holds every walk `recorder` holds to the stack its exit left: each frame
-/// the walk found begins a scope of that stack, and lies where the scope
-/// that called it lays a callee by its own bytecode -- on the slots, or past the
+/// Holds every walk `recorder` holds to the stack its exit left: each frame the
+/// walk found begins a scope of that stack, and lies where the scope that
+/// called it lays a callee by its own bytecode -- on the slots, or past the
 /// area of a frame that has one, a block machine code called past the arguments
-/// placed there --, which the walk did not ask; and the
-/// walk asked the return addresses' table once for each frame it stepped
-/// to. Answers what the walks met.
+/// placed there --, which the walk did not ask; and the walk asked the return
+/// addresses' table once for each frame it stepped to. Answers what the walks
+/// met.
 fn check_walks(recorder: &Recorder) -> Met {
     let mut met = Met::default();
     let mut shifted = Vec::new();

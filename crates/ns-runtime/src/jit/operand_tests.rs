@@ -4,15 +4,15 @@
 //!
 //! `Subject::check` is the harness: it lowers one instruction through
 //! `baseline::lower`, as baseline code and as optimized code -- there in an
-//! inlined scope, the frame register shifted, its operands in slots and then
-//! in machine registers, and the immediates as constants --, with `Displaced` naming each operand's place.
-//! The registers the instruction names hold the dead word meanwhile, and the
-//! header's receiver and current class a word that is neither, so that a
-//! template or a leaf that reads one fails. The instruction done, the
-//! instructions after it run interpreted, so that what a case observes --
-//! the result, a field, an element of a vector -- is read by the interpreter
-//! in both runs. A new instruction whose template takes operands is one more
-//! case.
+//! inlined scope, the frame register shifted, its operands in slots and then in
+//! machine registers, and the immediates as constants --, with `Displaced`
+//! naming each operand's place. The registers the instruction names hold the
+//! dead word meanwhile, and the header's receiver and current class a word that
+//! is neither, so that a template or a leaf that reads one fails. The
+//! instruction done, the instructions after it run interpreted, so that what a
+//! case observes -- the result, a field, an element of a vector -- is read by
+//! the interpreter in both runs. A new instruction whose template takes
+//! operands is one more case.
 
 use crate::StressMode;
 use std::cell::Cell;

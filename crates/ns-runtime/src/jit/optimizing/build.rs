@@ -3201,7 +3201,8 @@ impl<'flat> Builder<'flat> {
 
     /// The state the body is entered with: each argument its caller's word,
     /// each value a block copied the word its call wrote it into past the
-    /// header, and each other register named there the `nil` a push fills it with.
+    /// header, and each other register named there the `nil` a push fills it
+    /// with.
     fn entry(&mut self) -> State {
         let mut state = State::unbound(self.register_count);
         let receiver = self.new_value();
@@ -3608,7 +3609,8 @@ impl<'flat> Builder<'flat> {
                         state[register] = None;
                     }
                 }
-                // A mirror send's failure leaves with the destination as before.
+                // A mirror send's failure leaves with the destination as
+                // before.
                 if falls_through && physical.jump_target().is_some() && next != target {
                     self.fallback_exits[block] = Some(state.clone());
                 }
