@@ -2145,6 +2145,94 @@ crate::for_each_lowering! {
     }
 }
 
+/// `under:` hands a block that keeps a variable of `under:`'s as many frames down
+/// as its argument says, where the block signals.
+const A_HOME_FAR_BELOW: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      down: depth over: block = (
+        depth = 0 ifTrue: [^block value: 1].
+        ^(self down: depth - 1 over: block) + 1
+      )
+
+      under: depth = (
+        | mine ::= 5. |
+        ^(self down: depth over: [:each | | own ::= each. | Exception new signal. mine:: mine + own. mine])
+          * 1000 + mine
+      )
+
+      public run: depth = (
+        ^[(self under: depth) + 0] on: Exception do: [:signalled | signalled resume: 0]
+      )
+    ) : ()
+"};
+
+thread_local! {
+    /// The frames read by each evaluation `evaluate_far_above_the_home` made.
+    static READ_BY_EACH: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Evaluates four times in the innermost block of the program's, what was read
+/// forgotten before each, as a collection between two has it.
+fn evaluate_far_above_the_home(mutator: &mut crate::interpreter::Mutator<'_>) {
+    use crate::debugger::{evaluation, stack::StackFrame};
+    use crate::heap::walk::ScopeCursor;
+    const TEXT: &str = "mine:: mine + own. mine";
+    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    while !(scope.runs_a_block(&mutator.heap)
+        && scope.code(&mutator.heap).argument_count == 1
+        && scope.captured(&mutator.heap).is_some())
+    {
+        super::held::make_sender_readable(mutator, scope);
+        scope = scope.below(&mutator.heap).expect("it lies below");
+    }
+    let named = scope.name().expect("it stands");
+    let mut read = Vec::new();
+    for _ in 0..4 {
+        super::held::forget_what_was_read(mutator);
+        let before = mutator.jit.statistics.frames_read;
+        super::held::make_readable(mutator, named.frame(), false);
+        let program_counter = scope.program_counter(&mutator.heap);
+        let frame = StackFrame::of_scope(&mutator.heap, scope);
+        let compiled = evaluation::compile_with(mutator, &frame, TEXT, &[], |_, dialect| {
+            evaluation::parsed(TEXT, dialect)
+        });
+        let code = compiled.unwrap_or_else(|refusal| panic!("{refusal}")).code;
+        evaluation::opened_for(mutator, &frame, &code);
+        assert_eq!(scope.program_counter(&mutator.heap), program_counter);
+        read.push(mutator.jit.statistics.frames_read - before);
+    }
+    READ_BY_EACH.with_borrow_mut(|all| all.extend(read));
+}
+
+crate::for_each_lowering! {
+    /// The first evaluation in a block whose home stands thousands of frames
+    /// further down reads the frames down to it, and each later one the block's
+    /// frame and the home alone, at their records.
+    // spec: vm.machine.standing-frames
+    fn a_home_far_below_is_walked_to_once(lowering) {
+        let mut subject = Subject::new(A_HOME_FAR_BELOW, lowering, true);
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+        let _debugger = subject.interpreter.attach_debugger();
+        let answer = |depth: i64| (6 + depth) * 1000 + 6;
+        subject.warm("run:", 50, answer(50));
+        for depth in [50, 10_000] {
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(evaluate_far_above_the_home));
+            let ran = subject.send("run:", depth);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert_eq!(ran.answer, answer(depth));
+            assert!(no_frame_leaves(&mut subject));
+            let read = READ_BY_EACH.take();
+            assert!(read.len() >= 4);
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert!(read[0] >= depth.cast_unsigned() / 20, "{read:?}");
+            assert!(read[1..].iter().all(|each| *each <= 3), "{read:?}");
+        }
+    }
+}
+
 /// `many:` recurses as deep as its argument says and signals there a hundred
 /// times what a handler up there resumes, `far:` once what one at its foot
 /// does, and `past:` the same past a handler at every depth that takes none.

@@ -17036,8 +17036,11 @@ it forgotten first (`held::forget_what_was_read`).
   code of the stretch or a collection runs, and a search that goes on from one
   handler to the next asks again. A frame a reader was given the object of has a
   record, which says where it returns, so that reading starts there and not at
-  the topmost (`read_at_its_record`). A search costs a step for each frame it
-  passes (`a_search_reads_the_frames_it_looks_at_and_no_other`).
+  the topmost (`read_at_its_record`); what is read elsewhere in the stretch
+  stays read. A search costs a step for each frame it passes
+  (`a_search_reads_the_frames_it_looks_at_and_no_other`), and an evaluation in a
+  block walks down to the block's home once, however far below that stands
+  (`a_home_far_below_is_walked_to_once`).
 - **An unwind rebuilds what it stops at.** It takes off the stack each frame
   that it only passes, at one step and with no word of the frame written, and
   makes the interpreter's the first that is its target, carries a marker, has an

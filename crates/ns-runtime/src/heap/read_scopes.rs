@@ -24,14 +24,12 @@ use std::rc::Rc;
 /// what it finds there.
 #[derive(Default)]
 pub(crate) struct ReadStretch {
-    /// The topmost; `None` while the frames read begin further down.
+    /// The topmost; `None` while only frames further down are read.
     topmost: Option<PhysicalFrame>,
-    /// The outermost.
-    #[cfg(any(test, debug_assertions))]
-    last: Option<PhysicalFrame>,
-    /// Whether that is the stretch's outermost.
+    /// Those of baseline code whose caller is not read, so that their caller
+    /// word says nothing yet.
     #[cfg(debug_assertions)]
-    complete: bool,
+    unlinked: std::collections::BTreeSet<FromOutermost>,
     /// Those of optimized code. One of baseline code is read as the
     /// interpreter's, whose header it has.
     optimized: BTreeMap<FromOutermost, ReadFrame>,
@@ -57,33 +55,33 @@ pub(crate) struct ReadFrame {
 }
 
 impl<'gc> Heap<'gc> {
-    /// Has cursors go on into `frame`, one of the stretch below `above`, the
+    /// Has cursors read `frame`, one of the stretch below `above`, the
     /// interpreter's frame: `optimized` says what it is where it runs optimized
-    /// code. `is_topmost` and `is_outermost` say where in the stretch it
-    /// stands.
-    pub(crate) fn cross_into(
+    /// code. Whom it returns to is said by `link_read`, unless it is the
+    /// outermost.
+    pub(crate) fn note_read(
         &mut self,
         above: PhysicalFrame,
         frame: PhysicalFrame,
-        (is_topmost, is_outermost): (bool, bool),
+        is_outermost: bool,
         optimized: Option<ReadFrame>,
     ) {
         let read = self.stack.read_stretches.entry(above.into()).or_default();
-        if is_topmost {
-            read.topmost = Some(frame);
-        }
-        #[cfg(any(test, debug_assertions))]
-        {
-            read.last = Some(frame);
-        }
         #[cfg(debug_assertions)]
-        {
-            read.complete = is_outermost;
+        if optimized.is_none() && !is_outermost {
+            read.unlinked.insert(frame.into());
         }
         let _ = is_outermost;
         if let Some(optimized) = optimized {
             read.optimized.insert(frame.into(), optimized);
         }
+    }
+
+    /// Has a cursor go on from `above`, the interpreter's frame, into `topmost`,
+    /// one that was read of the stretch below it.
+    pub(crate) fn cross_into(&mut self, above: PhysicalFrame, topmost: PhysicalFrame) {
+        let read = self.stack.read_stretches.entry(above.into()).or_default();
+        read.topmost = Some(topmost);
     }
 
     /// Says that `callee`, one read of the stretch below `above`, whose
@@ -95,9 +93,12 @@ impl<'gc> Heap<'gc> {
         (callee, start): (PhysicalFrame, StackPosition),
         caller: PhysicalFrame,
     ) {
-        let read = (self.stack.read_stretches.get_mut(&above.into()))
-            .and_then(|read| read.optimized.get_mut(&callee.into()));
-        match read {
+        let mut read = self.stack.read_stretches.get_mut(&above.into());
+        #[cfg(debug_assertions)]
+        if let Some(read) = &mut read {
+            read.unlinked.remove(&callee.into());
+        }
+        match read.and_then(|read| read.optimized.get_mut(&callee.into())) {
             Some(read) => read.below = Some(caller),
             None => self.link_standing(callee, start, caller),
         }
@@ -382,9 +383,9 @@ impl<'gc> Heap<'gc> {
     pub(super) fn check_frame_below_is_read(&self, frame: PhysicalFrame) {
         #[cfg(debug_assertions)]
         {
-            let mut above = (self.stack.read_stretches).range(FromOutermost::from(frame)..);
+            let frame = FromOutermost::from(frame);
             assert!(
-                !(above.next()).is_some_and(|(_, each)| !each.complete && each.last == Some(frame)),
+                !(self.read_stretch_of(frame)).is_some_and(|read| read.unlinked.contains(&frame)),
                 "internal: whoever walks down compiled frames that stand has the next read first"
             );
         }
