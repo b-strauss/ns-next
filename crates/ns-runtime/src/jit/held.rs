@@ -1639,7 +1639,7 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         EnteredBy::APush(activation) => {
             mutator.heap.note_entered_frame(activation);
             if held.notes_object {
-                mutator.heap.note_entered_object(activation);
+                mutator.heap.note_object_again(activation);
             }
         }
         EnteredBy::ACall { sender, .. } => {

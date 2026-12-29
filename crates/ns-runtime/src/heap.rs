@@ -10823,13 +10823,30 @@ impl<'gc> Heap<'gc> {
     /// that tests for no object at its returns, for `end_entered_object`.
     #[cfg(ns_jit)]
     pub(crate) fn note_entered_object(&mut self, activation: ActivationReference) {
+        debug_assert!(
+            !self.retains_registers(activation),
+            "internal: only a frame whose registers no block reads has its object noted"
+        );
+        self.note_object_again(activation);
+    }
+
+    /// `note_entered_object` for a frame whose code ran since and goes on.
+    ///
+    /// The frame may be marked by now, and its object still ends without the
+    /// registers. Code that tests for no object makes no block over its frame:
+    /// the mark is the note of one that it eliminated (`Node::NoteRetained`),
+    /// which is no object, so that nothing reads the registers once the code
+    /// returned. Where such a block is made one after all, the frame is the
+    /// interpreter's from then on (`materialize::make_blocks`), whose pop
+    /// keeps them by the mark, and the note is gone.
+    #[cfg(ns_jit)]
+    pub(crate) fn note_object_again(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
         let header = self.stack.frames.header(activation.offset as usize);
         let object = header.word(frame_header::REIFIED);
         debug_assert!(
-            object.object_offset().is_some()
-                && !FrameFlags::of_word(header.word(frame_header::FLAGS)).retains_registers,
-            "internal: only a reified frame whose registers no block reads has its object noted"
+            object.object_offset().is_some(),
+            "internal: only a reified frame has its object noted"
         );
         self.stack.entered_object = Some(EnteredObject {
             object,
@@ -10842,7 +10859,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn renote_entered_object(&mut self, activation: ActivationReference) {
         if self.stack.entered_object.is_some() {
-            self.note_entered_object(activation);
+            self.note_object_again(activation);
         }
     }
 

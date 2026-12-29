@@ -15684,8 +15684,13 @@ safepoint it stood through is served, since a collection rewrites the frame's
 word (`Heap::renote_entered_object`), and the return ends the object from the
 note (`Heap::end_entered_object`); a non-local return whose cut has divorced the
 frame drops the note, and an exit does too, whose frame's own return or unwind
-divorces it. The copy's code pays nothing, and the frame that does not come in
-so pays nothing either. The program counter is the last the frame stored before
+divorces it. The frame comes in unmarked, and may be marked when it returns:
+such a copy makes no block over its frame, so that the mark notes one it
+eliminated, which is no object and can be called by nothing afterwards. The note
+therefore keeps no register. An exit that makes such a block one after all
+leaves the frame to the interpreter, whose pop keeps them by the mark. The
+copy's code pays nothing, and the frame that does not come in so pays nothing
+either. The program counter is the last the frame stored before
 it came in: such a copy stores none, and the object, whose frame has returned,
 serves only to say so and as the identity its blocks name. A debug build's trap
 at a machine return lets this one frame pass.
