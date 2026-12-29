@@ -770,8 +770,14 @@ pub(crate) fn test_snapshot_within(
         Vec::new(),
         ns_syntax::Span::new(0, 0),
     );
+    test_snapshot_of(&code)
+}
+
+/// The snapshot of `code`, no site of which has run.
+#[cfg(test)]
+pub(crate) fn test_snapshot_of(code: &crate::bytecode::CompiledCode) -> snapshot::Snapshot {
     let (dead, nilled) = snapshot::dead_sets_of(
-        &code,
+        code,
         false,
         &crate::bytecode::leftovers::KeptSets::default(),
         &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
@@ -779,7 +785,7 @@ pub(crate) fn test_snapshot_within(
     .expect("a compiled body is snapshotted");
     snapshot::Snapshot {
         code_id: crate::heap::CodeId::from_raw(0),
-        facts: snapshot::BodyFacts::of_code(&code),
+        facts: snapshot::BodyFacts::of_code(code),
         feedback_base: crate::interpreter::inline_cache::FeedbackBase::NOT_ASSIGNED,
         instructions: code
             .instructions()
@@ -791,7 +797,7 @@ pub(crate) fn test_snapshot_within(
         dead,
         nilled,
         #[cfg(ns_jit)]
-        evidence: snapshot::evidence_of(&code, false),
+        evidence: snapshot::evidence_of(code, false),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
         entries_trapped: Vec::new(),
         arrivals: Vec::new(),

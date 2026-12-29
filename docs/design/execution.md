@@ -10347,55 +10347,10 @@ the pass marks, a graph without one is now left as it was built and
 allocated over no float register (`a9c97356`; "Numbers", "A copy
 computing no `Float` pays nothing for the representations").
 
-What that left, a float graph's compile long -- CD's representations
-pass at 17.8 ms over three iterations at `a9c97356`, timed in a sitting
-of its own -- was the stage's own cost, cut in two commits. The first
-(`16df53d1`): a graph without a `Float64` records so once
-(`Graph::float_free`), and its joins and its allocator are instantiated
-without the float register class (`liveness::join_registers`,
-`allocate::allocate_with`); a block's top reads the leftover analysis
-only when a join asks (`liveness::LazyTops`), so that the liveness of
-every graph is cheaper than `master`'s. In the pass the repair walks a
-block again only where a way in or a read it copies changed, over the
-registers a `Float64` can reach (`represent::Tracked`); the frame
-nodes between two points are found over ways in found once, the answer
-kept for a pair of blocks; the tagging of uses passes over a block that
-takes no `Float64` tagged and lays a block in one sweep; and the
-write-backs copy a block only where it needs a conversion. The second
-(`1a8bf036`) stops finding the bindings' fixed point afresh after each
-fold, for the tagging of uses and for each round of the write-backs:
-it is carried on from the last (`liveness::FixedPoint::after`), every
-block a changed block reaches joined again and the rest kept, and found
-afresh where a kept block's entry was revised and feeds one joined
-again; the forwarding of unwritten frame reads first asks a may
-analysis of two bits a register whether any frame read can read an
-unwritten register (`represent::may_read_unwritten`), and each block's
-top is read from the leftover analysis once for every fixed point of
-the pass (`liveness::TopsCache`). A debug build holds the carried fixed
-point and the may analysis to the fresh computations, and
-`the_passes_are_the_reference_passes_step_by_step` holds the fold, the
-repair and both taggings to the plain passes they replaced.
-
-CD's pass by step, both heads built in the profile `release-checks`
-with a timer around each step, alternated nine times in one sitting,
-each cell the median over the nine runs of the time summed over a run
-of three iterations:
-
-| Step | `70a3e425` (ms) | `1a8bf036` (ms) |
-|---|---|---|
-| marking the floats | 0.030 | 0.031 |
-| choosing the phis | 0.244 | 0.147 |
-| folding the type-cases | 2.181 | 1.058 |
-| of which forwarding the frame reads | 1.704 | 0.723 |
-| the repair across frame nodes | 2.377 | 2.050 |
-| converting the loop entries | 0.057 | 0.032 |
-| tagging the uses | 1.149 | 0.975 |
-| tagging the write-backs | 1.731 | 1.220 |
-| the pass | 7.787 | 5.517 |
-| building the graph | 8.522 | 8.566 |
-
-The pass costs two thirds of building the graph, the repair's walks the
-largest step.
+A graph without a `Float64` says so once (`Graph::float_free`) and is allocated
+by an allocator instantiated without the float register class
+(`allocate::allocate_with`). A description names a `Float64` where it lies, so
+no pass tags what a register is bound to.
 
 **Not reached** ("Numbers", "What it does not reach"): NBody's `energy`
 and its loops' captured temporaries live in indirection vectors, a word
@@ -17725,15 +17680,22 @@ property of the value and kept once for all of them (`Allocation::stored_at`).
 
 The live values are found from each block's successors in a walk from the last
 block to the first, and in a second one that knows what each loop's head brings
-back (`liveness::live_into_blocks`); only a graph with a loop entered beside its
-head may need more. The live ranges are found in one walk that opens and closes
-a range where two neighbouring blocks' sets differ. A merge looks at its phis,
-at the values some way has in a register, and at a loop's head at as many of the
-values read soonest as there are registers (`allocate::NextUses`). Counted in
-looks and in what is kept, twice the loops in a row, in one another, ways into a
-merge, sends or scopes inlined in one another beside twice the values living
-through them take twice as much, and in nodes of the tries 2.2 to 2.5 times
-(`a_block_s_top_costs_what_changes_there`).
+back (`liveness::live_into_blocks`). Where a loop is entered beside its head,
+which only an image's code can do, that may miss some: a block is then looked at
+again when a block it leads to came by more values, and no other is. The live
+ranges are found in one walk that opens and closes a range where two
+neighbouring blocks' sets differ. A merge looks at its phis, at the values some
+way has in a register, and at a loop's head at as many of the values read
+soonest as there are registers (`allocate::NextUses`). Counted in looks and in
+what is kept, twice the loops in a row, in one another, ways into a merge, sends
+or scopes inlined in one another beside twice the values living through them
+take twice as much, and in nodes of the tries 2.2 to 2.5 times; so do twice the
+loops entered beside their heads (`a_block_s_top_costs_what_changes_there`).
+
+The trade is a long body in which few values live at once: a set of one value is
+a path as long as the logarithm of all the body's values, where a list was one
+entry. `var := var + constant` 8,000 times, 32,002 values, holds 34.8 MB at its
+peak, against 22.7 with lists.
 
 Two products stay. A value has a range for each trap at the end of the order
 that names it, no more than the names there. A description costs a step for each

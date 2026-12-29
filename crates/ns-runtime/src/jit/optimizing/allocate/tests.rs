@@ -2343,15 +2343,19 @@ enum Growth {
     Linear,
     /// With the length of a path through a tree besides, its logarithm.
     ByAPath,
+    /// With the names in the points' descriptions, this many, besides: what a
+    /// block reads is most of all what they name, many of them to a word.
+    WithNames(usize),
 }
 
 /// A block's top costs what changes there, in looks and in what is kept of it:
-/// each count of the liveness, the bindings and the allocation, every entry
-/// kept among them, is little more than twice as high for twice the loops in a row, twice
-/// the loops in one another, twice the ways into a merge, twice the sends and
-/// twice the scopes inlined in one another, each beside twice the values
-/// living through them all. The names in the points' descriptions, points
-/// times values, are not counted.
+/// each count of the liveness, the bindings and the allocation, every look at a
+/// way and every entry kept among them, is little more than twice as high for
+/// twice the loops in a row, twice the loops in one another, twice the ways
+/// into a merge, twice the sends and twice the scopes inlined in one another,
+/// each beside twice the values living through them all, and for twice the
+/// loops entered beside their heads. The names in the points' descriptions,
+/// points times values, are not counted, nor the one look-up each takes.
 // spec: vm.machine.registers-held-between-frame-nodes
 #[test]
 fn a_block_s_top_costs_what_changes_there() {
@@ -2454,19 +2458,43 @@ fn a_block_s_top_costs_what_changes_there() {
         assert!(graph.scopes.len() > count, "{}", graph.scopes.len());
         graph
     };
+    // Loops in one another, the innermost entered from before them all; and
+    // blocks in a row that each lead to both neighbours, the last reached first.
+    let entered_beside = |count: usize| {
+        let graph = build(&liveness::loops_entered_beside(count));
+        assert!(liveness::enters_a_loop_beside_its_head(&graph));
+        graph
+    };
+    let ladder = |count: usize| {
+        let graph = build(&liveness::ladder(count));
+        assert!(heads(&graph) >= count - 1, "{}", heads(&graph));
+        graph
+    };
     // Each count held on its own: in a sum the large ones hide a square.
     let taken = |graph: &Graph, abi: Abi| {
         let order = block_order(graph);
-        for reset in [STEPS.take(), liveness::taken_steps(), tries::taken_steps()] {
-            let _ = reset;
-        }
+        let _ = (STEPS.take(), liveness::taken_steps());
+        let _ = (tries::taken_steps(), tries::taken_look_ups());
+        tries::taken_gathered_words();
         let intervals = intervals(graph, &order);
         let in_liveness = tries::taken_steps();
         let allocation = allocate(graph, &intervals, &Roles::of_abi(abi));
         let in_registers = (allocation.entries.iter().flatten())
             .map(|entry| entry.machine.len() + entry.floats.len())
             .sum();
+        // Where a point's description finds a value is one of the names.
+        let names: usize = (allocation.points.iter())
+            .map(|point| point.registers.len())
+            .sum();
+        let gathered = tries::taken_gathered_words();
+        let look_ups = tries::taken_look_ups() - names - gathered;
         [
+            ("the look-ups beside the names", look_ups, Growth::Linear),
+            (
+                "the words what is read lies in",
+                gathered,
+                Growth::WithNames(names),
+            ),
             ("the scan's looks", STEPS.take(), Growth::Linear),
             (
                 "the liveness's looks",
@@ -2498,23 +2526,26 @@ fn a_block_s_top_costs_what_changes_there() {
     };
     // The sizes are those at which a square outgrows a path's logarithm; loops
     // nest no deeper than the parser lets them.
-    let shapes: [(&str, usize, Shape); 6] = [
+    let shapes: [(&str, usize, Shape); 8] = [
         ("loops in a row", 120, &in_a_row),
         ("loops in a row without a send", 120, &without_a_send),
         ("nested loops", 60, &nested),
         ("a wide merge", 120, &wide),
         ("values across sends", 120, &across_sends),
         ("deep inlining", 60, &deep),
+        ("loops entered beside their heads", 200, &entered_beside),
+        ("a ladder", 200, &ladder),
     ];
     for (shape, count, graph_of) in shapes {
         let (few, many) = (graph_of(count), graph_of(2 * count));
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             for (few, many) in taken(&few, abi).into_iter().zip(taken(&many, abi)) {
-                let ((what, few, growth), (_, many, _)) = (few, many);
+                let ((what, few, _), (_, many, growth)) = (few, many);
                 assert!(few > 0, "{what} are counted in {shape}");
                 let more = match growth {
                     Growth::Linear => few / 10,
                     Growth::ByAPath => few / 2,
+                    Growth::WithNames(names) => few / 2 + names / 16,
                 };
                 assert!(
                     many <= 2 * few + more,
@@ -2523,4 +2554,34 @@ fn a_block_s_top_costs_what_changes_there() {
             }
         }
     }
+}
+
+/// Every body of `liveness::tests::irregular_bodies` and every ladder is
+/// allocated, and the replay finds every value where the allocation says:
+/// where loops are entered beside their heads too, and where a loop's head has
+/// one way in, a jump back, as a block nothing before it leads to has.
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn a_body_of_irregular_jumps_is_allocated() {
+    use crate::jit::optimizing::liveness::tests as liveness;
+
+    let mut of_one_way = 0;
+    let ladders = (2..10).map(liveness::ladder);
+    for snapshot in ladders.chain(liveness::irregular_bodies(2_000)) {
+        let graph = build(&snapshot);
+        of_one_way += (graph.blocks.iter())
+            .filter(|block| block.predecessors.len() == 1 && !block.phis.is_empty())
+            .count();
+        let intervals = intervals(&graph, &block_order(&graph));
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let allocation = allocate(&graph, &intervals, &Roles::of_abi(abi));
+            let described = metadata(&graph, &allocation);
+            assert_eq!(
+                verify_allocation(&graph, &allocation, &described),
+                Ok(()),
+                "{abi:?} {graph:#?}"
+            );
+        }
+    }
+    assert!(of_one_way > 0, "a loop's head has one way in");
 }

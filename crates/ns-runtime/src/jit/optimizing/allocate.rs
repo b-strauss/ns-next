@@ -562,6 +562,7 @@ fn allocate_with<const FLOATS: bool>(
         doubles: SlotPool::default(),
         slots: 0,
         flows_into: flows_into(graph),
+        way_of: ways_into_merges(graph),
         without_slot: without_slot.clone(),
         ending: Ending::of_ranges(&intervals.ranges),
         next_uses: NextUses::of_intervals(intervals, |value| FLOATS && graph.is_float(value)),
@@ -603,6 +604,29 @@ fn allocate_with<const FLOATS: bool>(
     );
     allocator.allocation.slots = allocator.slots;
     allocator.allocation
+}
+
+/// For each block, which way into its successor it is, where that is a merge
+/// (`Allocator::way_of`), found with one look at each way.
+fn ways_into_merges(graph: &Graph) -> Vec<usize> {
+    let mut way_of = vec![usize::MAX; graph.blocks.len()];
+    for block in graph.blocks.iter().filter(|block| merges(block)) {
+        for (way, predecessor) in block.predecessors.iter().enumerate() {
+            #[cfg(test)]
+            tests::count_steps(1);
+            way_of[predecessor.index()] = way;
+        }
+    }
+    way_of
+}
+
+/// Whether the state at the top of `block` is decided there and brought about
+/// on each way in (`Allocator::merge`), rather than being that of its one way
+/// in: where several ways meet, and where phis take what one brings. The
+/// builder makes a loop's head of a block only a jump back reaches, whose phis
+/// have one input.
+fn merges(block: &Block) -> bool {
+    block.predecessors.len() > 1 || !block.phis.is_empty()
 }
 
 /// For each value, where it lies from its definition on without a slot of its
@@ -697,6 +721,9 @@ struct Allocator<'graph, const FLOATS: bool> {
     slots: u16,
     /// For each value, the phi it is brought to (`flows_into`).
     flows_into: Vec<Option<ValueId>>,
+    /// For each block, which way into the merge it leads to it is: a way into
+    /// a merge leaves a block with that way alone, so that it is one of one.
+    way_of: Vec<usize>,
     /// Where each value lies that needs no slot (`without_slot`).
     without_slot: Vec<Option<Location>>,
     /// Where the values' ranges end, so that a node looks at the values that
@@ -816,25 +843,25 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
 
     fn enter(&mut self, block: BlockId) {
         let entry = self.positions().entry(block);
-        let predecessors = &self.graph.block(block).predecessors;
+        let data = self.graph.block(block);
         if block.index() == 0 {
             assert!(
-                predecessors.is_empty(),
+                data.predecessors.is_empty(),
                 "internal: the entry block has no way in"
             );
             self.state = State::empty(self.allocatable.len(), self.float_allocatable.len());
-        } else if predecessors.len() == 1 {
+        } else if merges(data) {
+            self.merge(block);
+        } else {
             let mut state = self
                 .exits
-                .remove(&(predecessors[0], block))
+                .remove(&(data.predecessors[0], block))
                 .expect("internal: a block's one way in comes before it");
             free_dead_slots(&mut state.machine, self.intervals, entry);
             free_dead_slots(&mut state.floats, self.intervals, entry);
             let live = self.intervals.live_in[block.index()];
             state.stored = self.allocation.sets.intersection(state.stored, live);
             self.state = state;
-        } else {
-            self.merge(block);
         }
         let found = self.entry_of_state();
         // What is in a register is there; the rest where it lies without. A
@@ -869,18 +896,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let entry = self.positions().entry(merge);
         let defined = self.positions().phi_definition(merge);
         let block = graph.block(merge);
-        let taken: Vec<(usize, BlockId)> = block
-            .predecessors
-            .iter()
-            .enumerate()
-            .filter(|(_, predecessor)| self.exits.contains_key(&(**predecessor, merge)))
-            .map(|(way, predecessor)| (way, *predecessor))
-            .collect();
+        // The ways that come later in the order lead back here.
+        let (taken, back): (Vec<_>, Vec<_>) = (block.predecessors.iter().copied().enumerate())
+            .partition(|(_, predecessor)| {
+                #[cfg(test)]
+                tests::count_steps(1);
+                self.exits.contains_key(&(*predecessor, merge))
+            });
         assert!(
             !taken.is_empty(),
             "internal: a merge is reached after a way into it"
         );
-        let heads_a_loop = taken.len() < block.predecessors.len();
+        let heads_a_loop = !back.is_empty();
         // What lies without a register on every way goes on so, and a value
         // live here that does not lies in one on the way that lacks it.
         let mut stored = intervals.live_in[merge.index()];
@@ -894,6 +921,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         // on all of them, and on any.
         let in_slot = |brought: &dyn Fn(usize) -> ValueId| {
             let mut ways = taken.iter().map(|(way, predecessor)| {
+                #[cfg(test)]
+                tests::count_steps(1);
                 let exit = &self.exits[&(*predecessor, merge)];
                 matches!(
                     self.stored_in(exit, brought(*way)),
@@ -941,17 +970,16 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 Some(_) if for_a_block => true,
                 Some(phi) => {
                     let (all, any) = in_slot(&|way| phi.inputs[way]);
-                    // What a way back brings lies in its slot where the loop
-                    // made it before a frame node, and in a register where
-                    // it made it after the last.
-                    let back = (0..phi.inputs.len())
-                        .filter(|way| taken.iter().all(|(each, _)| each != way))
-                        .all(|way| {
-                            let input = phi.inputs[way];
-                            input == value || self.is_stored_when_made(input)
-                        });
                     if heads_a_loop {
-                        all && back
+                        // What a way back brings lies in its slot where the
+                        // loop made it before a frame node, and in a register
+                        // where it made it after the last.
+                        all && back.iter().all(|(way, _)| {
+                            #[cfg(test)]
+                            tests::count_steps(1);
+                            let input = phi.inputs[*way];
+                            input == value || self.is_stored_when_made(input)
+                        })
                     } else {
                         all || any && crosses
                     }
@@ -967,6 +995,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             }
             let brought_in_a_register = || {
                 taken.iter().any(|(way, predecessor)| {
+                    #[cfg(test)]
+                    tests::count_steps(1);
                     let brought = phi.map_or(value, |phi| phi.inputs[*way]);
                     let exit = &self.exits[&(*predecessor, merge)];
                     exit.register_of(brought).is_some()
@@ -1053,7 +1083,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         };
         // Recorded now, so that the ways in see it.
         self.allocation.entries[merge.index()] = Some(self.entry_of_state());
-        for (_, predecessor) in taken {
+        for (way, predecessor) in taken {
             assert!(
                 graph.block(predecessor).successors().len() == 1,
                 "internal: a way into a merge leaves a block with that way alone"
@@ -1062,7 +1092,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 .exits
                 .remove(&(predecessor, merge))
                 .expect("internal: a way taken");
-            let moves = self.edge_moves(predecessor, merge, &exit);
+            let moves = self.edge_moves(way, merge, &exit);
             let position = self.positions().end_definition(predecessor);
             self.push_moves(position, moves);
         }
@@ -1078,25 +1108,21 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 .is_some_and(|(start, _)| self.crosses_a_frame(value, *start))
     }
 
-    /// The moves that bring `exit`, the state `predecessor` leaves with,
-    /// to the state `merge` is entered with: each value into the register it
-    /// enters in and into the slot it enters in, all of them one parallel move
-    /// (`parallel`), since a loop phi's old value, which its slot or register
-    /// holds on the back edge, may be another phi's input there. A value that
-    /// lies where the merge has it, and is no phi's, is not looked at.
+    /// The moves that bring `exit`, the state the block of the way in `way`
+    /// leaves with, to the state `merge` is entered with: each value into the
+    /// register it enters in and into the slot it enters in, all of them one
+    /// parallel move (`parallel`), since a loop phi's old value, which its slot
+    /// or register holds on the back edge, may be another phi's input there. A
+    /// value that lies where the merge has it, and is no phi's, is not looked
+    /// at.
     ///
     /// Every place a way may bring a value in has a move into every place the
     /// merge may ask it in. A phi's inputs are of its representation, so that
     /// a `Float64` is brought in a float register or its slot, and asked in a
     /// slot alone. A tagged value is brought in a machine register, in a word
     /// of the frame or as a constant, and asked in a register or its slot.
-    fn edge_moves(&self, predecessor: BlockId, merge: BlockId, exit: &State) -> Vec<Move> {
+    fn edge_moves(&self, way: usize, merge: BlockId, exit: &State) -> Vec<Move> {
         let block = self.graph.block(merge);
-        let way = block
-            .predecessors
-            .iter()
-            .position(|each| *each == predecessor)
-            .expect("internal: a way into the merge");
         let inputs: HashMap<ValueId, ValueId> = (block.phis.iter())
             .map(|phi| (phi.value, phi.inputs[way]))
             .collect();
@@ -1789,13 +1815,12 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             self.standing_point(use_position, block, PointKind::Trap { node: None });
         }
         for successor in graph.block(block).end.successors() {
-            let merges = graph.block(successor).predecessors.len() > 1;
-            if merges && self.allocation.entries[successor.index()].is_some() {
+            if self.allocation.entries[successor.index()].is_some() {
                 assert!(
                     graph.block(block).successors().len() == 1,
                     "internal: a way into a merge leaves a block with that way alone"
                 );
-                let moves = self.edge_moves(block, successor, &self.state);
+                let moves = self.edge_moves(self.way_of[block.index()], successor, &self.state);
                 let position = self.positions().end_definition(block);
                 self.push_moves(position, moves);
             } else {

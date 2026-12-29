@@ -1206,9 +1206,10 @@ impl<'snapshot> Flat<'snapshot> {
             .map(|step| {
                 let place = stands_at_of(&self.graph_scopes, step);
                 let unnamed = unnamed_at(&self.graph_scopes, retaining, place, Standing::Before);
-                // The step's own copy, and the three the passes after the
-                // build keep at most of a block's top, one of them with the
-                // stretches that have ended.
+                // The step's own copy, which goes with the build, and past it
+                // the four sets each of its interrupt points keeps, mostly one
+                // (`liveness::UnnamedThere`), with the stretches that have
+                // ended.
                 let held = (unnamed.len() as u64) * 4 + stretches[place.0.0 as usize];
                 left.take(held)
                     .then_some(unnamed)

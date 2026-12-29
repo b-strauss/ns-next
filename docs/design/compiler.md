@@ -1419,9 +1419,13 @@ kept at once, each from its target down to its first source.
   heavy to inline asked nothing. The graph takes from the same limit what it
   copies of them: before each step the registers dead in every scope of its
   chain, an inlined callee's steps repeating those of all its senders, four
-  times over and with the stretches that have ended, for the copies the
-  later passes keep at a block's top (`liveness::TopsCache`); a compile
-  whose steps come to more is refused (`Flat::of_plan`). Every body of the goldens, the corpus,
+  times over and with the stretches that have ended: one copy while the graph is
+  built, and after that the four sets of an interrupt point
+  (`liveness::UnnamedThere`), two for each of the at most two ways the frame
+  goes on from it. An instruction that traps beside its call has up to three
+  points, so a graph may keep a small multiple of what is counted, at most twice
+  as much in the bodies of the tests. A compile whose steps come to more is
+  refused (`Flat::of_plan`). Every body of the goldens, the corpus,
   `benchmarks/` and the core library under both lowerings, 124,991 of them
   in one compile, would hold 3,590,822 ranges
   (`every_body_there_is_fits_one_compile`), and the graphs of the suites and

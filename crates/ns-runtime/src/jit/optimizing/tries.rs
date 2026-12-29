@@ -148,6 +148,8 @@ impl Tries {
     /// The word of `tree` at `index`.
     fn word(&self, tree: Tree, index: u32) -> u64 {
         let mut tree = tree;
+        #[cfg(test)]
+        tests::count_a_look_up();
         for level in (0..self.levels).rev() {
             if tree == Tree::EMPTY {
                 return 0;
@@ -280,7 +282,7 @@ impl ValueSets {
         }
         for index in written {
             #[cfg(test)]
-            tests::count_steps(1);
+            tests::count_a_gathered_word();
             let word = std::mem::take(&mut self.gathered[index as usize]);
             let held = self.tries.word(set.0, index);
             if word & !held != 0 {
@@ -494,12 +496,40 @@ pub(crate) mod tests {
     use crate::jit::optimizing::graph::ValueId;
 
     thread_local! {
-        /// The nodes the stores have looked at, and those they have kept.
+        /// The nodes the stores have looked at to join, compare or change
+        /// trees, and those they have kept.
         static STEPS: Cell<usize> = const { Cell::new(0) };
+        /// The words asked for on their own, each a path down a tree: whether a
+        /// set holds a value, what a register is bound to, and what a change
+        /// begins from.
+        static LOOK_UPS: Cell<usize> = const { Cell::new(0) };
+        /// Those of them `ValueSets::extend` asks for, one for each word its
+        /// values lie in, counted apart.
+        static GATHERED: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn count_steps(steps: usize) {
         STEPS.set(STEPS.get() + steps);
+    }
+
+    pub(super) fn count_a_look_up() {
+        LOOK_UPS.set(LOOK_UPS.get() + 1);
+    }
+
+    /// The look-ups counted since they were last asked for.
+    pub(crate) fn taken_look_ups() -> usize {
+        LOOK_UPS.take()
+    }
+
+    pub(super) fn count_a_gathered_word() {
+        GATHERED.set(GATHERED.get() + 1);
+    }
+
+    /// The words `ValueSets::extend` has looked up since this was last asked:
+    /// no more than the values it was given, and most of those are the names
+    /// in the points' descriptions.
+    pub(crate) fn taken_gathered_words() -> usize {
+        GATHERED.take()
     }
 
     /// What was counted since it was last asked.

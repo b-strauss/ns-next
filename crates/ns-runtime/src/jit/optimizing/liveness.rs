@@ -25,7 +25,7 @@
 //! The builder gives a register a phi wherever a description may name it and
 //! the ways differ, so that the bindings at a top are what the ways in from
 //! before it agree on: found in one pass over the blocks.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
@@ -134,6 +134,11 @@ impl Positions {
 
     pub(crate) fn end_use(&self, block: BlockId) -> u32 {
         2 * self.end_slot[block.index()]
+    }
+
+    /// Whether the order holds `block`: whether anything leads to it.
+    fn holds(&self, block: BlockId) -> bool {
+        self.first_slot[block.index()] != u32::MAX
     }
 
     /// Where the moves into `block`'s successor are made.
@@ -791,21 +796,27 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
                 reads.push((last, value, Need::Retained));
             }
         }
-        // A merge's way in reads the phis' inputs.
-        let end_definition = positions.end_definition(*block);
-        for successor in graph.block(*block).end.successors() {
-            let target = graph.block(successor);
-            if target.phis.is_empty() {
+    }
+
+    // Each way into a merge reads what it brings the phis, at its end: found
+    // from the merge, so that a way is looked at once however many there are.
+    for block in order {
+        let target = graph.block(*block);
+        if target.phis.is_empty() {
+            continue;
+        }
+        for (way, predecessor) in target.predecessors.iter().enumerate() {
+            #[cfg(test)]
+            tests::count_a_step();
+            if !positions.holds(*predecessor) {
                 continue;
             }
-            let way = target
-                .predecessors
-                .iter()
-                .position(|predecessor| predecessor == block)
-                .expect("internal: a block is its successor's predecessor");
-            for phi in &target.phis {
-                reads.push((end_definition, phi.inputs[way], Need::Phi(phi.value)));
-            }
+            let end_definition = positions.end_definition(*predecessor);
+            let brought = target.phis.iter().map(|phi| {
+                let need = Need::Phi(phi.value);
+                (end_definition, phi.inputs[way], need)
+            });
+            reads[predecessor.index()].extend(brought);
         }
     }
 
@@ -996,8 +1007,11 @@ fn live_ranges(
 /// loop's head lives wherever the loop goes: a value read past the head is
 /// defined before it. So each head's values are its own and those of the head
 /// of the loop around it, and a second walk with these known finds every
-/// block's. Only where a loop is entered beside its head may that be too
-/// little; it walks again until no way back brings anything more.
+/// block's, unless a loop is entered beside its head, where that may be too
+/// little for a value the poll of no way back names. From there on only a block
+/// that leads to one whose values became more is looked at again: once more for
+/// each time a successor's did, so that a value costs the blocks it comes to
+/// live in and the ways into them, never the blocks times the loops.
 fn live_into_blocks(
     graph: &Graph,
     positions: &Positions,
@@ -1010,57 +1024,99 @@ fn live_into_blocks(
     let count = graph.blocks.len();
     let mut made = vec![ValueSet::default(); count];
     for block in order {
-        for (value, _) in &defined[block.index()] {
-            sets.insert(&mut made[block.index()], *value);
-        }
+        let values = defined[block.index()].iter().map(|(value, _)| *value);
+        sets.extend(&mut made[block.index()], values);
     }
     let loops = Loops::of_graph(graph, order);
     let mut successors: Vec<BlockId> = Vec::new();
-    // What each head's ways back are taken to bring it, by its block.
-    let mut brought = vec![ValueSet::default(); count];
-    // Each block's values, found over again from those `known` to live there.
-    let mut walk = |known: Option<&[ValueSet]>, brought: &[ValueSet], sets: &mut ValueSets| {
-        let mut live = vec![ValueSet::default(); count];
-        for block in order.iter().rev() {
+    // What `block` hands on from its successors' values, `into` those of each.
+    let mut handed_on =
+        |block: BlockId, into: &dyn Fn(BlockId) -> ValueSet, sets: &mut ValueSets| {
             #[cfg(test)]
             tests::count_a_step();
-            let mut leaving = ValueSet::default();
             successors.clear();
-            graph.block(*block).successors_into(&mut successors);
-            for successor in &successors {
-                let back = loops.place[successor.index()] <= loops.place[block.index()];
-                let into = if back { brought } else { &live[..] };
-                leaving = sets.union(leaving, into[successor.index()]);
-            }
-            let mut entering = sets.difference(leaving, made[block.index()]);
-            if let Some(known) = known {
-                entering = sets.union(entering, known[block.index()]);
-            } else {
-                let read = (reads[block.index()].iter().map(|(_, value, _)| *value))
-                    .filter(|value| definition[value.index()].0 != *block);
-                sets.extend(&mut entering, read);
-            }
-            live[block.index()] = entering;
-        }
-        live
+            graph.block(block).successors_into(&mut successors);
+            let leaving = (successors.iter()).fold(ValueSet::default(), |leaving, successor| {
+                sets.union(leaving, into(*successor))
+            });
+            sets.difference(leaving, made[block.index()])
+        };
+    let leads_back = |block: BlockId, successor: BlockId| {
+        loops.place[successor.index()] <= loops.place[block.index()]
     };
-    let mut live = walk(None, &brought, sets);
+    let mut live = vec![ValueSet::default(); count];
+    for block in order.iter().rev() {
+        let into = |successor: BlockId| live[successor.index()];
+        let mut entering = handed_on(*block, &into, sets);
+        let read = (reads[block.index()].iter().map(|(_, value, _)| *value))
+            .filter(|value| definition[value.index()].0 != *block);
+        sets.extend(&mut entering, read);
+        live[block.index()] = entering;
+    }
     if loops.heads.is_empty() {
         return live;
     }
+    // What each head's ways back are taken to bring it, by its block.
+    let mut brought = vec![ValueSet::default(); count];
     for (head, around) in &loops.heads {
         let around = around.map_or(ValueSet::default(), |around| brought[around.index()]);
         brought[head.index()] = sets.union(live[head.index()], around);
     }
-    loop {
-        live = walk(Some(&live), &brought, sets);
-        let mut more = false;
-        for (head, _) in &loops.heads {
-            let found = sets.union(brought[head.index()], live[head.index()]);
-            more |= found != std::mem::replace(&mut brought[head.index()], found);
+    for block in order.iter().rev() {
+        let into = |successor: BlockId| {
+            let into = if leads_back(*block, successor) {
+                &brought
+            } else {
+                &live
+            };
+            into[successor.index()]
+        };
+        let entering = handed_on(*block, &into, sets);
+        live[block.index()] = sets.union(entering, live[block.index()]);
+    }
+    // The blocks to look at again, by their places: the last in the order
+    // first, and one that a way back makes wait after all of those, so that
+    // what several successors bring a block comes to it at once.
+    let mut again: BTreeSet<usize> = BTreeSet::new();
+    let mut later: BTreeSet<usize> = BTreeSet::new();
+    let ways_into = |block: BlockId, visit: &mut dyn FnMut(BlockId)| {
+        for way in &graph.block(block).predecessors {
+            #[cfg(test)]
+            tests::count_a_step();
+            if positions.holds(*way) {
+                visit(*way);
+            }
         }
-        if !more {
-            return live;
+    };
+    for (head, _) in &loops.heads {
+        if live[head.index()] != brought[head.index()] {
+            ways_into(*head, &mut |way| {
+                if leads_back(way, *head) {
+                    again.insert(loops.place[way.index()]);
+                }
+            });
+        }
+    }
+    loop {
+        let Some(place) = again.pop_last() else {
+            if later.is_empty() {
+                return live;
+            }
+            std::mem::swap(&mut again, &mut later);
+            continue;
+        };
+        let block = order[place];
+        let entering = handed_on(block, &|successor| live[successor.index()], sets);
+        let found = sets.union(entering, live[block.index()]);
+        if found != std::mem::replace(&mut live[block.index()], found) {
+            ways_into(block, &mut |way| {
+                let waiting = if leads_back(way, block) {
+                    &mut later
+                } else {
+                    &mut again
+                };
+                waiting.insert(loops.place[way.index()]);
+            });
         }
     }
 }
@@ -1070,7 +1126,10 @@ struct Loops {
     /// Each block's place in the order, `usize::MAX` for one not in it.
     place: Vec<usize>,
     /// Each block a way back leads to, in the order, with the head of the
-    /// innermost loop around it, for a loop only its head is entered at.
+    /// innermost loop around it. What lives at that head lives here too, even
+    /// where the loop is entered beside it: the way the order first took to
+    /// the head holds no block of the loop, so that such a value is defined
+    /// before all of them.
     heads: Vec<(BlockId, Option<BlockId>)>,
 }
 
@@ -1080,7 +1139,8 @@ impl Loops {
     /// the head, each inner loop taken as one block, its head
     /// (`docs/design/execution.md`, "One tier, an SSA graph, the macro
     /// assembler"). Every block is walked once for the innermost loop that
-    /// holds it.
+    /// holds it. A way into a loop from before its head stays with that head,
+    /// for the loop around it that holds where the way comes from.
     fn of_graph(graph: &Graph, order: &[BlockId]) -> Loops {
         let mut place = vec![usize::MAX; graph.blocks.len()];
         for (index, block) in order.iter().enumerate() {
@@ -1090,7 +1150,11 @@ impl Loops {
         let ways = |index: usize| {
             let predecessors = &graph.block(order[index]).predecessors;
             (predecessors.iter())
-                .map(|way| place[way.index()])
+                .map(|way| {
+                    #[cfg(test)]
+                    tests::count_a_step();
+                    place[way.index()]
+                })
                 .filter(|way| *way != usize::MAX)
         };
         let mut around: Vec<Option<usize>> = vec![None; order.len()];
@@ -1099,6 +1163,10 @@ impl Loops {
         let mut standing: Vec<usize> = (0..order.len()).collect();
         let mut met: Vec<usize> = vec![usize::MAX; order.len()];
         let mut heads: Vec<usize> = Vec::new();
+        // The ways into each head's loop from before the head, the last first.
+        // The loop around takes them over, the fewer into the more, so that
+        // loops in one another do not each copy them.
+        let mut beside: Vec<BinaryHeap<usize>> = vec![BinaryHeap::new(); order.len()];
         for head in (0..order.len()).rev() {
             let mut pending: Vec<usize> = ways(head).filter(|way| *way >= head).collect();
             if pending.is_empty() {
@@ -1106,28 +1174,34 @@ impl Loops {
             }
             heads.push(head);
             met[head] = head;
-            let mut held: Vec<usize> = Vec::new();
-            let mut entered_beside = false;
-            while let Some(way) = pending.pop() {
+            let mut entered = BinaryHeap::new();
+            loop {
+                let way = match (pending.pop(), entered.peek()) {
+                    (Some(way), _) => way,
+                    // The way comes from within the loop after all.
+                    (None, Some(way)) if *way >= head => {
+                        entered.pop().expect("internal: a way just seen")
+                    }
+                    (None, _) => break,
+                };
                 #[cfg(test)]
                 tests::count_a_step();
                 let block = stands_for(&mut standing, way);
                 if std::mem::replace(&mut met[block], head) == head {
                     continue;
                 }
-                if block < head {
-                    entered_beside = true;
-                    break;
+                standing[block] = head;
+                around[block] = Some(head);
+                for way in ways(block) {
+                    if way < head {
+                        entered.push(way);
+                    } else {
+                        pending.push(way);
+                    }
                 }
-                held.push(block);
-                pending.extend(ways(block));
+                entered.append(&mut beside[block]);
             }
-            if !entered_beside {
-                for block in held {
-                    standing[block] = head;
-                    around[block] = Some(head);
-                }
-            }
+            beside[head] = entered;
         }
         let heads = (heads.into_iter().rev())
             .map(|head| (order[head], around[head].map(|around| order[around])))
@@ -1151,11 +1225,16 @@ pub(crate) mod tests {
     use std::cell::Cell;
 
     use super::{block_order, intervals};
-    use crate::bytecode::{Instruction, IntegerOperation, Literal};
+    use crate::bytecode::{CodeKind, CompiledCode, Instruction, IntegerOperation, Literal};
     use crate::jit::optimizing::build::build_speculating as build;
-    use crate::jit::optimizing::graph::{BlockId, Graph, Node};
+    use crate::jit::optimizing::graph::{
+        Block, BlockId, End, Graph, Node, ScopeId, StepStarts, ValueId,
+    };
+    use crate::jit::optimizing::snapshot::Snapshot;
     use crate::jit::optimizing::tries::tests as tries;
-    use crate::jit::optimizing::{LOW, corpus_of_bodies, test_snapshot_with_arguments};
+    use crate::jit::optimizing::{
+        LOW, corpus_of_bodies, test_snapshot_of, test_snapshot_with_arguments,
+    };
 
     /// The live ranges computed the plain way, the oracle the computation in
     /// use is held to: what each interrupt point names read there of every
@@ -1416,20 +1495,7 @@ pub(crate) mod tests {
         use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus, shipped_bodies};
 
         let mut retained = 0usize;
-        let mut compare = |graph: &Graph| {
-            let found = intervals(graph, &block_order(graph));
-            let expected = reference::lives(graph, &found);
-            for (block, live) in &expected.live_in {
-                let found = found.sets.values(found.live_in[block.index()]);
-                assert_eq!(&found, live, "{block:?} {graph:#?}");
-            }
-            assert_eq!(found.ranges, expected.ranges, "{graph:#?}");
-            assert_eq!(found.register_uses, expected.register_uses, "{graph:#?}");
-            if let Some(needed) = &found.needed {
-                assert_eq!(needed, &expected.needed, "{graph:#?}");
-                retained += 1;
-            }
-        };
+        let mut compare = |graph: &Graph| retained += usize::from(holds_the_reference_s(graph));
         let mut graphs = 0usize;
         let mut floats = 0usize;
         for snapshot in corpus_of_bodies().iter().chain(&shipped_bodies()) {
@@ -1455,7 +1521,8 @@ pub(crate) mod tests {
 
     thread_local! {
         /// The steps finding the values live at the blocks' tops has taken,
-        /// each a look at one block, beside those of the sets (`tries`).
+        /// each a look at one block or at one way, beside those of the sets
+        /// (`tries`).
         static STEPS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -1504,6 +1571,313 @@ pub(crate) mod tests {
     /// What was counted since it was last asked.
     pub(crate) fn taken_steps() -> usize {
         STEPS.take()
+    }
+
+    /// How many arguments an irregular body takes, which it reads alone: each
+    /// is one value wherever it lives.
+    const ARGUMENTS: u16 = 6;
+
+    /// The registers it writes, past its arguments and its header.
+    const WRITTEN: std::ops::Range<u16> = 20..25;
+
+    /// `body`, whose jumps count from its first instruction, behind a constant
+    /// in every register it may read.
+    fn with_registers_written(body: Vec<Instruction>) -> Snapshot {
+        let before = u32::from(WRITTEN.end - WRITTEN.start);
+        let mut instructions: Vec<Instruction> = (WRITTEN.zip(0..))
+            .map(|(destination, number)| Instruction::LoadLiteral {
+                destination,
+                literal: Literal::SmallInteger(number),
+            })
+            .collect();
+        instructions.extend(body.into_iter().map(|mut instruction| {
+            if let Instruction::Jump { target }
+            | Instruction::BranchIfTrue { target, .. }
+            | Instruction::IntegerBinary { target, .. } = &mut instruction
+            {
+                *target += before;
+            }
+            instruction
+        }));
+        let mut code = CompiledCode::new(
+            CodeKind::Method,
+            instructions,
+            ARGUMENTS,
+            30,
+            0,
+            Vec::new(),
+            ns_syntax::Span::new(0, 0),
+        );
+        // Locals, not scratch registers, which hold nothing past a jump back.
+        code.local_count = WRITTEN.end;
+        test_snapshot_of(&code)
+    }
+
+    fn branch(register: u16, target: u32) -> Instruction {
+        Instruction::BranchIfTrue { register, target }
+    }
+
+    /// `count` loops in one another, the innermost one's body entered from
+    /// before them all.
+    pub(crate) fn loops_entered_beside(count: usize) -> Snapshot {
+        let count = u32::try_from(count).expect("a small count");
+        let innermost = 2 + count;
+        // The order goes on from the first head, so that each is one.
+        let mut body = vec![branch(1, 2), Instruction::Jump { target: innermost }];
+        body.extend((0..count).map(|_| branch(1, innermost + 1 + count)));
+        body.push(Instruction::Move {
+            destination: WRITTEN.start,
+            source: WRITTEN.start + 1,
+        });
+        body.extend((0..count).rev().map(|head| branch(1, 2 + head)));
+        body.push(Instruction::Return { register: 2 });
+        with_registers_written(body)
+    }
+
+    /// `count` blocks in a row that each lead to both neighbours, the last
+    /// reached first.
+    pub(crate) fn ladder(count: usize) -> Snapshot {
+        let count = u32::try_from(count).expect("a small count");
+        let mut body = vec![Instruction::Jump { target: count }];
+        body.extend((0..count).map(|rung| branch(1, if rung == 0 { 1 + count } else { rung })));
+        body.push(Instruction::Return { register: 2 });
+        with_registers_written(body)
+    }
+
+    /// The numbers below what is asked for that a fixed sequence draws from
+    /// `state` on, the same at every run.
+    fn drawn_from(mut state: u64) -> impl FnMut(u32) -> u32 {
+        move |below| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005))
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((state >> 33) % u64::from(below)).expect("below a u32")
+        }
+    }
+
+    /// `count` short bodies whose jumps lead anywhere, the same at every run.
+    pub(crate) fn irregular_bodies(count: usize) -> impl Iterator<Item = Snapshot> {
+        let mut drawn = drawn_from(5);
+        (0..count).map(move |_| {
+            let length = 4 + drawn(16);
+            let body = (0..length).map(|place| {
+                let mut written = || WRITTEN.start + u16::try_from(drawn(5)).expect("a register");
+                let (destination, source, other) = (written(), written(), written());
+                let argument = 1 + u16::try_from(drawn(5)).expect("a register");
+                let read = if drawn(4) == 0 { source } else { argument };
+                let target = drawn(length);
+                match drawn(10) {
+                    0..=3 => Instruction::BranchIfTrue {
+                        register: read,
+                        target,
+                    },
+                    4 => Instruction::Jump { target },
+                    5 => Instruction::Move {
+                        destination,
+                        source,
+                    },
+                    6 => Instruction::LoadLiteral {
+                        destination,
+                        literal: Literal::SmallInteger(place.into()),
+                    },
+                    7 => crate::jit::optimizing::test_send(source, other, destination),
+                    8 => Instruction::IntegerBinary {
+                        operation: IntegerOperation::Add,
+                        destination,
+                        left: source,
+                        right: other,
+                        target,
+                    },
+                    _ => Instruction::Return { register: read },
+                }
+            });
+            let mut body: Vec<Instruction> = body.collect();
+            body.push(Instruction::Return {
+                register: WRITTEN.start,
+            });
+            with_registers_written(body)
+        })
+    }
+
+    /// Whether some way back in `graph` comes from a block the entry reaches
+    /// without the head the way leads to.
+    pub(crate) fn enters_a_loop_beside_its_head(graph: &Graph) -> bool {
+        let order = block_order(graph);
+        let place = |block: BlockId| order.iter().position(|each| *each == block);
+        order.iter().any(|head| {
+            let mut back = (graph.block(*head).predecessors.iter())
+                .filter(|way| place(**way) >= place(*head))
+                .peekable();
+            if back.peek().is_none() {
+                return false;
+            }
+            let mut reached = vec![false; graph.blocks.len()];
+            reached[head.index()] = true;
+            let mut pending = vec![order[0]];
+            while let Some(block) = pending.pop() {
+                if !std::mem::replace(&mut reached[block.index()], true) {
+                    pending.extend(graph.block(block).successors());
+                }
+            }
+            back.any(|way| way != head && reached[way.index()])
+        })
+    }
+
+    /// The intervals are the reference computation's where jumps lead
+    /// anywhere, loops entered beside their heads among them.
+    // spec: runtime.memory.variable-lifetime
+    #[test]
+    fn the_intervals_of_irregular_jumps_are_the_reference_computation_s() {
+        let mut beside = 0;
+        let shapes = [loops_entered_beside(4), ladder(5)];
+        for snapshot in shapes.into_iter().chain(irregular_bodies(4_000)) {
+            let graph = build(&snapshot);
+            beside += usize::from(enters_a_loop_beside_its_head(&graph));
+            holds_the_reference_s(&graph);
+        }
+        assert!(beside > 100, "{beside} graphs enter a loop beside its head");
+    }
+
+    /// The graph whose first block makes `values` constants, bound to no
+    /// register, so that no point names one, and whose every block ends as
+    /// `ends` says.
+    fn graph_of_ends(values: u32, ends: Vec<End>) -> Graph {
+        let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); ends.len()];
+        for (block, end) in (0..).zip(&ends) {
+            for successor in end.successors() {
+                predecessors[successor.index()].push(BlockId(block));
+            }
+        }
+        let blocks = (0..).zip(ends).zip(predecessors);
+        let blocks = blocks.map(|((number, end), predecessors)| Block {
+            scope: ScopeId::ROOT,
+            program_counter: number,
+            stands_at: (ScopeId::ROOT, number),
+            phis: Vec::new(),
+            nodes: (0..values)
+                .filter(|_| number == 0)
+                .map(|value| Node::Constant {
+                    value: ValueId(value),
+                    word: u64::from(value),
+                })
+                .collect(),
+            end,
+            predecessors,
+            loop_head: false,
+            step_starts: StepStarts::default(),
+            end_is_step: false,
+        });
+        Graph::from_blocks(blocks.collect())
+    }
+
+    /// The end that leads to `one` or to `other`, by value 0.
+    fn either(one: u32, other: u32) -> End {
+        End::Branch {
+            program_counter: 0,
+            condition: ValueId(0),
+            if_true: BlockId(one),
+            if_false: BlockId(other),
+            not_boolean: None,
+        }
+    }
+
+    fn returned(value: u32) -> End {
+        End::Return {
+            value: ValueId(value),
+            register: 0,
+        }
+    }
+
+    /// `count` loops of a head and a block that leads back to it, each head
+    /// leading into one more loop beside that one's head, past which alone
+    /// value 1 is read. That loop's own way back brings the value to the heads,
+    /// so that the blocks leading back to them have it only when looked at
+    /// again.
+    fn loops_into_another_beside_its_head(count: usize) -> Graph {
+        let count = u32::try_from(count).expect("a small count");
+        let last = 3 * count;
+        // The order takes the last loop's head first and each head after it.
+        let mut ends: Vec<End> = (0..count)
+            .flat_map(|each| {
+                let own = 3 * each + 1;
+                [
+                    either(own + 2, own),
+                    either(last + 1, own + 1),
+                    End::Jump(BlockId(own)),
+                ]
+            })
+            .collect();
+        ends.extend([
+            either(last + 2, last + 1),
+            End::Jump(BlockId(last)),
+            returned(1),
+        ]);
+        graph_of_ends(2, ends)
+    }
+
+    /// A value no register is bound to is found live wherever it is, in graphs
+    /// whose blocks lead anywhere: no poll names it, so that the first walk
+    /// need not find it at every head it lives at.
+    // spec: runtime.memory.variable-lifetime
+    #[test]
+    fn the_intervals_of_values_no_point_names_are_the_reference_computation_s() {
+        holds_the_reference_s(&loops_into_another_beside_its_head(1));
+        holds_the_reference_s(&loops_into_another_beside_its_head(3));
+        let mut drawn = drawn_from(7);
+        for _ in 0..4_000 {
+            let count = 3 + drawn(12);
+            let ends = (0..count).map(|_| match drawn(8) {
+                0 => returned(1 + drawn(3)),
+                1..=3 => End::Jump(BlockId(1 + drawn(count - 1))),
+                _ => {
+                    let one = 1 + drawn(count - 1);
+                    // An edge leads to a block once.
+                    let other = 1 + (one + drawn(count - 2)) % (count - 1);
+                    either(one, other)
+                }
+            });
+            holds_the_reference_s(&graph_of_ends(4, ends.collect()));
+        }
+    }
+
+    /// Where the heads' values come late, only the blocks they bring more are
+    /// looked at again.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn loops_into_another_beside_its_head_take_steps_in_proportion_to_them() {
+        let taken = |count: usize| {
+            let graph = loops_into_another_beside_its_head(count);
+            let order = block_order(&graph);
+            let _ = (taken_steps(), tries::taken_steps());
+            intervals(&graph, &order);
+            (taken_steps(), tries::taken_steps())
+        };
+        let ((few_looks, few_nodes), (looks, nodes)) = (taken(200), taken(400));
+        assert!(few_looks > 0 && few_nodes > 0, "the steps are counted");
+        assert!(
+            looks <= 2 * few_looks + few_looks / 10,
+            "{looks} for twice {few_looks}"
+        );
+        assert!(
+            nodes <= 2 * few_nodes + few_nodes / 10,
+            "{nodes} for twice {few_nodes}"
+        );
+    }
+
+    /// Holds the intervals of `graph` to those the reference computes, and
+    /// answers whether they hold a value for a block alone.
+    fn holds_the_reference_s(graph: &Graph) -> bool {
+        let found = intervals(graph, &block_order(graph));
+        let expected = reference::lives(graph, &found);
+        for (block, live) in &expected.live_in {
+            let found = found.sets.values(found.live_in[block.index()]);
+            assert_eq!(&found, live, "{block:?} {graph:#?}");
+        }
+        assert_eq!(found.ranges, expected.ranges, "{graph:#?}");
+        assert_eq!(found.register_uses, expected.register_uses, "{graph:#?}");
+        if let Some(needed) = &found.needed {
+            assert_eq!(needed, &expected.needed, "{graph:#?}");
+        }
+        found.needed.is_some()
     }
 
     /// Finding the values live at the blocks' tops costs a body in proportion
