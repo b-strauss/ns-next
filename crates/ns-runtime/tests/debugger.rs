@@ -3768,6 +3768,46 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `scaled:` multiplies by a `Float`, so that its fast path leaves for the
+/// fallback, into the register the block of the loop before it was passed in.
+const FALLS_BACK_OVER_A_BLOCK: &str = indoc! {"
+    class Falling = Object new () (
+      last: first and: second and: third = (
+        ^third
+      )
+      scaled: value = (
+        | turned ::= 0. |
+        1 to: 1 do: [:index | turned:: turned + index].
+        ^last: value and: turned and: value asFloat * 2.0
+      )
+      public run = (
+        | sum ::= 0. |
+        1 to: 40 do: [:turn | sum:: sum + (scaled: turn) asInteger].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// While a debugger keeps every variable, a frame of optimized code that
+    /// stands at a fallback is described with the block that lies where the
+    /// fast path would have put its value.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    // spec: vm.machine.eliminated-block-made-once
+    fn a_fallback_under_a_debugger_finds_the_block_its_destination_held(lowering) {
+        let (mut interpreter, class) = load(FALLS_BACK_OVER_A_BLOCK, lowering);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let ((), result) = debugged_in(&mut interpreter, &instance, |_| (), |_| ());
+        assert_eq!(answered(&mut interpreter, result), 1640);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
+    }
+}
+
 /// `kept` and `counted` answer the value of a setter assignment, which each
 /// reads from the argument's register once the setter `noted:` has returned:
 /// an object made before the send, and a number the code holds as a

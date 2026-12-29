@@ -811,20 +811,33 @@ fn holdings_of(
         let Some(before) = states[program_counter].clone() else {
             continue;
         };
-        let mut after = transfer(snapshot, copied, scope, program_counter, before);
+        let (mut after, mut jumped) = transfer(snapshot, copied, scope, program_counter, before);
+        let target = instructions[program_counter]
+            .jump_target()
+            .map(|target| target as usize);
+        // A jump to the next instruction gets there both ways.
+        if target == Some(program_counter + 1)
+            && let Some(jumped) = jumped.take()
+        {
+            merge(&mut after, &jumped);
+        }
         let mut successors = successors(instructions, program_counter)
             .into_iter()
             .peekable();
         while let Some(successor) = successors.next() {
+            let after = match &mut jumped {
+                Some(jumped) if target == Some(successor) => jumped,
+                _ => &mut after,
+            };
             let changed = match &mut states[successor] {
-                Some(state) => merge(state, &after),
+                Some(state) => merge(state, after),
                 slot @ None => {
                     // Most instructions have one successor, met here for the
                     // first time, which takes the state as it is.
                     *slot = Some(if successors.peek().is_some() {
                         after.clone()
                     } else {
-                        std::mem::take(&mut after)
+                        std::mem::take(after)
                     });
                     true
                 }
@@ -860,14 +873,17 @@ fn merge(into: &mut Holdings, from: &Holdings) -> bool {
     changed
 }
 
-/// What the registers hold after the instruction at `program_counter`.
+/// What the registers hold after the instruction at `program_counter`, and
+/// what they hold where it jumps, if that is something else: a fast path that
+/// leaves for its fallback, and a mirror send for its failure block, has not
+/// written its destination, whose block an exit there finds.
 fn transfer(
     snapshot: &Snapshot,
     copied: &BTreeSet<u16>,
     scope: ScopeId,
     program_counter: usize,
     mut state: Holdings,
-) -> Holdings {
+) -> (Holdings, Option<Holdings>) {
     let instruction = &snapshot.instructions[program_counter];
     let set = |state: &mut Holdings, register: u16, blocks: Option<BTreeSet<BlockKey>>| match blocks
         .filter(|blocks| !blocks.is_empty())
@@ -937,12 +953,17 @@ fn transfer(
             if let Some(covered) = callee_covers_from(&snapshot.facts, instruction) {
                 state.retain(|register, _| *register < covered);
             }
-            if let Some(written) = instruction.register_written() {
-                state.remove(&written);
+            if let Some(written) = instruction.register_written()
+                && let Some(held) = state.remove(&written)
+                && instruction.jump_target().is_some()
+            {
+                let mut jumped = state.clone();
+                jumped.insert(written, held);
+                return (state, Some(jumped));
             }
         }
     }
-    state
+    (state, None)
 }
 
 /// The first register of the body `facts` describes that holds nothing of it
