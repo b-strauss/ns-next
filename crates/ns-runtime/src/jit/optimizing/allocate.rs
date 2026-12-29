@@ -72,6 +72,7 @@
 //! Nothing here emits code, and no move takes a temporary but the idioms'
 //! scratch register (`Spot::Scratch`) and the float scratch registers
 //! (`Roles::float_scratch`), as `Roles::allocatable` requires.
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ns_assembler::{FloatRegister, Register};
@@ -689,6 +690,46 @@ impl State {
     }
 }
 
+/// The bytecode registers bound to each value at one place, found in one
+/// look at each binding: what a merge asks of every value live there, whose
+/// bindings are as many as the values and more.
+struct BoundRegisters {
+    /// By the value, then the register.
+    pairs: Vec<(ValueId, usize)>,
+}
+
+impl BoundRegisters {
+    fn of_bindings(bindings: &[Binding]) -> BoundRegisters {
+        #[cfg(test)]
+        tests::count_steps(bindings.len());
+        let mut pairs: Vec<(ValueId, usize)> = bindings
+            .iter()
+            .enumerate()
+            .filter_map(|(register, binding)| Some((binding.value?, register)))
+            .collect();
+        pairs.sort_unstable();
+        BoundRegisters { pairs }
+    }
+
+    /// Whether a register is bound to `value`.
+    fn holds(&self, value: ValueId) -> bool {
+        #[cfg(test)]
+        tests::count_steps(1);
+        self.pairs
+            .binary_search_by_key(&value, |(bound, _)| *bound)
+            .is_ok()
+    }
+
+    /// The registers bound to `value`, each with it, ascending.
+    fn of_value(&self, value: ValueId) -> &[(ValueId, usize)] {
+        let from = &self.pairs[self.pairs.partition_point(|(bound, _)| *bound < value)..];
+        let registers = &from[..from.iter().take_while(|(bound, _)| *bound == value).count()];
+        #[cfg(test)]
+        tests::count_steps(1 + registers.len());
+        registers
+    }
+}
+
 /// The linear scan's state. `FLOATS` says whether the graph holds a
 /// `Float64`: instantiated without, the allocator never asks a value's
 /// representation and runs no float register's or raw slot's bookkeeping.
@@ -820,12 +861,11 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let mut bindings = intervals.entry_bindings[merge.index()]
             .clone()
             .expect("internal: a merge in the order has its bindings");
-        let bound = |value: ValueId| bindings.iter().any(|binding| binding.value == Some(value));
         // Every `Float64`, and every value bound to no register, enters in
         // its raw slot, where each way in leaves it: a loop that reads
         // neither on a turn moves nothing for it. A cached word no machine
         // register is free for does so too (below), whatever is bound to it.
-        let (slotted, mut live): (Vec<Brought>, Vec<Brought>) = block
+        let entering: Vec<Brought> = block
             .phis
             .iter()
             .map(|phi| (phi.value, phi.inputs[first_way]))
@@ -835,9 +875,19 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     .filter(|value| intervals.live_at(**value, entry))
                     .map(|value| (*value, *value)),
             )
-            .partition(|(value, _)| FLOATS && (self.is_float(*value) || !bound(*value)));
-        live.sort_by_key(|(value, _)| intervals.next_register_use(*value, entry));
+            .collect();
         let capacity = self.allocatable.len();
+        // Found once a value is asked for that is no `Float64` and may be
+        // bound to no register, or that enters in its frame words: most
+        // merges have neither.
+        let bound: OnceCell<BoundRegisters> = OnceCell::new();
+        let entry_bindings = &bindings;
+        let find = || BoundRegisters::of_bindings(entry_bindings);
+        let (slotted, mut live): (Vec<Brought>, Vec<Brought>) =
+            entering.into_iter().partition(|(value, _)| {
+                FLOATS && (self.is_float(*value) || !bound.get_or_init(find).holds(*value))
+            });
+        live.sort_by_key(|(value, _)| intervals.next_register_use(*value, entry));
         let mut machine: Vec<Option<ValueId>> = vec![None; capacity];
         let mut placed = BTreeMap::new();
         // The values used soonest take the registers, each where the first
@@ -870,18 +920,22 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             placed.insert(value, Location::Register(self.allocatable[index]));
         }
         let mut in_slot = BTreeSet::new();
+        if !rest.is_empty() {
+            bound.get_or_init(find);
+        }
+        let bound = bound.into_inner();
         for (value, _) in rest {
-            let mut bound = false;
-            for binding in &mut bindings {
-                if binding.value == Some(*value) {
-                    binding.clean = true;
-                    bound = true;
-                }
-            }
+            let registers = bound
+                .as_ref()
+                .expect("internal: found for the values without a register")
+                .of_value(*value);
             assert!(
-                bound,
+                !registers.is_empty(),
                 "internal: a value a merge holds in a frame word is a register's there"
             );
+            for (_, register) in registers {
+                bindings[*register].clean = true;
+            }
             if self.is_float_word(*value) {
                 let slot = self.slot_for(*value);
                 placed.insert(*value, Location::RawSlot(slot));

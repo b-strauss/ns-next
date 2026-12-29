@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use super::{Location, Move, PointKind, RawSpot, Spot, allocate, parallel};
 use crate::bytecode::{Instruction, IntegerOperation, Literal};
 use crate::jit::macro_assembler::{Abi, Roles};
@@ -301,6 +303,96 @@ fn a_register_dead_where_two_arms_meet() -> Snapshot {
         test_send(3, 3, 6),
         Instruction::Return { register: 6 },
     ])
+}
+
+thread_local! {
+    /// The bindings merges have looked at, each once for every value asked.
+    static STEPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts `steps` looks a merge takes at its bindings.
+pub(super) fn count_steps(steps: usize) {
+    STEPS.set(STEPS.get() + steps);
+}
+
+/// `values` registers each given a constant, the first a `Float` if
+/// `with_float` says so, then eight conditionals whose arms meet, and then
+/// each of the registers read: `values` values live across every merge.
+fn values_live_across_merges(values: u16, with_float: bool) -> Snapshot {
+    const FIRST: u16 = 10;
+    let mut instructions = vec![Instruction::LoadSelf { destination: 3 }];
+    for register in FIRST..FIRST + values {
+        instructions.push(Instruction::LoadLiteral {
+            destination: register,
+            literal: if with_float && register == FIRST {
+                Literal::Float(0.5)
+            } else {
+                Literal::SmallInteger(register.into())
+            },
+        });
+    }
+    for _ in 0..8 {
+        let start = u32::try_from(instructions.len()).expect("a short body");
+        instructions.extend([
+            Instruction::BranchIfTrue {
+                register: 3,
+                target: start + 3,
+            },
+            Instruction::LoadLiteral {
+                destination: 5,
+                literal: Literal::SmallInteger(1),
+            },
+            Instruction::Jump { target: start + 4 },
+            Instruction::LoadLiteral {
+                destination: 5,
+                literal: Literal::SmallInteger(2),
+            },
+        ]);
+    }
+    for register in FIRST..FIRST + values {
+        instructions.push(Instruction::Move {
+            destination: 5,
+            source: register,
+        });
+    }
+    instructions.push(Instruction::Return { register: 5 });
+    crate::jit::optimizing::test_snapshot_within(FIRST + values, instructions, 0)
+}
+
+/// A merge asks which registers are bound to each value live there, and
+/// finds them without a look at every binding for each value: twice the
+/// values live across a body's merges take twice the steps. With a
+/// `Float64` in the graph it asks of every value, without one of those no
+/// register is left for.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn a_merge_looks_at_each_live_value_once() {
+    for with_float in [false, true] {
+        let taken = |values: u16| {
+            let mut graph = build(&values_live_across_merges(values, with_float));
+            crate::jit::optimizing::represent::choose_representations(
+                &mut graph,
+                crate::jit::optimizing::Speculation::Traps,
+            );
+            assert_eq!(graph.holds_float64(), with_float);
+            let intervals = intervals(&graph, &block_order(&graph));
+            let across = (graph.blocks.iter().zip(&intervals.live_in))
+                .filter(|(block, live)| {
+                    block.predecessors.len() > 1 && live.len() >= usize::from(values)
+                })
+                .count();
+            assert!(across >= 8, "{across} merges with {values} values live");
+            STEPS.set(0);
+            allocate(&graph, &intervals, &Roles::of_abi(Abi::Windows64));
+            STEPS.get()
+        };
+        let (few, many) = (taken(40), taken(80));
+        assert!(few > 0, "the steps are counted");
+        assert!(
+            many <= 2 * few + few / 2,
+            "{many} steps for twice the values of {few}, with a float: {with_float}"
+        );
+    }
 }
 
 // spec: vm.machine.optimized-frame-is-interpreters
