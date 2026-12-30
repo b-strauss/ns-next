@@ -4,8 +4,7 @@
 //!
 //! `Subject::check` is the harness: it lowers one instruction through
 //! `baseline::lower`, as baseline code and as optimized code -- there in an
-//! inlined scope, the frame register shifted, its operands in slots and then in
-//! machine registers, and the immediates as constants --, with `Displaced`
+//! inlined scope, its operands in slots and then in machine registers, and the immediates as constants --, with `Displaced`
 //! naming each operand's place. The registers the instruction names hold the
 //! dead word meanwhile, and the header's receiver and current class a word that
 //! is neither, so that a template or a leaf that reads one fails. The
@@ -597,6 +596,29 @@ fn push<'gc>(
 /// has no business with, in the receiver's and the current class's places.
 const NO_OPERAND: i64 = 0x5EED;
 
+/// How the frame of `code` is laid out whose registers are numbered from
+/// `scope` on: as baseline code's, or in an inlined scope as optimized code's,
+/// which passes a callee's arguments at its end.
+pub(super) fn layout_of(code: &CompiledCode, scope: u16) -> FrameLayout {
+    let registers = u32::from(scope) + u32::from(super::sends::window_end(code));
+    let layout = FrameLayout::of_registers(registers);
+    if scope == 0 {
+        return layout;
+    }
+    let instruction = code.instruction(0);
+    let sources = instruction.argument_slots();
+    let most_arguments = sources
+        .map_or(0, |(_, sources)| {
+            crate::heap::register_number(sources.len())
+        })
+        .max(code.argument_count);
+    FrameLayout {
+        extent: registers + u32::from(most_arguments),
+        passes_at_the_end: true,
+        ..layout
+    }
+}
+
 /// Runs the first instruction of `code` in machine code in the frame
 /// `activation`, its operands displaced as `tier` has them. Once it is done
 /// the frame is replaced by one that runs the case's other instructions, its
@@ -733,8 +755,9 @@ fn run_first_in_machine_code(
         panic!("{}: the zone has room for one instruction", case.name);
     };
     mutator.jit.stand_calls_in_scope(index, shift);
-    let extent = u32::from(shift) + u32::from(super::sends::window_end(code));
-    mutator.jit.bodies[index as usize].layout = FrameLayout::of_registers(extent);
+    let layout = layout_of(code, shift);
+    let extent = layout.extent;
+    mutator.jit.bodies[index as usize].layout = layout;
     let entry = ns_memory::CodeOffset(mutator.jit.bodies[index as usize].start + offset);
     let register_base = mutator.heap.activation_register_base(activation);
     let end = Heap::register_base_position(register_base).register(extent);
@@ -2441,12 +2464,12 @@ fn a_register_s_address_is_the_same_in_rust_and_in_machine_code() {
                 macro_assembler.load_slot_address(target, FrameSlot(register));
                 macro_assembler.store_frame_register(register, target);
             }
-            macro_assembler.shift_frame(i32::from(INLINED));
+            macro_assembler.set_scope_offset(INLINED);
             for register in INLINED..COUNT {
                 macro_assembler.load_slot_address(target, FrameSlot(register));
                 macro_assembler.store_frame_register(register - INLINED, target);
             }
-            macro_assembler.shift_frame(-i32::from(INLINED));
+            macro_assembler.set_scope_offset(0);
             macro_assembler.exit(super::stubs::ExitKind::Reexecute, 0);
         });
         // A word Rust wrote, read by machine code, and back.
@@ -2456,10 +2479,10 @@ fn a_register_s_address_is_the_same_in_rust_and_in_machine_code() {
                 macro_assembler.load_physical_register(value, source);
                 macro_assembler.store_physical_register(target, value);
             }
-            macro_assembler.shift_frame(i32::from(INLINED));
+            macro_assembler.set_scope_offset(INLINED);
             macro_assembler.load_frame_register(value, 2);
             macro_assembler.store_frame_register(3, value);
-            macro_assembler.shift_frame(-i32::from(INLINED));
+            macro_assembler.set_scope_offset(0);
             macro_assembler.exit(super::stubs::ExitKind::Reexecute, 1);
         });
         let run = |body| {

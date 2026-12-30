@@ -2087,12 +2087,14 @@ mod tests {
     /// arguments, laid on the slots from register `slots` on.
     fn call_laid_at(macro_assembler: &mut MacroAssembler, callee: u64, slots: i32, arguments: u16) {
         let roles = macro_assembler.roles();
-        macro_assembler.shift_frame(slots);
+        let displacement = crate::jit::macro_assembler::register_displacement(slots);
+        let assembler = macro_assembler.assembler();
+        assembler.add_immediate(roles.frame, displacement);
         macro_assembler.stand_at_call(arguments);
         let assembler = macro_assembler.assembler();
         assembler.move_immediate(roles.idiom_scratch, callee);
         assembler.call_register(roles.idiom_scratch);
-        macro_assembler.shift_frame(-slots);
+        assembler.add_immediate(roles.frame, -displacement);
         macro_assembler.stand_at_extent();
     }
 
@@ -2188,15 +2190,14 @@ mod tests {
         leaves[Named::MaterializeInnermost as usize] = innermost;
 
         let mut machine = machine();
-        // In an inlined scope's window, its check's failure out of line.
+        // In an inlined scope, its check's failure out of line.
         let in_a_scope = |macro_assembler: &mut MacroAssembler, out_of_line: bool| {
-            let scope = fewest_slots();
-            macro_assembler.shift_frame(scope);
+            macro_assembler.set_scope_offset(crate::bytecode::HEADER_REGISTERS);
             if out_of_line {
                 let failed = macro_assembler.assembler().label();
                 macro_assembler.assembler().jump(failed);
                 macro_assembler.exit_at(failed, ExitKind::Reexecute, 7);
-                macro_assembler.shift_frame(-scope);
+                macro_assembler.set_scope_offset(0);
                 returns(macro_assembler);
             } else {
                 macro_assembler.exit(ExitKind::Reexecute, 7);

@@ -10,17 +10,14 @@
 //! optimized code there, rebuilt from it, goes on in baseline code or the
 //! interpreter at its program counter.
 //!
-//! An inlined scope lies in the physical frame where the interpreter would
-//! push its activation (`docs/design/execution.md`, "Inlining"): around
-//! its frame nodes the frame register moves to the scope's register 0
-//! (`MacroAssembler::shift_frame`), and the template runs there with the
-//! scope's facts (`BodyAssembler::enter_scope`), so that it is the
-//! template the scope's own baseline code runs. Every simple node and
-//! move addresses the physical frame wherever the frame register
-//! stands; every block is entered with it at the physical register 0, and
-//! every way out of optimized code -- an exit, a trap, a poll's -- moves it
-//! back there from where the code before it left it, for the exit stub and
-//! the exit's walk know a frame by its register 0. Every address
+//! An inlined scope's registers are numbered in the physical frame from where
+//! the interpreter would push its activation (`docs/design/execution.md`,
+//! "Inlining"): around its frame nodes the macro assembler numbers a
+//! template's operands from there (`MacroAssembler::set_scope_offset`), and
+//! the template runs with the scope's facts (`BodyAssembler::enter_scope`), so
+//! that it is the template the scope's own baseline code runs. The frame
+//! register stands at the physical register 0 throughout, by which the exit
+//! stub and the exit's walk know a frame. Every address
 //! inside the code that a leaf or an exit is handed, and every return
 //! address of its calls, is recorded with its interrupt point
 //! (`MacroAssembler::set_site`), so that whoever is handed it finds what
@@ -336,7 +333,6 @@ pub(in crate::jit) fn emit(
         stands: Vec::new(),
         traps: Vec::new(),
         mixed_paths: Vec::new(),
-        trampolines: Vec::new(),
         #[cfg(debug_assertions)]
         held: allocation.held_registers(),
     };
@@ -366,7 +362,6 @@ pub(in crate::jit) fn emit(
     emitter.emit_polls(body);
     emitter.emit_mixed_paths(body);
     emitter.emit_traps(body);
-    emitter.emit_trampolines(body);
     body.macro_assembler.set_site(Site::Unrecorded);
     body.macro_assembler.hold_values(&[], &[]);
     Ok(Emitted {
@@ -556,14 +551,12 @@ struct Poll {
 
 /// A `SmallInteger` fast path's mixed operation, out of line
 /// (`Node::IntegerBinary`'s `mixed`): the label the fast path's failure
-/// jumps to, the frame register's shift and the position there, the
-/// operation and its operands' registers, the register its answer is
+/// jumps to, the position there, the operation and its operands' registers, the register its answer is
 /// defined in, if any, the labels its declines jump to -- the fallback's,
 /// or the trap's and, for a full eden, the exit that is no trap -- and
 /// the label past the fast path, where it goes on.
 struct MixedPath {
     label: Label,
-    shift: i32,
     position: u32,
     operation: FloatOperation,
     receiver: Register,
@@ -574,12 +567,10 @@ struct MixedPath {
 }
 
 /// A guard's trap, or an allocation's exit for a full eden, out of line:
-/// the label its failed test jumps to, the shift of the frame register
-/// there, its interrupt point and position, the instruction it runs again
-/// and which exit it is.
+/// the label its failed test jumps to, its interrupt point and position, the
+/// instruction it runs again and which exit it is.
 struct Trap {
     label: Label,
-    shift: i32,
     point: usize,
     position: u32,
     scope: ScopeId,
@@ -621,10 +612,6 @@ struct Emitter<'graph> {
     stands: Vec<EmittedStandingExit>,
     traps: Vec<Trap>,
     mixed_paths: Vec<MixedPath>,
-    /// The ways into a block from a template's jump made with the frame
-    /// register at an inlined scope's register 0: the label the template
-    /// jumps to, the shift there, and the block, entered with none.
-    trampolines: Vec<(Label, i32, Label)>,
     /// The registers held at each position, which a debug build holds
     /// against a temporary (`hold`).
     #[cfg(debug_assertions)]
@@ -773,12 +760,6 @@ impl Emitter<'_> {
         )
     }
 
-    /// Moves the frame register to the physical register `offset`.
-    fn shift_to(body: &mut BodyAssembler, offset: u16) {
-        let shift = i32::from(offset) - body.macro_assembler.frame_shift();
-        body.macro_assembler.shift_frame(shift);
-    }
-
     fn block(&mut self, body: &mut BodyAssembler, block_id: BlockId, next: Option<BlockId>) {
         let graph = self.graph;
         let positions = &self.allocation.positions;
@@ -786,9 +767,6 @@ impl Emitter<'_> {
         body.macro_assembler
             .assembler()
             .bind(self.labels[block_id.index()]);
-        // Every way into a block brings the frame register at the physical
-        // register 0.
-        body.macro_assembler.assume_frame_shift(0);
         self.record_position(body, Some((block.scope, block.program_counter)));
         // A debug build's refusal of a dead register names the instruction
         // being run: the block's first, then each frame node's.
@@ -998,14 +976,12 @@ impl Emitter<'_> {
                     self.register_of(*left, use_position),
                     right.map(|right| self.register_of(right, use_position)),
                 );
-                // The fast path's failure goes to its fallback, entered
-                // with the frame register at the physical register 0, or
-                // else to its trap; a mixed operation's box with eden
+                // The fast path's failure goes to its fallback, or else to
+                // its trap; a mixed operation's box with eden
                 // full to the fallback, or else to the exit that is no
                 // trap, which shares the trap's interrupt point.
                 let (fallback, eden_full) = match fallback {
                     Some(fallback) => {
-                        Self::shift_to(body, 0);
                         let fallback = self.labels[fallback.index()];
                         (fallback, fallback)
                     }
@@ -1070,7 +1046,6 @@ impl Emitter<'_> {
                     macro_assembler.assembler().bind(done);
                     self.mixed_paths.push(MixedPath {
                         label: failed,
-                        shift: macro_assembler.frame_shift(),
                         position: use_position,
                         operation: *operation,
                         receiver: left,
@@ -1634,7 +1609,6 @@ impl Emitter<'_> {
         for path in std::mem::take(&mut self.mixed_paths) {
             body.macro_assembler.assembler().bind(path.label);
             self.record_position(body, None);
-            body.macro_assembler.assume_frame_shift(path.shift);
             self.hold(body, path.position);
             Self::float_operation(
                 body,
@@ -1756,10 +1730,7 @@ impl Emitter<'_> {
     /// instruction at `program_counter` -- a send or a `MakeClosure` the
     /// copy lowered without its template -- stored where the instruction's
     /// template would store it (`sends::store_program_counter`), into the
-    /// root's header
-    /// wherever the frame register stands: an inlined scope's frame node
-    /// may have left it at that scope's register 0 before the entry of a
-    /// callee the root sends without a test.
+    /// root's header.
     fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
         debug_assert!(
             body.reifies,
@@ -1786,8 +1757,7 @@ impl Emitter<'_> {
     /// own, which the interpreter's frame of the block, pushed where the
     /// compile laid its scope, holds it in when the home's frame is
     /// divorced -- the baseline's `Return` reads its value from its frame
-    /// word after the divorce too (`sends::return_from`). The frame register stands at the physical
-    /// register 0, as at every end that goes on nowhere.
+    /// word after the divorce too (`sends::return_from`).
     fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
         body.macro_assembler
             .store_physical_register(register, value);
@@ -1805,9 +1775,7 @@ impl Emitter<'_> {
     /// The `^` at `register` of an inlined block whose home is the body's own
     /// scope, as the frame node it is where blocks share registers with the
     /// code (`build::build_inlined_copy`): the value kept in the scope's own
-    /// register, which no block names, while the leaf divorces the frame. The
-    /// frame register stands at the inlined scope's
-    /// register 0, from where it moves back.
+    /// register, which no block names, while the leaf divorces the frame.
     fn return_from_block(body: &mut BodyAssembler, own: &ScopeFacts, register: u16) -> Lowering {
         let value = body.operand(register);
         let through = body.macro_assembler.roles().leaf_result;
@@ -1815,7 +1783,7 @@ impl Emitter<'_> {
         let value = body.macro_assembler.operand_in_register(value, through);
         body.macro_assembler
             .store_physical_register(register, value);
-        Self::shift_to(body, 0);
+        body.macro_assembler.set_scope_offset(0);
         body.enter_scope(own);
         // The leaf ends the frame: nothing goes on in it or reads its
         // registers through the address.
@@ -1830,8 +1798,8 @@ impl Emitter<'_> {
     }
 
     /// A frame node: the instruction by the template the baseline's arm for
-    /// it emits, with nothing held, the frame register at the register 0 of
-    /// the node's scope and the scope's facts, handed where each value it
+    /// it emits, with nothing held, its registers numbered in the node's scope,
+    /// with the scope's facts, handed where each value it
     /// reads lies and where its result goes (`BodyAssembler::operands`).
     #[expect(
         clippy::too_many_arguments,
@@ -1858,7 +1826,7 @@ impl Emitter<'_> {
         body.macro_assembler.hold_values(&[], &[]);
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
-        Self::shift_to(body, offset);
+        body.macro_assembler.set_scope_offset(offset);
         body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
@@ -1892,19 +1860,7 @@ impl Emitter<'_> {
             let label = match block.end {
                 End::FrameJump {
                     target: entered, ..
-                } if index + 1 == block.nodes.len() => {
-                    let entered = self.labels[entered.index()];
-                    // A block is entered with the frame register at the
-                    // physical register 0.
-                    if offset == 0 {
-                        entered
-                    } else {
-                        let trampoline = body.macro_assembler.assembler().label();
-                        self.trampolines
-                            .push((trampoline, i32::from(offset), entered));
-                        trampoline
-                    }
-                }
+                } if index + 1 == block.nodes.len() => self.labels[entered.index()],
                 // Only the frame node a `FrameJump` ends on jumps elsewhere:
                 // a mirror send's failure that some later change left
                 // before another node would go on after the template
@@ -1967,6 +1923,7 @@ impl Emitter<'_> {
         body.operands.clear();
         body.result = None;
         body.macro_assembler.assembler().bind(after);
+        body.macro_assembler.set_scope_offset(0);
         body.enter_scope(&own);
         body.macro_assembler.set_site(Site::Undescribed);
     }
@@ -1988,12 +1945,6 @@ impl Emitter<'_> {
             }
         };
         let block = graph.block(block_id);
-        // Every block is entered with the frame register at the physical
-        // register 0; a trap and an end that never goes on leave it where
-        // the last frame node did, from where the exit moves it back.
-        if !matches!(block.end, End::Trap { .. } | End::Frame) {
-            Self::shift_to(body, 0);
-        }
         match &block.end {
             End::Jump(target) => {
                 if let Some(head) = poll_target(graph, block_id) {
@@ -2273,7 +2224,6 @@ impl Emitter<'_> {
         );
         self.traps.push(Trap {
             label,
-            shift: body.macro_assembler.frame_shift(),
             point,
             position,
             scope,
@@ -2298,7 +2248,6 @@ impl Emitter<'_> {
                 "internal: a trap runs again the instruction its point stops at"
             );
             self.record_position(body, Some((trap.scope, trap.program_counter)));
-            body.macro_assembler.assume_frame_shift(trap.shift);
             body.macro_assembler.set_site(Self::site_of(trap.point));
             match trap.exit {
                 TrapExit::Speculation { site } => {
@@ -2308,12 +2257,8 @@ impl Emitter<'_> {
                     let exit = body
                         .macro_assembler
                         .exit_naming_its_address(ExitKind::EdenFull, trap.program_counter);
-                    // The frame register stands at the frame's own register
-                    // 0 at every exit.
                     let resume = body.macro_assembler.assembler().label();
                     body.macro_assembler.assembler().bind(resume);
-                    body.macro_assembler.assume_frame_shift(0);
-                    body.macro_assembler.shift_frame(trap.shift);
                     body.macro_assembler.assembler().jump(again);
                     self.stands.push(EmittedStandingExit {
                         exit,
@@ -2339,7 +2284,6 @@ impl Emitter<'_> {
             let innermost = &self.metadata.points[poll.point].scopes[0];
             let position = Some((innermost.scope, innermost.program_counter));
             self.record_position(body, position);
-            body.macro_assembler.assume_frame_shift(0);
             body.macro_assembler.set_site(Self::site_of(poll.point));
             let program_counter = self.metadata.points[poll.point].scopes[0].program_counter;
             let exit = body
@@ -2386,7 +2330,6 @@ impl Emitter<'_> {
             let entry = body.macro_assembler.assembler().label();
             body.macro_assembler.assembler().bind(entry);
             // The run loop enters the physical frame at its register 0.
-            body.macro_assembler.assume_frame_shift(0);
             // The registers the values at the head lie in, its phis' among
             // them, are no temporary's.
             self.hold(body, self.allocation.positions.phi_definition(head));
@@ -2483,19 +2426,6 @@ impl Emitter<'_> {
             assembler.trap();
         }
         assembler.bind(decoded);
-    }
-
-    /// Each template's jump into a block made with the frame register at
-    /// an inlined scope's register 0: the frame register moved back, then
-    /// the block.
-    fn emit_trampolines(&mut self, body: &mut BodyAssembler) {
-        for (label, shift, block) in std::mem::take(&mut self.trampolines) {
-            body.macro_assembler.assembler().bind(label);
-            self.record_position(body, None);
-            body.macro_assembler.assume_frame_shift(shift);
-            body.macro_assembler.shift_frame(-shift);
-            body.macro_assembler.assembler().jump(block);
-        }
     }
 }
 
@@ -3401,6 +3331,61 @@ mod tests {
             }
         );
         assert!(held.contains(&(14, small_integer(7))), "{held:x?}");
+    }
+
+    /// A send's arguments -- one the frame's caller laid, one the code
+    /// computed, a constant and one twice -- are each stored once, into the
+    /// frame's last words, where its callee reads them, and the slots the
+    /// interpreter would place them on are written by nothing.
+    // spec: vm.machine.raw-area
+    #[test]
+    fn an_argument_is_stored_once_where_its_callee_reads_it() {
+        const PLACED: u16 = 20;
+        let mut snapshot = test_snapshot_with_arguments(
+            vec![
+                literal(16, 7),
+                Instruction::SendPublic {
+                    selector: crate::Symbol::NEW,
+                    receiver_register: 0,
+                    argument_base: PLACED,
+                    argument_sources: vec![1],
+                    destination: 17,
+                    call_site: crate::bytecode::CallSite { number: 0 },
+                },
+                Instruction::SendPublic {
+                    selector: crate::Symbol::intern("one:two:three:four:"),
+                    receiver_register: 0,
+                    argument_base: PLACED,
+                    argument_sources: vec![1, 17, 16, 17],
+                    destination: 17,
+                    call_site: crate::bytecode::CallSite { number: 1 },
+                },
+                Instruction::Return { register: 17 },
+            ],
+            2,
+        );
+        snapshot.feedback_base = FeedbackBase::from_raw(0);
+        crate::jit::optimizing::ran_site(&mut snapshot, 1, 0);
+        crate::jit::optimizing::ran_site(&mut snapshot, 2, 1);
+        for abi in [Abi::Aapcs64, Abi::Windows64, Abi::SystemV] {
+            crate::jit::macro_assembler::frame_stores::take();
+            let optimized = compile(
+                &snapshot,
+                MacroAssembler::new(abi),
+                BodyRole::Method,
+                false,
+                Speculation::Traps,
+            )
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+            let stored = crate::jit::macro_assembler::frame_stores::take();
+            let extent = u16::try_from(optimized.layout.extent).expect("a small frame");
+            let stores_of = |word: u16| stored.iter().filter(|each| **each == word).count();
+            let handed: Vec<usize> = (extent - 4..extent).map(stores_of).collect();
+            // The first send's one argument lies in the last word too.
+            assert_eq!(handed, [1, 1, 1, 2], "{abi:?}: {stored:?}");
+            let on_the_slots: Vec<usize> = (PLACED..PLACED + 4).map(stores_of).collect();
+            assert_eq!(on_the_slots, [0; 4], "{abi:?}: {stored:?}");
+        }
     }
 
     /// Every body of the corpus and of the shipped library, every site

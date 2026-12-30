@@ -6,10 +6,11 @@
 //! entered by a transfer and by a resumption alone
 //! (`baseline::BodyCopy`).
 //!
-//! Every value stays in its frame register across a send, so a compiled
-//! frame's registers are the interpreter's at every send, and the callee
-//! lies on the send's argument slots as the interpreter's push lays it:
-//! its arguments are those slots, its header follows them, and the call
+//! In baseline code every value stays in its frame register across a send, so
+//! its frame's registers are the interpreter's at every send, and the callee
+//! lies on the send's argument slots as the interpreter's push lays it.
+//! Optimized code has those slots at the end of its frame (`callee_slot`). The
+//! callee's arguments are the slots, its header follows them, and the call
 //! writes the header's receiver and current class, which nothing can
 //! derive later, and the callee's prologue the guard and the entered
 //! level of code that addresses its own slots, which its own-slot
@@ -112,8 +113,8 @@ pub(super) fn prologue(
     let machine_words = roles.idiom_scratch;
     let (depth, scratch, spare) = (roles.depth_count, roles.frame_extent, roles.stack_end);
     let word = |name| MacroAssembler::machine_word(machine_words, name);
-    // Optimized code's frame reaches as far as its deepest inlined scope's,
-    // its raw area and the arguments it lays past that.
+    // Optimized code's frame reaches past its deepest inlined scope's
+    // registers, its slots and the arguments of its calls.
     let frame_end = register_count(macro_assembler.frame_layout().extent);
     let deepest_chain = i32::from(body.deepest_chain);
     macro_assembler.load_machine_words(machine_words);
@@ -663,9 +664,7 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
     trap_if_reified(
         macro_assembler,
         argument_count,
-        // The operand tests alone lower a return at an inlined scope's
-        // registers, by which no stretch's entry is known.
-        body.optimized && !body.reifies && macro_assembler.frame_shift() == 0,
+        body.optimized && !body.reifies,
     );
     macro_assembler.restore_return_address(argument_count);
     let assembler = macro_assembler.assembler();
@@ -825,8 +824,8 @@ pub(super) fn store_program_counter(body: &mut BodyAssembler) {
 /// The argument placement of a send whose sources are not all its slots:
 /// each source moved into its slot.
 struct Placement {
-    /// Each source with the slot it goes into, a register of the frame.
-    moves: Vec<(Operand, u16)>,
+    /// Each source with the word of the frame it goes into.
+    moves: Vec<(Operand, FrameSlot)>,
     /// Whether more sources lie in slots than the placement has registers
     /// to hold and a move writes one another move reads, so that the moves
     /// can be made neither at once nor one after another.
@@ -835,20 +834,20 @@ struct Placement {
 
 impl Placement {
     /// The moves of the registers `sources` of the code `body` lowers from
-    /// where their values lie into the slots from `argument_base`. A source
-    /// that lies in its slot needs none.
-    fn of_arguments(body: &BodyAssembler, argument_base: u16, sources: &[u16]) -> Placement {
-        let moves: Vec<(Operand, u16)> = (argument_base..)
+    /// where their values lie into the words from `first` on, where their
+    /// callee takes them (`callee_slot`). A source that lies in its word needs
+    /// none.
+    fn of_arguments(body: &BodyAssembler, first: FrameSlot, sources: &[u16]) -> Placement {
+        let moves: Vec<(Operand, FrameSlot)> = (first.0..)
+            .map(FrameSlot)
             .zip(sources)
             .map(|(slot, source)| (body.operand(*source), slot))
-            .filter(|(source, slot)| {
-                *source != Operand::Slot(body.macro_assembler.frame_operand_slot(*slot))
-            })
+            .filter(|(source, slot)| *source != Operand::Slot(*slot))
             .collect();
-        let slots = |(source, _): &&(Operand, u16)| matches!(source, Operand::Slot(_));
+        let slots = |(source, _): &&(Operand, FrameSlot)| matches!(source, Operand::Slot(_));
         let in_slots = moves.iter().filter(slots).count();
         let overlaps = moves.iter().any(|(_, slot)| {
-            let written = Operand::Slot(body.macro_assembler.frame_operand_slot(*slot));
+            let written = Operand::Slot(*slot);
             moves
                 .iter()
                 .any(|(source, other_slot)| *source == written && other_slot != slot)
@@ -867,8 +866,8 @@ impl Placement {
 /// the machine words, before the placement may write a register they are
 /// loaded into; of the arguments, the leaf is handed the address they start
 /// at: where they lie, if that is in order in consecutive words of the
-/// frame, as one argument in a slot always does, and otherwise the send's
-/// argument slots, into which they are placed as any send's are.
+/// frame, as one argument in a slot always does, and otherwise where a callee
+/// would take them, into which they are placed as any send's are.
 pub(super) fn send_mirror(
     body: &mut BodyAssembler,
     operands: [u16; 2],
@@ -882,14 +881,12 @@ pub(super) fn send_mirror(
         .collect();
     let (start, placement) = match consecutive_slots(&sources) {
         Some(first) => (first, None),
-        None => (
-            body.macro_assembler.frame_operand_slot(argument_base),
-            Some(Placement::of_arguments(
-                body,
-                argument_base,
-                argument_sources,
-            )),
-        ),
+        None => {
+            let count = crate::heap::register_number(argument_sources.len());
+            let first = callee_slot(&body.macro_assembler, argument_base, count);
+            let placement = Placement::of_arguments(body, first, argument_sources);
+            (first, Some(placement))
+        }
     };
     if placement
         .as_ref()
@@ -1017,13 +1014,16 @@ pub(super) fn send_public(
     destination: u16,
     call_site: CallSite,
 ) -> Lowering {
-    let writes_the_receiver = (argument_base..)
-        .zip(argument_sources)
-        .any(|(slot, source)| slot == receiver_register && *source != slot);
-    let past_the_slots =
-        usize::from(receiver_register) >= usize::from(argument_base) + argument_sources.len();
-    if writes_the_receiver || past_the_slots {
-        return Lowering::Exit;
+    // Optimized code's calls write no word a value lies in.
+    if !body.macro_assembler.frame_layout().passes_at_the_end {
+        let writes_the_receiver = (argument_base..)
+            .zip(argument_sources)
+            .any(|(slot, source)| slot == receiver_register && *source != slot);
+        let past_the_slots =
+            usize::from(receiver_register) >= usize::from(argument_base) + argument_sources.len();
+        if writes_the_receiver || past_the_slots {
+            return Lowering::Exit;
+        }
     }
     let receiver = Receiver::Operand(body.operand(receiver_register));
     send_through_cell(
@@ -1113,9 +1113,9 @@ pub(super) fn send_super(
 /// decides (`docs/design/execution.md`, "Sends in machine code"): its
 /// arguments placed where its callee lies -- `slots`, the argument slots
 /// and the registers their sources are, or, for `InitializeInstance`,
-/// `None`, the factory's own arguments copied above its window, where
-/// `Mutator::push_above` pushes the initializer, once the stack is found to
-/// have room for them -- then the initializer leaf (`Leaf::Initializer`),
+/// `None`, the factory's own arguments, which baseline code copies above its
+/// window, where `Mutator::push_above` pushes the initializer, once the stack
+/// is found to have room for them -- then the initializer leaf (`Leaf::Initializer`),
 /// which decides the invocation as `vm.rs`'s arm does and answers the callee's
 /// machine entry, compiling it at its second entry, with its receiver, its
 /// level and its kind handed over in the machine words; or, for a decision
@@ -1151,19 +1151,27 @@ pub(super) fn initialize(
 ) -> Lowering {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
-    let above_the_window = slots.is_none();
+    let passes_at_the_end = body.macro_assembler.frame_layout().passes_at_the_end;
+    let above_the_window = slots.is_none() && !passes_at_the_end;
     let (argument_base, count) = match slots {
         Some((argument_base, sources)) => {
             let Ok(count) = u16::try_from(sources.len()) else {
                 return Lowering::Exit;
             };
-            let placement = Placement::of_arguments(body, argument_base, sources);
+            let first = callee_slot(&body.macro_assembler, argument_base, count);
+            let placement = Placement::of_arguments(body, first, sources);
             if placement.impossible {
                 return Lowering::Exit;
             }
             place(&mut body.macro_assembler, &placement);
-            lay_past_the_raw_area(body, argument_base, count);
             (argument_base, count)
+        }
+        None if passes_at_the_end => {
+            let sources: Vec<u16> = (0..argument_count).collect();
+            let first = callee_slot(&body.macro_assembler, body.window_end, argument_count);
+            let placement = Placement::of_arguments(body, first, &sources);
+            place(&mut body.macro_assembler, &placement);
+            (body.window_end, argument_count)
         }
         None => {
             let argument_base = body.window_end;
@@ -1394,24 +1402,27 @@ fn call_loaded(
 }
 
 /// The call of the callee at the address in `target`, its `count`
-/// arguments laid from the register `argument_base` on, and past the raw
-/// area of a frame that has one (`lay_past_the_raw_area`): the frame
-/// register at the callee's register 0 and the stack pointer where the call
-/// pushes the return address into the word past the arguments
-/// (`MacroAssembler::stand_at_call`), for the call alone; after it both are
-/// where they were. `annotation` names the callee in a listing.
+/// arguments laid from the register `argument_base` on, or at the end of a
+/// frame that passes them there (`callee_slot`): the frame register at the
+/// callee's register 0 and the stack pointer where the call pushes the return
+/// address into the word past the arguments (`MacroAssembler::stand_at_call`)
+/// -- where it stands all along where they end at the frame's extent --, for
+/// the call alone; after it both are where they were. `annotation` names the
+/// callee in a listing.
 fn call_on_slots(
     body: &mut BodyAssembler,
     (argument_base, count): (u16, u16),
     target: Register,
     annotation: Annotation,
 ) {
-    let callee = callee_register(&body.macro_assembler, argument_base);
-    let slots = register_displacement(callee);
     let macro_assembler = &mut body.macro_assembler;
+    let callee = callee_slot(macro_assembler, argument_base, count);
+    let slots = register_displacement(i32::from(callee.0));
     let frame = macro_assembler.roles().frame;
     macro_assembler.assembler().add_immediate(frame, slots);
-    macro_assembler.stand_at_call(count);
+    if !macro_assembler.frame_layout().passes_at_the_end {
+        macro_assembler.stand_at_call(count);
+    }
     body.call_send(target, Some(annotation));
     let macro_assembler = &mut body.macro_assembler;
     macro_assembler.assembler().add_immediate(frame, -slots);
@@ -1419,53 +1430,26 @@ fn call_on_slots(
     #[cfg(test)]
     macro_assembler.fill_unlisted_words();
     #[cfg(debug_assertions)]
-    give_back_dead_registers(body, argument_base.saturating_add(count));
+    give_back_dead_registers(body, (argument_base, count));
 }
 
-/// The register, counted from where the frame register stands, a callee
-/// laid on the slots from `argument_base` on has its register 0 at: the
-/// first slot, or past the raw area of a frame that has one, whose words no
-/// callee may lie over (`r[vm.machine.raw-area]`).
-fn callee_register(macro_assembler: &MacroAssembler, argument_base: u16) -> i32 {
-    let past = macro_assembler.frame_layout().callee_past_the_raw_area();
-    past.map_or(i32::from(argument_base), |past| {
-        register_count(past) - macro_assembler.frame_shift()
-    })
-}
-
-/// The register `register` from where the frame register stands, of a callee
-/// past a raw area, which may lie past every number a register has.
-fn callee_slot(macro_assembler: &MacroAssembler, register: i32) -> Memory {
-    Memory {
-        base: macro_assembler.roles().frame,
-        displacement: register_displacement(register),
-    }
-}
-
-/// The `count` arguments in the slots from `argument_base` on copied to
-/// where a callee of a frame with a raw area takes them
-/// (`callee_register`), the slots keeping them as after every send; nothing
-/// for any other frame. Clobbers the first placement register.
-fn lay_past_the_raw_area(body: &mut BodyAssembler, argument_base: u16, count: u16) {
-    let macro_assembler = &mut body.macro_assembler;
-    let callee = callee_register(macro_assembler, argument_base);
-    if callee == i32::from(argument_base) {
-        return;
-    }
-    let value = macro_assembler.roles().placement[0];
-    for argument in 0..count {
-        macro_assembler.load_frame_register(value, argument_base + argument);
-        let slot = callee_slot(macro_assembler, callee + i32::from(argument));
-        macro_assembler
-            .assembler()
-            .store(Width::Word64, slot, value);
+/// The word of the frame register 0 of a callee taking `count` arguments lies
+/// at, the first of them if it takes any: that many before the end of a frame
+/// that passes them there (`FrameLayout::callee_register`), and otherwise the
+/// first of the slots from `argument_base` on.
+fn callee_slot(macro_assembler: &MacroAssembler, argument_base: u16, count: u16) -> FrameSlot {
+    match macro_assembler.frame_layout().callee_register(count) {
+        Some(register) => FrameSlot(
+            u16::try_from(register)
+                .expect("internal: a frame of optimized code is numbered in 16 bits"),
+        ),
+        None => macro_assembler.frame_operand_slot(argument_base),
     }
 }
 
 /// `InitializeInstance`'s placement: the factory's own arguments, its
 /// `argument_count` first registers, copied from where they lie into the
-/// registers from `argument_base`, its window's end -- or past the raw area
-/// of a frame that has one, whose prologue made sure of the room --, once the
+/// registers from `argument_base`, its window's end, once the
 /// activation stack's ordinary room is found to reach past them -- the room
 /// the callee's prologue checks for its whole frame only after they are
 /// written -- and an exit that re-executes the instruction otherwise, nothing
@@ -1479,17 +1463,6 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let value = roles.placement[0];
-    let callee = callee_register(macro_assembler, argument_base);
-    if callee != i32::from(argument_base) {
-        for (register, argument) in (callee..).zip(arguments) {
-            let value = macro_assembler.operand_in_register(argument, value);
-            let slot = callee_slot(macro_assembler, register);
-            macro_assembler
-                .assembler()
-                .store(Width::Word64, slot, value);
-        }
-        return;
-    }
     let extent = roles.frame_extent;
     let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
@@ -1593,7 +1566,8 @@ fn send_through_cell(
     let Ok(count) = u16::try_from(argument_sources.len()) else {
         return Lowering::Exit;
     };
-    let placement = Placement::of_arguments(body, argument_base, argument_sources);
+    let first = callee_slot(&body.macro_assembler, argument_base, count);
+    let placement = Placement::of_arguments(body, first, argument_sources);
     if placement.impossible {
         return Lowering::Exit;
     }
@@ -1626,8 +1600,6 @@ fn send_through_cell(
         }
     }
     place(macro_assembler, &placement);
-    lay_past_the_raw_area(body, argument_base, count);
-    let macro_assembler = &mut body.macro_assembler;
     let polymorphic_stub = macro_assembler.block_word(BlockWord::PolymorphicStub);
     let cell_word = |displacement: i32| Memory {
         base: cells,
@@ -1779,16 +1751,24 @@ fn send_through_cell(
 /// sender's own window is what its code can read; past it lie the
 /// registers of a frame below, which its own callee's return, compiled
 /// or popped by the loop, poisons in turn before that frame runs again.
-/// The value register is left alone.
+/// Of a frame that passes its arguments at its end the callee had those
+/// words alone. The value register is left alone.
 #[cfg(debug_assertions)]
-fn give_back_dead_registers(body: &mut BodyAssembler, callee_header: u16) {
-    let window_end = body.window_end;
+fn give_back_dead_registers(body: &mut BodyAssembler, (argument_base, count): (u16, u16)) {
+    let layout = body.macro_assembler.frame_layout();
+    let given_back = match layout.callee_register(count) {
+        Some(callee) => {
+            crate::heap::register_number(callee as usize)
+                ..crate::heap::register_number(layout.extent as usize)
+        }
+        None => argument_base.saturating_add(count)..body.window_end,
+    };
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let poison = roles.poison;
     let assembler = macro_assembler.assembler();
     assembler.move_immediate(poison, crate::heap::Word::DEAD_REGISTER_BITS);
-    for register in callee_header..window_end {
+    for register in given_back {
         assembler.store(Width::Word64, frame_slot(roles.frame, register), poison);
     }
 }
@@ -1822,7 +1802,7 @@ fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
             held.push((register, *slot));
         }
         for (register, slot) in held {
-            macro_assembler.store_frame_register(slot, register);
+            macro_assembler.store_physical_register(slot.0, register);
         }
     } else {
         let [through, ..] = macro_assembler.roles().placement;
@@ -1831,14 +1811,12 @@ fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
                 continue;
             }
             let register = macro_assembler.operand_in_register(*source, through);
-            macro_assembler.store_frame_register(*slot, register);
+            macro_assembler.store_physical_register(slot.0, register);
         }
     }
-    let [through, ..] = macro_assembler.roles().placement;
     for (source, slot) in &placement.moves {
-        if let Operand::Constant(_) = source {
-            let register = macro_assembler.operand_in_register(*source, through);
-            macro_assembler.store_frame_register(*slot, register);
+        if let Operand::Constant(word) = source {
+            macro_assembler.store_physical_word(slot.0, *word);
         }
     }
 }

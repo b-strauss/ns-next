@@ -13211,16 +13211,18 @@ section are to the generated C under
   2026-12-08; `r[vm.machine.raw-area]`). An unboxed float then lives across a
   send without being tagged or boxed; with only tagged spills, a float outside
   the `SmallFloat64` range kept across a call in a hot loop would allocate a box
-  on every iteration. A send's callee lies on its sending scope's argument slots
-  and covers every word above them, so code with a raw area lays every callee
-  past the area instead, its arguments copied there
-  (`FrameLayout::callee_past_the_raw_area`). The callee's caller word then names
-  a top before the callee's start, a negative distance
-  (`frames::caller_link_word`), and the collector, which finds a frame's end by
-  its body and its start by its header, passes the words between over
-  (`Heap::trace_stack`); the exit's walk reads the area and writes its values
-  into their frame words ("Numbers", under "The optimizing JIT"). Maglev spills
-  its untagged values to the machine stack beside its tagged ones
+  on every iteration. Past the area an optimized frame ends with room for the
+  arguments of any call its code makes: a call stores each argument once, into
+  the frame's last words, where its callee reads it
+  (`FrameLayout::callee_register`), and no callee's words lie over the frame's,
+  as HotSpot's compiled frames end with their outgoing arguments
+  (`opto/matcher.cpp:329`, `_out_arg_limit`) and V8's push theirs past the spill
+  slots. The callee's caller word then names a top before the callee's start, a
+  negative distance (`frames::caller_link_word`), and the collector, which finds
+  a frame's end by its body and its start by its header, passes the words
+  between over (`Heap::trace_stack`); the exit's walk reads the area and writes
+  its values into their frame words ("Numbers", under "The optimizing JIT").
+  Maglev spills its untagged values to the machine stack beside its tagged ones
   (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its oop
   maps. Baseline code has none, and optimized code one only where a value needs
   a slot.
@@ -13252,13 +13254,12 @@ whose reification wrote it then ("Returns" below). Everything it writes is
 derived: a return address names a call site, the call site its code and program
 counter and where it lays its callee, so that the callee's register 0 and the
 call give the caller's (`materialize::caller_of`, the one place that knows a
-caller's position), and the caller word follows. A callee lies on its send's
-argument slots, counted from the register 0 of the scope that sends -- in an
-inlined scope that scope's window in the physical frame --, a block entered
-through a closure stub past the arguments besides, a passed level's initializer
-on the slots though it takes no argument. The walk begins at the frame register
-an exit hands over, which the exiting code moves back from an inlined scope's
-register 0 to its frame's own, and which a refused call leaves where the callee
+caller's position), and the caller word follows. A callee of baseline code lies
+on its send's argument slots, one of optimized code on the arguments at the end
+of its caller's frame, a block entered through a closure stub past the
+arguments, a passed level's initializer on them though it takes none. The walk
+begins at the frame register an exit hands over, which stands at the frame's own
+register 0 in every scope, and which a refused call leaves where the callee
 would lie; it ends at the frame whose register 0 the entry gave the frame
 register (the block's `RegisterBase`; `materialize::entry_registers`). Each
 frame's return address it reads from the frame's own header, whose place its
@@ -13803,7 +13804,7 @@ hands its values on without a move on the way back.
       +--------------------------------------------+  Graph::raw_start
       | slots: tagged words and doubles            |  one a value
       +--------------------------------------------+
-      | the callee's receiver and arguments, ...   |  copied there at each call
+      | the arguments of a call                    |  stored there once by each
       +--------------------------------------------+
 ```
 
@@ -14763,11 +14764,11 @@ current class, the other, is bound only where a frame node reads it (below) --,
 and with it end the sender's bindings of the registers the callee is laid over
 (`r[vm.machine.inlined-callee-ends-sender-bindings]`): no description names them
 there. None of it stores anything: the scope's words of the window are written
-by an exit alone, but for the two an own slot's access reads (below). The frame
-register moves only around a scope's frame nodes, to its register 0
-(`MacroAssembler::shift_frame`), so every baseline template runs unchanged and a
-scope without a frame node costs nothing; a simple node addresses a physical
-register at any shift.
+by an exit alone, but for the two an own slot's access reads (below). Around a
+scope's frame nodes the macro assembler numbers a template's registers from the
+scope's register 0 (`MacroAssembler::set_scope_offset`), which emits nothing, so
+every baseline template runs unchanged there; the frame register stays where it
+is.
 
 **The current class is computed only before a frame node** of the scope
 (`r[vm.machine.inlined-scope-current-class]`; `Node::CurrentClass`, from the
@@ -16122,9 +16123,9 @@ solves for every node after such a merge (below, and
    room is part of the frame's extent, which the prologue compares with the
    activation stack's ordinary end in the one check every push makes
    (`FrameLayout`), and a return gives it back with the frame. It holds the
-   tagged words that live across a call beside the doubles. Every callee of such
-   a frame is laid past the area, its arguments copied there, since a callee on
-   its sender's slots covers every word above them; the walk of the collector
+   tagged words that live across a call beside the doubles. The arguments of a
+   call are stored past the area, at the frame's end, since a callee on its
+   sender's slots would cover every word above them; the walk of the collector
    passes the area over ("Where a compiled frame lives", under "The
    deoptimization contract"). An entry at a push or a loop's head puts the stack
    pointer at the frame's extent and asks whether the frame fits
@@ -16434,8 +16435,7 @@ it costs:
 
 - a safepoint that needs the interpreter's frames rebuilds every one, after
   which they go on in slower code until they find a way back;
-- a frame has room for the window and for the slots, and a call copies its
-  arguments past both.
+- a frame has room for the window and for the slots.
 
 ### The ten decisions
 
@@ -18429,21 +18429,21 @@ sends and the inline caches in machine code.
   vacant entry and everywhere there is no zone. So the cell copies what
   the lookup decided, and the JIT's state -- which stubs the zone has,
   whether a body has code, which copies it has -- is all it adds.
-- **A send** (`jit/sends.rs`): `SendPublic`, `SendLexical` and
-  `SendSuper` with a cached call site load their receiver -- a lexical
-  send's enclosing object by the lexical chain, a `super` send's `self`
-  -- place their arguments into the send's slots, load the guard the
-  interpreter's key compares (the receiver's dispatch id, a private
-  lexical site's N's and a `super` site's S's application word), compare
-  it with the site's cell and on a hit walk the cell's level up the
-  chain from its start and call through the cell's entry address, the
-  frame register moved to the callee's register 0 on the send's slots.
-  A send whose call site is `CallSite::UNCACHED` -- every send of the
-  reference lowering -- and a body-less declaration's own lexical sends
-  exit, so that the oracle stays interpreted at its sends. On a guard
-  mismatch the send calls the polymorphic stub with the site's cell's
-  address, the compared guard, the selector's index above the rule's tag
-  and the chain's start (`jit/targets.rs`'s module documentation).
+- **A send** (`jit/sends.rs`): `SendPublic`, `SendLexical` and `SendSuper` with
+  a cached call site load their receiver -- a lexical send's enclosing object by
+  the lexical chain, a `super` send's `self` -- place their arguments into the
+  send's slots, load the guard the interpreter's key compares (the receiver's
+  dispatch id, a private lexical site's N's and a `super` site's S's application
+  word), compare it with the site's cell and on a hit walk the cell's level up
+  the chain from its start and call through the cell's entry address, the frame
+  register moved to the callee's register 0 on the send's slots, or in optimized
+  code on the arguments at the frame's end. A send whose call site is
+  `CallSite::UNCACHED` -- every send of the reference lowering -- and a
+  body-less declaration's own lexical sends exit, so that the oracle stays
+  interpreted at its sends. On a guard mismatch the send calls the polymorphic
+  stub with the site's cell's address, the compared guard, the selector's index
+  above the rule's tag and the chain's start (`jit/targets.rs`'s module
+  documentation).
 - **The callee writes its own header places**
   (`r[vm.machine.call-writes-receiver-and-class]`; decided on
   2026-10-28): the call hands the callee's receiver and current class in fixed
@@ -18923,16 +18923,15 @@ sends and the inline caches in machine code.
   `Heap::real_safepoint_requested`, clearing the compiled bit of a frame it
   would have resumed.
 - **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror` and
-  exits for every other row. A row is leaf-safe
-  (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`); each row says so,
-  the default is the exit, and every row marked leaf-safe is listed with the reason in
-  `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf is handed the
-  mirror and the subject, through the machine words, and the address the
-  arguments start at: where they lie, when they lie in consecutive words
-  of the frame in their order, and otherwise the send's argument slots,
-  into which the template places them (`sends::send_mirror`), as the
-  interpreter's `vm::argument_window` does, so a row
-  that declines or is refused may have written those slots -- which nothing
+  exits for every other row. A row is leaf-safe (`r[vm.machine.leaf-contract]`;
+  `MachineCall::Leaf`); each row says so, the default is the exit, and every row
+  marked leaf-safe is listed with the reason in `AUDITED_LEAF_ROWS`
+  (`tests/jit.rs`). The mirror leaf is handed the mirror and the subject,
+  through the machine words, and the address the arguments start at: where they
+  lie, when they lie in consecutive words of the frame in their order, and
+  otherwise where a callee would take them, into which the template places them
+  (`sends::send_mirror`), as the interpreter's `vm::argument_window` does, so a
+  row that declines or is refused may have written those slots -- which nothing
   reads after the send but the send itself, re-executed -- and nothing else.
 
 Open: [issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md),
@@ -19427,19 +19426,19 @@ runtime and back (`genSmalltalkToCStackSwitch`, `cogitX64SysV.c:9078-9088`).
 Why the frames and their addresses share a stack, "Standing optimized
 frames" says, decision 3.
 
-- **Where the stack pointer stands on x64.** At a frame's *extent*: the
-  last word of its registers, its inlined scopes' and its raw area
-  (`FrameLayout`, `MacroAssembler::stand_at_extent`), so that what a
-  signal or a fault writes below it reaches no word of a frame. A send
-  sets it to its last argument, so that `call` writes the address right
-  past it, into the callee's word; the callee's prologue, once it has
-  checked the depth and the stack's end, sets it to its own extent; a
-  return sets it to the callee's word and returns; and the code after the
-  call sets it back to the caller's extent. Each is computed from the
-  frame register, so no value has to be kept. A frame the run loop pushed
-  stands at the stack's top until its first call, which is as good, since
-  no word past the top is any frame's. In a debug build every exit
-  compares the stack pointer with the extent (`jit::verify_stands_at_extent`).
+- **Where the stack pointer stands on x64.** At a frame's *extent*: the last
+  word of its registers, its inlined scopes', its slots and the arguments of its
+  calls (`FrameLayout`, `MacroAssembler::stand_at_extent`), so that what a
+  signal or a fault writes below it reaches no word of a frame. A send sets it
+  to its last argument, so that `call` writes the address right past it, into
+  the callee's word; the callee's prologue, once it has checked the depth and
+  the stack's end, sets it to its own extent; a return sets it to the callee's
+  word and returns; and the code after the call sets it back to the caller's
+  extent. Each is computed from the frame register, so no value has to be kept.
+  A frame the run loop pushed stands at the stack's top until its first call,
+  which is as good, since no word past the top is any frame's. In a debug build
+  every exit compares the stack pointer with the extent
+  (`jit::verify_stands_at_extent`).
 - **Nothing reads a frame after its return**
   (`r[vm.machine.returned-frame-never-read]`). From the moment the stack
   pointer goes to the returning frame's word until the entry stub has loaded
@@ -19506,18 +19505,17 @@ frames" says, decision 3.
     the address of its own next operation into the entered frame's word and
     jumps there with the stack pointer at the frame's end, through a `call` on
     x64 and a `bl` on AArch64, so that the processor's predictor stays balanced.
-- **Four callees do not lie on the slots of the send that calls them**,
-  and their address moves with them. An initializer of a level that an
-  invocation reaches past ones that run nothing takes none of the
-  arguments: its header begins where the slots do, and its prologue moves
-  the address there, leaving nil in the word it came from. A block called
-  through a closure stub lies past the slots, its arguments copied there,
-  and the stub moves the address and the stack pointer before it copies
-  them, whose first may lie in the very word (`targets.rs`). The handler of a
-  message not understood, which the interpreter runs above the compiled sender,
-  lies past the slots too (`interpreted_calls.rs`;
-  `r[vm.activation.only-senders-callee-on-slots]`). And a callee
-  of a frame with a raw area lies past the area ("Where a compiled frame
+- **Four callees do not lie on the slots of the send that calls them**, and
+  their address moves with them. An initializer of a level that an invocation
+  reaches past ones that run nothing takes none of the arguments: its header
+  begins where the slots do, and its prologue moves the address there, leaving
+  nil in the word it came from. A block called through a closure stub lies past
+  the slots, its arguments copied there, and the stub moves the address and the
+  stack pointer before it copies them, whose first may lie in the very word
+  (`targets.rs`). The handler of a message not understood, which the interpreter
+  runs above the compiled sender, lies past the slots too
+  (`interpreted_calls.rs`; `r[vm.activation.only-senders-callee-on-slots]`). The
+  slots of a frame of optimized code are its last words ("Where a compiled frame
   lives", under "The deoptimization contract").
 - **A refused call leaves no address behind.** The prologue, a stub or a
   leaf that refuses a push leaves through `ExitKind::PushRefused`, and the

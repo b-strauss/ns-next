@@ -387,13 +387,13 @@ const CALLER_OFFSET_BITS: u32 = 31;
 /// frame was pushed at -- its caller's window end or past it -- lies above
 /// the frame's start, a signed number: 30, so that the word is a
 /// `SmallInteger`. A frame is pushed at the top, so that the distance is
-/// 0; on its caller's slots, so that it is more; or, by the machine code
-/// of a frame with a raw area, past that area and so past the top
+/// 0; on its caller's slots, so that it is more; or, by optimized code, on
+/// the arguments past the slots its values lie in and so past the top
 /// (`r[vm.machine.raw-area]`), so that it is less than 0. Each frame of a
 /// chain laid on slots starts inside the window of every frame below it in
 /// the chain, and the top stands at the end of one of those windows, so
 /// the distance is at most the largest window in the chain, whose registers
-/// are numbered in 16 bits, and so is a raw area with the slots past it:
+/// are numbered in 16 bits, as every word of an optimized frame is:
 /// either way far inside 2^29.
 const CALLER_TOP_BITS: u32 = 61 - CALLER_OFFSET_BITS;
 

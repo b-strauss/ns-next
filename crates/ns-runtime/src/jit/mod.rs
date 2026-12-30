@@ -1807,9 +1807,9 @@ pub(crate) struct ReturnCall {
     pub(crate) program_counter: u32,
     /// The call's placement (`materialize::caller_of`): the register of the
     /// calling frame it lays its callee's register 0 on -- the first of its
-    /// slots, or past the frame's raw area
-    /// (`FrameLayout::callee_past_the_raw_area`) --, and how many arguments
-    /// it places there.
+    /// slots, or that many words before the frame's end
+    /// (`FrameLayout::callee_register`) --, and how many arguments it places
+    /// there.
     pub(crate) callee_register: u32,
     pub(crate) argument_count: u16,
     /// How many arguments the calling frame's own body takes, past which
@@ -3161,7 +3161,7 @@ impl JitState {
             program_counter: site.program_counter,
             callee_register: body
                 .layout
-                .callee_past_the_raw_area()
+                .callee_register(site.argument_count)
                 .unwrap_or(u32::from(site.scope_offset) + u32::from(site.argument_base)),
             argument_count: site.argument_count,
             frame_arguments: body.argument_count,
@@ -3976,6 +3976,10 @@ pub(crate) struct FrameLayout {
     pub(crate) raw_start: u32,
     /// The words of the raw area; 0 for a body without one.
     pub(crate) raw_words: u16,
+    /// Whether the arguments of every call end at the extent, as optimized
+    /// code lays them; a frame of baseline code has them on the send's slots,
+    /// where the interpreter has them.
+    pub(crate) passes_at_the_end: bool,
     /// The words of the interpreter's header the frame holds while the code
     /// runs; the rest of the header of a frame the run loop pushed waits beside
     /// the stack (`Heap::take_over`).
@@ -3990,15 +3994,19 @@ impl FrameLayout {
             extent,
             raw_start: extent,
             raw_words: 0,
+            passes_at_the_end: false,
             kept: HeaderWords::ALL,
         }
     }
 
-    /// Where every callee's register 0 lies of a frame with a raw area:
-    /// past the area, so that no callee's words are over it. `None` for one
-    /// without, whose callees lie on their sends' slots.
-    pub(crate) fn callee_past_the_raw_area(self) -> Option<u32> {
-        (self.raw_words > 0).then(|| self.raw_start + u32::from(self.raw_words))
+    /// The register that register 0 of a callee taking `argument_count`
+    /// arguments lies at, where the frame passes them at its end, so that each
+    /// is stored once and no callee's words lie over the frame's
+    /// (`r[vm.machine.raw-area]`). `None` where a callee lies on its send's
+    /// slots.
+    pub(crate) fn callee_register(self, argument_count: u16) -> Option<u32> {
+        self.passes_at_the_end
+            .then(|| self.extent - u32::from(argument_count))
     }
 }
 

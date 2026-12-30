@@ -145,9 +145,9 @@ pub(crate) struct Recorder {
 /// call did not push where `refused` says so.
 struct RecordedWalk {
     registers: Vec<StackPosition>,
-    /// Where each of those frames lays every callee, for one whose code has an
-    /// area past its registers.
-    callees_past_the_area: Vec<Option<StackPosition>>,
+    /// Where each of those frames ends, for one whose code passes every
+    /// callee's arguments there.
+    ends: Vec<Option<StackPosition>>,
     refused: bool,
     /// Whether the first is that of a callee that had returned into the return
     /// stub.
@@ -190,11 +190,11 @@ pub(crate) fn record_walk(
     // `walk_exit` answers 0 for an entry the run loop pushed with nothing
     // above it, and the stub materializes nothing.
     let materializing = frames.len() > 1 || entered_by_call;
-    let (registers, callees_past_the_area) = frames.into_iter().unzip();
+    let (registers, ends) = frames.into_iter().unzip();
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.walks.push(RecordedWalk {
             registers,
-            callees_past_the_area,
+            ends,
             refused: kind == ExitKind::PushRefused as u64,
             returned: kind == ExitKind::LeftAtReturn as u64,
             entered_by_call,
@@ -218,9 +218,9 @@ pub(crate) fn record_step(
         && let Some(walk) = recorder.walks.last_mut()
     {
         walk.registers.push(registers);
-        let past_the_area = layout.callee_past_the_raw_area();
-        (walk.callees_past_the_area)
-            .push(past_the_area.map(|register| registers.register(register)));
+        let end = layout.passes_at_the_end.then_some(layout.extent);
+        walk.ends
+            .push(end.map(|register| registers.register(register)));
         walk.lookups = lookups - walk.lookups_before;
     }
 }
@@ -8711,8 +8711,8 @@ struct Met {
 
 /// Holds every walk `recorder` holds to the stack its exit left: each frame the
 /// walk found begins a scope of that stack, and lies where the scope that
-/// called it lays a callee by its own bytecode -- on the slots, or past the
-/// area of a frame that has one, a block machine code called past the arguments
+/// called it lays a callee by its own bytecode -- on the slots, or its
+/// arguments at the end of a frame of optimized code, a block machine code called past the arguments
 /// placed there --, which the walk did not ask; and the walk asked the return
 /// addresses' table once for each frame it stepped to. Answers what the walks
 /// met.
@@ -8746,9 +8746,9 @@ fn check_walks(recorder: &Recorder) -> Met {
                 let caller = stack[0];
                 let (first, count) = caller.call.expect("a refused call's sender stands at it");
                 let lies = caller.registers.register_at(*callee).expect("above");
-                let area = walk.callees_past_the_area[1];
-                let first = area.map_or(u32::from(first), |area| {
-                    (caller.registers.register_at(area)).expect("above the caller")
+                let first = walk.ends[1].map_or(u32::from(first), |end| {
+                    let end = caller.registers.register_at(end);
+                    end.expect("above the caller") - u32::from(count)
                 });
                 if lies == first + u32::from(count) && count > 0 {
                     met.refused_past_the_slots += 1;
@@ -8778,9 +8778,10 @@ fn check_walks(recorder: &Recorder) -> Met {
                     continue;
                 };
                 let past = scope.is_block && count > 0;
-                let area = walk.callees_past_the_area.get(step + 1).copied().flatten();
-                let first = area.map_or(u32::from(first), |area| {
-                    (caller.registers.register_at(area)).expect("above the caller")
+                let end = walk.ends.get(step + 1).copied().flatten();
+                let first = end.map_or(u32::from(first), |end| {
+                    let end = caller.registers.register_at(end);
+                    end.expect("above the caller") - u32::from(count)
                 });
                 let count = u32::from(count);
                 if entry {

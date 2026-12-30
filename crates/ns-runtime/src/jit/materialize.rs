@@ -95,8 +95,8 @@ pub(super) struct WalkedFrame {
 /// (`docs/design/execution.md`, "The exit materializes"). A callee lies on
 /// the slots its call placed its arguments on -- a send's, an
 /// initializer invocation's, whatever the level its decision passed on to
-/// takes of them, or those above the window (`sends::call_slots`) --, or
-/// past the caller's raw area (`ReturnCall::callee_register`);
+/// takes of them, or those above the window (`sends::call_slots`) --, which
+/// optimized code has at the end of its frame (`ReturnCall::callee_register`);
 /// `past_slots` a block a closure stub laid past them
 /// (`targets::ClosureStub`). The callee need not have been pushed: a
 /// refused call's is where the frame register stood when it was refused.
@@ -242,13 +242,11 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
         let registers = std::iter::once((innermost, None))
             .chain(walked.map(|frame| {
                 let address = return_address_of(frame.return_address);
-                let installed = mutator.jit.body_at_code_address(address);
-                let past_the_area =
-                    installed.and_then(|installed| installed.layout.callee_past_the_raw_area());
-                (
-                    frame.registers,
-                    past_the_area.map(|register| frame.registers.register(register)),
-                )
+                let layout = (mutator.jit.body_at_code_address(address))
+                    .map(|installed| installed.layout)
+                    .filter(|layout| layout.passes_at_the_end);
+                let end = layout.map(|layout| frame.registers.register(layout.extent));
+                (frame.registers, end)
             }))
             .collect();
         super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
@@ -861,9 +859,8 @@ impl<'gc> Making<'gc, '_> {
 /// not hold is allocated old, born remembered
 /// (`r[vm.heap.old-allocations-born-remembered]`).
 ///
-/// Without a result, a frame that waits for a call's value has its callee
-/// laid from the call's arguments on, or past its raw area, whose frame no
-/// word is written into.
+/// A frame that waits for a call's value has its callee laid at its end
+/// (`FrameLayout::callee_register`), past every word written here.
 pub(crate) fn rebuild<'gc>(
     mutator: &mut Mutator<'gc>,
     left: &LeftFrame<'_>,
@@ -910,16 +907,6 @@ pub(crate) fn rebuild<'gc>(
     };
     let innermost_scope = &scopes[0];
     let waits = matches!(point.result, ResultKind::Tagged(_)) && result.is_none();
-    // Past a raw area lies the callee, and nothing but the frame's own words
-    // before it: the arguments' slots hold copies the send needs no more.
-    let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
-    let callee_arguments = (waits && past_the_raw_area.is_none()).then(|| {
-        callee_of_call(
-            innermost_scope.code,
-            innermost_scope.program_counter,
-            innermost_scope.offset,
-        )
-    });
     let mut written: Vec<u16> = Vec::new();
     for scope in &scopes {
         let receiver = scope.offset + Heap::receiver_register(scope.code.argument_count);
@@ -927,15 +914,6 @@ pub(crate) fn rebuild<'gc>(
         // Its header's word is written; a block goes there once made.
         word_of(scope.receiver, &mut unmade, receiver);
         for (register, held) in &scope.registers {
-            // One of the callee's arguments may be named, which the frame
-            // reads again: its value is the word's, which the callee never
-            // writes.
-            debug_assert!(
-                callee_arguments
-                    .as_ref()
-                    .is_none_or(|arguments| *register < arguments.end),
-                "internal: a frame that waits names register {register}, where its callee lies"
-            );
             let slot = register_base.register(u32::from(*register));
             let bits = word_of(*held, &mut unmade, slot);
             mutator.heap.set_walked_word(slot, bits);
@@ -950,8 +928,7 @@ pub(crate) fn rebuild<'gc>(
     }
     written.extend(kept.write_registers(mutator, register_base));
     written.sort_unstable();
-    let callee_from = callee_arguments.map(|arguments| arguments.start);
-    drop_unwritten_registers(mutator, register_base, &scopes, &written, callee_from);
+    drop_unwritten_registers(mutator, register_base, &scopes, &written);
 
     let home_frame = |home: u16| {
         let Some(scope) = scopes.iter().find(|scope| scope.number == home) else {
@@ -1448,17 +1425,14 @@ fn stop_the_entry(mutator: &mut Mutator<'_>, program_counter: u32) {
 /// inlined scope's arguments lie on its sender's slots. The body's own
 /// arguments are its sender's slots likewise and stay as they are: the
 /// sender stored them, and whether it still needs one this point does not
-/// say. So do the words from `callee_from` on, where the callee the
-/// innermost scope waits for lies, and those of an outer scope past where
-/// the next begins.
+/// say. So do the words of an outer scope past where the next begins.
 fn drop_unwritten_registers(
     mutator: &mut Mutator<'_>,
     register_base: StackPosition,
     scopes: &[ScopeRead<'_>],
     written: &[u16],
-    callee_from: Option<u16>,
 ) {
-    let mut above = callee_from.map(u32::from);
+    let mut above: Option<u32> = None;
     for scope in scopes {
         let offset = u32::from(scope.offset);
         let header = offset + u32::from(scope.code.argument_count);
@@ -2006,11 +1980,10 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     mutator.jit.walked_in = Some(installed.index);
     let refused = mutator.jit.raw_walk.frames.is_empty()
         && mutator.jit.block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
-    if refused {
-        let address = return_address_of(return_address);
-        give_back_the_sources(mutator, &installed, (address, &call), registers);
+    if refused && !installed.optimized {
+        give_back_the_sources(mutator, &installed, &call, registers);
     }
-    if installed.layout.callee_past_the_raw_area().is_some() {
+    if installed.layout.raw_words > 0 {
         mutator.jit.statistics.raw_area_frames_materialized += 1;
         mutator.jit.statistics.raw_area_frames_refused += u64::from(refused);
     }
@@ -2061,7 +2034,7 @@ pub(super) fn rebuild_standing(
     let Some(installed) = mutator.jit.returned_into(&walked.call) else {
         unreachable!("internal: a compiled frame's return address lies in an installed body");
     };
-    if installed.layout.callee_past_the_raw_area().is_some() {
+    if installed.layout.raw_words > 0 {
         mutator.jit.statistics.raw_area_frames_materialized += 1;
     }
     if installed.optimized {
@@ -2081,8 +2054,8 @@ pub(super) fn rebuild_standing(
     }
 }
 
-/// Puts back what a refused call wrote over in the frame whose register 0
-/// lies at `registers`, before the interpreter runs the send again: the call
+/// Puts back what a refused call wrote over in the frame of baseline code whose
+/// register 0 lies at `registers`, before the interpreter runs the send again: the call
 /// itself wrote its return address past the send's slots, and a closure stub
 /// the block's arguments, where an argument the send copies from -- a value
 /// a setter's argument left there -- may lie. Every argument is in its slot,
@@ -2094,48 +2067,38 @@ pub(super) fn rebuild_standing(
 fn give_back_the_sources(
     mutator: &mut Mutator<'_>,
     installed: &Installed,
-    (address, call): (usize, &ReturnCall),
+    call: &ReturnCall,
     registers: StackPosition,
 ) {
-    let running = mutator.jit.running_at(installed, address);
-    let instruction = running.code.instruction(call.program_counter as usize);
+    let instruction = installed.code.instruction(call.program_counter as usize);
     let Some((argument_base, sources)) = instruction.argument_slots() else {
         return;
     };
-    let offset = running
-        .inlined
-        .as_ref()
-        .map_or(0, |inlined| inlined.scope().offset);
-    let scope = registers.register(u32::from(offset));
     let past = usize::from(argument_base) + sources.len();
     for (slot, source) in (argument_base..).zip(sources) {
         if usize::from(*source) >= past {
-            let bits = mutator.heap.walked_word(scope.register(u32::from(slot)));
+            let bits = mutator
+                .heap
+                .walked_word(registers.register(u32::from(slot)));
             mutator
                 .heap
-                .set_walked_word(scope.register(u32::from(*source)), bits);
+                .set_walked_word(registers.register(u32::from(*source)), bits);
         }
     }
 }
 
-/// The registers of a frame of the installed body at `body` that the send
-/// whose call returns to `address` placed its arguments on; `None` for a
-/// call that places none on slots of its own.
+/// The registers of a frame of the baseline code installed at `body` that the
+/// send at `program_counter` placed its arguments on; `None` for a call that
+/// places none on slots of its own.
 pub(super) fn argument_slots_of(
     mutator: &Mutator<'_>,
     body: super::BodyIndex,
-    address: usize,
+    program_counter: u32,
 ) -> Option<Range<u32>> {
-    let call = mutator.jit.return_call(address)?;
     let installed = super::upgraded(mutator.jit.kept_body(body)?, body)?;
-    let running = mutator.jit.running_at(&installed, address);
-    let instruction = running.code.instruction(call.program_counter as usize);
+    let instruction = installed.code.instruction(program_counter as usize);
     let (argument_base, sources) = instruction.argument_slots()?;
-    let offset = running
-        .inlined
-        .as_ref()
-        .map_or(0, |inlined| inlined.scope().offset);
-    let first = u32::from(offset) + u32::from(argument_base);
+    let first = u32::from(argument_base);
     let count = u32::try_from(sources.len()).ok()?;
     Some(first..first + count)
 }

@@ -301,6 +301,62 @@ crate::for_each_lowering! {
     }
 }
 
+/// `caller:` makes three objects for a method too heavy to inline and keeps
+/// none: they are held by the words the call hands them over in, and by them
+/// alone, while the method collects twice before it reads them.
+const HANDED_OVER: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      weigh: value = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        ^last
+      )
+
+      take: first and: second and: third = (
+        | index ::= 0. last |
+        last:: (Array new: 400000) size.
+        [index < 100] whileTrue: [
+          last:: {index. index. index. index}.
+          index:: index + 1.
+        ].
+        self weigh: index.
+        last:: (Array new: 400000) size.
+        self weigh: last.
+        ^((first at: 1) * 100) + ((second at: 1) * 10) + (third at: 1)
+      )
+
+      caller: count = (
+        ^(self take: {count} and: {count + 1} and: {count + 2}) + 1
+      )
+
+      public run: count = (
+        ^(self caller: count) + (self caller: count)
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// The objects a call hands its callee at the end of its frame, which the
+    /// sender keeps nowhere, stay through collections and moves under the
+    /// callee, whose arguments they are.
+    // spec: vm.machine.raw-area
+    // spec: vm.machine.standing-frames
+    fn what_a_call_hands_over_stands_through_a_collection(lowering) {
+        let mut subject = Subject::new(HANDED_OVER, lowering, true);
+        subject.warm("run:", 1, 248);
+        let collecting = subject.send("run:", 1);
+        assert_eq!(collecting.answer, 248);
+        subject.interpreter.set_stress(StressMode::MoveObjects, true);
+        assert_eq!(subject.send("run:", 1).answer, 248);
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(collecting.stood_in(&mut subject, "caller:", Tier::Optimized) >= 2);
+    }
+}
+
 /// A loop that allocates and holds an object, a count and a `Float` it
 /// computes, all in machine registers where optimized code runs it.
 pub(super) const A_LOOP: &str = indoc! {"

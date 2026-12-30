@@ -1108,21 +1108,19 @@ pub(crate) struct MacroAssembler {
     /// Each place emitted that names a feedback site (`load_site_cell`,
     /// `move_feedback_base`): a label bound where its instructions start.
     site_places: Vec<(Label, SitePlaceKind)>,
-    /// For each cold path, by its index, the site it was queued in and
-    /// where the frame register stood (`frame_shift`) there, which `finish`
-    /// emits it in and with: one list, so that a body pays one allocation
-    /// for all.
-    cold_path_sites: Vec<(Site, i32)>,
+    /// For each cold path, by its index, the site it was queued in, which
+    /// `finish` emits it in.
+    cold_path_sites: Vec<Site>,
     /// How far the frame of the code being emitted reaches, and where its
     /// raw area begins (`set_frame_layout`).
     frame_layout: FrameLayout,
     /// Whether the code is a stub's, whose caller's return address lies
     /// where the call left it (`begin_called_stub`).
     is_called_stub: bool,
-    /// How many words the frame register stands on from the physical
-    /// frame's register 0 (`shift_frame`): optimized code moves it to an
-    /// inlined scope's register 0 around that scope's frame nodes.
-    frame_shift: i32,
+    /// Where register 0 of the scope whose instructions are lowered is
+    /// numbered in the frame (`set_scope_offset`): 0 but in an inlined scope
+    /// of optimized code.
+    scope_offset: u16,
     /// The `SmallInteger` tag tests emitted, which the optimizing
     /// compiler's tests count to see a known operand's left out.
     #[cfg(test)]
@@ -1220,7 +1218,7 @@ impl MacroAssembler {
             cold_path_sites: Vec::new(),
             frame_layout: FrameLayout::default(),
             is_called_stub: false,
-            frame_shift: 0,
+            scope_offset: 0,
             #[cfg(test)]
             small_integer_tag_tests: 0,
             annotations: None,
@@ -1293,54 +1291,33 @@ impl MacroAssembler {
         self.record_site_address();
     }
 
-    /// Moves the frame register `words` registers on (back, for a negative
-    /// count), towards lower addresses: optimized code's shift to an
-    /// inlined scope's register 0 around that scope's frame nodes, so that
-    /// every template runs unchanged there (`docs/design/execution.md`, "Inlining").
-    /// Clobbers the flags.
-    pub(crate) fn shift_frame(&mut self, words: i32) {
-        if words == 0 {
-            return;
-        }
-        self.assembler
-            .add_immediate(self.roles.frame, register_displacement(words));
-        self.frame_shift += words;
+    /// Numbers the registers of the instructions lowered next from `offset`
+    /// of the frame on, as those of an inlined scope of optimized code, whose
+    /// every operand and result is found by its number in the frame
+    /// (`docs/design/execution.md`, "Inlining"). Emits nothing: the frame
+    /// register stands at the frame's own register 0 throughout.
+    pub(crate) fn set_scope_offset(&mut self, offset: u16) {
+        self.scope_offset = offset;
     }
 
-    /// The register of the physical frame the frame register stands at, 0
-    /// but in an inlined scope.
-    pub(crate) fn frame_shift(&self) -> i32 {
-        self.frame_shift
-    }
-
-    /// Declares the shift the frame register stands at where the code
-    /// emitted next runs: out-of-line code, entered from a place whose
-    /// shift it takes over. Emits nothing.
-    pub(crate) fn assume_frame_shift(&mut self, words: i32) {
-        self.frame_shift = words;
-    }
-
-    /// Where the physical frame holds the register `register` of the frame
-    /// whose register 0 the frame register stands at: an operand's slot,
-    /// which names its word wherever the frame register stands after.
+    /// The number in the frame of the register `register` of the scope whose
+    /// instructions are lowered (`set_scope_offset`).
     pub(crate) fn frame_operand_slot(&self, register: u16) -> FrameSlot {
-        let Ok(physical) = u16::try_from(i32::from(register) + self.frame_shift) else {
-            unreachable!("internal: a frame's register lies in its physical frame");
+        let Some(physical) = register.checked_add(self.scope_offset) else {
+            unreachable!("internal: a scope's registers are numbered in its frame's");
         };
         FrameSlot(physical)
     }
 
-    /// The physical frame's register `physical`, wherever the frame
-    /// register stands (`shift_frame`).
+    /// The physical frame's register `physical`.
     fn physical_slot(&self, physical: u16) -> Memory {
         Memory {
             base: self.roles.frame,
-            displacement: register_displacement(i32::from(physical) - self.frame_shift),
+            displacement: register_displacement(i32::from(physical)),
         }
     }
 
-    /// `load_frame_register` of the physical frame's register `physical`,
-    /// wherever the frame register stands.
+    /// `load_frame_register` of the physical frame's register `physical`.
     pub(crate) fn load_physical_register(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.load_frame_slot(target, slot, physical);
@@ -1408,9 +1385,8 @@ impl MacroAssembler {
         }
     }
 
-    /// `target :=` the address of the physical frame's word `slot`, wherever
-    /// the frame register stands: what a leaf that reads consecutive operands
-    /// is handed. Clobbers the flags.
+    /// `target :=` the address of the physical frame's word `slot`: what a
+    /// leaf that reads consecutive operands is handed. Clobbers the flags.
     pub(crate) fn load_slot_address(&mut self, target: Register, slot: FrameSlot) {
         let slot = self.physical_slot(slot.0);
         self.assembler.move_register(target, slot.base);
@@ -1425,8 +1401,10 @@ impl MacroAssembler {
     }
 
     /// `store_frame_register` into the physical frame's register
-    /// `physical`, wherever the frame register stands. Keeps the flags.
+    /// `physical`. Keeps the flags.
     pub(crate) fn store_physical_register(&mut self, physical: u16, source: Register) {
+        #[cfg(test)]
+        frame_stores::record(physical);
         let slot = self.physical_slot(physical);
         self.assembler.store(Width::Word64, slot, source);
     }
@@ -1436,8 +1414,7 @@ impl MacroAssembler {
     /// may still read (`optimizing::metadata::HeadSource::Retained`) -- or
     /// which is read while the idiom scratch register, which the check of
     /// `load_physical_register` computes in, holds the value a cycle of moves
-    /// saved. Wherever the frame register stands. Keeps the flags and every
-    /// scratch register.
+    /// saved. Keeps the flags and every scratch register.
     pub(crate) fn load_physical_unchecked_word(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
@@ -1463,7 +1440,7 @@ impl MacroAssembler {
     /// register `physical`, unchanged: a tagged word on its way into another
     /// where no general register is free for it. The word is never a dead
     /// register's: the allocation's replay holds every move to reading a word
-    /// that holds its value. Wherever the frame register stands. Keeps the flags.
+    /// that holds its value. Keeps the flags.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -1502,16 +1479,17 @@ impl MacroAssembler {
     }
 
     /// `target :=` the physical frame's header word `physical`, which is
-    /// never dead, wherever the frame register stands. Keeps the flags.
+    /// never dead. Keeps the flags.
     pub(crate) fn load_physical_header(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
     }
 
     /// The physical frame's word `physical := word`, a word that fits a
-    /// sign-extended 32-bit immediate, wherever the frame register stands.
-    /// Keeps the flags.
+    /// sign-extended 32-bit immediate. Keeps the flags.
     pub(crate) fn store_physical_immediate(&mut self, physical: u16, word: i32) {
+        #[cfg(test)]
+        frame_stores::record(physical);
         let slot = self.physical_slot(physical);
         self.assembler.store_immediate32(slot, word);
     }
@@ -1546,7 +1524,7 @@ impl MacroAssembler {
         #[cfg(debug_assertions)]
         self.cold_path_holds
             .push((self.values_held.clone(), self.floats_held.clone()));
-        self.cold_path_sites.push((self.site, self.frame_shift));
+        self.cold_path_sites.push(self.site);
         self.cold_paths.push(cold_path);
     }
 
@@ -1806,13 +1784,6 @@ impl MacroAssembler {
         above: Label,
         entered_at_push: Label,
     ) {
-        // Asserted in every build: the transfer, one of its two callers,
-        // emits it only without debug assertions, and assembling alone
-        // pays for it.
-        assert_eq!(
-            self.frame_shift, 0,
-            "internal: a frame is known by its own register 0, not an inlined scope's"
-        );
         let register_base = self.block_word(BlockWord::RegisterBase);
         let stack_origin = self.block_word(BlockWord::StackOrigin);
         let entered_by_call = self.block_word(BlockWord::EnteredByCall);
@@ -1842,14 +1813,12 @@ impl MacroAssembler {
     }
 
     /// Puts the stack pointer of an architecture whose calls push at the
-    /// frame's extent, wherever the frame register stands: at its last
-    /// word, so that nothing pushed or written below the stack pointer --
+    /// frame's extent: at its last word, so that nothing pushed or written below the stack pointer --
     /// a call's return address, what the operating system writes there at
     /// a fault or a signal -- touches the frame. Where a body's code
     /// begins, and after every call, which moved it. Keeps the flags.
     pub(crate) fn stand_at_extent(&mut self) {
-        let extent = register_count(self.frame_layout.extent) - self.frame_shift;
-        self.stand_after(extent);
+        self.stand_after(register_count(self.frame_layout.extent));
     }
 
     /// Puts the stack pointer of an architecture whose calls push where a
@@ -1907,7 +1876,7 @@ impl MacroAssembler {
         on_other_slots: bool,
         scratch: Register,
     ) {
-        let place = self.frame_slot(argument_count);
+        let place = self.physical_slot(argument_count);
         if self.abi.calls_push() {
             if on_other_slots {
                 self.assembler.load_return_address(scratch);
@@ -1955,7 +1924,7 @@ impl MacroAssembler {
     /// word of the frame the return still needs is read before. Keeps the
     /// flags.
     pub(crate) fn restore_return_address(&mut self, argument_count: u16) {
-        let place = self.frame_slot(argument_count);
+        let place = self.physical_slot(argument_count);
         self.assembler.restore_return_address(place);
     }
 
@@ -2162,12 +2131,10 @@ impl MacroAssembler {
         (each, saved + padding)
     }
 
-    /// The address of the frame's register `register`.
+    /// The address of the register `register` of the scope whose
+    /// instructions are lowered (`set_scope_offset`).
     fn frame_slot(&self, register: u16) -> Memory {
-        Memory {
-            base: self.roles.frame,
-            displacement: register_displacement(i32::from(register)),
-        }
+        self.physical_slot(self.frame_operand_slot(register).0)
     }
 
     /// `target :=` the frame's register `register`. Clobbers the flags
@@ -2262,8 +2229,7 @@ impl MacroAssembler {
 
     /// The frame's register `register := source`. Keeps the flags.
     pub(crate) fn store_frame_register(&mut self, register: u16, source: Register) {
-        let slot = self.frame_slot(register);
-        self.assembler.store(Width::Word64, slot, source);
+        self.store_physical_register(self.frame_operand_slot(register).0, source);
     }
 
     /// `target := word`. Keeps the flags.
@@ -2853,16 +2819,10 @@ impl MacroAssembler {
         address
     }
 
-    /// The rest of an exit once the code address is loaded: the frame
-    /// register moved back from an inlined scope's register 0 to the
-    /// frame's own, by which the stub and the exit's walk know the frame,
-    /// the kind and the program counter, and the jump into the exit stub.
+    /// The rest of an exit once the code address is loaded: the kind and the
+    /// program counter, and the jump into the exit stub.
     fn jump_to_the_exit_stub(&mut self, kind: ExitKind, program_counter: u32) {
         let roles = self.roles;
-        // The code emitted next, on another way, runs where it stood.
-        let shift = self.frame_shift;
-        self.shift_frame(-shift);
-        self.assume_frame_shift(shift);
         self.assembler
             .move_immediate(roles.exit_kind(), kind as u64);
         self.assembler
@@ -3639,7 +3599,7 @@ impl MacroAssembler {
         self.assembler.load_float(target, slot);
     }
 
-    /// The raw area's word `slot`, wherever the frame register stands.
+    /// The raw area's word `slot`.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -3651,7 +3611,7 @@ impl MacroAssembler {
         let register = register_count(self.frame_layout.raw_start) + i32::from(slot);
         Memory {
             base: self.roles.frame,
-            displacement: register_displacement(register - self.frame_shift),
+            displacement: register_displacement(register),
         }
     }
 
@@ -6127,7 +6087,7 @@ impl MacroAssembler {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
         let next = Self::machine_word(machine_words, MachineWord::NextGeneration);
-        let flags = self.frame_slot(argument_count + generation.flags_register);
+        let flags = self.physical_slot(argument_count + generation.flags_register);
         let assembler = &mut self.assembler;
         assembler.load(Width::Word64, word, next);
         assembler.add_immediate(word, 1);
@@ -6150,7 +6110,7 @@ impl MacroAssembler {
     pub(crate) fn record_frame_kind(&mut self, argument_count: u16, kind: Register) {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
-        let flags = self.frame_slot(argument_count + crate::heap::Heap::flags_register());
+        let flags = self.physical_slot(argument_count + crate::heap::Heap::flags_register());
         let assembler = &mut self.assembler;
         assembler.load(
             Width::Word64,
@@ -6298,9 +6258,8 @@ impl MacroAssembler {
         let mut index = 0;
         while let Some(&cold_path) = self.cold_paths.get(index) {
             // A cold path's addresses are those of the site it was queued
-            // in, and its exits leave the frame register standing where it
-            // stood there.
-            (self.site, self.frame_shift) = self.cold_path_sites[index];
+            // in.
+            self.site = self.cold_path_sites[index];
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]
@@ -7288,6 +7247,29 @@ mod encoding_tests {
     }
 }
 
+/// The frame words this thread's code was told to store into, one a store,
+/// for the tests that count them.
+#[cfg(test)]
+pub(crate) mod frame_stores {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STORES: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes a store into the frame word `physical`.
+    pub(super) fn record(physical: u16) {
+        STORES.with_borrow_mut(|stores| stores.push(physical));
+    }
+
+    /// The words stored into since the last call, in the order the stores
+    /// were emitted.
+    #[cfg(ns_jit)]
+    pub(crate) fn take() -> Vec<u16> {
+        STORES.take()
+    }
+}
+
 /// The idioms run as machine code, on every architecture with an encoder:
 /// each register a test names is one of the host's scratch registers.
 #[cfg(all(test, ns_jit))]
@@ -7417,8 +7399,7 @@ mod tests {
     }
 
     /// A dead register is named by its number in the physical frame
-    /// wherever the frame register stands -- a template's read in an
-    /// inlined scope and a simple node's alike -- so that the exit can
+    /// a template's read in an inlined scope and a simple node's alike, so that the exit can
     /// name it in the scope it lies in (`jit::resumption_after_exit`).
     #[cfg(debug_assertions)]
     #[test]
@@ -7428,13 +7409,12 @@ mod tests {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
                 macro_assembler.set_program_counter(9);
-                macro_assembler.shift_frame(2);
+                macro_assembler.set_scope_offset(2);
                 if physical_read {
                     macro_assembler.load_physical_register(first, 3);
                 } else {
                     macro_assembler.load_frame_register(first, 1);
                 }
-                macro_assembler.shift_frame(-2);
                 macro_assembler.exit(ExitKind::Reexecute, 10);
             });
             let mut frame = [0u64; 8];

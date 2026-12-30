@@ -82,9 +82,9 @@ pub(crate) enum VerifyError {
     RepresentationDisagrees { value: ValueId },
     /// A frame node of `block` reads or writes other than its own
     /// instruction's registers where its scope lies, or names a scope
-    /// other than its block's or none of the graph's: its template, run
-    /// with the frame register at the scope's register 0, would read
-    /// another frame word than the graph bound.
+    /// other than its block's or none of the graph's: its template, whose
+    /// registers are numbered in the scope, would name another register than
+    /// the graph bound.
     OutOfScope { block: BlockId },
     /// The graph makes a block of the body's own scope, or one that names
     /// registers by reference, and does not say that it may

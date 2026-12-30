@@ -1040,21 +1040,22 @@ fn mark_refused_callee(
 }
 
 /// Marks what the frame needs beside its map whose send's callee was refused,
-/// if it runs the send again: the slots it placed its arguments on, which the
-/// send takes them from (`materialize::give_back_the_sources`), since a
-/// block's callee lies past them; and in optimized code what the description
-/// of the refused call lists, in the frame and in machine registers.
+/// if it runs the send again: in baseline code the slots it placed its
+/// arguments on, which the send takes them from
+/// (`materialize::give_back_the_sources`), since a block's callee lies past
+/// them, and in optimized code what the description of the refused call lists,
+/// in the frame and in machine registers.
 fn mark_refused_send(
     mutator: &Mutator<'_>,
     standing: &mut StandingFrames,
     registers: StackPosition,
     map: &FrameMap,
 ) {
-    let slots = super::materialize::argument_slots_of(mutator, map.body, map.address);
-    for number in slots.into_iter().flatten() {
-        standing.mark(registers.register(number));
-    }
     if mutator.jit.bodies[map.body as usize].tier != super::Tier::Optimized {
+        let slots = super::materialize::argument_slots_of(mutator, map.body, map.program_counter);
+        for number in slots.into_iter().flatten() {
+            standing.mark(registers.register(number));
+        }
         return;
     }
     let (copy, offset) = copy_and_offset(mutator, map);
@@ -1067,7 +1068,6 @@ fn mark_refused_send(
         let word = SavedRegisters::word_of(number);
         standing.add_register(word, mutator.jit.block.get(word));
     });
-    // One the call wrote over, the send takes back from a slot.
     point.each_tagged_word(holds, |slot| {
         let number = u32::from(slot.0);
         if map.owns(number) {

@@ -695,8 +695,8 @@ pub(crate) enum Node {
         absolute_index: u32,
     },
     /// Every other instruction, of the scope `scope`, emitted by the
-    /// baseline's template with the frame register at the scope's
-    /// register 0. `instruction` is as the scope's body holds it, numbered
+    /// baseline's template with its registers numbered in the scope.
+    /// `instruction` is as the scope's body holds it, numbered
     /// from the scope's register 0, and `program_counter` its index there;
     /// `reads` and `written` name physical registers. `reads` pairs each
     /// register the template reads with the value it is handed there --

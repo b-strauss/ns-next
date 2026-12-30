@@ -448,7 +448,7 @@ impl BodyAssembler {
     /// describes -- an inlined scope of optimized code, or the body's own
     /// again -- and answers the facts it lowered with before. Every
     /// template reads its scope's argument count, cells and window, with
-    /// the frame register at the scope's register 0 (`MacroAssembler::shift_frame`).
+    /// its registers numbered in the scope (`MacroAssembler::set_scope_offset`).
     pub(super) fn enter_scope(&mut self, scope: &ScopeFacts) -> ScopeFacts {
         let before = ScopeFacts {
             argument_count: self.argument_count,
@@ -1590,9 +1590,8 @@ pub(super) fn compile_displaced(
         false,
     )?;
     body.optimized = shift > 0;
-    let extent = u32::from(shift) + u32::from(body.window_end);
     body.macro_assembler
-        .set_frame_layout(FrameLayout::of_registers(extent));
+        .set_frame_layout(super::operand_tests::layout_of(code, shift));
     body.displaced = Some(displaced.clone());
     body.literal_row = literal_base.and_then(|base| {
         let row = code.body().literal_row(0)?;
@@ -1604,26 +1603,11 @@ pub(super) fn compile_displaced(
         body.macro_assembler
             .load_operand(register, Operand::Slot(slot));
     }
-    // Only a frame of its own returns, so an inlined scope's header holds no
-    // return address, which its return reads there.
-    let returns = matches!(
-        code.instruction(0),
-        Instruction::Return { .. }
-            | Instruction::ImplicitReturn { .. }
-            | Instruction::ReturnSlotIfFilled { .. }
-    );
-    if shift > 0 && returns {
-        let scratch = body.macro_assembler.roles().idiom_scratch;
-        let own = code.argument_count;
-        body.macro_assembler.load_physical_header(scratch, own);
-        body.macro_assembler
-            .store_physical_register(shift + own, scratch);
-    }
-    body.macro_assembler.shift_frame(i32::from(shift));
+    body.macro_assembler.set_scope_offset(shift);
     let lowering = lower(&code.instruction(0), &mut body);
     body.finish_lowering(lowering);
-    // Each instruction after it is an exit, which moves the frame register
-    // back itself, wherever the first goes on or jumps to.
+    // Each instruction after it is an exit, wherever the first goes on or
+    // jumps to.
     for (next, program_counter) in body.starts.clone().into_iter().zip(0..).skip(1) {
         body.macro_assembler.assembler().bind(next);
         body.macro_assembler

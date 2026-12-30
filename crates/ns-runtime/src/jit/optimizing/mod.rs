@@ -327,9 +327,13 @@ fn compile_planned(
         notes_retained: graph.scope(plan::ScopeId::ROOT).notes_retained(),
         addresses_own_slots: snapshot.facts.addresses_own_slots,
     });
-    let layout = frame_layout(graph.raw_start, allocation.slots, kept, || {
-        most_arguments_of_a_call(&graph, snapshot, tree)
-    });
+    let layout = frame_layout(
+        graph.raw_start,
+        allocation.slots,
+        kept,
+        most_arguments_of_a_call(&graph, snapshot, tree),
+    )
+    .ok_or(Refusal::TooManyRegisters)?;
     body.macro_assembler.set_frame_layout(layout);
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
@@ -512,31 +516,28 @@ fn compile_planned(
 
 /// How the frame of a copy is laid out whose scopes' registers end before
 /// `registers` and whose raw area takes `raw_words`: past the area lie the
-/// arguments of its calls, as many as `most_arguments` says any has, whose
-/// callees' frames go on from them (`r[vm.machine.raw-area]`).
+/// arguments of its calls, as many as `most_arguments`, which any call has at
+/// most, and the callees' frames go on from them (`r[vm.machine.raw-area]`).
+/// `None` for a frame wider than a `FrameSlot` names a word of.
 #[cfg(ns_jit)]
 fn frame_layout(
     registers: u32,
     raw_words: u16,
     kept: HeaderWords,
-    most_arguments: impl FnOnce() -> u16,
-) -> FrameLayout {
-    if raw_words == 0 {
-        return FrameLayout {
-            kept,
-            ..FrameLayout::of_registers(registers)
-        };
-    }
-    FrameLayout {
+    most_arguments: u16,
+) -> Option<FrameLayout> {
+    let extent = registers + u32::from(raw_words) + u32::from(most_arguments);
+    (extent <= u32::from(u16::MAX)).then_some(FrameLayout {
         kept,
-        extent: registers + u32::from(raw_words) + u32::from(most_arguments()),
+        extent,
         raw_start: registers,
         raw_words,
-    }
+        passes_at_the_end: true,
+    })
 }
 
 /// The most arguments any call the code of `graph` makes lays for its
-/// callee: one pass over the graph's nodes.
+/// callee, a mirror's leaf among them: one pass over the graph's nodes.
 #[cfg(ns_jit)]
 fn most_arguments_of_a_call(
     graph: &graph::Graph,
@@ -560,9 +561,13 @@ fn most_arguments_of_a_call(
                 tree.snapshot_of(graph.scope(*scope).code_id)
                     .expect("internal: every inlined scope's body is snapshotted")
             };
+            if let snapshot::SnapshotInstruction::SendMirror { .. } = instruction {
+                let (_, sources) = instruction.argument_slots()?;
+                return Some(crate::heap::register_number(sources.len()));
+            }
             crate::jit::sends::call_slots_of(&snapshot.facts, instruction)
+                .map(|slots| slots.argument_count)
         })
-        .map(|slots| slots.argument_count)
         .max()
         .unwrap_or(0)
 }
@@ -1470,6 +1475,21 @@ mod tests {
                 panic!("{what}: unexpected Newspeak error: {}", error.message)
             }
         }
+    }
+
+    /// A frame whose registers and slots just fit the words a place can name
+    /// is refused where the arguments of its calls no longer do.
+    // spec: vm.machine.raw-area
+    #[test]
+    fn a_frame_whose_calls_arguments_end_past_the_last_word_is_refused() {
+        let kept = super::HeaderWords::ALL;
+        let widest = u32::from(u16::MAX);
+        let fits = super::frame_layout(widest - 5, 3, kept, 2).expect("it fits");
+        assert_eq!(
+            (fits.extent, fits.callee_register(2)),
+            (widest, Some(widest - 2))
+        );
+        assert_eq!(super::frame_layout(widest - 5, 3, kept, 3), None);
     }
 
     /// Mandelbrot's escape loop: every operation but the counter's is on

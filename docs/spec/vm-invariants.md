@@ -1092,15 +1092,15 @@ Protects:
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
 
 r[vm.activation.top-at-window-end]
-Neither a push nor a pop writes a scratch register; a push laid on its
-sender's argument slots never lowers the stack's top, a frame's caller
-word records the top it was pushed at and its pop restores exactly that
-top without writing the caller's registers above its slots, so the top
-is always some live frame's window end and no word at or above it is
-traced. A frame machine code laid past its caller's raw area
-([`vm.machine.raw-area`](#r-vm.machine.raw-area)) starts above the top it
-was pushed at; the words between are no frame's, neither written nor
-traced.
+Neither a push nor a pop writes a scratch register; a push laid on its sender's
+argument slots never lowers the stack's top, a frame's caller word records the
+top it was pushed at and its pop restores exactly that top without writing the
+caller's registers above its slots, so the top is always some live frame's
+window end and no word at or above it is traced. A frame whose caller runs
+optimized code starts at the arguments its caller's frame ends with, past that
+frame's slots ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), above the top
+it was pushed at; the words between are the caller's own, no part of either
+frame's window.
 
 Protects:
 [`bytecode.register.argument-window`](bytecode.md#r-bytecode.register.argument-window),
@@ -1108,26 +1108,24 @@ Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers)
 
 r[vm.activation.only-senders-callee-on-slots]
-Only an activation that takes the sending instruction's own arguments is
-laid on the sender's argument slots, or past the raw area of a sender
-that has one ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), but for
-three that machine code's calls alone lay in the sender's window: the
-initializer of the level an invocation reaches past ones that run
-nothing, which takes none of the arguments and whose header lies where
-the slots begin, every register from there on being dead after the
+Only an activation that takes the sending instruction's own arguments is laid on
+the sender's argument slots, which optimized code has at the end of its frame
+([`vm.machine.raw-area`](#r-vm.machine.raw-area)), but for three that machine
+code's calls alone lay there: the initializer of the level an invocation reaches
+past ones that run nothing, which takes none of the arguments and whose header
+lies where the slots begin, every register from there on being dead after the
 invocation
-([`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers));
-a block a closure stub calls, laid just past the slots
-([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)); and,
-laid there too, the method that handles a message not understood, which
-the interpreter runs above the compiled sender
-([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)),
-no register past a send's slots being live. Every other push -- a
-does-not-understand handler above an interpreted sender, a reified
-message's send, a forcing, an unwind block, a host's entry, a resumed
-frame, an initializer a factory enters, a leaf's push -- copies its
-arguments above the sender's whole window. So no live register of the
-sender is overwritten.
+([`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers)); a
+block a closure stub calls, laid just past the slots
+([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)); and, laid
+there too, the method that handles a message not understood, which the
+interpreter runs above the compiled sender
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), no
+register past a send's slots being live. Every other push -- a
+does-not-understand handler above an interpreted sender, a reified message's
+send, a forcing, an unwind block, a host's entry, a resumed frame, an
+initializer a factory enters, a leaf's push -- copies its arguments above the
+sender's whole window. So no live register of the sender is overwritten.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -2700,8 +2698,9 @@ Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),
 r[vm.machine.inlined-callee-ends-sender-bindings]
 Where an inlined callee is laid over its sender's registers, the sender's
 bindings of those registers end there, so that no description names a value of
-the sender's for the callee's frame nor for the sender's after its return; the
-frame register moves only around a scope's frame nodes.
+the sender's for the callee's frame nor for the sender's after its return. The
+frame register stands at the frame's own register 0 throughout: a scope's
+registers are numbered from where the scope lies in the frame.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -2844,24 +2843,25 @@ r[vm.machine.raw-area]
 Optimized code whose values live across a frame node, or that has more of them
 at once than machine registers, has an area of slots in its frame on the
 activation stack, past every register of the frame and of its inlined scopes.
-The prologue's check of the stack's end counts it, and every callee of such a
-frame lies past it, its arguments copied there, so that no callee's words are
-over it and the callee's caller word may name a top past the caller's registers.
-A slot holds tagged words or the raw bits of `Float64`s, for the whole code
-either the one or the other, so that no word of it is ever taken for the wrong
-kind. A value has at most one slot for its whole life. Nothing but the frame's
-own code, the exit's walk and the collection reads a slot: the walk writes the
-value into the frame word of each register the description names it for, a
-`Float64` as the word of a `Float`, boxed where it is no `SmallFloat64`, before
-any block the exit makes copies a register or anything else reads the frame, and
-lays the frame's top back below the area. No trace of the stack reads a
-`Float64`'s slot. While a frame stands
-([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), what is
-recorded of the poll or the allocation it stopped at, or the description of the
-call it waits in, names every slot of a tagged word the code goes on to read,
-bound to a register of the interpreter's or not, and the collection reads and
-rewrites it; a slot nothing names is not read, and one that is named holds such
-a word there, which the allocation's replay (`metadata::verify_allocation`)
+Past it the frame ends with room for the arguments of any call the code makes: a
+call stores each of its arguments once, into the last words of the frame, from
+which its callee's frame goes on, so that no callee's words are over a word of
+the frame's and the callee's caller word may name a top before the callee's
+start. The prologue's check of the stack's end counts both. A slot holds tagged
+words or the raw bits of `Float64`s, for the whole code either the one or the
+other, so that no word of it is ever taken for the wrong kind. A value has at
+most one slot for its whole life. Nothing but the frame's own code, the exit's
+walk and the collection reads a slot: the walk writes the value into the frame
+word of each register the description names it for, a `Float64` as the word of a
+`Float`, boxed where it is no `SmallFloat64`, before any block the exit makes
+copies a register or anything else reads the frame, and lays the frame's top
+back below the area. No trace of the stack reads a `Float64`'s slot. While a
+frame stands ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
+what is recorded of the poll or the allocation it stopped at, or the description
+of the call it waits in, names every slot of a tagged word the code goes on to
+read, bound to a register of the interpreter's or not, and the collection reads
+and rewrites it; a slot nothing names is not read, and one that is named holds
+such a word there, which the allocation's replay (`metadata::verify_allocation`)
 checks. The moves on a way into a merge are one parallel move: each reads what
 its place -- a register or a slot -- held before any of them wrote, so that a
 loop's phis that take one another's values on its back edge each take the value
@@ -3995,29 +3995,27 @@ Protects:
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
 
 r[vm.machine.return-address-slot]
-A compiled frame's return address lies in the first word of its header,
-right past its last argument, on every architecture: on x86_64 the stack
-pointer stands at the last argument at a call, whose `call` writes the
-word, and on AArch64, whose call leaves the address in a register, the
-address a call reaches begins by storing it there. A frame pushed or
-entered in its middle is given its address there by the entry, a passed
-level's initializer and a block a closure stub calls have it moved to
-their own word, and a return goes to what the word holds. On x86_64 the
-stack pointer stands at the frame's *extent*, the last word of its
-registers, its inlined scopes' and its raw area, wherever the frame's
-code runs but between a call and its return -- but in a frame the run
-loop pushed, at the activation stack's top until its first call -- so
-that nothing the operating system writes below it reaches a word of the
-frame. A return on x86_64 first puts the stack pointer at the frame's
-word and then executes `ret`, so from there until the entry's code stands
-on the thread's stack again, or the caller's at its own extent, the frame
-lies past the stack pointer but for its arguments, and the operating
-system may write over it: whatever the return needs of the frame, the
-divorce of a reified one among it, comes before
+A compiled frame's return address lies in the first word of its header, right
+past its last argument, on every architecture: on x86_64 the stack pointer
+stands at the last argument at a call, whose `call` writes the word, and on
+AArch64, whose call leaves the address in a register, the address a call reaches
+begins by storing it there. A frame pushed or entered in its middle is given its
+address there by the entry, a passed level's initializer and a block a closure
+stub calls have it moved to their own word, and a return goes to what the word
+holds. On x86_64 the stack pointer stands at the frame's *extent*, the last word
+of its registers, its inlined scopes', its slots and the arguments of its calls,
+wherever the frame's code runs but between a call and its return -- but in a
+frame the run loop pushed, at the activation stack's top until its first call --
+so that nothing the operating system writes below it reaches a word of the
+frame. A return on x86_64 first puts the stack pointer at the frame's word and
+then executes `ret`, so from there until the entry's code stands on the thread's
+stack again, or the caller's at its own extent, the frame lies past the stack
+pointer but for its arguments, and the operating system may write over it:
+whatever the return needs of the frame, the divorce of a reified one among it,
+comes before
 ([`vm.machine.returned-frame-never-read`](#r-vm.machine.returned-frame-never-read)).
-So the exit's walk, the cut and the lookup by return address read
-one word per compiled frame, at a place its register 0 and its argument
-count give.
+So the exit's walk, the cut and the lookup by return address read one word per
+compiled frame, at a place its register 0 and its argument count give.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
