@@ -2655,6 +2655,7 @@ frame, the class of the frame a block's closure captured, and else so many
 superclasses above its receiver's as the copy was compiled for; an install and a
 bulk forward have it kept in the frame's record before they change what it is
 found from.
+
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
@@ -2685,6 +2686,7 @@ node may run such a block, so the register lives in its own frame word: it is
 stored there where that code begins, every assignment stores it there at once, a
 `Float` for a `Float64`, a description names the word, and past a frame node or
 a merge the register is read from it again.
+
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -2779,6 +2781,7 @@ its own body lead to, whatever its cache recorded. A compile that lays code out
 more than once by what a scope has made
 (`vm.machine.shared-variable-in-its-slot`) eliminates the same block in every
 copy of its making.
+
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2824,6 +2827,7 @@ retains them from there on, a block nobody made included -- marked so, or in
 optimized code by the point it stands at, from which whatever writes the frame
 marks it --, and as machine code pops a reified frame so marked, its divorce
 keeps them for the frame object.
+
 Protects:
 [`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions),
 [`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
@@ -3034,6 +3038,7 @@ for: such a frame asks for the recompile walk instead, and where the walk ends
 at the frame itself its budget waits the plain wait; the activations the copy
 inlined are taken out of the stack's bookkeeping, as its pushes never counted
 them.
+
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)
@@ -3051,6 +3056,7 @@ such variable is in its slot where that code begins. A scope whose steps past
 its makings are more than a compile may lay out once more has one copy, in which
 the variables a block it may make could name lie in their slots from the scope's
 entry on.
+
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime)
@@ -3082,6 +3088,7 @@ every way into it then enters the new one; a frame that stands in the old copy
 goes on there, and its code is kept as long as one does. A refusal by the copy
 of a caller that inlines the loop is not recorded and compiles that caller no
 second time: the frame's body gets a copy of its own.
+
 Protects:
 [`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
@@ -3120,6 +3127,7 @@ bit is set by the cold path that decides its `Array new:` -- the interpreter's
 send and the row stub's fallback to the mirror method leaf -- for a case the
 inlined allocation does not take, never for a full eden, and a site whose bit is
 set is sent `new:` rather than allocated inline.
+
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
@@ -3176,6 +3184,7 @@ frame, a lazy slot's return from a reified frame being left to the interpreter.
 No cell, no dispatching row and no machine entry row names a twin, a twin is
 freed whenever its lean body is and never alone, and the lean body's transfer
 words are written afresh wherever the twin moves.
+
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return),

@@ -286,6 +286,15 @@ impl RuleSpan {
         })
     }
 
+    /// The line of a `Protects:` that follows the rule's text without a blank
+    /// line, which Markdown reads as the text's last sentence.
+    fn runs_into_protects(&self) -> Option<usize> {
+        self.lines
+            .windows(2)
+            .find(|pair| pair[1].1.starts_with(PROTECTS) && !pair[0].1.trim().is_empty())
+            .map(|pair| pair[1].0)
+    }
+
     /// The identifiers the paragraph that begins with `Protects:` links to,
     /// none when the rule has no such paragraph.
     fn protected(&self) -> Option<Vec<String>> {
@@ -362,6 +371,12 @@ pub fn check_invariants(
         .filter(|span| span.identifier.starts_with("vm."))
     {
         let location = format!("{VM_CHAPTER}:{}: `{}`", span.line, span.identifier);
+        if let Some(line) = span.runs_into_protects() {
+            refusals.push(format!(
+                "{VM_CHAPTER}:{line}: `{}` has no blank line before `{PROTECTS}`",
+                span.identifier
+            ));
+        }
         let Some(protected) = span.protected().filter(|protected| !protected.is_empty()) else {
             refusals.push(format!("{location} says nothing it protects"));
             continue;
@@ -476,6 +491,22 @@ mod tests {
         assert!(
             refusal.contains("vm-invariants.md:3: `vm.a` says nothing it protects"),
             "{refusal}"
+        );
+    }
+
+    /// Markdown reads a `Protects:` right after the rule's text as its last
+    /// sentence; one right after the rule's line has no text to run into.
+    #[test]
+    fn a_protects_line_that_follows_the_text_without_a_blank_line_is_refused() {
+        let chapter = |between: &str| {
+            format!("# VM\n\nr[vm.a]\nText.\n{between}{PROTECTS_SAMPLE}Undetected: x.\n")
+        };
+        vm_check(&vm_scratch("vm-apart", &chapter("\n"), ""), &[]).expect("a blank line");
+        let refusal =
+            vm_check(&vm_scratch("vm-run-on", &chapter(""), ""), &[]).expect_err("no blank line");
+        assert_eq!(
+            refusal,
+            "vm-invariants.md:5: `vm.a` has no blank line before `Protects:`"
         );
     }
 
