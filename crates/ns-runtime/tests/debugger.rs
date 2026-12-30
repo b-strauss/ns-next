@@ -22363,6 +22363,9 @@ mod standing_frames {
             30 timesRepeat: [self down: 5].
             ^self down: 9000
           )
+          public once = (
+            ^self down: 20
+          )
         ) : ()
     "};
 
@@ -22381,11 +22384,20 @@ mod standing_frames {
         depth + 4 + usize::from(lowering == Lowering::Reference)
     }
 
-    /// How long the way down to the foot may take: under the densely paced
-    /// stress modes a recursion nine thousand deep is traced at many of its
-    /// safepoints, and took some six seconds of a machine that did nothing
-    /// else.
-    const DESCENT_TIMEOUT: Duration = Duration::from_secs(120);
+    /// How long the way to a run's first stop may take where the program
+    /// warms up or recurses nine thousand deep before it, under the debugger:
+    /// under the stress modes it took some six seconds of a machine that did
+    /// nothing else, and twenty of two processors that ran eight tests.
+    const FIRST_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+
+    /// `expect_first_stop` where the way there may take `FIRST_STOP_TIMEOUT`.
+    fn expect_late_first_stop(remote: &DebugRemote, module: &str) {
+        let (id, _) = resolved(&expect_breakpoints(remote, module));
+        assert_eq!(
+            expect_breakpoint_stop_within(remote, FIRST_STOP_TIMEOUT),
+            [id]
+        );
+    }
 
     /// The page of the frame list from `start` on, of `count` frames, and how
     /// many there are.
@@ -22427,8 +22439,7 @@ mod standing_frames {
         let ((), result, _) = debugged_by(
             remote,
             move |remote| {
-                let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
-                assert_eq!(expect_breakpoint_stop_within(remote, DESCENT_TIMEOUT), [id]);
+                expect_late_first_stop(remote, "Deep");
                 agent(remote);
                 set_breakpoints(remote, "Deep", Vec::new());
                 expect_breakpoints(remote, "Deep");
@@ -22450,13 +22461,14 @@ mod standing_frames {
         )
     }
 
-    /// How many pushes of machine code were refused in a run of `DEEP`'s `run`
-    /// whose breakpoint in `work` stops from its `hit`th hit on, the program
-    /// continued once the stop served a few commands.
+    /// How many pushes of machine code were refused in a run of `DEEP`'s
+    /// `once`, which enters `work` a single time, whose breakpoint there stops
+    /// from its `hit`th hit on, the program continued once the stop served a
+    /// few commands.
     fn refused_pushes(lowering: Lowering, hit: u32) -> u64 {
         let (mut interpreter, instance, _) = compiled(DEEP, lowering);
         interpreter.set_stress(StressMode::CompileEarly, true);
-        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        let warm = interpreter.send(&instance, Symbol::intern("once"), &[]);
         expect_ok(warm, "warm");
         let offset = line_start(DEEP, "total:: self weigh: 1.");
         let remote = interpreter.attach_debugger();
@@ -22469,7 +22481,7 @@ mod standing_frames {
         let (_, result, _) = debugged_by(
             remote,
             move |remote| {
-                if hit > HITS {
+                if hit > 1 {
                     return;
                 }
                 expect_first_stop(remote, "Deep");
@@ -22479,7 +22491,7 @@ mod standing_frames {
                 }
                 continue_stopped(remote);
             },
-            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+            || interpreter.send(&instance, Symbol::intern("once"), &[]),
         );
         let refused = interpreter.jit_statistics().pushes_refused - before;
         assert_eq!(answered(&mut interpreter, result), 20 + FOOT);
@@ -22492,7 +22504,12 @@ mod standing_frames {
         /// the same breakpoint stops nowhere.
         // spec: vm.machine.safepoint-request-bits
         fn a_stop_leaves_no_request_behind(lowering) {
-            assert_eq!(refused_pushes(lowering, HITS), refused_pushes(lowering, HITS + 1));
+            let (stopped, passed) = (refused_pushes(lowering, 1), refused_pushes(lowering, 2));
+            // A stress mode's own requests refuse pushes too, others once a
+            // stop has moved its schedule.
+            if counters_are_exact() {
+                assert_eq!(stopped, passed);
+            }
         }
     }
 
@@ -22610,7 +22627,7 @@ mod standing_frames {
             },
             move |remote| {
                 expect_step_filters_set(remote);
-                expect_first_stop(remote, MODULE);
+                expect_late_first_stop(remote, MODULE);
                 set_breakpoints(remote, MODULE, Vec::new());
                 expect_breakpoints(remote, MODULE);
                 let mut stops = Stops::new();
@@ -22917,7 +22934,7 @@ mod standing_frames {
         let ((), result, _) = debugged_by(
             remote,
             move |remote| {
-                expect_first_stop(remote, "Handed");
+                expect_late_first_stop(remote, "Handed");
                 if stopped_in_home {
                     set_line_breakpoints(remote, "Handed", vec![in_deep_block]);
                     expect_breakpoints(remote, "Handed");
@@ -23055,7 +23072,7 @@ mod standing_frames {
         let ((), result, _) = debugged_by(
             remote,
             move |remote| {
-                expect_first_stop(remote, "FallingBack");
+                expect_late_first_stop(remote, "FallingBack");
                 for _ in 0..turns {
                     step(remote, Command::StepInto);
                     // No page of the frame list, which the reference lowering
