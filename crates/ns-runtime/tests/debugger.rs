@@ -10120,6 +10120,66 @@ const SUSPENDING: &str = indoc! {"
     ) : ()
 "};
 
+/// `SUSPENDING` whose `do:` a block sends that runs as `run`'s own code: one
+/// handed to an `ifTrue:` of the program's own.
+#[cfg(debug_assertions)]
+const SUSPENDING_IN_A_BLOCK: &str = indoc! {"
+    class Suspending = Object new (
+      | count ::= 0. chooser = Chooser new. |
+    ) (
+      class Chooser = Object new () (
+        public ifTrue: action = (
+          ^action value
+        )
+      )
+      public run = (
+        chooser ifTrue: [
+          (Array new: 2000) do: [:each |
+            count:: count + 1.
+            count = 1500 ifTrue: [
+              self mark]]].
+        ^count
+      )
+      mark = (
+        ^nil
+      )
+    ) : ()
+"};
+
+/// Where a step over from `self mark` in the block of `source`, a program that
+/// `SUSPEND_FRAMES` suspends below its `do:`, stops.
+#[cfg(debug_assertions)]
+fn stepped_through_suspended_frames(source: &'static str, lowering: Lowering) -> (String, String) {
+    let (mut interpreter, instance) = instance_of(source, lowering);
+    interpreter.set_stress(StressMode::SuspendFrames, true);
+    let offset = line_start(source, "self mark]]");
+    let remote = interpreter.attach_debugger();
+    set_breakpoints(&remote, "Suspending", vec![offset]);
+    let (stood, result, _) = debugged_by(
+        remote,
+        |remote| {
+            let (id, _) = resolved(&expect_breakpoints(remote, "Suspending"));
+            assert_eq!(expect_breakpoint_stop(remote), [id]);
+            step(remote, Command::StepOver);
+            let stood = standing(remote, source);
+            continue_stopped(remote);
+            stood
+        },
+        || run(&mut interpreter, &instance),
+    );
+    assert_eq!(answered(&mut interpreter, result), 2000);
+    assert!(
+        interpreter.stress_count(StressMode::SuspendFrames) > 0,
+        "the run's frames were suspended"
+    );
+    assert_eq!(
+        interpreter.steps_from_suspended_frames(),
+        1,
+        "the step went on from the sender of `do:`, suspended"
+    );
+    stood
+}
+
 ns_runtime::for_each_lowering! {
     /// Under the stress mode `SUSPEND_FRAMES` `run`, the sender of the shipped
     /// `do:`, is suspended into its frame while the block runs: a step
@@ -10130,35 +10190,23 @@ ns_runtime::for_each_lowering! {
     /// `do:` pushes for that frame, as it does with nothing suspended.
     #[cfg(debug_assertions)]
     fn a_step_through_suspended_frames_stops_in_the_next_activation(lowering) {
-        let (mut interpreter, instance) = instance_of(SUSPENDING, lowering);
-        interpreter.set_stress(StressMode::SuspendFrames, true);
-        let offset = line_start(SUSPENDING, "self mark]].");
-        let remote = interpreter.attach_debugger();
-        set_breakpoints(&remote, "Suspending", vec![offset]);
-        let (stood, result, _) = debugged_by(
-            remote,
-            |remote| {
-                let (id, _) = resolved(&expect_breakpoints(remote, "Suspending"));
-                assert_eq!(expect_breakpoint_stop(remote), [id]);
-                step(remote, Command::StepOver);
-                let stood = standing(remote, SUSPENDING);
-                continue_stopped(remote);
-                stood
-            },
-            || run(&mut interpreter, &instance),
-        );
-        assert_eq!(answered(&mut interpreter, result), 2000);
-        assert!(
-            interpreter.stress_count(StressMode::SuspendFrames) > 0,
-            "the run's frames were suspended"
-        );
         assert_eq!(
-            interpreter.steps_from_suspended_frames(),
-            1,
-            "the step went on from `run`, suspended"
+            stepped_through_suspended_frames(SUSPENDING, lowering),
+            (
+                String::from("[] in Suspending>>run"),
+                String::from("count:: count + 1")
+            )
         );
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The same where `do:` was sent by a block that runs as `run`'s own code:
+    /// suspended or not, what that block sends is the step's.
+    #[cfg(debug_assertions)]
+    fn a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation(lowering) {
         assert_eq!(
-            stood,
+            stepped_through_suspended_frames(SUSPENDING_IN_A_BLOCK, lowering),
             (
                 String::from("[] in Suspending>>run"),
                 String::from("count:: count + 1")

@@ -403,9 +403,7 @@ fn begin_in(
     // A factory has no statement of its own: a step over at its stop goes
     // on, as a step into, to the initializer it pushes (decision 12).
     let action = match (action, step_from.activated_for(&mutator.heap)) {
-        (StepAction::Over, ActivatedFor::Factory(_)) if step_from.name().is_some() => {
-            StepAction::Into
-        }
+        (StepAction::Over, ActivatedFor::Factory(_)) => StepAction::Into,
         _ => action,
     };
     let passed = match &left {
@@ -2186,7 +2184,7 @@ fn sent_by_step<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> bool 
     while let Some(sender) = next {
         let held = known_holder(mutator, sender);
         if held.is_some_and(|held| stepping_frame.same_frame(held))
-            || sender.name().is_some() && inline_code_of_step(mutator, sender)
+            || inline_code_of_step(mutator, sender)
         {
             return stands_at_aim(mutator, sender);
         }

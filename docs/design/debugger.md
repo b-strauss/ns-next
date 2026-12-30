@@ -4381,7 +4381,10 @@ flooded block stands for the stepping frame's inline code and is no push,
 nor is a frame that lay between the one the step was taken in and the
 stepping frame when the step began, which goes from that list once the top
 lies below it, so that a frame the stepping frame pushes later at its
-offset is a push. The push drops the bit and stops at the new body's first
+offset is a push. A flooded block, or the stepping frame itself, is known
+suspended as it is running
+(`a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation`).
+The push drops the bit and stops at the new body's first
 statement start: at once when its frame stands there, at index 0, and
 through a one-shot for the pushed frame at index 1 for a body -- a
 method's or a block's -- whose first instruction makes its indirection
