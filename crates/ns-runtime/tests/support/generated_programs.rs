@@ -274,6 +274,76 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         "k#:: [:x# | a#:: a# + 1. x# > 1 ifTrue: [x#] ifFalse: [NEXT]].
       b#:: (chooser deep: 3 ifTrue: [RAN. a#:: a# + 1. k# value: 2]) + (self down: 3 do: k#).",
     ),
+    // A receiver that is a Boolean many times and then none (`mostly:of:`): the
+    // variables its block names lie in registers until it is made.
+    construct(
+        "no Boolean after many, in a loop that carries a float",
+        4,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.25.
+        (self mostly: j# of: 33) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT]].
+      self noteFloat: f#.",
+    ),
+    construct(
+        "no Boolean after many, in a loop in a loop",
+        3,
+        "j#:: 0. [j# < 6] whileTrue: [
+        | w# ::= 0. |
+        j#:: j# + 1.
+        [w# < 9] whileTrue: [
+          w#:: w# + 1. f#:: FLOAT * 0.5 + 0.25.
+          (self mostly: j# * 9 + w# of: 41) ifTrue: [RAN. f#:: f# + 1.0. a#:: a# + w#]].
+        self noteFloat: f#].
+      b#:: b# + NEXT.",
+    ),
+    construct(
+        "no Boolean after many, three loops deep in a block",
+        3,
+        "b#:: b# + (self once: [:x# | | y# ::= f#. u# ::= x#. |
+        1 to: 3 do: [:s# | 1 to: 3 do: [:t# |
+          | w# ::= 0. |
+          [w# < 5] whileTrue: [
+            w#:: w# + 1. y#:: y# * 0.5 + 0.25.
+            (self mostly: s# * 20 + (t# * 5) + w# of: 73) ifTrue: [RAN. y#:: y# + 1.0. u#:: u# + INT] ifFalse: [u#:: u# + 1]].
+          y#:: y# + 0.5]].
+        self noteFloat: y#. u# + NEXT]).",
+    ),
+    construct(
+        "no Boolean after many, in a callee's loop",
+        4,
+        "j#:: 0. [j# < 12] whileTrue: [
+        j#:: j# + 1. f#:: (self halve: f# times: j# but: 9) * 0.5].
+      RAN. self noteFloat: f#. b#:: b# + NEXT.",
+    ),
+    construct(
+        "no Boolean after many, in callees a loop inlines",
+        4,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1. f#:: self nudge: f# at: j# but: 33.
+        f#:: self nudge: f# * 0.5 at: j# but: 37.
+        (self mostly: j# of: 35) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT]].
+      self noteFloat: f#.",
+    ),
+    construct(
+        "no Boolean after many, its block kept",
+        4,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.25.
+        (self mostly: j# of: 33 or: keeper) ifTrue: [RAN. f#:: f# + 1.0. a#:: a# + 1. a#].
+        j# = 36 ifTrue: [b#:: b# + keeper again]].
+      self noteFloat: f#. b#:: b# + NEXT + keeper again.",
+    ),
+    construct(
+        "no Boolean twice after many, in loops one after another",
+        3,
+        "j#:: 0. [j# < 20] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.25.
+        (self mostly: j# of: 17) ifTrue: [RAN. f#:: f# + 1.0]].
+      b#:: b# + NEXT. j#:: 0. [j# < 20] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.125.
+        (self mostly: j# of: 11 or: keeper) ifTrue: [a#:: a# + 1. f#:: f# + 2.0. 5] ifFalse: [6]].
+      self noteFloat: f#.",
+    ),
     construct(
         "a message not understood",
         3,
@@ -911,12 +981,13 @@ const FRAME: &str = "
   class Subject usingPlatform: p = Object new (
     | made ::= Array new: 6. kept = Array new: 6. log ::= 0. stops ::= false. fuel ::= 0.
       platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      stored ::= nil. blocks = Array new: 4. taken ::= 0. chooser = Chooser new.
+      stored ::= nil. blocks = Array new: 4. taken ::= 0. chooser = Chooser new. keeper = Keeper new.
       public values ::= nil. |
   ) (
     class Unmatched = Error new () ()
     class Chooser = Object new (| held ::= 0. |) (
       public ifTrue: action = (held:: held + 1. ^(self again: action) + 1)
+      public ifTrue: action ifFalse: other = (^(self ifTrue: action) + other value)
       public deep: k ifTrue: action = (
         k = 0 ifTrue: [^self ifTrue: action].
         ^(self deep: k - 1 ifTrue: action) + 1)
@@ -925,6 +996,11 @@ const FRAME: &str = "
         [i < 2] whileTrue: [r:: r + action value. i:: i + 1].
         ^r \\\\ 1000)
       public doesNotUnderstand: message = (^(message arguments at: 1) value: 3)
+    )
+    class Keeper = Object new (| held ::= nil. |) (
+      public ifTrue: action = (held:: action. ^action value)
+      public ifTrue: action ifFalse: other = (held:: action. ^action value + other value)
+      public again = (held isNil ifTrue: [^0]. ^held value)
     )
     class Node of: d in: ways = Object new (
       | public weight ::= ways tick: d. ways = ways.
@@ -981,6 +1057,20 @@ const FRAME: &str = "
       sum:: sum + (action value: 1).
       sum:: sum + (action value: 2).
       ^sum \\\\ 1000
+    )
+    mostly: index of: turn = (^self mostly: index of: turn or: chooser)
+    mostly: index of: turn or: other = (index = turn ifTrue: [^other]. ^index \\\\ 2 = 0)
+    nudge: value at: index but: turn = (
+      | nudged ::= value * 0.5. |
+      (self mostly: index of: turn) ifTrue: [nudged:: nudged + 1.0].
+      ^nudged
+    )
+    halve: value times: count but: turn = (
+      | halved ::= value. i ::= 0. |
+      [i < count] whileTrue: [
+        i:: i + 1. halved:: halved * 0.5 + 0.25.
+        (self mostly: i of: turn) ifTrue: [halved:: halved + 1.0]].
+      ^halved
     )
     down: k do: action = (
       k = 0 ifTrue: [
@@ -1054,7 +1144,8 @@ METHODS
         'class Subject usingPlatform: p = Object new (
     | log ::= 0. made ::= Array new: 6. kept = Array new: 6. stops ::= false. fuel ::= 0.
       taken ::= 0. platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      stored ::= nil. blocks = Array new: 4. chooser = Chooser new. public values ::= nil. |
+      stored ::= nil. blocks = Array new: 4. chooser = Chooser new. keeper = Keeper new.
+      public values ::= nil. |
   )'.
       builder install.
       ^0

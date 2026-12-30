@@ -1,15 +1,17 @@
 //! Programs whose blocks share a scope's variables with optimized code: the way
 //! a frame goes by whether a block names its registers, and what each answers.
 
+use super::baseline::BodyRole;
 use super::inlining_tests::Recorder;
 use super::leaving_tests::body;
+use super::macro_assembler::{Abi, MacroAssembler};
 use super::optimizing::build::build_represented;
 use super::optimizing::graph::{
     BlockId, Graph, Node, Representation, Retention, ScopeId, SharingState, Split, WayId,
 };
-use super::optimizing::plan::{SplitUpTo, plan};
+use super::optimizing::plan::{Limits, SplitUpTo, plan, plan_with};
 use super::optimizing::verify::{VerifyError, verify};
-use super::optimizing::{Speculation, tree_of_run};
+use super::optimizing::{Speculation, compile_tree, tree_of_run, tree_of_run_within};
 use super::standing_tests::{Subject, a_stress_mode_is_on};
 use crate::bytecode::CompiledCode;
 use crate::{Lowering, StressMode};
@@ -643,4 +645,132 @@ fn a_split_callee_does_not_split_its_caller() {
     let ((own, all), (once, once_all)) = (count(2_000), count(0));
     assert!(own <= once, "{own} blocks of the caller, {once} on one way");
     assert!(all > once_all);
+}
+
+/// `run:` loops over `statements`, `condition` true at a turn, none at others
+/// and no Boolean, one that evaluates the block it is handed, at one; beside it
+/// `methods`.
+fn growing(statements: &str, methods: &str) -> String {
+    const SOURCE: &str = indoc! {"
+        class Growing = Object new (
+          | passing = Passing new. |
+        ) (
+          class Passing = Object new () (
+            public ifTrue: action = (
+              ^action value
+            )
+          )
+        METHODS
+          run: start = (
+            | sum index condition |
+            sum:: start.
+            index:: 0.
+            [index < 9] whileTrue: [
+              condition:: index = 7 ifTrue: [passing] ifFalse: [index = 2].
+              STATEMENTS
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          public run = (
+            ^self run: 1.5
+          )
+        ) : ()
+    "};
+    SOURCE
+        .replace("STATEMENTS", statements)
+        .replace("METHODS", methods)
+}
+
+/// The nodes of the graph of `selector` once `source` ran, planned with room for
+/// whatever it sends, and the bytes of the code a compile makes of it.
+fn size_of(source: &str, selector: &str) -> [usize; 2] {
+    let limits = Limits {
+        method: 10_000,
+        compile: 1_000_000,
+        recursion: 1_000,
+        ..Limits::STANDARD
+    };
+    let tree = tree_of_run_within(source, selector, &limits);
+    let plan = plan_with(&tree, &limits, Speculation::Traps);
+    let graph = build_represented(&tree, &plan, Speculation::Traps);
+    assert_eq!(verify(&graph), Ok(()));
+    let nodes = graph.blocks.iter().map(|block| block.nodes.len()).sum();
+    let compiled = compile_tree(
+        &tree_of_run(source, selector),
+        MacroAssembler::new(Abi::host()),
+        BodyRole::Method,
+        false,
+        Speculation::Traps,
+    );
+    let compiled = compiled.unwrap_or_else(|_| panic!("the copy is compiled"));
+    [nodes, compiled.code.bytes.len()]
+}
+
+/// Twice the makings beside one another, in one scope or in one inlined for each,
+/// add twice the nodes and twice the code; twice the loops in one another around
+/// a making at most four times, a turn left being laid out once more a loop; and
+/// scopes in one another, each with two, whose ways multiply, never add more than
+/// the limit's steps, a step at most two nodes.
+// spec: vm.machine.shared-variable-in-its-slot
+#[test]
+fn a_copy_grows_with_its_makings_and_no_further_than_the_limit() {
+    let site = "condition ifTrue: [sum:: sum + 1.0]. ";
+    let sites = |count: usize| growing(&site.repeat(count), "");
+    let scopes = |count: usize| {
+        growing(
+            &"sum:: sum + (self adding: condition). ".repeat(count),
+            "adding: condition = (| own ::= 1.0. | condition ifTrue: [own:: own + 1.0]. ^own)",
+        )
+    };
+    let loops = |count: usize| floats("passing", count);
+    let nested = |count: usize| {
+        let method = |number: usize| {
+            let called = if number + 1 < count {
+                format!("own:: own + (self adding{}: condition). ", number + 1)
+            } else {
+                String::new()
+            };
+            format!(
+                "adding{number}: condition = (| own ::= 1.0. | \
+                 condition ifTrue: [own:: own + 1.0]. {called}\
+                 condition ifTrue: [own:: own + 1.0]. ^own) "
+            )
+        };
+        growing(
+            "sum:: sum + (self adding0: condition).",
+            &(0..count).map(method).collect::<String>(),
+        )
+    };
+    type Source<'shape> = &'shape dyn Fn(usize) -> String;
+    let shapes: [(&str, &str, Source<'_>, Option<usize>); 4] = [
+        ("sites", "run:", &sites, Some(2)),
+        ("scopes", "run:", &scopes, Some(2)),
+        ("loops", "summing:", &loops, Some(4)),
+        ("nested", "run:", &nested, None),
+    ];
+    for (name, selector, shape, times) in shapes {
+        let sizes = [1, 2, 4, 8, 16].map(|count| {
+            let source = shape(count);
+            let split = size_of(&source, selector);
+            let _limit = SplitUpTo::new(0);
+            let once = size_of(&source, selector);
+            let most = once[0] + 2 * Limits::STANDARD.split as usize;
+            assert!(split[0] <= most, "{name}, {count}: {split:?}, {once:?}");
+            split
+        });
+        let Some(times) = times else {
+            continue;
+        };
+        for measure in 0..2 {
+            // What a body has beside its makings stays as it is, but for the
+            // lengths of jumps and the padding.
+            for three in sizes.windows(3) {
+                let added = three[1][measure].saturating_sub(three[0][measure]);
+                let next = three[2][measure].saturating_sub(three[1][measure]);
+                assert!(next <= times * added + 32, "{name}: {sizes:?}");
+            }
+        }
+    }
 }

@@ -796,8 +796,9 @@ constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
 `ifCurtailed:`, handlers and loops, simultaneous temporaries and slots, lazy
 slots, blocks that answer, keep and are given blocks, handlers that resume,
 retry, pass and return, mixins and `super`, value classes, numbers of every
-kind, and the program edited while it runs. It always ends, by a budget of
-calls, and answers one number that every value went into.
+kind, conditionals whose receiver is a Boolean many times and then none, and
+the program edited while it runs. It always ends, by a budget of calls, and
+answers one number that every value went into.
 
 | Check | Compares |
 |---|---|
