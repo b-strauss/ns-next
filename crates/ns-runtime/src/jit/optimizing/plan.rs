@@ -96,8 +96,11 @@ pub(crate) const COMPILE_LIMIT: u32 = 2_000;
 /// making is a copy of what follows it, and ways of scopes inlined into one
 /// another multiply. It bounds the graph, and with it the machine code and the
 /// time and memory of every pass, to this many steps past what `COMPILE_LIMIT`
-/// lays out, and how many steps are looked at to decide, a scope: one that
-/// would pass it keeps such a variable in its own word from its entry on.
+/// lays out, and how many of them are looked at to decide, a scope: one that
+/// would pass it keeps such a variable in its own word from its entry on. What
+/// counts is what the layout adds, a step from its second copy on, so that a
+/// scope whose every way makes the block splits whatever is left. A limit of 0
+/// is no split at all, of such a scope neither.
 pub(crate) const SPLIT_LIMIT: u32 = 2_000;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;

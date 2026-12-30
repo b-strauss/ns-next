@@ -15893,7 +15893,12 @@ of each turn is a copy, and a split scope inlined into a split scope is laid out
 once a way of the outer. So the steps grow with the square of the nesting and
 with the product of the scopes, and only the limit keeps them in hand. They are
 counted before anything is laid out, a scope at a time from the outermost in,
-and the count stops at what is left. A scope that does not fit does not split:
+by the walk that finds the layout (`split::Runs::walk`), kept to the scope: a
+step counts from its second copy on, as often as the ways around the scope enter
+it, so that the count is what the layout adds, and a making every way passes
+costs nothing. The walk stops at what is left, having looked at each run of the
+scope once and at no more copies than the limit. A limit of 0 has nothing split.
+A scope that does not fit does not split:
 its frame notes the block it made, and in the body's own scope the variables lie
 in their words from the entry on. The trace names each scope that splits or
 passes the limit (`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).

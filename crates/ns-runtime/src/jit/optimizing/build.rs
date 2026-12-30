@@ -1281,7 +1281,8 @@ impl Flat<'_> {
     }
 
     /// Lays the steps past a block's making out once more for the scope that
-    /// made it, where that is at most `limit` steps (`split::Runs::split`).
+    /// made it, where that is at most `limit` steps (`split::Runs::split`), and
+    /// for none at a limit of 0.
     /// The ways are those the feedback leaves: a conditional whose condition the
     /// graph turns out to know lays out some more than it takes.
     fn keep_ways_apart(&mut self, limit: u64, speculation: Speculation) {

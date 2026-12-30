@@ -25,7 +25,7 @@
 //! builder says which runs there are and lays out what is answered.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 
 use super::graph::{ScopeId, SharingState, SharingWay, Split, WayId};
 
@@ -311,18 +311,16 @@ impl Runs {
         }
     }
 
-    /// Decides which scopes' ways are kept apart where that may lay out at most
+    /// Decides which scopes' ways are kept apart where that lays out at most
     /// `limit` steps more, and lays the runs out: the body's own scope is asked
     /// first, then the others, each after the one it is inlined into. A scope
-    /// whose steps past its makings, each as often as the ways of the scopes
-    /// around it meet them, are more than is left does not split. None does in
-    /// a compile with a loop entered elsewhere than at its head.
+    /// that would lay out more than is left does not split; one that lays out
+    /// nothing more does, whatever is left. None does at a limit of 0, nor in a
+    /// compile with a loop entered elsewhere than at its head.
     ///
-    /// A scope's steps are counted from its makings on and the count stops at
-    /// what is left, so that deciding looks at a step at most once a scope it
-    /// lies in and a loop of that around it, and at no more than `limit` a
-    /// scope, whatever is refused. Where a frame arrives, the body's own scope is
-    /// walked from its beginning, each step once more.
+    /// A scope is walked as the layout walks all (`Runs::walk`), from its entry,
+    /// and the walk stops at what is left: deciding looks at a run of the scope
+    /// once, and at no more than `limit` copies, whatever is refused.
     pub(super) fn split(&self, limit: u64) -> Decided {
         let mut decided = Decided::default();
         let Some(loops) = Loops::find(&self.runs) else {
@@ -330,51 +328,55 @@ impl Runs {
             return decided;
         };
         decided.scopes = self.asking(Some(&loops));
-        let mut left = limit;
-        // How many ways past a making each scope that splits has at each run.
-        let mut raised: HashMap<ScopeId, HashMap<usize, u64>> = HashMap::new();
-        let mut makings: HashMap<ScopeId, Vec<usize>> = HashMap::new();
-        let mut entries: HashMap<ScopeId, usize> = HashMap::new();
+        if limit == 0 {
+            return decided;
+        }
+        let mut entries: HashMap<ScopeId, usize> = HashMap::from([(ScopeId::ROOT, 0)]);
         for (number, run) in self.runs.iter().enumerate() {
-            if !loops.reachable[number] {
-                continue;
-            }
-            if run.raises.is_some() {
-                makings.entry(run.scope).or_default().push(number);
-            }
-            if run.enters {
+            if run.enters && loops.reachable[number] {
                 entries.insert(run.scope, number);
             }
         }
+        let mut left = limit;
+        // How many ways each scope that splits has at each run.
+        let mut split_ways: HashMap<ScopeId, HashMap<usize, u64>> = HashMap::new();
         for (scope, split) in &mut decided.scopes {
-            // Where the scope is entered, each way of those around it is.
-            let entry = entries.get(scope).copied();
-            let times: u64 = self
-                .outward(*scope)
-                .skip(1)
-                .filter_map(|outer| raised.get(&outer))
-                .map(|ways| {
-                    1 + entry
-                        .and_then(|entry| ways.get(&entry))
-                        .copied()
-                        .unwrap_or(0)
-                })
+            // The scope is laid out once each way of those around it that
+            // enters it.
+            let entry = entries[scope];
+            let times: u64 = (self.outward(*scope).skip(1))
+                .filter_map(|outer| split_ways.get(&outer))
+                .map(|ways| ways[&entry])
                 .fold(1, u64::saturating_mul);
-            let makings = makings.get(scope).map_or(&[][..], Vec::as_slice);
-            let counted = self.count_raised(&loops, *scope, makings, left / times);
+            let within = Walked {
+                start: entry,
+                within: Some(*scope),
+                most: left / times,
+            };
+            let found = self.walk(&loops, &|each| each == *scope, within);
             #[cfg(test)]
             {
-                decided.looked_at += counted.looked_at;
+                decided.looked_at += found.successors.len();
             }
-            if let Some(steps) = counted.steps {
+            if found.added <= within.most {
                 *split = Split::Ways;
-                left -= steps * times;
-                raised.insert(*scope, counted.ways);
+                left -= found.added * times;
+                split_ways.insert(*scope, found.copies);
             }
         }
-        if !raised.is_empty() {
-            let splits = |scope: ScopeId| raised.contains_key(&scope);
-            decided.layout = Some(self.lay_out(&loops, &splits));
+        if !split_ways.is_empty() {
+            let whole = Walked {
+                start: 0,
+                within: None,
+                most: u64::MAX,
+            };
+            let found = self.walk(&loops, &|scope| split_ways.contains_key(&scope), whole);
+            debug_assert_eq!(
+                found.added,
+                limit - left,
+                "internal: the layout adds the steps counted"
+            );
+            decided.layout = Some(self.ordered(&loops, &found));
         }
         decided
     }
@@ -400,73 +402,6 @@ impl Runs {
             .into_iter()
             .map(|scope| (scope, Split::OverLimit))
             .collect()
-    }
-
-    /// Counts the steps `scope`'s ways past its `makings`, and past the heads a
-    /// frame arrives at, lay out once each of the ways around it, up to `left`.
-    fn count_raised(&self, loops: &Loops, scope: ScopeId, makings: &[usize], left: u64) -> Counted {
-        let mut counted = Counted::default();
-        let mut steps = 0;
-        let mut seen: HashSet<(usize, Sharing)> = HashSet::new();
-        let mut forked: HashSet<(usize, Sharing)> = HashSet::new();
-        // Each way by the run it comes from, the run it goes on at and what the
-        // scope is in there.
-        let mut pending: Vec<(Option<usize>, usize, Sharing)> = Vec::new();
-        let arrivals = self.arrivals_in(loops, scope);
-        if arrivals.is_empty() {
-            for making in makings {
-                let past = self.past(loops, (scope, Sharing::default()), *making);
-                for successor in &self.runs[*making].successors {
-                    let there = self.passes(loops, (scope, past), (*making, *successor));
-                    pending.extend(there.map(|there| (Some(*making), *successor, there)));
-                }
-            }
-        } else {
-            // Which ways enter a head is known only from the body's beginning
-            // on; what is laid out there anyway counts nothing.
-            pending.push((None, 0, Sharing::default()));
-        }
-        while let Some((from, run, sharing)) = pending.pop() {
-            if steps > left {
-                return counted;
-            }
-            if let Some(state) = Runs::forks(loops, &arrivals, (from, run), sharing.state)
-                && forked.insert((run, sharing))
-            {
-                // The choice before the head and the sharing on the way never
-                // taken.
-                steps += 2;
-                pending.push((None, run, Runs::arriving(loops, run, state)));
-            }
-            if !seen.insert((run, sharing)) {
-                continue;
-            }
-            #[cfg(test)]
-            {
-                counted.looked_at += 1;
-            }
-            if sharing.state != SharingState::Free {
-                steps += self.runs[run].steps as u64;
-                *counted.ways.entry(run).or_default() += 1;
-            }
-            let past = self.past(loops, (scope, sharing), run);
-            for successor in &self.runs[run].successors {
-                let there = self.passes(loops, (scope, past), (run, *successor));
-                pending.extend(there.map(|there| (Some(run), *successor, there)));
-            }
-        }
-        counted.steps = (steps <= left).then_some(steps);
-        counted
-    }
-
-    /// The state a frame arrives in at each head, where `scope` is the one it
-    /// arrives in: the body's own.
-    fn arrivals_in(&self, loops: &Loops, scope: ScopeId) -> HashMap<usize, SharingState> {
-        if scope == ScopeId::ROOT {
-            self.arriving_at(loops).collect()
-        } else {
-            HashMap::new()
-        }
     }
 
     /// The state in which a frame arrives beside the way from `from` into
@@ -518,12 +453,15 @@ impl Runs {
             .collect()
     }
 
-    /// Lays out every run once each way it is reached on, `splits` saying whose
-    /// ways are kept apart.
-    fn lay_out(&self, loops: &Loops, splits: &dyn Fn(ScopeId) -> bool) -> Layout {
+    /// Finds every place there is, each run once each way it is reached on,
+    /// `splits` saying whose ways are kept apart: what is laid out, and, for one
+    /// scope, what that scope lays out more.
+    fn walk(&self, loops: &Loops, splits: &dyn Fn(ScopeId) -> bool, walked: Walked) -> Found {
         let mut found = Found::default();
-        let arrivals = if splits(ScopeId::ROOT) {
-            self.arrivals_in(loops, ScopeId::ROOT)
+        // A frame arrives beside the ways into its loop from before it, unless
+        // they already are in the state it needs.
+        let arrivals: HashMap<usize, SharingState> = if splits(ScopeId::ROOT) {
+            self.arriving_at(loops).collect()
         } else {
             HashMap::new()
         };
@@ -538,19 +476,25 @@ impl Runs {
                 (from, into),
                 state_of(&path),
             ) {
-                Some(_) => found.number(Holds::Fork { head: into }, path),
-                None => found.number(Holds::Run(into), path),
+                Some(_) => self.place(found, Holds::Fork { head: into }, path),
+                None => self.place(found, Holds::Run(into), path),
             };
-        let start = (splits(ScopeId::ROOT))
-            .then(|| (ScopeId::ROOT, Sharing::default()))
-            .into_iter()
+        let start = (self.outward(self.runs[walked.start].scope))
+            .filter(|scope| splits(*scope))
+            .map(|scope| (scope, Sharing::default()))
             .collect();
-        way_in(&mut found, None, 0, start);
-        let mut next = 0;
-        while next < found.places.len() {
-            let (holds, path) = found.places[next].clone();
+        way_in(&mut found, None, walked.start, start);
+        while found.successors.len() < found.places.len() && found.added <= walked.most {
+            let (holds, path) = found.places[found.successors.len()].clone();
             let successors = match holds {
                 Holds::Run(run) => (self.runs[run].successors.iter())
+                    .filter(|successor| {
+                        // A scope's ways end with its activation.
+                        (walked.within).is_none_or(|scope| {
+                            let known = (scope, Sharing::default());
+                            self.passes(loops, known, (run, **successor)).is_some()
+                        })
+                    })
                     .map(|successor| {
                         let there = self.path_at(loops, splits, (run, &path), *successor);
                         way_in(&mut found, Some(run), *successor, there)
@@ -559,19 +503,45 @@ impl Runs {
                 Holds::Fork { head } => {
                     let state = arrivals[&head];
                     vec![
-                        found.number(Holds::Run(head), path.clone()),
-                        found.number(Holds::Share { head, state }, path),
+                        self.place(&mut found, Holds::Run(head), path.clone()),
+                        self.place(&mut found, Holds::Share { head, state }, path),
                     ]
                 }
                 Holds::Share { head, state } => {
                     let arriving = Runs::arriving(loops, head, state);
-                    vec![found.number(Holds::Run(head), vec![(ScopeId::ROOT, arriving)])]
+                    let path = vec![(ScopeId::ROOT, arriving)];
+                    vec![self.place(&mut found, Holds::Run(head), path)]
                 }
             };
             found.successors.push(successors);
-            next += 1;
         }
-        self.ordered(loops, &found)
+        found
+    }
+
+    /// The number of the place that holds `holds` on `path`, found now or
+    /// before. The first of a run is the one there would be anyway; every other,
+    /// and what stands before a head a frame arrives at, is laid out more.
+    fn place(&self, found: &mut Found, holds: Holds, path: Path) -> usize {
+        let place = (holds, path);
+        if let Some(number) = found.numbers.get(&place) {
+            return *number;
+        }
+        let number = found.places.len();
+        found.places.push(place.clone());
+        found.numbers.insert(place, number);
+        found.added += match holds {
+            Holds::Run(run) => {
+                let copies = found.copies.entry(run).or_default();
+                *copies += 1;
+                if *copies > 1 {
+                    self.runs[run].steps as u64
+                } else {
+                    0
+                }
+            }
+            Holds::Fork { .. } | Holds::Share { .. } => 1,
+        };
+        number
     }
 
     /// The loops a place lies in, innermost first: each by its number and the
@@ -737,15 +707,15 @@ impl Runs {
     }
 }
 
-/// What a scope's ways past its makings add.
-#[derive(Default)]
-struct Counted {
-    /// The steps, `None` where they are more than was left.
-    steps: Option<u64>,
-    /// How many of the ways meet each run.
-    ways: HashMap<usize, u64>,
-    #[cfg(test)]
-    looked_at: usize,
+/// What a walk of the runs goes over (`Runs::walk`).
+#[derive(Clone, Copy)]
+struct Walked {
+    /// The run it begins at.
+    start: usize,
+    /// The scope it keeps to the activation of, if to one.
+    within: Option<ScopeId>,
+    /// How many steps laid out more it finds before it stops.
+    most: u64,
 }
 
 /// The places of a layout as they are found, numbered from the beginning.
@@ -755,19 +725,10 @@ struct Found {
     numbers: HashMap<(Holds, Path), usize>,
     /// Of each place looked at, where it goes on.
     successors: Vec<Vec<usize>>,
-}
-
-impl Found {
-    fn number(&mut self, holds: Holds, path: Path) -> usize {
-        let place = (holds, path);
-        if let Some(number) = self.numbers.get(&place) {
-            return *number;
-        }
-        let number = self.places.len();
-        self.places.push(place.clone());
-        self.numbers.insert(place, number);
-        number
-    }
+    /// How many places hold each run.
+    copies: HashMap<usize, u64>,
+    /// The steps laid out more than if every run were laid out once.
+    added: u64,
 }
 
 /// The ways of a layout, numbered by their scopes' states alone.
@@ -801,7 +762,7 @@ impl Ways {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decided, Holds, Layout, Run, Runs};
+    use super::{Decided, Holds, Layout, Loops, Run, Runs};
     use crate::jit::optimizing::graph::{ScopeId, SharingState, Split};
 
     /// A body written as a tree, laid out into runs of one step each.
@@ -1053,7 +1014,7 @@ mod tests {
                 let state = [SharingState::Noted, SharingState::Open][turn / 2 % 2];
                 runs.arrivals.push((head, state));
             }
-            let limit = [40, 400, u64::MAX][turn % 3];
+            let limit = [6, 60, u64::MAX][turn % 3];
             let decided = runs.split(limit);
             refused += usize::from((decided.scopes.iter()).any(|(_, split)| *split != Split::Ways));
             let Some(layout) = &decided.layout else {
@@ -1065,10 +1026,10 @@ mod tests {
                 );
                 continue;
             };
-            split += 1;
             holds(&runs, layout);
-            let once: u64 = runs.runs.iter().map(|run| run.steps as u64).sum();
-            assert!(steps_of(&runs, layout) <= once.saturating_add(limit));
+            let added = steps_of(&runs, layout) - once(&runs);
+            assert!(added <= limit);
+            split += usize::from(added > 0);
             let root = (decided.scopes.iter()).find(|(scope, _)| *scope == ScopeId::ROOT);
             let splits = root.is_some_and(|(_, split)| *split == Split::Ways);
             for (head, state) in runs.arrivals.iter().filter(|_| splits) {
@@ -1086,9 +1047,150 @@ mod tests {
             }
         }
         assert!(
-            split > 1_000 && refused > 50 && arrived > 100,
+            split > 600 && refused > 100 && arrived > 200,
             "{split} {refused} {arrived}"
         );
+    }
+
+    /// The steps of `runs` laid out once each, where a way leads to them.
+    fn once(runs: &Runs) -> u64 {
+        let loops = Loops::find(&runs.runs).expect("each loop is entered at its head");
+        (runs.runs.iter().zip(&loops.reachable))
+            .filter(|(_, reachable)| **reachable)
+            .map(|(run, _)| run.steps as u64)
+            .sum()
+    }
+
+    fn all_split(decided: &Decided) -> bool {
+        (decided.scopes.iter()).all(|(_, split)| *split == Split::Ways)
+    }
+
+    /// The limit is held against what the layout adds, neither more nor less:
+    /// with that much every scope splits, with one step less one does not, and
+    /// no layout adds more than its limit, whatever makings, loops, scopes and
+    /// arriving frames there are.
+    // spec: vm.machine.shared-variable-in-its-slot
+    #[test]
+    fn the_count_is_what_the_layout_adds() {
+        let mut random = Random(77_000_001);
+        let (mut adding, mut arriving, mut nested) = (0, 0, 0);
+        for turn in 0..40_000 {
+            let code = Sequence((0..3).map(|_| random.code(3)).collect());
+            let (mut runs, mut heads) = runs_of(&code);
+            for state in [SharingState::Noted, SharingState::Open] {
+                if turn % 2 == 0 && !heads.is_empty() {
+                    let picked = random.below(heads.len() as u64);
+                    let head = heads.swap_remove(usize::try_from(picked).expect("few"));
+                    runs.arrivals.push((head, state));
+                }
+            }
+            let once = once(&runs);
+            let most = 3_000;
+            let decided = runs.split(most);
+            let Some(layout) = decided.layout.as_ref().filter(|_| all_split(&decided)) else {
+                continue;
+            };
+            let added = steps_of(&runs, layout) - once;
+            if added > 0 {
+                assert!(all_split(&runs.split(added)), "{turn}: {added}");
+                adding += 1;
+                arriving += usize::from(!runs.arrivals.is_empty());
+                nested += usize::from(decided.scopes.len() > 1);
+            }
+            for limit in [0, added / 4, added / 2, added.saturating_sub(1)] {
+                let decided = runs.split(limit);
+                assert!(limit > 0 || decided.layout.is_none());
+                assert!(limit == added || decided.scopes.is_empty() || !all_split(&decided));
+                if let Some(layout) = decided.layout {
+                    assert!(steps_of(&runs, &layout) - once <= limit, "{turn}: {limit}");
+                }
+            }
+        }
+        assert!(
+            adding > 10_000 && arriving > 3_000 && nested > 3_000,
+            "{adding} {arriving} {nested}"
+        );
+    }
+
+    /// A making every way passes lays nothing out more, nor do scopes in one
+    /// another that each always make a block: each splits at the least limit
+    /// there is. A limit of 0 has nothing split.
+    // spec: vm.machine.shared-variable-in-its-slot
+    #[test]
+    fn a_making_no_way_goes_around_adds_nothing() {
+        let always = Sequence(vec![Make(SharingState::Open), Steps(400)]);
+        let nested = (0..10).fold(Steps(10), |inner, _| {
+            Inline(Box::new(Sequence(vec![Make(SharingState::Open), inner])))
+        });
+        for code in [always, nested] {
+            let (runs, _) = runs_of(&code);
+            let decided = runs.split(1);
+            assert!(all_split(&decided));
+            let layout = decided.layout.expect("it splits");
+            assert_eq!(steps_of(&runs, &layout), once(&runs));
+            let refused = runs.split(0);
+            assert!(!refused.scopes.is_empty() && refused.layout.is_none());
+            assert!((refused.scopes.iter()).all(|(_, split)| *split == Split::OverLimit));
+        }
+    }
+
+    /// Deciding looks at each run of a scope once and at no more copies than the
+    /// limit, a scope: at `count` and at twice as many scopes in one another,
+    /// loops in one another, and heads a frame arrives at, in one another and
+    /// beside one another.
+    // spec: vm.machine.shared-variable-in-its-slot
+    #[test]
+    fn deciding_is_bounded_by_the_scopes_and_the_limit() {
+        let rare = || Choose(Box::new(Make(SharingState::Open)), Box::new(Steps(1)));
+        let scopes = |count: usize| {
+            (0..count).fold(rare(), |inner, _| {
+                Inline(Box::new(Sequence(vec![rare(), inner, rare()])))
+            })
+        };
+        let always = |count: usize| {
+            (0..count).fold(Steps(1), |inner, _| {
+                Inline(Box::new(Sequence(vec![Make(SharingState::Open), inner])))
+            })
+        };
+        let loops = |count: usize| {
+            (0..count).fold(rare(), |inner, _| {
+                Repeat(Box::new(Sequence(vec![Steps(1), inner, Steps(1)])))
+            })
+        };
+        let beside = |count: usize| Sequence(vec![Repeat(Box::new(Steps(3))); count]);
+        type Shape<'shape> = &'shape dyn Fn(usize) -> Code;
+        let shapes: [(&str, Shape<'_>, bool); 5] = [
+            ("scopes", &scopes, false),
+            ("scopes that always make", &always, false),
+            ("loops", &loops, false),
+            ("heads in one another", &loops, true),
+            ("heads beside one another", &beside, true),
+        ];
+        for (name, shape, arrives) in shapes {
+            for limit in [1, 2_000] {
+                for count in [32, 64, 128] {
+                    let (mut runs, heads) = runs_of(&shape(count));
+                    if arrives {
+                        let arrivals = heads.iter().map(|head| (*head, SharingState::Open));
+                        runs.arrivals = arrivals.collect();
+                    }
+                    let decided = runs.split(limit);
+                    let bound: usize = (decided.scopes.iter())
+                        .map(|(scope, _)| {
+                            let own = (runs.runs.iter())
+                                .filter(|run| runs.stands_in(run.scope, *scope))
+                                .count();
+                            own + usize::try_from(limit).expect("small") + 2
+                        })
+                        .sum();
+                    assert!(
+                        decided.looked_at <= bound,
+                        "{name} {count}: {} {bound}",
+                        decided.looked_at
+                    );
+                }
+            }
+        }
     }
 
     /// Nothing is laid out again where no block is made, and a scope that makes
