@@ -9,13 +9,18 @@
 //! register of the head that failed and what the frame brought in it, and the
 //! next compile for the same key takes that for one more way into the loop.
 //!
+//! So does what a frame shares its registers with. Where a copy keeps a loop
+//! apart by it (`optimizing::split`) and has no way for the frame, the next
+//! compile lays one out.
+//!
 //! A record only climbs: a register's `Arrived` in its lattice, a head's
-//! registers by one more, `reached` from false to true. A compile that read
+//! registers by one more, `reached` from false to true, `sharing` by its
+//! order. A compile that read
 //! it therefore never takes less than one that read it earlier.
 
 #[cfg(ns_jit)]
 use super::CustomizationKey;
-use super::optimizing::graph::ValueKind;
+use super::optimizing::graph::{SharingState, ValueKind};
 
 /// What refused frames brought in a register at a loop's head: a kind they all
 /// had, or `Any`, above every kind.
@@ -55,14 +60,22 @@ pub(crate) struct LoopArrivals {
     /// The registers a frame failed a fact of, each once and ascending, and what
     /// came in it.
     pub(crate) registers: Vec<(u16, Arrived)>,
+    /// The most a frame that no poll of the head takes shares its registers
+    /// with a block (`RefusedAt::NoSharingWay`).
+    pub(crate) sharing: SharingState,
 }
 
 impl LoopArrivals {
     #[cfg(any(ns_jit, test))]
     fn join(&mut self, refused: &RefusedAt) {
         let failed = match refused {
-            RefusedAt::NoPoll => {
+            RefusedAt::NoPoll(sharing) => {
                 self.reached = true;
+                self.sharing = self.sharing.max(*sharing);
+                return;
+            }
+            RefusedAt::NoSharingWay(sharing) => {
+                self.sharing = self.sharing.max(*sharing);
                 return;
             }
             RefusedAt::Values(failed) => failed,
@@ -98,8 +111,13 @@ impl LoopArrivals {
 #[cfg(any(ns_jit, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefusedAt {
-    /// The copy lays out no way around the loop.
-    NoPoll,
+    /// The copy lays out no way around the loop, or, for a frame that shares
+    /// its registers with nothing, none before a block is made; with what the
+    /// frame shares them with.
+    NoPoll(SharingState),
+    /// Every way around the loop is one of frames that share their registers
+    /// otherwise than this one, as said.
+    NoSharingWay(SharingState),
     /// Every register that failed a fact, each once and ascending, and what it
     /// held.
     Values(Vec<(u16, Arrived)>),
@@ -158,6 +176,7 @@ impl ArrivalRecords {
                     head,
                     reached: false,
                     registers: Vec::new(),
+                    sharing: SharingState::Free,
                 },
                 wanted: false,
                 replacements: 0,
@@ -198,17 +217,18 @@ impl ArrivalRecords {
     /// Settles every head of `key` that wanted a replacement: a copy compiled
     /// from the records stands, or, where the compiler refused it, `closed`
     /// keeps the heads from asking again. `counts` where it was a replacing
-    /// compile. A head that was reached and that the copy still has no poll at,
-    /// as `has_poll` says, is closed too: another compile would do no better.
+    /// compile. A head the copy still takes not every frame at that its record
+    /// speaks of, as `takes` says, is closed too: another compile would do no
+    /// better.
     pub(crate) fn settle(
         &mut self,
         key: Option<CustomizationKey>,
         counts: bool,
         closed: bool,
-        has_poll: impl Fn(u32) -> bool,
+        takes: impl Fn(&LoopArrivals) -> bool,
     ) {
         for record in self.0.iter_mut().filter(|record| record.key == key) {
-            let hopeless = record.arrivals.reached && !has_poll(record.arrivals.head);
+            let hopeless = !takes(&record.arrivals);
             if record.wanted {
                 record.wanted = false;
                 record.replacements += u8::from(counts);
@@ -248,7 +268,7 @@ pub(crate) enum Asks {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Arrived, LoopArrivals, RefusedAt};
+    use super::{Arrived, LoopArrivals, RefusedAt, SharingState};
 
     const ALL: [Arrived; 4] = [
         Arrived::SmallInteger,
@@ -295,6 +315,7 @@ mod tests {
             head: 5,
             reached: false,
             registers: Vec::new(),
+            sharing: SharingState::Free,
         };
         let mut joined = |refused: Vec<(u16, Arrived)>| {
             // One more finds both at their end.
@@ -324,12 +345,13 @@ mod tests {
             head: 5,
             reached: false,
             registers: Vec::new(),
+            sharing: SharingState::Free,
         };
         arrivals.join(&RefusedAt::Values(vec![
             (3, Arrived::Float),
             (4, Arrived::Boolean),
         ]));
-        arrivals.join(&RefusedAt::NoPoll);
+        arrivals.join(&RefusedAt::NoPoll(SharingState::Free));
         arrivals.join(&RefusedAt::Values(vec![
             (4, Arrived::SmallInteger),
             (6, Arrived::SmallInteger),
@@ -403,7 +425,7 @@ mod tests {
             (true, true, Asks::Nothing),
         ] {
             let mut records = ArrivalRecords::default();
-            records.note(None, 5, &RefusedAt::NoPoll);
+            records.note(None, 5, &RefusedAt::NoPoll(SharingState::Free));
             records.settle(None, true, closed, |_| has_poll);
             assert_eq!(records.asks(None, 5), asks, "{closed} {has_poll}");
         }

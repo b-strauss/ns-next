@@ -168,6 +168,7 @@ fn random_scope(random: &mut Random) -> ScopeDescription {
             .map(|_| random_protected(random))
             .collect(),
         registers: random_registers(random),
+        retains: random.one_in(3),
         retained: random.one_in(3).then(|| RetainedRegisters {
             noted: NotedWord {
                 slot: FrameSlot(random.number()),
@@ -333,6 +334,7 @@ fn a_caller_s_record_is_stored_once() {
         runs: None,
         protected: Vec::new(),
         retained: None,
+        retains: false,
         registers: (14..400)
             .step_by(2)
             .map(|register| (register, DescribedPlace::Tagged(FrameSlot(register))))
@@ -522,7 +524,8 @@ fn every_call_poll_trap_and_exit_of_every_golden_body_has_a_description() {
 /// and no other, the temporaries of an inlined block whose stretch has
 /// ended left out as the collector's pre-pass drops them. A copy that makes
 /// no such block lists no more; one that does, whose run decides, lists
-/// beside them exactly those the other answer keeps too.
+/// beside them exactly those the other answer keeps too; and one whose ways
+/// are kept apart lists those of its way's answer.
 // spec: vm.activation.dead-registers-nilled
 // spec: runtime.memory.variable-lifetime
 #[test]
@@ -530,6 +533,7 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
     let mut points = 0;
     let mut fewer_in_a_call = 0;
     let mut kept_for_a_block = 0;
+    let mut retaining_points = 0;
     crate::Interpreter::bootstrap_with(Lowering::Optimized).enter(|mutator| {
         for (code, _) in crate::jit::cross_assembly_tests::golden_bodies(Lowering::Optimized) {
             let snapshot = Snapshot::take(
@@ -548,9 +552,12 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             let register_count =
                 u16::try_from(snapshot.register_count()).expect("a register count");
             let tree = SnapshotTree::alone(snapshot);
-            let copies: Vec<OptimizedBody> = SPECULATIONS
-                .into_iter()
-                .filter_map(|speculation| compiled(&tree, Abi::host(), speculation))
+            let copies: Vec<OptimizedBody> = (SPECULATIONS.into_iter())
+                .flat_map(|speculation| [(speculation, 0), (speculation, 2_000)])
+                .filter_map(|(speculation, limit)| {
+                    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(limit);
+                    compiled(&tree, Abi::host(), speculation)
+                })
                 .collect();
             let header = code.argument_count..code.argument_count + HEADER_REGISTERS;
             let kept = |program_counter: u32, asked: Asked| -> Vec<u16> {
@@ -574,7 +581,7 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             let numbers = |registers: &[(u16, DescribedPlace)]| -> Vec<u16> {
                 registers.iter().map(|(register, _)| *register).collect()
             };
-            let mut held = |point: &Point, decides: bool, asked: &dyn Fn(bool) -> Asked| {
+            let mut held = |point: &Point, asked: &dyn Fn(bool) -> Asked| {
                 let [scope] = &point.scopes[..] else {
                     panic!("a body alone is one scope");
                 };
@@ -583,10 +590,12 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
                 let is_named = |register: &u16| {
                     point.result != ResultKind::Entered || *register < header.start
                 };
-                let mut without = kept(scope.program_counter, asked(false));
+                assert!(!scope.retains || makes_by_reference);
+                assert!(!(scope.retains && scope.retained.is_some()));
+                retaining_points += usize::from(scope.retains);
+                let mut without = kept(scope.program_counter, asked(scope.retains));
                 without.retain(is_named);
                 assert_eq!(numbers(&scope.registers), without);
-                assert_eq!(scope.retained.is_some(), decides);
                 if let Some(retained) = &scope.retained {
                     let mut only = kept(scope.program_counter, asked(true));
                     only.retain(|register| is_named(register) && !without.contains(register));
@@ -598,23 +607,27 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             for optimized in &copies {
                 // Every point of the copy says the same: whether its run
                 // decides which registers a block keeps.
-                let decides = optimized.sites.first().is_some_and(|(offset, _)| {
-                    let point = optimized.descriptions.point(*offset);
+                let decides = |offset: u32| {
+                    let point = optimized.descriptions.point(offset);
                     point.expect("described").scopes[0].retained.is_some()
-                });
-                assert!(!decides || (optimized.reifies && makes_by_reference));
+                };
+                let first = optimized
+                    .sites
+                    .first()
+                    .is_some_and(|(offset, _)| decides(*offset));
+                assert!(!first || (optimized.reifies && makes_by_reference));
+                assert!((optimized.sites.iter()).all(|(offset, _)| decides(*offset) == first));
                 for (offset, _) in &optimized.sites {
                     let descriptions = &optimized.descriptions;
                     let point = descriptions.point(*offset).expect("described");
                     let before = |retaining| Asked::Before { retaining };
                     match descriptions.refused(*offset) {
                         None => {
-                            held(&point, decides, &before);
+                            held(&point, &before);
                         }
                         Some(refused) => {
-                            let before = held(&refused, decides, &before);
-                            let within =
-                                held(&point, decides, &|retaining| Asked::InSend { retaining });
+                            let before = held(&refused, &before);
+                            let within = held(&point, &|retaining| Asked::InSend { retaining });
                             fewer_in_a_call += usize::from(within < before);
                         }
                     }
@@ -626,6 +639,7 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
     assert!(points > 10_000, "only {points} points");
     assert!(fewer_in_a_call > 100, "{fewer_in_a_call} calls drop one");
     assert!(kept_for_a_block > 100, "only {kept_for_a_block} registers");
+    assert!(retaining_points > 100, "only {retaining_points} points");
 }
 
 /// `run` hands `apply:` a block that copies nothing, then one that copies
@@ -995,6 +1009,7 @@ fn move_register(from: &mut Vec<(u16, DescribedPlace)>, into: &mut Vec<(u16, Des
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn the_replay_refuses_a_description_of_scopes_that_are_not_the_frame_s() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(COUNTS, "run"));
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let refuses = |what, change: &dyn Fn(&mut Written)| replayed.refuses(what, change);
@@ -1090,6 +1105,7 @@ fn the_replay_refuses_a_description_of_scopes_that_are_not_the_frame_s() {
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn the_replay_refuses_a_word_no_way_there_wrote() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     const NESTED: &str = indoc! {"
         class Nested = (
           | keeper = Keeper new. |
@@ -1638,6 +1654,7 @@ const fn local(number: u16) -> u16 {
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn a_copy_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     let tree = SnapshotTree::alone(crate::jit::optimizing::tree_of_run(COUNTS, "run").root);
     let made_at = tree
         .root
@@ -1681,6 +1698,7 @@ fn a_copy_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn a_scope_that_notes_a_block_lists_what_only_the_block_keeps_apart() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     let tree = crate::jit::optimizing::tree_of_run(COUNTS, "run");
     let made_at = tree
         .root
@@ -1718,6 +1736,7 @@ fn a_scope_that_notes_a_block_lists_what_only_the_block_keeps_apart() {
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn a_copy_lists_apart_the_register_a_conditional_s_block_would_keep() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     const CHOOSES: &str = indoc! {"
         class Chooses = () (
           public nothing = (

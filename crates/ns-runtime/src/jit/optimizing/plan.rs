@@ -91,6 +91,14 @@ pub(crate) const BLOCK_ARGUMENT_BONUS: u32 = 35;
 /// DeltaBlue 5% slower at 4,000 and 12,000 (`docs/design/execution.md`,
 /// "What inlining moved").
 pub(crate) const COMPILE_LIMIT: u32 = 2_000;
+/// The most steps a compile lays out once more to keep a scope's variables in
+/// machine registers until a block shares them (`split`): every way past a
+/// making is a copy of what follows it, and ways of scopes inlined into one
+/// another multiply. It bounds the graph, and with it the machine code and the
+/// time and memory of every pass, to this many steps past what `COMPILE_LIMIT`
+/// lays out, and how many steps are looked at to decide, a scope: one that
+/// would pass it keeps such a variable in its own word from its entry on.
+pub(crate) const SPLIT_LIMIT: u32 = 2_000;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;
 /// How much more often a send runs for each loop around it.
@@ -112,6 +120,7 @@ pub(crate) struct Limits {
     pub(crate) block_argument_bonus: u32,
     pub(crate) compile: u32,
     pub(crate) recursion: u32,
+    pub(crate) split: u32,
     pub(crate) inline_blocks: bool,
 }
 
@@ -123,6 +132,29 @@ thread_local! {
     /// default action of an exception it passes, which no program compiles.
     pub(crate) static INLINES_THE_HANDLER_SEARCH: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+
+    /// What every plan this thread makes has for its `Limits::split`, if any.
+    static SPLITS_UP_TO: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// While it lives, every compile of this thread keeps the ways of its scopes
+/// apart up to the limit it was made with: none at 0, so that a scope notes a
+/// block it made as one over `SPLIT_LIMIT` does.
+#[cfg(test)]
+pub(crate) struct SplitUpTo(Option<u32>);
+
+#[cfg(test)]
+impl SplitUpTo {
+    pub(crate) fn new(limit: u32) -> SplitUpTo {
+        SplitUpTo(SPLITS_UP_TO.replace(Some(limit)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for SplitUpTo {
+    fn drop(&mut self) {
+        SPLITS_UP_TO.set(self.0);
+    }
 }
 
 impl Limits {
@@ -145,6 +177,7 @@ impl Limits {
         block_argument_bonus: BLOCK_ARGUMENT_BONUS,
         compile: COMPILE_LIMIT,
         recursion: RECURSION_LIMIT,
+        split: SPLIT_LIMIT,
         inline_blocks: true,
     };
 
@@ -524,6 +557,8 @@ pub(crate) struct InliningPlan {
     pub(crate) deepest_chain: u16,
     /// One past the highest physical register any scope's frame reaches.
     pub(crate) deepest_extent: u32,
+    /// `Limits::split`.
+    pub(crate) split_limit: u32,
     /// Every callee a live scope's send that ran could have inlined and
     /// the plan sent instead, with why, in the order the plan decided
     /// them: what the trace's `inlining` category reports.
@@ -2466,6 +2501,10 @@ impl<'tree> Planner<'tree> {
             blocks,
             deepest_chain,
             deepest_extent,
+            #[cfg(test)]
+            split_limit: SPLITS_UP_TO.get().unwrap_or(self.limits.split),
+            #[cfg(not(test))]
+            split_limit: self.limits.split,
             declined,
         }
     }

@@ -796,7 +796,9 @@ ns_runtime::for_each_lowering! {
     /// A frame marked as one whose block reads its registers may hold no word
     /// in one of them: a block it could still make when it was marked never
     /// names it. The frame is refused for no such word, whatever the code takes
-    /// it for, a constant or another register's value.
+    /// it for, a constant or another register's value: the first copy refuses it
+    /// once, having no way for a frame whose block may run, and the one that has
+    /// takes it.
     // spec: vm.machine.switch-into-optimized-code
     // spec: runtime.memory.variable-lifetime
     fn a_frame_enters_without_a_word_dropped_before_it_made_a_block(lowering) {
@@ -813,7 +815,10 @@ ns_runtime::for_each_lowering! {
             if pins_the_tiers(lowering) {
                 let refused = after.optimized_switch_refusals - before.optimized_switch_refusals;
                 let entered = after.optimized_switches - before.optimized_switches;
-                assert_eq!((refused, entered), (0, 1), "{first}: {after:?}");
+                let replaced = after.replaced_copies - before.replaced_copies;
+                // `warm` may have met that one refusal already.
+                assert!(refused <= 1, "{first}: {after:?}");
+                assert_eq!((replaced, entered), (1, 1), "{first}: {after:?}");
             }
         }
     }

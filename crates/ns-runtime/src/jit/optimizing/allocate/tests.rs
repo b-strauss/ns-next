@@ -2036,8 +2036,8 @@ fn points_of_the_loop(allocation: &super::Allocation) -> Vec<usize> {
         .collect()
 }
 
-/// A register a block names by reference has one place for the whole of its
-/// scope, its own word of the frame: every call and every poll describes it
+/// A register a block names by reference has one place from the block's making
+/// on, its own word of the frame: every call and every poll describes it
 /// there and names the word to the collector. The register beside it, which no
 /// block names, is a value's: it lies in a slot of the area, and its own word
 /// holds nothing.
@@ -2053,7 +2053,8 @@ fn a_shared_variable_keeps_its_fixed_slot() {
     for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
         let (allocation, described) =
             allocate_and_describe(&graph, &Roles::of_abi(abi)).expect("a small frame");
-        let points = points_of_the_loop(&allocation);
+        let mut points = points_of_the_loop(&allocation);
+        points.retain(|number| !graph.shared_in(allocation.points[*number].block).is_empty());
         let polls = (points.iter())
             .filter(|number| matches!(allocation.points[**number].kind, PointKind::Poll))
             .count();
@@ -2310,7 +2311,11 @@ fn a_body_s_values_grow_with_its_length_alone() {
         )
     };
     let shapes: [(&dyn Fn(usize) -> String, bool); 2] = [(&calling, false), (&by_reference, true)];
-    for (conditional, shares) in shapes {
+    let limits = [0, u32::MAX];
+    for ((conditional, shares), limit) in
+        (shapes.into_iter()).flat_map(|shape| limits.map(|limit| (shape, limit)))
+    {
+        let _limit = crate::jit::optimizing::plan::SplitUpTo::new(limit);
         let counted: Vec<usize> = [10, 20, 40, 80]
             .into_iter()
             .map(|count| {
@@ -2320,8 +2325,10 @@ fn a_body_s_values_grow_with_its_length_alone() {
                 graph.values.len()
             })
             .collect();
-        for pair in counted.windows(2) {
-            assert!(pair[1] <= 2 * pair[0], "{counted:?}, shares: {shares}");
+        // What a body has beside its conditionals stays as it is.
+        for sizes in counted.windows(3) {
+            let (added, next) = (sizes[1] - sizes[0], sizes[2] - sizes[1]);
+            assert!(next <= 2 * added, "{counted:?}, shares: {shares}, {limit}");
         }
     }
 }

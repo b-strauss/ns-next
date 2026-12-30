@@ -529,6 +529,15 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.body("callee", callee);
             fields.value("at", *program_counter);
         }
+        TraceEventKind::Split {
+            key,
+            entered,
+            in_body,
+            apart: _,
+        } => {
+            fields.key(key, entered);
+            fields.body("in-body", in_body);
+        }
         TraceEventKind::InlineDeclined {
             key,
             entered,

@@ -60,7 +60,7 @@ use super::leaving::LeavingFrame;
 use super::optimizing::description::{
     DescribedPlace, FrameSlot, Point, ResultKind, ScopeDescription, VirtualObject,
 };
-use super::optimizing::graph::{ClassRecipe, ClassStart, OwnClass};
+use super::optimizing::graph::{ClassRecipe, ClassStart, OwnClass, SharingState};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
 use super::{
     FrameLayout, InlinedScope, Installed, OptimizedMetadata, Resumption, ReturnCall, RunningCode,
@@ -196,15 +196,28 @@ fn go_on_interpreted_where_the_copy_loops(
         {
             return;
         }
-        (point.scopes.iter().rev().zip(1..))
-            .filter_map(|(scope, length)| {
+        // The scopes from the outermost in, each with those around it, are
+        // chains a poll may stand for, which name the innermost first.
+        let frames = (point.scopes.iter())
+            .map(|scope| {
                 let inlined = copy.inlined_scope(scope.scope);
                 let code = inlined.map_or(&installed.code, |inlined| &inlined.code);
                 let code_id = heap.minted_code_id(code)?;
-                super::standing_polls(body, code_id, length).next()?;
                 let offset = inlined.map_or(0, |inlined| inlined.offset);
                 let registers = base.register(u32::from(offset));
-                Some(registers.header(code.argument_count))
+                Some((code_id, registers.header(code.argument_count)))
+            })
+            .collect::<Option<Vec<(CodeId, PhysicalFrame)>>>();
+        let Some(frames) = frames else {
+            return;
+        };
+        let sharing: Vec<SharingState> = (frames.iter())
+            .map(|(_, scope)| super::sharing_of(mutator, heap.machine_activation_at(*scope)))
+            .collect();
+        (frames.iter().enumerate())
+            .filter_map(|(index, (code_id, scope))| {
+                super::standing_polls(body, *code_id, &sharing[index..]).next()?;
+                Some(*scope)
             })
             .collect()
     };
@@ -657,7 +670,7 @@ fn read_places<'left>(
                 receiver: places.read(mutator, scope.receiver),
                 runs: scope.runs.map(|place| places.read(mutator, place)),
                 registers,
-                retains: retained.is_some(),
+                retains: scope.retains || retained.is_some(),
             }
         })
         .collect();
@@ -1300,6 +1313,10 @@ fn write_headers(
                     );
                     write_and_adopt(mutator, &header);
                 }
+            }
+            if scope.retains {
+                let activation = mutator.heap.machine_activation_at(frame);
+                mutator.heap.retain_registers(activation);
             }
             continue;
         };

@@ -1379,6 +1379,7 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "inlined" => &["key", "entered", "in-body", "callee", "at"],
         "declined" => &["key", "entered", "in-body", "callee", "reason", "at"],
         "declined-no-body" => &["key", "entered", "count", "reasons"],
+        "split" | "split-over-limit" => &["key", "entered", "in-body"],
         "retired" => &["key", "entered", "reason", "version"],
         "compacted" => &["freeing", "bodies-freed"],
         "freed" => &["key", "entered", "tier", "cause"],

@@ -4201,6 +4201,7 @@ crate::for_each_lowering! {
     // spec: vm.machine.standing-frames
     // spec: vm.machine.float-shadow
     fn a_word_only_a_block_reads_is_read_by_an_inlined_scopes_own_note(lowering) {
+        let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
         for moves in [false, true] {
             let mut subject = Subject::new(&for_blocks_alone_inlined(), lowering, true);
             subject.interpreter.set_stress(StressMode::MoveObjects, moves);

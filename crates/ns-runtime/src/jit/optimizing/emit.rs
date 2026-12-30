@@ -91,6 +91,10 @@ pub(crate) struct OptimizedBody {
     /// (`graph::Graph::takes_kept_blocks`).
     pub(crate) reifies: bool,
     pub(crate) takes_kept_blocks: bool,
+    /// Whether the body's own frame notes in its header that it made a block
+    /// that names its registers by reference
+    /// (`graph::GraphScope::notes_retained`).
+    pub(crate) notes_retained: bool,
     /// The interrupt points, of which the install keeps those the frame
     /// stands for more than its body's activation at
     /// (`InterruptPoint::stands_for_more_than_its_activation`).
@@ -340,6 +344,8 @@ pub(in crate::jit) fn emit(
         mixed_paths: Vec::new(),
         #[cfg(debug_assertions)]
         held: allocation.held_registers(),
+        #[cfg(debug_assertions)]
+        may_be_dropped: graph.may_be_dropped(),
     };
     // The push enters here, past the prologue, which falls through, and
     // before the first block, whose own label a back edge may jump to with
@@ -495,6 +501,7 @@ fn end_position(end: &End, scope: ScopeId) -> Option<(ScopeId, u32)> {
             ..
         } => Some((*scope, *program_counter)),
         End::Jump(_)
+        | End::Arrival { .. }
         | End::Return { .. }
         | End::ReturnUnlessNil { .. }
         | End::Frame
@@ -621,6 +628,10 @@ struct Emitter<'graph> {
     /// against a temporary (`hold`).
     #[cfg(debug_assertions)]
     held: super::allocate::HeldRegisters,
+    /// The values a debug build lets be a dropped variable's word
+    /// (`Graph::may_be_dropped`).
+    #[cfg(debug_assertions)]
+    may_be_dropped: Vec<bool>,
 }
 
 impl Emitter<'_> {
@@ -644,6 +655,19 @@ impl Emitter<'_> {
             | Location::RawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
+        }
+    }
+
+    /// Whether `value` may be the word of a dropped variable on its way to where
+    /// a block may still read it, so that a debug build's check of what is read
+    /// would refuse what is right.
+    fn is_unchecked(&self, value: ValueId) -> bool {
+        #[cfg(debug_assertions)]
+        return self.may_be_dropped[value.0 as usize];
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = value;
+            false
         }
     }
 
@@ -823,9 +847,10 @@ impl Emitter<'_> {
                     macro_assembler.store_physical_register(slot.0, spot(from));
                 }
                 // The word was written by this code, or its caller: never a
-                // dead register's, which a debug build's check refuses. The
-                // check computes in the scratch register.
-                Move::LoadWord { slot, into, .. } if saved => {
+                // dead register's, which a debug build's check refuses, but for
+                // a value only blocks may still read. The check computes in the
+                // scratch register.
+                Move::LoadWord { value, slot, into } if saved || self.is_unchecked(value) => {
                     macro_assembler.load_physical_unchecked_word(into, slot.0);
                 }
                 Move::LoadWord { slot, into, .. } => {
@@ -1951,6 +1976,13 @@ impl Emitter<'_> {
                 }
                 self.moves(body, end_definition);
                 jump_unless_next(body, &self.labels, *target);
+            }
+            End::Arrival { next: always, .. } => {
+                debug_assert!(
+                    self.allocation.moves_at(end_definition).is_empty(),
+                    "internal: neither way out of a fork enters a merge"
+                );
+                jump_unless_next(body, &self.labels, *always);
             }
             End::Branch {
                 program_counter,

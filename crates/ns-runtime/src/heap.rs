@@ -12949,11 +12949,12 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether `activation` runs a method or a superclass clause -- not a
-    /// block, an initializer, a factory or a top-level activation.
+    /// block, an initializer, a factory or a top-level activation. Asked of a
+    /// frame optimized code took over as well, by a `^` that ends at it.
     pub(crate) fn activation_runs_method_or_clause(&self, activation: ActivationReference) -> bool {
         self.check_activation(activation);
         matches!(
-            self.stack.flags(activation.offset).kind_tag,
+            self.stack.walked_flags_at(activation.offset).kind_tag,
             kind_tag::METHOD | kind_tag::SUPERCLASS_CLAUSE
         )
     }

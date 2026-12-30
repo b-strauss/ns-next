@@ -373,6 +373,17 @@ pub enum TraceEventKind {
         entered: Option<String>,
         reasons: Vec<(InlineDecline, u32)>,
     },
+    /// The body's copy lays the code of the scope running `in_body` out once
+    /// more past the making of a block that names the scope's variables, which
+    /// stay in registers before it (`split`), or not, since that is more than a
+    /// compile lays out: they then lie in their slots from the scope's entry on
+    /// (`split-over-limit`, not `apart`).
+    Split {
+        key: Option<String>,
+        entered: Option<String>,
+        in_body: BodyName,
+        apart: bool,
+    },
     /// The body's optimized copy for `key` was retired for `reason` --
     /// freed, the body going on in its baseline code -- and its version
     /// raised to `version`, after whose longer wait it may be compiled
@@ -483,6 +494,8 @@ impl TraceEventKind {
             TraceEventKind::Inlined { .. } => "inlined",
             TraceEventKind::InlineDeclined { .. } => "declined",
             TraceEventKind::InlineDeclinedNoBody { .. } => "declined-no-body",
+            TraceEventKind::Split { apart: true, .. } => "split",
+            TraceEventKind::Split { apart: false, .. } => "split-over-limit",
             TraceEventKind::Retired { .. } => "retired",
             TraceEventKind::Invalidated { .. } => "invalidated",
             TraceEventKind::Compacted { .. } => "compacted",
@@ -1219,6 +1232,11 @@ pub(crate) enum PendingKind {
         key: Option<CustomizationKey>,
         reasons: Vec<(InlineDecline, u32)>,
     },
+    Split {
+        key: Option<CustomizationKey>,
+        in_body: Rc<CompiledCode>,
+        apart: bool,
+    },
     Retired {
         key: Option<CustomizationKey>,
         reason: RetireReason,
@@ -1322,6 +1340,7 @@ impl PendingKind {
             | PendingKind::Inlined { key, .. }
             | PendingKind::InlineDeclined { key, .. }
             | PendingKind::InlineDeclinedNoBody { key, .. }
+            | PendingKind::Split { key, .. }
             | PendingKind::Retired { key, .. }
             | PendingKind::Invalidated { key, .. }
             | PendingKind::OptimizationDropped { key, .. }
@@ -1939,6 +1958,19 @@ fn event_kind(
                 key,
                 entered,
                 reasons,
+            }
+        }
+        PendingKind::Split {
+            key,
+            in_body,
+            apart,
+        } => {
+            let (key, entered) = key_fields(key);
+            TraceEventKind::Split {
+                key,
+                entered,
+                in_body: name(&in_body),
+                apart,
             }
         }
         PendingKind::Retired {

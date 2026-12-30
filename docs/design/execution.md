@@ -13799,9 +13799,9 @@ past the receiver is the allocator's:
 | current class | whose own scope reads it, or that makes its frame's object | a lexical, an outer and a `super` send, an initializer invocation, `LoadEnclosingObject` |
 | closure | a block's | the loads of copied values, an outer local, `^` |
 | frame object, program counter | that makes its frame's object | the divorce at the return, the stores before each send |
-| flags | a block's, an initializer's, that notes or makes a block | the return of a block a stub shifted, `Node::NoteRetained` |
+| flags | a block's, an initializer's, that makes a block over its frame, or notes one in a scope that is not split | the return of a block a stub shifted, the divorce at the return, `Node::NoteRetained` |
 | guard, entered level | that addresses its own slots | the own-slot templates |
-| a register blocks share | that makes a block naming it | the block's code |
+| a register blocks share | that makes a block naming it, or takes in a frame whose block does | the block's code |
 
 `Graph::lay_out` decides them once the scopes and the shared registers are known
 (`FixedWords`, `HeaderWords::of_optimized`), and `SlotNumbers` numbers the slots
@@ -13878,10 +13878,12 @@ taking every such block as made, which says what a description names, and
 and the entry at a loop's head must therefore take for no value
 (`metadata::kept_at`): each register in the one set alone is a phi of its own at
 a head, a tagged word that may be a dropped variable's ("On-stack replacement
-into optimized code"). The frame's `retains_registers` flag
-tells the collector which form holds, so optimized code sets it where the
-interpreter would even if the compile eliminated the block
-(`Node::NoteRetained`), and an exit carries it into the frame it leaves.
+into optimized code"). Which form holds is said by the point where the code past
+the making is another than before it ("The graph splits where a block shares its
+variables"), and an exit marks the frame it leaves by it. In a scope that is not
+split the frame's `retains_registers` flag says it, which the code sets where
+the interpreter would even if the compile eliminated the block
+(`Node::NoteRetained`).
 
 The **metadata** records, for each interrupt point, its program counter, whether
 a frame stopped there resumes by delivering a send's value or by running the
@@ -14993,24 +14995,24 @@ machine registers are the processor's own, and one function says where the exit
 stub saved each (`stubs::SavedRegisters::word_of`, `word_of_float`). The current
 class is no place: it follows from the receiver and the scope.
 
-**What a block made by reference keeps** stands apart. Such a block keeps
-the registers it names from its making to its frame's end
-(`r[runtime.memory.variable-lifetime]`), which the code alone does not
-say of a frame. For most copies it does: one whose code makes no such block
-takes in no frame that made one (`registers-retained`, `frame-reified`;
-"On-stack replacement into optimized code"), so that a conditional whose
-receiver was a Boolean keeps nothing for the blocks in its text. Where the run
-decides -- a scope that notes a block the compile eliminated
-(`Node::NoteRetained`), and the own scope of a copy whose reachable
-`MakeClosure`s make one (`Graph::run_decides_retention`) -- the scope also
-lists the registers only such a block still reads, with the word and the bit
-that say whether the frame made one (`RetainedRegisters`, `NotedWord`). A
-reader asks the word and adds them or leaves them out. The word is the scope's
-flags word today, and is named and not assumed. No push writes an inlined
-scope's, nor a lean copy's prologue its own in a build without debug
-assertions, so the scope's code clears the bit before the scope's first point;
-a frame that enters at a poll brings its own, which the interpreter or an exit
-wrote.
+**What a block made by reference keeps** stands apart. Such a block keeps the
+registers it names from its making to its frame's end
+(`r[runtime.memory.variable-lifetime]`), which the code alone does not say of a
+frame. For most points it does: a scope is split where it makes one ("The graph
+splits where a block shares its variables"), so that on the way that made none a
+conditional whose receiver was a Boolean keeps nothing for the blocks in its
+text, and on the way that did, the point says so (`ScopeDescription::retains`)
+and names what such a block reads among the others. Where the run decides -- a
+scope over the split limit that notes a block the compile eliminated
+(`Node::NoteRetained`) or, in the body's own, makes one
+(`Graph::run_decides_retention`) -- the scope also lists the registers only such
+a block still reads, with the word and the bit that say whether the frame made
+one (`RetainedRegisters`, `NotedWord`). A reader asks the word and adds them or
+leaves them out. The word is the scope's flags word today, and is named and not
+assumed. No push writes an inlined scope's, nor a lean copy's prologue its own
+in a build without debug assertions, so the scope's code clears the bit before
+the scope's first point; a frame that enters at a poll brings its own, which the
+interpreter or an exit wrote.
 
 `Descriptions::tagged_slots` answers which words of the frame are tagged there,
 a bit a word from register 0: every tagged word a place names, and of the header
@@ -15217,17 +15219,19 @@ the values defined before the loop. The entry is itself such a way, for whatever
 joins over the ways of the graph: a fact the join finds is one the frame is
 checked for (`metadata::entry_facts` -- a value's kind, its word where it is a
 constant, one value in several registers) or one the entry's own value takes
-part in (the cached word of a `Float64`). So each loop's head has one entry,
-laid out past the body and shared by the head's polls, which brings every value
-live there -- each phi from its own register's frame word, any other from a word
-bound to it, a constant from its word -- to where the head takes it: a machine
-register, the value's slot, or both; a `Float64` decoded into its slot
-("Numbers", decision 5), its cached word the `Float` as it is (decision 8); and
-an argument that stays in its own word, only where the pre-pass may have dropped
-that. Then it jumps to the head, past the moves of every back edge. The words it
-reads are those the frame kept where it stood, which the pre-pass leaves and the
-collector keeps current, and the receiver and current class of each scope. The
-slots lie over those words, so the run loop copies them first, as HotSpot's
+part in (the cached word of a `Float64`). So each head of the graph has one
+entry, laid out past the body and shared by the head's polls -- a loop of the
+body has as many heads as ways it is laid out in ("The graph splits where a
+block shares its variables") --, which brings every value live there -- each phi
+from its own register's frame word, any other from a word bound to it, a
+constant from its word -- to where the head takes it: a machine register, the
+value's slot, or both; a `Float64` decoded into its slot ("Numbers", decision
+5), its cached word the `Float` as it is (decision 8); and an argument that
+stays in its own word, only where the pre-pass may have dropped that. Then it
+jumps to the head, past the moves of every back edge. The words it reads are
+those the frame kept where it stood, which the pre-pass leaves and the collector
+keeps current, and the receiver and current class of each scope. The slots lie
+over those words, so the run loop copies them first, as HotSpot's
 `OSR_migration_begin` does
 (`prior-art/jdk/src/hotspot/share/runtime/sharedRuntime.cpp:3847`): the frame
 and those above it that the copy inlines go past the room the copy's frame needs
@@ -15253,8 +15257,8 @@ interpreted, and a body without a loop is never sent to the interpreter for a
 switch it cannot make; such a run-out arms the plain wait without an exit
 (`rearm_without_switch`), as before a copy could be switched into. A reified
 frame running its baseline twin runs out as any frame does and switches into its
-copy (below) -- but where its own copy can never take it, sharing no registers
-with blocks made elsewhere while the frame is marked, or having no poll of its
+copy (below) -- but where no copy of its plan can take it, the frame marked and
+an eliminated block where its block may write, or the copy without a poll of its
 own scope that takes frames (`JitState::takes_reified_frames`), its run-out arms
 the plain wait without an exit (`reified_beyond_its_copy`, reading the frame's
 reified word and its flags word, which a twin's code keeps), so that such a
@@ -15493,16 +15497,14 @@ is derived where the compile has it:
    application and current class (`ScopeFact`, from the plan's scopes and their
    snapshots), checked against the activations from the frame at the jump up to
    the copy's frame -- each delivering to the next, none of those inlined
-   reified, `Heap::inlined_scopes_stand`, none, the copy's own among them, that
-   made a block reading its registers by reference where the scope's code does
-   not decide whether its frame did (`ScopeFact::decides_retention`;
-   `registers-retained`: a description lists what the block reads, and an
-   inlined scope's header, which every exit writes afresh, keeps the mark, only
-   where the code may set it), the copy's own reified only where the copy makes
-   blocks over its frame (`frame-reified`), and reified and marked only where
-   the copy shares the registers a block made elsewhere may write
-   (`Graph::takes_kept_blocks`) -- and the root's key guaranteed by the lookup
-   through the frame's own key.
+   reified, `Heap::inlined_scopes_stand`, each, the copy's own among them,
+   sharing its registers as the head's way has its scope share them
+   (`Retention::takes`, `registers-retained`: a description lists what the block
+   reads, and an inlined scope's header, which every exit writes afresh, keeps
+   the mark, only there), and the copy's own, where it is reified and marked, on
+   a way whose code finds the shared registers in their words and only where no
+   eliminated block stands in one (`Graph::takes_kept_blocks`) -- and the root's
+   key guaranteed by the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 
@@ -15625,22 +15627,23 @@ married to a frame that is gone; the other way round it accepts.
 **A block that names registers by reference shares them with the copy**
 (`Graph::shared`). Such a block, a conditional's fallback, reads and writes its
 creator's registers in the frame's words (`LoadOuterLocal`, `StoreOuterLocal`),
-at any frame node after it was made, for any callee may run it. So in a copy
-that makes one, or that makes any block and notes one it eliminated, each
-register of the body's own scope that any block of the body names
-(`SnapshotTree`'s `root_named`, collected once a compile from the bodies of the
-blocks, `leftovers::named_by_any_block`) lives in its own frame word, from the
-entry on (`r[vm.machine.registers-held-between-frame-nodes]`): every assignment
-stores it there at once (`Node::StoreShared`), a `Float` for a value computed
-raw; past a frame node or a merge the code reads it from there again, as a value
-of its own; and a description names the word. So no check the copy left out as
-proved rests on what such a register held before the node, and the word is
-current at every merge without a phi. A `Float` assigned in a loop is so made at
-every turn, whether or not a turn made the block: what it costs is the box of a
-double outside the `SmallFloat64` range and the store of the word. From the
-entry on, and not from the first `MakeClosure` on, since a frame may come in at
-a loop's head with a block made before. A register no block names is kept as
-ever, in the same copy, and a copy whose blocks name none shares none.
+at any frame node after it was made, for any callee may run it. So from the
+making of one on, where the code is a copy of its own ("The graph splits where a
+block shares its variables"), each register of the body's own scope that any
+block of the body names (`SnapshotTree`'s `root_named`, collected once a compile
+from the bodies of the blocks, `leftovers::named_by_any_block`) lives in its own
+frame word (`r[vm.machine.shared-variable-in-its-slot]`): the way that shares it
+stores it there where it begins, every assignment stores it there at once
+(`Node::StoreShared`), a `Float` for a value computed raw; past a frame node or
+a merge the code reads it from there again, as a value of its own; and a
+description names the word. So no check the copy left out as proved rests on
+what such a register held before the node, and the word is current at every
+merge without a phi. A `Float` assigned in a loop is so made at every turn past
+the making, and at none before it: what it costs is the box of a double outside
+the `SmallFloat64` range and the store of the word. A body over the split limit
+has its shared registers in their words from the entry on. A register no block
+names is kept as ever, in the same copy, and a copy whose blocks name none
+shares none.
 
 The `MakeClosure` of such a block, by the snapshot's `retains`
 (`closures::make_closure`), makes the frame's object, if it has none yet, with
@@ -15649,19 +15652,21 @@ that the divorce copies them.
 
 **A frame that has its object enters any copy of its own body.** A reified frame
 -- its block made in the interpreter or in the baseline twin, its object by an
-evaluation, a `sender` or an exit that found the block live -- switches at
-a loop's head into its own copy (`InstalledBody::takes_reified`), whether that
+evaluation, a `sender` or an exit that found the block live -- switches at a
+loop's head into its own copy (`InstalledBody::takes_reified`), whether that
 tests for the object or not. One that is marked as well, whose registers a block
-reads, needs a copy that reifies, whose returns alone still have the registers
-to keep, and one where the plan put no block it eliminated, and no value such a
-block copies, into a register a block names (`build::takes_kept_blocks`): the
-plan holds that of the blocks the copy makes, and a frame may bring one the copy
-eliminates. A marked frame such a copy refuses, it refuses for good
-(`frame-reified`, `registers-retained`; `refusal_lasts`): the frame goes on in
-the baseline twin and is not sent to try at its run-outs
-(`reified_beyond_its_copy`), so that it neither exits in vain nor asks for the
-copy to be compiled again. A reified frame a caller's copy would inline is
-refused as well.
+reads, needs a way that shares them, whose returns alone still have the
+registers to keep, and a copy where the plan put no block it eliminated, and no
+value such a block copies, into a register a block names
+(`build::takes_kept_blocks`): the plan holds that of the blocks the copy makes,
+and a frame may bring one the copy eliminates. Where the copy lays out no way
+that shares them, the refusal leads to one that does ("A refused switch leads to
+a copy that takes the frame"). Where an eliminated block stands in the way,
+every copy of the plan refuses the frame, for good (`registers-retained`;
+`refusal_lasts`): the frame goes on in the baseline twin and is not sent to try
+at its run-outs (`reified_beyond_its_copy`), so that it neither exits in vain
+nor asks for the copy to be compiled again. A reified frame a caller's copy
+would inline is refused as well.
 
 **The run loop ends the object where the copy tests for none.** A frame that
 comes in with its object is always the one the run loop enters machine code at,
@@ -15714,10 +15719,11 @@ one new value; so where the first fails, they fail with it. A loop whose
 variables turned together thus costs one compile. Two refusals join. A
 register's `Arrived` is nothing, then a `SmallInteger`, a Boolean or a `Float`,
 then any value, and the join of two that differ is any value; a head's registers
-grow by one; `reached`, set by a refusal for want of a poll, stays set. So a
-record only climbs, two steps a register, and a later compile never takes less
-than an earlier one. The record holds kinds and no value, so that nothing in it
-is moved, traced or kept alive.
+grow by one; `reached`, set by a refusal for want of a poll, stays set; and
+`sharing`, how a frame no way took shares its registers, only rises. So a record
+only climbs, two steps a register, and a later compile never takes less than an
+earlier one. The record holds kinds and no value, so that nothing in it is
+moved, traced or kept alive.
 
 **Only the copy that refused is compiled again.** The compiles of its key read
 the record, those of other keys and of callers that inline the loop do not: they
@@ -15761,6 +15767,19 @@ of its own at the head, of no more than the kind that arrived:
   comes with the closure is refused as `eliminated-block`, which records nothing
   and asks for nothing: no copy that eliminates the block could take it.
 
+**A way for a frame that shares its registers** (`registers-retained`). A frame
+whose block was made in the interpreter or in baseline code comes to the head
+marked, and a copy none of whose code makes such a block has no way for it. The
+record says what the frame shares (`LoopArrivals::sharing`), and the next
+compile gives the head a way in that state: before the loop stands a choice
+(`End::Arrival`) between the way the code goes on in, always taken, and one that
+nothing runs, which stores the shared registers into their words and enters the
+loop of that state, whose poll has the entry the frame comes in at. The choice
+gives that loop its place in the graph, so that dominance, the allocation and
+the order of the blocks hold for it as for every other, and costs no
+instruction where the next block follows. A frame that retains nothing and finds
+only ways past a making is refused as one a loop has no way for (`no-poll`).
+
 The verifier and a debug build's replay hold every such graph to the same
 promises as any other.
 
@@ -15800,6 +15819,91 @@ nothing wrong towards the one that speculates nothing; compiling a copy beside
 the old one for the frames it refuses, which makes every cell and row choose
 between two; compiling the caller again, whose own calls the loop's turn never
 touched; and waiting for the value to turn back.
+
+### The graph splits where a block shares its variables
+
+The rule is `r[vm.machine.shared-variable-in-its-slot]`. A block that names its
+home's variables by reference is mostly made on a rare way: the fallback of a
+conditional whose receiver is no Boolean. From its making on the variables lie
+where the block finds them. If they did so from the scope's entry, every `Float`
+a loop assigns would be boxed at every turn for a block no turn made.
+
+**The steps past the making are laid out once more** (`optimizing/split.rs`).
+Each scope that makes such a block is in one of three states, which only rise
+while its activation runs (`SharingState`): `Free`, it made none; `Noted`, it
+made one the compile eliminated, so that the activation keeps what the block
+names but nobody else reads or writes it, and the variables stay in registers;
+and `Open`, it made one that exists, so that they lie in their own words. A
+block of the graph belongs to a *way* (`Block::way`): the state of each such
+scope around it. The builder lays a step out once for each way that reaches it,
+and one the code never reaches with a block made is laid out once. A scope ends
+its ways with its activation: past an inlined callee's return the caller's ways
+meet again, so that a split callee does not split its caller.
+
+```text
+        entry                       a loop with a rare making M
+          |
+   +--> head (Free)                 head' (Open) <--+
+   |      |                           |             |
+   |    test --- rare ---> M ---+   test' -> M'     |
+   |      |                     |     |             |
+   |    rest               store the  rest' --------+
+   |      |                variables    ^
+   +------+                     |       |
+                                +--> rest of the turn (Open, unfinished)
+                                          |
+                                          +--> head' at the turn's end
+```
+
+**No way goes back.** A loop whose variables became shared stays in the copy
+that shares them, whose turns go to its own head. A making in the middle of a
+turn leads to a copy of the rest of the turn, which jumps to that head: entered
+in its middle, the loop would have two ways in, and dominance, the allocation's
+lifetimes and the poll's entry all rest on one. So a way also says how many of
+the scope's loops around the place are still in the turn in which the state last
+rose. `verify` refuses a graph in which a way goes back or a state rises without
+a making (`VerifyError::WaysDisagree`).
+
+**The order of the copies is the graph's own.** The passes need every edge but a
+loop's way back to ascend and a loop's blocks to lie together. The pairs of a
+run of steps and its way are laid out in a reverse postorder that keeps each
+loop together, which has both in a reducible graph, whatever the states are. A
+compile in which nothing splits is laid out as if there were no ways, byte for
+byte.
+
+**A state costs what it is needed for.** Where a way begins that shares the
+variables, each is stored into its word, a `Float` made for a raw double. Before
+the making nothing is stored, and a description names the variables where their
+values lie. The point says whether the scope retains its registers, so that no
+flag is written for it, but for a frame whose own body may give it an object,
+whose divorce asks the word.
+
+**The limit** (`plan::SPLIT_LIMIT`, 2,000 steps) bounds what a compile lays out
+once more, and with it the graph, the code, and the time and memory of every
+pass. A making after another adds nothing, since the state is reached; *k*
+loops around a making lay out the innermost *k* + 1 times more, since the rest
+of each turn is a copy, and a split scope inlined into a split scope is laid out
+once a way of the outer. So the steps grow with the square of the nesting and
+with the product of the scopes, and only the limit keeps them in hand. They are
+counted before anything is laid out, a scope at a time from the outermost in,
+and the count stops at what is left. A scope that does not fit does not split:
+its frame notes the block it made, and in the body's own scope the variables lie
+in their words from the entry on. The trace names each scope that splits or
+passes the limit (`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).
+
+**A frame comes in on its own way** ("On-stack replacement into optimized
+code"). One that retains no registers enters a head that is `Free`; one that
+does and has an object, whose block may run, one that is `Open`; one that does
+and has none, whose block other code eliminated, one that is `Noted`, or `Open`
+where there is no such head. A copy without the head such a frame needs is
+replaced by one that has it ("A refused switch leads to a copy that takes the
+frame").
+
+Rejected: keeping a shared variable in a register and storing it at every call,
+which a frame that stands below the interpreter would have to find again
+wherever it is read or written; and a second compile of the body that begins
+where the block is made, which would have dependencies, budgets and a place in
+the caches of its own.
 
 ### Dependencies
 

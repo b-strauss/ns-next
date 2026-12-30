@@ -14,6 +14,7 @@ use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
+use crate::jit::optimizing::graph::Retention;
 use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
 /// A frame of optimized code an exit at a poll made the interpreter's, its
@@ -143,9 +144,9 @@ pub(crate) struct Recorder {
     /// Each frame that switched into optimized code at a backward jump
     /// (`jit::switch_into_optimized`): the body of the frame at the jump,
     /// the body of the copy's frame, how many activations between them
-    /// the copy inlined, and whether the copy's frame came marked to retain
-    /// its registers.
-    optimized_switches: Vec<(CodeId, CodeId, u16, bool)>,
+    /// the copy inlined, whether the copy's frame came marked to retain
+    /// its registers, and how those on the way it entered retain them.
+    pub(super) optimized_switches: Vec<(CodeId, CodeId, u16, bool, Retention)>,
     /// Each walk an exit made over the compiled frames of its stretch
     /// (`materialize::walk_exit`).
     walks: Vec<RecordedWalk>,
@@ -572,15 +573,16 @@ pub(crate) fn record_left_interpreted(
 /// `physical`, which inlined the `inlined` activations between them.
 pub(crate) fn record_optimized_switch(
     mutator: &mut Mutator<'_>,
-    innermost: ActivationReference,
-    physical: ActivationReference,
+    (innermost, physical): (ActivationReference, ActivationReference),
     inlined: u16,
+    retention: Retention,
 ) {
     let switch = (
         mutator.heap.activation_code_id(innermost),
         mutator.heap.activation_code_id(physical),
         inlined,
         mutator.heap.retains_registers(physical),
+        retention,
     );
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.optimized_switches.push(switch);
@@ -5353,7 +5355,8 @@ mod polls {
         }
 
         fn the_root_s_noted_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
-            if stopped.scopes != 1 {
+            // Not one that came in with an object, which the exit left as it was.
+            if stopped.scopes != 1 || mutator.heap.activation_reified(stopped.physical).is_some() {
                 return;
             }
             let (copy, installed) = (&stopped.copy, &stopped.installed);
@@ -5383,6 +5386,10 @@ mod polls {
                 .take(usize::try_from(installed.layout.room()).expect("a small frame"))
                 .map(|slot| mutator.heap.walked_word(slot))
                 .collect();
+            // The stack as the walk of an exit finds it, before the frame
+            // machine code pushed is the interpreter's: folded while its header
+            // is one still, whose words the code may have put values in.
+            mutator.heap.fold_inlined_scopes(caller, 1);
             for (register, bits) in (0..).zip(&stopped.slots) {
                 mutator.heap.set_walked_word(base.register(register), *bits);
             }
@@ -5393,9 +5400,6 @@ mod polls {
                 base.register(u32::from(receiver)),
                 words[usize::from(receiver)],
             );
-            // The stack as the walk of an exit finds it, before the frame
-            // machine code pushed is the interpreter's.
-            mutator.heap.fold_inlined_scopes(caller, 1);
             let left = LeftFrame {
                 frame,
                 installed,
@@ -5440,6 +5444,7 @@ mod polls {
         // spec: vm.activation.dead-registers-nilled
         #[test]
         fn a_frame_keeps_its_registers_for_a_block_only_where_it_made_one() {
+            let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
             // Each stress mode changes which code runs.
             if a_stress_mode_is_on() {
                 return;
@@ -7154,7 +7159,7 @@ fn a_marked_frame_enters_the_copy_at_its_loop() {
             let marked = interpreter.enter(|mutator| {
                 let recorder = mutator.jit.recorder.as_ref().expect("recording");
                 let switches = &recorder.optimized_switches;
-                switches.iter().filter(|(.., marked)| *marked).count()
+                switches.iter().filter(|(.., marked, _)| *marked).count()
             });
             (answer, reified, marked)
         };
@@ -7359,9 +7364,9 @@ const A_LOOP_PAST_A_KEPT_BLOCK: &str = indoc! {"
 
 /// Whether a reified frame's copy can ever take it, which decides whether
 /// its run-out is sent to the interpreter to switch, is what the switch
-/// itself asks of the copy: that its code tests for a frame's object, that it
-/// shares the registers with a marked frame's block, and that a poll of its
-/// own scope takes frames.
+/// itself asks of the copy, and of one that would take its place: that no
+/// eliminated block lies where a marked frame's block may write, and that a poll
+/// of its own scope takes frames.
 #[cfg(debug_assertions)]
 // spec: vm.machine.switch-into-optimized-code
 #[test]
@@ -7414,7 +7419,11 @@ fn a_reified_frame_waits_where_its_copy_takes_none() {
         assert_eq!(takes(copy), [true, false], "a marked frame's block");
         copy.takes_kept_blocks = true;
         copy.reifies = false;
-        assert_eq!(takes(copy), [true, false], "no test for an object");
+        assert_eq!(
+            takes(copy),
+            [true, true],
+            "another copy may test for an object"
+        );
         copy.reifies = true;
         for poll in &mut copy.polls {
             let mut facts = (*poll.facts).clone();
@@ -8434,6 +8443,7 @@ fn a_body_with_too_many_dead_registers_is_neither_optimized_nor_inlined() {
 // spec: vm.machine.optimized-frame-is-interpreters
 #[test]
 fn a_copy_without_a_point_notes_the_block_it_eliminated() {
+    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
     use crate::bytecode::{CompiledCode, Instruction};
     use crate::jit::optimizing::plan::Limits;
     use crate::jit::optimizing::snapshot::{

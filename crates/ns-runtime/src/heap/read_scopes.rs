@@ -674,10 +674,11 @@ impl<'gc> ReadScope<'_, 'gc> {
         if self.running.is_own() {
             let installed = &self.frame.described.installed;
             let notes = installed.reifies || installed.notes_retained;
-            return (notes || self.frame.pushed.is_some())
-                && (self.heap.walked_flags(self.running.frame())).retains_registers;
+            return self.scope.said.retains
+                || (notes || self.frame.pushed.is_some())
+                    && (self.heap.walked_flags(self.running.frame())).retains_registers;
         }
-        self.keeps_retained()
+        self.scope.said.retains || self.keeps_retained()
     }
 
     /// Whether its code notes that it made such a block, so that it keeps what

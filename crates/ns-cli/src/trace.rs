@@ -208,6 +208,16 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.name("callee", &callee.name);
             fields.value("at", program_counter);
         }
+        TraceEventKind::Split {
+            key,
+            entered,
+            in_body,
+            apart: _,
+        } => {
+            fields.event(event);
+            fields.key(key, entered);
+            fields.name("in-body", &in_body.name);
+        }
         TraceEventKind::InlineDeclined {
             key,
             entered,
@@ -666,6 +676,33 @@ pub(crate) mod tests {
                 about(
                     Inlining,
                     "Demo>>main:args:",
+                    TraceEventKind::Split {
+                        key: named("Demo"),
+                        entered: None,
+                        in_body: body_named("Demo/Account>>deposit:"),
+                        apart: true,
+                    },
+                ),
+                "[inlining] {Demo>>main:args:} split key={Demo} in-body={Demo/Account>>deposit:}",
+            ),
+            (
+                about(
+                    Inlining,
+                    "Demo>>main:args:",
+                    TraceEventKind::Split {
+                        key: named("Demo"),
+                        entered: None,
+                        in_body: body_named("Demo>>main:args:"),
+                        apart: false,
+                    },
+                ),
+                "[inlining] {Demo>>main:args:} split-over-limit key={Demo} \
+                 in-body={Demo>>main:args:}",
+            ),
+            (
+                about(
+                    Inlining,
+                    "Demo>>main:args:",
                     TraceEventKind::Inlined {
                         key: named("Demo"),
                         entered: None,
@@ -901,7 +938,7 @@ pub(crate) mod tests {
 
     /// How many kinds of event there are: one past the last index the
     /// match in `every_kind_is_listed` gives, raised with every arm added.
-    const EVENT_KINDS: usize = 32;
+    const EVENT_KINDS: usize = 33;
 
     /// Every kind of event appears in `every_event`: the match fails to
     /// compile for a kind added without its arm, and the test fails for
@@ -943,6 +980,7 @@ pub(crate) mod tests {
                 TraceEventKind::ProfileTotal { .. } => 29,
                 TraceEventKind::OsrOptimizedEntered { .. } => 30,
                 TraceEventKind::OsrOptimizedRefused { .. } => 31,
+                TraceEventKind::Split { .. } => 32,
             };
             seen.insert(index);
         }

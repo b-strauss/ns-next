@@ -23,6 +23,7 @@ pub(crate) mod metadata;
 pub(crate) mod plan;
 pub(crate) mod represent;
 pub(crate) mod snapshot;
+mod split;
 pub(crate) mod tree;
 pub(crate) mod tries;
 pub(crate) mod verify;
@@ -146,6 +147,10 @@ pub(crate) fn compile_tree_explained(
 pub(crate) struct PlanDecisions {
     pub(crate) inlined: Vec<(crate::heap::CodeId, u32, crate::heap::CodeId)>,
     pub(crate) declined: Vec<plan::Declined>,
+    /// The body of each scope that makes a block naming its registers, or that
+    /// a frame sharing them arrives in, and whether the graph keeps the scope's
+    /// ways apart (`split`), not where that would be over the limit.
+    pub(crate) splits: Vec<(crate::heap::CodeId, bool)>,
     /// The scopes the code lays out, in the order of the plan's scopes,
     /// numbered from 0 without a gap.
     pub(crate) scopes: Vec<PlannedScope>,
@@ -313,6 +318,10 @@ fn compile_planned(
             })
             .collect(),
         declined,
+        splits: (graph.scopes.iter().zip(&laid_out))
+            .filter(|(scope, laid_out)| **laid_out && scope.split != graph::Split::Never)
+            .map(|(scope, _)| (scope.code_id, scope.split == graph::Split::Ways))
+            .collect(),
         scopes: laid_out_planned,
         arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
@@ -475,6 +484,7 @@ fn compile_planned(
         instructions_end,
         reifies: graph.reifying,
         takes_kept_blocks: graph.takes_kept_blocks,
+        notes_retained: (graph.scopes.first()).is_some_and(graph::GraphScope::notes_retained),
         metadata,
         descriptions,
         sites,

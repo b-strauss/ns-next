@@ -72,7 +72,6 @@ impl ValueId {
 /// keeps apart (`docs/design/execution.md`, "The graph splits where a block
 /// shares its variables"). It only rises while the activation runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[expect(dead_code, reason = "no graph keeps a scope's ways apart yet")]
 pub(crate) enum SharingState {
     /// None: no register is anyone's but the code's.
     #[default]
@@ -91,10 +90,65 @@ pub(crate) struct SharingWay {
     pub(crate) states: Vec<(ScopeId, SharingState)>,
 }
 
+impl SharingWay {
+    /// The state of `scope` on the way; `None` for one whose ways are not kept
+    /// apart.
+    pub(crate) fn state_of(&self, scope: ScopeId) -> Option<SharingState> {
+        (self.states.iter())
+            .find(|(id, _)| *id == scope)
+            .map(|(_, state)| *state)
+    }
+
+    /// Whether `scope` retains its registers on the way, `run_decides` saying it
+    /// for one whose ways are not kept apart.
+    pub(crate) fn retention(
+        &self,
+        scope: ScopeId,
+        run_decides: impl FnOnce() -> bool,
+    ) -> Retention {
+        match self.state_of(scope) {
+            Some(SharingState::Free) => Retention::None,
+            Some(state) => Retention::Made(state),
+            None if run_decides() => Retention::ByRun,
+            None => Retention::None,
+        }
+    }
+
+    /// The registers of `shared` that lie in their own words on the way: all of
+    /// them, but none where the body's own scope has made no block that names
+    /// one.
+    pub(crate) fn shared_of<'shared>(
+        &self,
+        shared: &'shared SortedRanges,
+    ) -> &'shared SortedRanges {
+        static NONE: SortedRanges = SortedRanges::none();
+        match self.state_of(ScopeId::ROOT) {
+            Some(SharingState::Free | SharingState::Noted) => &NONE,
+            Some(SharingState::Open) | None => shared,
+        }
+    }
+}
+
 /// A way of a graph, by its number in `Graph::ways`: 0 the one that keeps no
 /// scope apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub(crate) struct WayId(pub(crate) u32);
+
+/// Whether the graph keeps the ways of a scope apart by its `SharingState`
+/// (`split`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Split {
+    /// It makes no block that names its registers by reference, and no frame
+    /// that made one arrives: there is one way.
+    #[default]
+    Never,
+    /// It does.
+    Ways,
+    /// It would lay out more steps than a compile may (`plan::Limits::split`):
+    /// every register such a block names lies where the block finds it from
+    /// the scope's entry on.
+    OverLimit,
+}
 
 /// Whether the activation of a scope retains its registers for a block that
 /// names them by reference, as the code knows it at a block of the graph.
@@ -107,6 +161,30 @@ pub(crate) enum Retention {
     ByRun,
     /// It made one, as the block's way says.
     Made(SharingState),
+}
+
+impl Retention {
+    /// Whether code in which a scope retains its registers as `self` says goes
+    /// on right in an activation that shares its own as `sharing` says: a
+    /// description names what a block may still read where it retains them alone,
+    /// and an activation without one would keep more than it has to.
+    #[cfg(ns_jit)]
+    pub(crate) fn takes(self, sharing: SharingState) -> bool {
+        match self {
+            Retention::None => sharing == SharingState::Free,
+            Retention::ByRun => true,
+            Retention::Made(most) => sharing != SharingState::Free && sharing <= most,
+        }
+    }
+
+    /// Whether `self` is the way of exactly such an activation.
+    #[cfg(ns_jit)]
+    pub(crate) fn is_of(self, sharing: SharingState) -> bool {
+        match self {
+            Retention::Made(most) => sharing == most,
+            Retention::None | Retention::ByRun => self.takes(sharing),
+        }
+    }
 }
 
 /// A body's graph: its blocks, block 0 the entry, where each value is
@@ -153,11 +231,13 @@ pub(crate) struct Graph {
     /// object"). Never false where a frame node makes one
     /// (`makes_own_block`); true too where the graph was built with one that
     /// a type-case on a `Float64`, folded to its trap since, cut off
-    /// (`represent`'s folding).
+    /// (`represent`'s folding), and where a frame with its object is to
+    /// arrive at a loop (`GraphScope::arrivals`).
     pub(crate) reifying: bool,
     /// Whether one of those blocks may name registers by reference, so that
     /// the code marks its frame as one that retains them; as `reifying`,
-    /// never false where one does.
+    /// never false where one does, and true where a frame so marked is to
+    /// arrive in a body whose ways are not kept apart.
     pub(crate) retaining: bool,
     /// The registers of the body's own scope that such blocks may read and
     /// write whenever the frame is not running this code: every register a
@@ -168,7 +248,8 @@ pub(crate) struct Graph {
     /// block and notes none it eliminated.
     pub(crate) shared: SortedRanges,
     /// Whether a frame that retains its registers for a block made outside
-    /// this code may go on in it (`build::takes_kept_blocks`).
+    /// this code may go on in code of the same plan that shares them
+    /// (`build::takes_kept_blocks`).
     pub(crate) takes_kept_blocks: bool,
     /// Each step's start as the builder recorded it -- the block, the index
     /// of the step's first node and the program counter of its standing point
@@ -328,6 +409,7 @@ pub(crate) struct GraphScope {
     pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
+    pub(crate) split: Split,
     /// What the body's own code says of its frames, by which the replay
     /// checks a compile's descriptions (`Snapshot::evidence`).
     #[cfg(ns_jit)]
@@ -402,6 +484,7 @@ impl GraphScope {
             block: None,
             eliminated_before: Vec::new(),
             makes: Vec::new(),
+            split: Split::Never,
             #[cfg(ns_jit)]
             evidence: None,
             class: None,
@@ -457,10 +540,16 @@ impl GraphScope {
     }
 
     /// Whether the scope makes an eliminated block that names registers by
-    /// reference, and so notes in its flags word whether it made one
-    /// (`Node::NoteRetained`).
-    pub(crate) fn notes_retained(&self) -> bool {
+    /// reference.
+    pub(crate) fn eliminates_a_retaining_block(&self) -> bool {
         self.makes.iter().any(|made| made.retains)
+    }
+
+    /// Whether only the run of the code decides whether the scope makes such a
+    /// block, so that it notes in its flags word whether it made one
+    /// (`Node::NoteRetained`): not where its ways are kept apart, which say it.
+    pub(crate) fn notes_retained(&self) -> bool {
+        self.split != Split::Ways && self.eliminates_a_retaining_block()
     }
 
     /// One past the highest physical register the scope's body names.
@@ -1078,6 +1167,15 @@ pub(crate) enum ClassStart {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum End {
     Jump(BlockId),
+    /// Goes on at `next`, before a loop's head, always. `arriving`, which
+    /// nothing runs, leads to the head on the way of a frame that shares its
+    /// registers with a block made elsewhere, so that the loop of that way has
+    /// its place in the graph and such a frame its poll to come in at
+    /// (`split::Runs::arrivals`).
+    Arrival {
+        next: BlockId,
+        arriving: BlockId,
+    },
     /// A Boolean test, the instruction at `program_counter`: `if_true`
     /// for `true`, `if_false` for `false`, `not_boolean` for any other
     /// value. The interpreter's three branch instructions each decide one
@@ -1463,7 +1561,11 @@ impl End {
                 }
             }
             End::Return { .. } | End::Frame | End::Trap { .. } => {}
-            End::FrameJump { next, target } => {
+            End::FrameJump { next, target }
+            | End::Arrival {
+                next,
+                arriving: target,
+            } => {
                 add(*next);
                 add(*target);
             }
@@ -1491,7 +1593,11 @@ impl End {
                 ..
             } => *if_true == block || *if_false == block || *not_boolean == Some(block),
             End::Return { .. } | End::Frame | End::Trap { .. } => false,
-            End::FrameJump { next, target } => *next == block || *target == block,
+            End::FrameJump { next, target }
+            | End::Arrival {
+                next,
+                arriving: target,
+            } => *next == block || *target == block,
             End::TypeCase {
                 arms, fall_through, ..
             } => arms.iter().any(|(_, arm)| *arm == block) || *fall_through == Some(block),
@@ -1504,7 +1610,11 @@ impl End {
             End::Branch { condition, .. } => Some(condition),
             End::TypeCase { receiver, .. } => Some(receiver),
             End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(value),
-            End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
+            End::Jump(_)
+            | End::Arrival { .. }
+            | End::Frame
+            | End::FrameJump { .. }
+            | End::Trap { .. } => None,
         }
     }
 
@@ -1523,7 +1633,11 @@ impl End {
                 .flatten()
                 .collect(),
             End::Return { .. } | End::Frame | End::Trap { .. } => Vec::new(),
-            End::FrameJump { next, target } => vec![next, target],
+            End::FrameJump { next, target }
+            | End::Arrival {
+                next,
+                arriving: target,
+            } => vec![next, target],
             End::TypeCase {
                 arms, fall_through, ..
             } => arms
@@ -1540,7 +1654,11 @@ impl End {
             End::Branch { condition, .. } => Some(*condition),
             End::TypeCase { receiver, .. } => Some(*receiver),
             End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(*value),
-            End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
+            End::Jump(_)
+            | End::Arrival { .. }
+            | End::Frame
+            | End::FrameJump { .. }
+            | End::Trap { .. } => None,
         }
     }
 }
@@ -1707,6 +1825,9 @@ impl Graph {
             let notes = self.run_decides_retention(number);
             let Some((sender, _)) = scope.parent else {
                 depths.push(0);
+                // The flags of a frame that may have an object say what its
+                // divorce keeps, whatever the code knows of it.
+                let notes = notes || self.reifying && scope.split == Split::Ways;
                 scopes.push(ScopeWords {
                     flags: notes.then(|| Heap::machine_divorce(argument_count).flags_register),
                     own_slots: (scope.addresses_own_slots)
@@ -1845,33 +1966,24 @@ impl Graph {
     /// Whether the activation of `scope` retains its registers in a block of
     /// `way`.
     pub(crate) fn retention(&self, way: WayId, scope: ScopeId) -> Retention {
-        let split = (self.ways[way.0 as usize].states.iter()).find(|(id, _)| *id == scope);
-        match split {
-            Some((_, SharingState::Free)) => Retention::None,
-            Some((_, state)) => Retention::Made(*state),
-            None if self.run_decides_retention(scope) => Retention::ByRun,
-            None => Retention::None,
-        }
+        self.ways[way.0 as usize].retention(scope, || self.run_decides_retention(scope))
     }
 
     /// The registers blocks share with the code in `block`, each in its own
     /// word of the frame there: all of `shared`, or none where the body's own
     /// scope has made no block yet that names one.
     pub(crate) fn shared_in(&self, block: BlockId) -> &SortedRanges {
-        static NONE: SortedRanges = SortedRanges::none();
-        match self.state_in(block, ScopeId::ROOT) {
-            Some(SharingState::Free | SharingState::Noted) => &NONE,
-            Some(SharingState::Open) | None => &self.shared,
-        }
+        self.way_of(block).shared_of(&self.shared)
+    }
+
+    fn way_of(&self, block: BlockId) -> &SharingWay {
+        &self.ways[self.block(block).way.0 as usize]
     }
 
     /// The state of `scope` in `block`; `None` for one whose ways the graph
     /// does not keep apart, or that the block does not stand in.
     pub(crate) fn state_in(&self, block: BlockId, scope: ScopeId) -> Option<SharingState> {
-        let way = &self.ways[self.block(block).way.0 as usize];
-        (way.states.iter())
-            .find(|(id, _)| *id == scope)
-            .map(|(_, state)| *state)
+        self.way_of(block).state_of(scope)
     }
 
     /// The physical registers no description names where the frame stands, in
@@ -1901,7 +2013,9 @@ impl Graph {
     /// `MakeClosure` leaves the copy; a frame marked elsewhere is refused at
     /// a loop's head (`jit::switch_refusal`).
     pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
-        self.scope(scope).notes_retained() || (self.retaining && scope == ScopeId::ROOT)
+        let scope_of = self.scope(scope);
+        scope_of.notes_retained()
+            || self.retaining && scope == ScopeId::ROOT && scope_of.split != Split::Ways
     }
 
     /// Whether the graph holds a frame node of the body's own scope that
@@ -1935,6 +2049,42 @@ impl Graph {
             next = self.scope(parent).parent;
         }
         chain
+    }
+
+    /// Whether each value may be the word of a dropped variable
+    /// (`Word::DEAD_REGISTER`), which no code reads but to hand it on to where a
+    /// block may still read it: one bound past the last read, one a frame
+    /// brings at a loop's head (`Phi::arrives`), and every phi one goes into.
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn may_be_dropped(&self) -> Vec<bool> {
+        let mut dropped = vec![false; self.values.len()];
+        let mut into: std::collections::HashMap<ValueId, Vec<ValueId>> =
+            std::collections::HashMap::new();
+        let mut pending: Vec<ValueId> = Vec::new();
+        for block in &self.blocks {
+            for phi in &block.phis {
+                if phi.arrives == Some(Arrived::Any) {
+                    pending.push(phi.value);
+                }
+                for input in &phi.inputs {
+                    into.entry(*input).or_default().push(phi.value);
+                }
+            }
+            pending.extend(block.nodes.iter().filter_map(|node| match node {
+                Node::Constant { value, word }
+                    if *word == crate::heap::Word::DEAD_REGISTER_BITS =>
+                {
+                    Some(*value)
+                }
+                _ => None,
+            }));
+        }
+        while let Some(value) = pending.pop() {
+            if !std::mem::replace(&mut dropped[value.0 as usize], true) {
+                pending.extend(into.get(&value).into_iter().flatten());
+            }
+        }
+        dropped
     }
 
     /// Each phi's kind: the one its every input has, found optimistically

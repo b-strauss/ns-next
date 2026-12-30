@@ -38,12 +38,15 @@ class EventsFixtureTest {
             kinds += "${event.category} ${event.event}"
             assertEquals(entry, fields.get("line").asString, traceLine(run, event))
         }
-        assertEquals(kinds.toString(), EVENT_KINDS - PROFILE_KINDS, kinds.size)
+        assertEquals(kinds.toString(), EVENT_KINDS - PROFILE_KINDS + SECOND_NAMES, kinds.size)
     }
 
     private companion object {
+        /** The kinds written under a second name: `split-over-limit`, a `split`. */
+        const val SECOND_NAMES = 1
+
         /** `trace.rs`'s `EVENT_KINDS`. */
-        const val EVENT_KINDS = 32
+        const val EVENT_KINDS = 33
 
         const val PROFILE = "profile"
 

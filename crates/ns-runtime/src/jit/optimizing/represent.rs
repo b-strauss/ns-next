@@ -806,9 +806,12 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         // done -- so that an exit there runs the head's first
         // instruction with nothing of the block left undone: a lazy
         // slot's return or a fast path's fallback to the head would
-        // leave before the conversion, or run on past a test not made.
+        // leave before the conversion, or run on past a test not made. Nor
+        // where the block's last step made a block that names the scope's
+        // registers: what an exit past it retains is what the head's way says.
         let source = &graph.blocks[predecessor.index()];
         if source.scope == graph.blocks[head].scope
+            && source.way == graph.blocks[head].way
             && source.end == End::Jump(head_id)
             && source.nodes.iter().all(|node| node.fallback().is_none())
         {
@@ -2144,6 +2147,7 @@ mod tests {
         use crate::jit::arrivals::{Arrived, LoopArrivals};
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::graph::SharingState;
         use crate::jit::optimizing::liveness::{block_order, intervals};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
 
@@ -2168,10 +2172,12 @@ mod tests {
         let registers_of = |tree: &SnapshotTree| {
             HEADER_REGISTERS..u16::try_from(tree.root.register_count()).expect("a frame")
         };
-        let arrivals = |head: u32, registers| LoopArrivals {
+        let states = [SharingState::Free, SharingState::Noted, SharingState::Open];
+        let arrivals = |head: u32, registers, sharing| LoopArrivals {
             head,
             reached: false,
             registers,
+            sharing,
         };
         let mut built = 0;
         for mut tree in inlining_corpus() {
@@ -2186,7 +2192,7 @@ mod tests {
                                 let kind = (usize::from(register) + turn) % KINDS.len();
                                 (register, KINDS[kind])
                             });
-                        arrivals(*head, registers.collect())
+                        arrivals(*head, registers.collect(), states[(turn + place) % 3])
                     })
                     .collect();
                 holds(&tree);
@@ -2199,8 +2205,8 @@ mod tests {
         assert_eq!(heads.len(), 3, "{heads:?}");
         for head in heads {
             for register in registers_of(&tree) {
-                for kind in KINDS {
-                    tree.root.arrivals = vec![arrivals(head, vec![(register, kind)])];
+                for (kind, sharing) in KINDS.into_iter().zip(states.into_iter().cycle()) {
+                    tree.root.arrivals = vec![arrivals(head, vec![(register, kind)], sharing)];
                     holds(&tree);
                 }
             }
@@ -2985,12 +2991,54 @@ mod tests {
         );
     }
 
-    /// A register a block names by reference holds its variable alone:
-    /// `x + 1.0` adds what `x`'s frame word holds after the block was made
-    /// and could run, read there, never the product bound before.
+    /// What the float operations read, apart by whether a block
+    /// shares the body's registers there.
+    fn read_by_float_operations(graph: &Graph) -> [Vec<Vec<ValueId>>; 2] {
+        let mut read = [Vec::new(), Vec::new()];
+        for (block, node) in nodes(graph) {
+            if let Node::FloatOperation { .. } = node {
+                let shares = !graph.shared_in(BlockId::of_index(block)).is_empty();
+                read[usize::from(shares)].push(node.uses());
+            }
+        }
+        read
+    }
+
+    /// The products `graph` computes, in order.
+    fn float_results(graph: &Graph) -> Vec<ValueId> {
+        nodes(graph)
+            .filter_map(|(_, node)| match node {
+                Node::FloatOperation { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A register a block names by reference holds its variable alone once the
+    /// block was made: `x + 1.0` then adds what `x`'s frame word holds, which the
+    /// block could have written, read there, never the product bound before;
+    /// where none was made it reads no word.
     // spec: vm.machine.raw-area
+    // spec: vm.machine.shared-variable-in-its-slot
     #[test]
     fn a_register_a_block_shares_keeps_its_frame_read() {
+        let graph = represented(&tree_of_run(SHARING, "capture:"));
+        let product = float_results(&graph)[0];
+        let [before, after] = read_by_float_operations(&graph);
+        let ([_, _], [after]) = (&before[..], &after[..]) else {
+            panic!("the sum on both ways: {graph:#?}");
+        };
+        assert!(!after.contains(&product), "{graph:#?}");
+        let reads: Vec<bool> = nodes(&graph)
+            .filter(|(_, node)| {
+                matches!(node, Node::FrameRead { register, .. } if graph.shared.contains(*register))
+            })
+            .map(|(block, _)| !graph.shared_in(BlockId::of_index(block)).is_empty())
+            .collect();
+        assert!(!reads.is_empty());
+        assert!(reads.iter().all(|past| *past), "{graph:#?}");
+        assert_eq!(verify(&graph), Ok(()));
+        let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
         let graph = represented(&tree_of_run(SHARING, "capture:"));
         assert_eq!(closures_and_reuse(&graph), (1, false), "{graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
@@ -3007,17 +3055,14 @@ mod tests {
             .replace("^x + 1.0", "^x + y");
         let graph = represented(&tree_of_run(&source, "capture:"));
         assert!(!graph.shared.is_empty(), "{graph:#?}");
-        let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(&graph)
-            .filter_map(|(_, node)| match node {
-                Node::FloatOperation { value, .. } => Some((*value, node.uses())),
-                _ => None,
-            })
-            .collect();
-        let [(shared, _), (beside, _), (_, read)] = &operations[..] else {
-            panic!("three operations: {graph:#?}");
+        let results = float_results(&graph);
+        let (shared, beside) = (results[0], results[1]);
+        let [_, after] = read_by_float_operations(&graph);
+        let [read] = &after[..] else {
+            panic!("one sum past the block: {graph:#?}");
         };
         assert!(
-            read.contains(beside) && !read.contains(shared),
+            read.contains(&beside) && !read.contains(&shared),
             "{graph:#?}"
         );
         assert_eq!(verify(&graph), Ok(()));

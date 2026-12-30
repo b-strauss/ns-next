@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::graph::{
     Block, BlockId, End, FloatClaim, Graph, HeaderBinding, Node, OwnClass, Place, Representation,
-    ScopeId, ValueId, ValueKind,
+    ScopeId, SharingState, ValueId, ValueKind,
 };
+use super::snapshot::SnapshotInstruction;
 use crate::heap::Immediate;
 
 /// What `verify` refuses in a graph.
@@ -98,6 +99,14 @@ pub(crate) enum VerifyError {
     /// conversion answering it would answer another value
     /// (`r[vm.machine.float-shadow]`).
     CachedWordAmiss { value: ValueId },
+    /// Control from `predecessor` enters `successor`, where `scope` shares its
+    /// registers otherwise than what `predecessor` left it with: the way that
+    /// shares them has a way back, or began without a making.
+    WaysDisagree {
+        predecessor: BlockId,
+        successor: BlockId,
+        scope: ScopeId,
+    },
     /// The allocation's positions, blocks or interrupt points are not the
     /// graph's, or not the metadata's.
     Unaligned,
@@ -255,6 +264,7 @@ pub(crate) fn verify_at(graph: &Graph, stage: Stage) -> Result<(), VerifyError> 
     let float_words = FloatWords::of_graph(graph);
     check_float_words(graph, &float_words)?;
     check_scopes(graph, &reachable)?;
+    check_ways(graph, &reachable)?;
     check_bindings(graph, &float_words)
 }
 
@@ -310,6 +320,70 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
         }
         for successor in block.end.successors() {
             enters(&bindings, *id, successor)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every way into a block keeps what each scope of its way shares, raised by
+/// what the block before made and by nothing else, never back: a scope around
+/// both stands past its last making on every way there, and one the way enters
+/// begins sharing nothing. A frame that arrives, on a way nothing runs, may
+/// share what no block of the code made (`End::Arrival`).
+fn check_ways(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
+    if graph.ways.len() == 1 {
+        return Ok(());
+    }
+    let mut arrives = vec![false; graph.blocks.len()];
+    for block in &graph.blocks {
+        if let End::Arrival { arriving, .. } = block.end {
+            arrives[arriving.index()] = true;
+        }
+    }
+    for (index, block) in graph.blocks.iter().enumerate() {
+        if !reachable(index) {
+            continue;
+        }
+        let id = BlockId::of_index(index);
+        let made: Vec<(ScopeId, SharingState)> = (block.nodes.iter())
+            .filter_map(|node| match node {
+                Node::EliminatedBlock { block: made, .. } => {
+                    let retains = (graph.scope(block.scope).makes.iter())
+                        .any(|known| known.block == *made && known.retains);
+                    retains.then_some((block.scope, SharingState::Noted))
+                }
+                Node::Frame {
+                    scope: ScopeId::ROOT,
+                    instruction: instruction @ SnapshotInstruction::MakeClosure { .. },
+                    ..
+                } => (instruction.retains()).then_some((ScopeId::ROOT, SharingState::Open)),
+                _ => None,
+            })
+            .collect();
+        let made = |scope: ScopeId| {
+            let own = made.iter().filter(|(maker, _)| *maker == scope);
+            own.map(|(_, state)| *state).max().unwrap_or_default()
+        };
+        for successor in block.successors() {
+            let entered = graph.block(successor);
+            for (scope, state) in &graph.ways[entered.way.0 as usize].states {
+                // At an inlined scope's entry its frame is not laid yet.
+                let begins = entered.scope == *scope && entered.stands_at.0 != *scope;
+                let left = graph.state_in(id, *scope).filter(|_| !begins);
+                let agrees = match left {
+                    Some(left) => {
+                        *state == left.max(made(*scope)) || arrives[index] && *state >= left
+                    }
+                    None => *state == SharingState::Free,
+                };
+                if !agrees {
+                    return Err(VerifyError::WaysDisagree {
+                        predecessor: id,
+                        successor,
+                        scope: *scope,
+                    });
+                }
+            }
         }
     }
     Ok(())
@@ -790,6 +864,7 @@ fn check_end(block: &Block, block_id: BlockId) -> Result<(), VerifyError> {
         End::Frame => last.is_some_and(stops),
         End::FrameJump { .. } => last.is_some_and(jumps),
         End::Jump(_)
+        | End::Arrival { .. }
         | End::Branch { .. }
         | End::Return { .. }
         | End::ReturnUnlessNil { .. }

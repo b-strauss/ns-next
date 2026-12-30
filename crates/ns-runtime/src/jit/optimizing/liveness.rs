@@ -430,6 +430,10 @@ pub(crate) fn entry_bindings(
             entry = maps.without(entry, &unnamed);
         }
         let shared = graph.shared_in(*block);
+        // The way in that makes the first block bound each to what it stored.
+        if !shared.is_empty() && graph.ways.len() > 1 {
+            entry = maps.without(entry, shared);
+        }
         for phi in &graph.block(*block).phis {
             if let Some(register) = phi.register {
                 debug_assert!(
@@ -1518,7 +1522,12 @@ pub(crate) mod tests {
             }
         }
         for tree in inlining_corpus() {
-            for speculation in [Speculation::Traps, Speculation::None] {
+            for (speculation, limit) in [
+                (Speculation::Traps, 2_000),
+                (Speculation::Traps, 0),
+                (Speculation::None, 2_000),
+            ] {
+                let _limit = crate::jit::optimizing::plan::SplitUpTo::new(limit);
                 let plan = plan_with(&tree, &SWEEP_LIMITS, speculation);
                 compare(&build_inlined(&tree, &plan, speculation));
                 let represented = build_represented(&tree, &plan, speculation);

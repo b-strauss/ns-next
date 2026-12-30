@@ -230,6 +230,8 @@ pub(crate) mod optimizing;
 mod request_tests;
 #[cfg(ns_jit)]
 pub(crate) mod sends;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod sharing_tests;
 #[cfg(ns_jit)]
 pub(crate) mod site_places;
 #[cfg(ns_jit)]
@@ -277,6 +279,8 @@ use arrivals::{Arrived, Asks, RefusedAt};
 use budgets::{SwitchArming, budget_left};
 #[cfg(ns_jit)]
 use macro_assembler::Spend;
+#[cfg(ns_jit)]
+use optimizing::graph::SharingState;
 
 /// The code zone's size unless a test asks for another. A first guess
 /// within the 128 MiB bound: the size is chosen by measurement once
@@ -5278,12 +5282,13 @@ impl JitState {
         Some(body)
     }
 
-    /// Whether `copy` can take a reified frame of its own body at a loop's
-    /// head, one that keeps its registers for a block if `marked`: it may go
-    /// on in such a frame (`InstalledBody::takes_reified`), and one of its
-    /// polls takes a frame of its own scope alone -- or it has none, and so
-    /// lays out no loop of the frame's, and one that does may take its place
-    /// (`RefusedAt::NoPoll`).
+    /// Whether `copy`, or one that takes its place, can take a reified frame of
+    /// its own body at a loop's head, one that keeps its registers for a block if
+    /// `marked`: no block the compile eliminated stands in the way of that
+    /// (`InstalledBody::takes_kept_blocks`), and one of its polls takes a frame
+    /// of its own scope alone -- or it has none, and so lays out no loop of the
+    /// frame's. One without a way for the frame is replaced
+    /// (`RefusedAt::NoPoll`, `RefusedAt::NoSharingWay`).
     #[cfg(ns_jit)]
     fn takes_reified_frames(copy: &InstalledBody, marked: bool) -> bool {
         // A chain of one scope is the copy's own frame's alone.
@@ -5291,7 +5296,7 @@ impl JitState {
         let Some(first) = own.next() else {
             return true;
         };
-        copy.takes_reified(marked)
+        (!marked || copy.takes_kept_blocks)
             && std::iter::once(first)
                 .chain(own)
                 .any(|poll| !poll.facts.refused)
@@ -7360,14 +7365,54 @@ fn refusal_lasts(reason: OptimizedSwitchRefusal) -> bool {
     }
 }
 
+/// The polls of `copy` at the head `head` of a loop of its own body, for its
+/// own frame alone.
+#[cfg(ns_jit)]
+fn own_polls_at(
+    copy: &InstalledBody,
+    head: u32,
+) -> impl Iterator<Item = &optimizing::emit::PollEntry> {
+    copy.polls.iter().filter(move |poll| {
+        let scopes = &poll.facts.scopes;
+        scopes.len() == 1 && scopes[0].program_counter == head
+    })
+}
+
+/// Whether `poll`, one of `copy`'s own scope alone, stands on a way for the
+/// copy's own frame where it shares its registers as `sharing` says.
+#[cfg(ns_jit)]
+fn takes_own(
+    copy: &InstalledBody,
+    poll: &optimizing::emit::PollEntry,
+    sharing: SharingState,
+) -> bool {
+    poll.facts.scopes[0].retention.takes(sharing)
+        && (sharing != SharingState::Open || copy.takes_reified(true))
+}
+
+/// How `activation` shares its registers: `Noted` where it made a block that
+/// names them, which other code eliminated, `Open` where one may read and write
+/// them, through its frame object.
+#[cfg(ns_jit)]
+fn sharing_of(mutator: &Mutator<'_>, activation: ActivationReference) -> SharingState {
+    if !held::keeps_registers(mutator, activation) {
+        SharingState::Free
+    } else if mutator.heap.activation_reified(activation).is_some() {
+        SharingState::Open
+    } else {
+        SharingState::Noted
+    }
+}
+
 /// Why `activation`'s own copy refuses it at the backward jump to `target`,
 /// where a copy compiled with that in mind would not: the copy lays out no way
-/// around the loop, or took a register for a kind, a constant or another
-/// register's value the frame does not hold there. With it the key and the
+/// around the loop, or none of a frame that shares its registers as this one
+/// does, or took a register for a kind, a constant or another register's value
+/// the frame does not hold there. With it the key and the
 /// installation of the copy. `None` for a frame the copy takes, one it refuses
 /// for what no compile changes -- an eliminated block, which no frame that runs
-/// without the copy has, a mark, the room --, one without a copy and one held
-/// out of it.
+/// without the copy has, or one that stands where another block may write, the
+/// room --, one without a copy and one held out of it.
 #[cfg(ns_jit)]
 fn own_copy_refuses(
     mutator: &Mutator<'_>,
@@ -7379,13 +7424,15 @@ fn own_copy_refuses(
         return None;
     }
     let chain = [activation];
-    // Every poll of a head has the same facts.
-    let poll = copy.polls.iter().find(|poll| {
-        let scopes = &poll.facts.scopes;
-        scopes.len() == 1 && scopes[0].program_counter == target
-    });
-    let refused = match poll {
-        None => RefusedAt::NoPoll,
+    let sharing = sharing_of(mutator, activation);
+    // Every poll of a head on one way has the same facts.
+    let mut polls = own_polls_at(copy, target).peekable();
+    let laid_out = polls.peek().is_some();
+    let refused = match polls.find(|poll| takes_own(copy, poll, sharing)) {
+        None if !laid_out || sharing == SharingState::Free => RefusedAt::NoPoll(sharing),
+        // An eliminated block stands in the way of every such copy.
+        None if sharing == SharingState::Open && !copy.takes_kept_blocks => return None,
+        None => RefusedAt::NoSharingWay(sharing),
         Some(poll) => match switch_refusal(mutator, copy, poll, &chain)? {
             OptimizedSwitchRefusal::ValueKind
             | OptimizedSwitchRefusal::Constant
@@ -8590,14 +8637,16 @@ fn settle_arrivals(
     key: Option<CustomizationKey>,
     (index, replaced): (u32, bool),
 ) {
-    let polls = &mutator.jit.bodies[index as usize].polls;
-    let has_poll = |head| {
-        (polls.iter()).any(|poll| {
-            let scopes = &poll.facts.scopes;
-            scopes.len() == 1 && scopes[0].program_counter == head
-        })
+    let copy = &mutator.jit.bodies[index as usize];
+    let takes = |arrivals: &arrivals::LoopArrivals| {
+        let has_way =
+            |sharing| own_polls_at(copy, arrivals.head).any(|poll| takes_own(copy, poll, sharing));
+        // A frame that shares them came to a head no way led to, and need not
+        // have been the only one.
+        let reached = !arrivals.reached || own_polls_at(copy, arrivals.head).next().is_some();
+        reached && (arrivals.sharing == SharingState::Free || has_way(arrivals.sharing))
     };
-    (code.jit.arrivals.borrow_mut()).settle(key, replaced, false, has_poll);
+    (code.jit.arrivals.borrow_mut()).settle(key, replaced, false, takes);
 }
 
 /// The listing of the copy for `key` installed at `index`, captured as
@@ -8752,7 +8801,8 @@ fn defer_optimization(
 /// scope's body, the send's program counter and its own body, and each
 /// callee the plan sent rather than inline (`PlanDecisions`), the
 /// callees that are no body folded into one event counting them by
-/// reason. Bodies are named by their code ids at this safepoint, where
+/// reason, and each scope whose ways the copy keeps apart, or would but for
+/// the limit. Bodies are named by their code ids at this safepoint, where
 /// the tree that registered them was taken; an id the heap no longer
 /// names is left out, and a callee's such id counted as no body.
 #[cfg(ns_jit)]
@@ -8779,6 +8829,19 @@ fn trace_inlining(
                 callee,
             },
         ));
+    }
+    for &(in_body, apart) in &decisions.splits {
+        if let Some(in_body) = mutator.heap.code(in_body) {
+            mutator.jit.tracer.record(Pending::about(
+                TraceCategory::Inlining,
+                code,
+                PendingKind::Split {
+                    key,
+                    in_body,
+                    apart,
+                },
+            ));
+        }
     }
     let mut no_body = Vec::new();
     for declined in &decisions.declined {
@@ -8987,28 +9050,20 @@ fn optimized_metadata(
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
         }));
     }
-    let mut notes_retained = false;
-    let root = optimized
-        .scopes
-        .first()
-        .and_then(Option::as_ref)
-        .and_then(|root| heap.code(root.code_id))
-        .ok_or(Refusal::Unassembled(None))?;
-    // A block naming the copy's own registers by reference has its frame
-    // note that it made it.
     for block in &optimized.eliminated {
         debug_assert!(
             optimized.relied_on.bodies.contains(&block.code_id),
             "internal: a copy keeps the bodies of its blocks named"
         );
-        let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
-        notes_retained |= block.home == optimizing::graph::ScopeId::ROOT && root.retains_for(&code);
+        if heap.code(block.code_id).is_none() {
+            return Err(Refusal::Unassembled(None));
+        }
     }
     Ok(Rc::new(OptimizedMetadata {
         descriptions: std::mem::take(&mut optimized.descriptions),
         by_address,
         scopes,
-        notes_retained,
+        notes_retained: optimized.notes_retained,
         #[cfg(debug_assertions)]
         shared: std::mem::take(&mut optimized.shared),
     }))
@@ -9567,6 +9622,10 @@ struct OptimizedSwitch {
     room: u32,
     inlined: u16,
     reified: bool,
+    /// How the frames on the way entered retain the registers of the copy's own
+    /// scope.
+    #[cfg(test)]
+    retention: optimizing::graph::Retention,
 }
 
 /// The installed copy of `activation`'s body for its key -- or the
@@ -9594,19 +9653,22 @@ fn copy_of_activation<'state>(
     Some((index, body))
 }
 
-/// The loop heads of the body `code_id` names, that of the innermost of
-/// `length` scopes of a frame of `body`'s, a copy, at which the copy has
-/// a poll that stands for a chain of `length` frames and takes frames at
-/// all, holding no eliminated block.
+/// The loop heads of the body `code_id` names, that of the innermost of the
+/// scopes of a frame of `body`'s, a copy, that share their registers as
+/// `sharing` says, innermost first, at which the copy has a poll that stands
+/// for such a chain and takes frames at all, holding no eliminated block.
 #[cfg(ns_jit)]
-fn standing_polls(
-    body: &InstalledBody,
+fn standing_polls<'body>(
+    body: &'body InstalledBody,
     code_id: CodeId,
-    length: usize,
+    sharing: &'body [SharingState],
 ) -> impl Iterator<Item = u32> {
     body.polls.iter().filter_map(move |poll| {
-        let scope = poll.facts.scopes.first()?;
-        (!poll.facts.refused && poll.facts.scopes.len() == length && scope.runs(code_id))
+        let scopes = &poll.facts.scopes;
+        let scope = scopes.first()?;
+        let takes =
+            || (scopes.iter().zip(sharing)).all(|(scope, sharing)| scope.retention.takes(*sharing));
+        (!poll.facts.refused && scopes.len() == sharing.len() && scope.runs(code_id) && takes())
             .then_some(scope.program_counter)
     })
 }
@@ -9665,6 +9727,8 @@ fn switched_into_optimized(
         room,
         inlined,
         reified,
+        #[cfg(test)]
+        retention,
     } = switch;
     // The copy's frame takes in callers that stood in baseline code, which
     // are the interpreter's for it.
@@ -9692,7 +9756,7 @@ fn switched_into_optimized(
         ));
     }
     #[cfg(test)]
-    inlining_tests::record_optimized_switch(mutator, innermost, physical, inlined);
+    inlining_tests::record_optimized_switch(mutator, (innermost, physical), inlined, retention);
     // The frame runs its body's baseline code no longer, so that the wait its
     // run-out was given (`rearm_for_switch`) is no retry's: the next run-out is
     // another frame's, perhaps of a key that has its own copy to ask for, which
@@ -9805,7 +9869,7 @@ fn switch_into_optimized(
             // entry, which a poll describes at the sender's send
             // (`liveness::point_of`; `docs/design/execution.md`, "On-stack
             // replacement into optimized code").
-            let mut standing =
+            let standing =
                 body.polls.iter().filter(|poll| {
                     poll.facts.scopes.len() == chain.len()
                         && poll.facts.scopes.first().is_some_and(|scope| {
@@ -9813,13 +9877,34 @@ fn switch_into_optimized(
                         })
                 });
             let mut first_refusal = None;
-            let entry = standing.find(|poll| match switch_refusal(mutator, body, poll, &chain) {
-                None => true,
-                Some(reason) => {
-                    first_refusal = first_refusal.or(Some(reason));
-                    false
+            let mut entry = None;
+            for poll in standing {
+                match switch_refusal(mutator, body, poll, &chain) {
+                    None => {
+                        // A frame whose registers no block reads yet loses them
+                        // on the way of one that shares them.
+                        let its_own =
+                            (chain.iter().zip(&poll.facts.scopes)).all(|(activation, scope)| {
+                                scope.retention.is_of(sharing_of(mutator, *activation))
+                            });
+                        entry = if its_own {
+                            Some(poll)
+                        } else {
+                            entry.or(Some(poll))
+                        };
+                        if its_own {
+                            break;
+                        }
+                    }
+                    // What the way for the frame lacks says more than that
+                    // another is none.
+                    Some(reason) => {
+                        first_refusal = first_refusal
+                            .filter(|first| *first != OptimizedSwitchRefusal::RegistersRetained)
+                            .or(Some(reason));
+                    }
                 }
-            });
+            }
             match entry {
                 Some(poll) => {
                     let base = mutator.heap.activation_register_base(physical);
@@ -9835,6 +9920,10 @@ fn switch_into_optimized(
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
                         reified,
+                        #[cfg(test)]
+                        retention: (poll.facts.scopes.last())
+                            .expect("internal: a poll stands for its own scope")
+                            .retention,
                     });
                 }
                 None if refusal.is_none() => {
@@ -9904,19 +9993,19 @@ fn switch_refusal<'gc>(
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
     // A description lists what a block reading its frame's registers by
-    // reference still reads only for a scope whose code decides whether the
-    // frame made one, and only there does an inlined scope's header, written
-    // afresh at every exit, keep the mark: for a frame marked
-    // before it came, any other scope's would leave out registers the block
-    // still reads. The copy's own frame comes marked and not reified
+    // reference still reads only on a way of a scope that made one, or for a
+    // scope whose code decides by its run whether it did, and only there does an
+    // inlined scope's header, written afresh at every exit, keep the mark
+    // (`Retention::takes`). The copy's own frame comes marked and not reified
     // where another copy eliminated the block; one that is reified may hold
     // a block no code of the copy's made, which reads and writes the
     // registers it names while the copy runs, and which only the copy's own
     // return can keep them for: past it nothing reads the frame.
-    if chain.iter().zip(&facts.scopes).any(|(activation, scope)| {
-        held::keeps_registers(mutator, *activation)
-            && scope.retention == optimizing::graph::Retention::None
-    }) || (reified && !body.takes_reified(held::keeps_registers(mutator, physical)))
+    if chain
+        .iter()
+        .zip(&facts.scopes)
+        .any(|(activation, scope)| !scope.retention.takes(sharing_of(mutator, *activation)))
+        || (reified && !body.takes_reified(held::keeps_registers(mutator, physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
     }

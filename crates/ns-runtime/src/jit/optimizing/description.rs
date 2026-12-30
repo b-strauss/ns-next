@@ -152,9 +152,12 @@ pub(crate) struct ScopeDescription {
     /// is dead.
     pub(crate) registers: Vec<(u16, DescribedPlace)>,
     /// Those it needs only where it made a block naming them by reference,
-    /// for a scope whose run decides whether it does; `None` for one that
-    /// makes none in this code.
+    /// for a scope whose run decides whether it does; `None` for one of which
+    /// the code itself says it (`retains`).
     pub(crate) retained: Option<RetainedRegisters>,
+    /// Whether it made such a block, where the code itself says so
+    /// (`graph::Retention::Made`): `registers` then are all it needs.
+    pub(crate) retains: bool,
 }
 
 /// What a frame is at one address of its code.
@@ -533,6 +536,7 @@ mod flag {
     pub(super) const GUARD: u64 = 1 << 1;
     pub(super) const RUNS: u64 = 1 << 2;
     pub(super) const RETAINED: u64 = 1 << 3;
+    pub(super) const RETAINS: u64 = 1 << 4;
 }
 
 /// The unwind markers, by number.
@@ -701,6 +705,9 @@ fn write_scope(into: &mut Vec<u8>, scope: &ScopeDescription, sender: u64) {
     }
     if scope.retained.is_some() {
         flags |= flag::RETAINED;
+    }
+    if scope.retains {
+        flags |= flag::RETAINS;
     }
     write_number(into, flags);
     write_single(into, scope.receiver);
@@ -1087,6 +1094,7 @@ impl Reader<'_> {
                 },
                 registers: self.registers(),
             }),
+            retains: flags & flag::RETAINS != 0,
         };
         (described, sender)
     }

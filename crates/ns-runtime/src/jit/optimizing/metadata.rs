@@ -256,7 +256,8 @@ fn numbered(objects: &mut Vec<EliminatedId>, block: EliminatedId) -> u16 {
 /// metadata names: not the registers of an inlined block whose stretch has
 /// ended, in a call, which has its arguments, not those either, and apart
 /// from the others those only a block naming them by reference still
-/// reads, where the run decides whether the frame made one.
+/// reads, where the run decides whether the frame made one; where the point's
+/// way says that it did, they are among the others.
 fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<ResultKind>) -> Point {
     let innermost = &point.scopes[0];
     let standing = match delivered {
@@ -350,6 +351,10 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 protected: Vec::new(),
                 registers,
                 retained,
+                retains: matches!(
+                    graph.retention(point.way, stopped.scope),
+                    Retention::Made(_)
+                ),
             }
         })
         .collect();
@@ -595,6 +600,9 @@ struct Replay<'graph> {
     /// The registers blocks share that the code assigned and has not stored
     /// into their words yet.
     unstored: HashSet<u16>,
+    /// In a block where no block shares a register yet, those one may share
+    /// later whose word does not hold what the interpreter's would.
+    unshared: HashSet<u16>,
     /// Whether the replay stands at the code's entry, where every register is
     /// its own word.
     at_entry: bool,
@@ -710,6 +718,9 @@ impl Replay<'_> {
         if let Some(register) = assigned.filter(|register| self.shared.contains(*register)) {
             self.unstored.insert(register);
         }
+        self.unshared.extend(assigned.filter(|register| {
+            !self.shared.contains(*register) && self.graph.shared.contains(*register)
+        }));
     }
 }
 
@@ -722,7 +733,8 @@ impl Replay<'_> {
 /// point names to the collector or in the slot of a `Float64`
 /// (`r[vm.machine.raw-area]`), and no word is named that holds no value; a
 /// register blocks share has its value in its own frame word at every point
-/// and is read there again past a frame node; no move names a register no
+/// and is read there again past a frame node, and has it there where a way on
+/// which blocks share it begins; no move names a register no
 /// value is allocated to; and no value is kept past a leaf call in a
 /// register the call clobbers.
 ///
@@ -780,6 +792,7 @@ fn replay(
         saved: None,
         interpreter: vec![None; lives.register_count],
         unstored: HashSet::new(),
+        unshared: HashSet::new(),
         at_entry: true,
     };
     let noted_at_tops = noted_at_tops(graph, order);
@@ -815,6 +828,16 @@ fn replay(
         replay.raw.clear();
         replay.interpreter = bindings;
         replay.shared = graph.shared_in(*block);
+        replay.unshared.clear();
+        if replay.shared.is_empty() {
+            let count = u16::try_from(lives.register_count).unwrap_or(u16::MAX);
+            for range in graph.shared.iter() {
+                let registers = range.start..range.end.min(count);
+                replay.unshared.extend(
+                    registers.filter(|register| !is_its_own_word(graph, replay.shared, *register)),
+                );
+            }
+        }
         for (register, value) in &entry.machine {
             replay.place(*value, Location::Register(*register));
         }
@@ -931,7 +954,7 @@ fn replay(
             }
             if let Node::StoreShared { register, source } = node {
                 let bound = replay.interpreter[usize::from(*register)];
-                if !replay.shared.contains(*register)
+                if !graph.shared.contains(*register)
                     || !bound.is_some_and(|bound| replay.is_read_as(bound, *source))
                 {
                     return Err(VerifyError::StaleFrameWord {
@@ -940,6 +963,7 @@ fn replay(
                     });
                 }
                 replay.unstored.remove(register);
+                replay.unshared.remove(register);
             }
             replay.bind(node);
             apply(&mut replay, allocation, definition)?;
@@ -990,6 +1014,14 @@ fn replay(
         }
         apply(&mut replay, allocation, positions.end_definition(*block))?;
         for successor in graph.block(*block).end.successors() {
+            if let Some(register) = replay.unshared.iter().min()
+                && !graph.shared_in(successor).is_empty()
+            {
+                return Err(VerifyError::StaleFrameWord {
+                    register: *register,
+                    position: end_use,
+                });
+            }
             enters(&replay, allocation, lives, (*block, successor))?;
         }
     }
@@ -2141,7 +2173,7 @@ fn noted_at_tops(graph: &Graph, order: &[BlockId]) -> Vec<NotedScopes> {
 /// each body's own code says of its frames (`BodyEvidence`) and the blocks
 /// the frame holds, for one answer to which of its scopes made a block
 /// naming its registers by reference: `retaining`, by its depth in the
-/// chain, or none.
+/// chain, or none, beside those of which the point's way says it.
 struct Needs<'point> {
     graph: &'point Graph,
     described: &'point InterruptPoint,
@@ -2208,7 +2240,11 @@ impl<'point> Needs<'point> {
             || self.evidence[depth].keeps(
                 here.program_counter,
                 depth > 0 || self.in_send,
-                self.retaining == Some(depth),
+                self.retaining == Some(depth)
+                    || matches!(
+                        self.graph.retention(self.described.way, here.scope),
+                        Retention::Made(_)
+                    ),
                 register,
             )
             || (register < owner.argument_count
@@ -2337,12 +2373,16 @@ fn description(
                 .makes
                 .iter()
                 .all(|made| evidence[depth].makes(&made.copied, made.retains));
-            let run_decides = graph.retention(described.way, here.scope) == Retention::ByRun;
+            let retention = graph.retention(described.way, here.scope);
+            let run_decides = retention == Retention::ByRun;
             let makes_own = graph.retaining && here.scope == ScopeId::ROOT;
             if makes_own && !evidence[depth].makes_retaining_block() {
                 return disagrees;
             }
-            if !made_as_written || scope.retained.is_some() != run_decides {
+            if !made_as_written
+                || scope.retained.is_some() != run_decides
+                || scope.retains != matches!(retention, Retention::Made(_))
+            {
                 return disagrees;
             }
             if let Some(retained) = &scope.retained {
