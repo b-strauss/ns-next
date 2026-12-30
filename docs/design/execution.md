@@ -13483,20 +13483,17 @@ sees.
   (`r[vm.machine.observed-never-inlined]`): the kernel methods whose
   activation a leaf reads or marks are `signal`, the handler's and the
   unwind marker's.
-- **Any other request for an inlined activation as an object runs after
-  an exit**, which writes it as an activation, and its frame goes on in
-  baseline code -- the debugger, a stack trace, an activation mirror;
-  every write to an activation, a restart and a forced return likewise.
+- **Any other request for an inlined activation of the topmost frame as an
+  object runs after an exit**, which writes it as an activation, and its
+  frame goes on in baseline code -- the debugger, a stack trace, an
+  activation mirror.
   A leaf is handed the values it works on and reads no activation
   (`r[vm.machine.leaf-contract]`), inside an inlined scope or outside.
   In a frame that stands below the one that left, an inlined activation is
   read through the copy's description without leaving the code, as
   Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`; "The
-  interpreter runs above standing frames").
-
-Open: [issue 401](../issues/0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md),
-the debugger reads an inlined activation only after an exit: what it asks for is
-built, and the issue is closed with the branch.
+  interpreter runs above standing frames"), and a frame written there is set
+  apart ("A stop leaves the frames standing").
 
 ### Non-local return and unwinding
 

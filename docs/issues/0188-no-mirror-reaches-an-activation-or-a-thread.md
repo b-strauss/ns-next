@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-18
 origin: "2026-10-18, road step 5a. `ActivationMirror` for programs is part of the debugger's stage 6 in `docs/OPEN-WORK.md`'s \"Next\"."
-related: [1, 9, 189]
+related: [1, 9, 189, 401]
 ---
 
 ### What the specification says
