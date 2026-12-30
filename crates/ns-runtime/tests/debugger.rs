@@ -4411,7 +4411,9 @@ fn a_caller_that_stands_in_optimized_code_lists_it() {
     interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_stress(StressMode::OptimizeEarly, true);
     // Whatever the environment says: each has the callers leave their copy,
-    // or vacates the caches that say what is inlined.
+    // or vacates the caches that say what is inlined. A build without debug
+    // assertions has most of them not.
+    #[cfg(debug_assertions)]
     for mode in [
         StressMode::PatchStatements,
         StressMode::StepDebugger,
