@@ -202,8 +202,8 @@ impl BodyEvidence {
     /// is `reified`, whose word holds anything in every other. The operand
     /// of one that is no block's is none of them: it is a number or `nil`,
     /// or the class again, which whoever rebuilds the frame writes from
-    /// the current class (`Heap::restore_class_operand`,
-    /// `Heap::write_machine_frame`). That nothing reads a word left out is
+    /// the current class (`Heap::write_machine_frame`) or has waiting beside
+    /// the stack (`Heap::take_over`). That nothing reads a word left out is
     /// held to the code itself by filling it after every call
     /// (`MacroAssembler::set_unlisted_words`).
     pub(crate) fn header_words(&self, reified: bool) -> Vec<u16> {

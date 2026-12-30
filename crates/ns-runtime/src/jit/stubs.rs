@@ -1677,6 +1677,7 @@ mod tests {
                 extent: 4,
                 raw_start: 2,
                 raw_words: 2,
+                ..FrameLayout::default()
             });
             for register in roles.float_allocatable {
                 macro_assembler

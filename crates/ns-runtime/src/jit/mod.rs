@@ -238,6 +238,7 @@ use crate::bytecode::CompiledCode;
 #[cfg(ns_jit)]
 use crate::hash::IdentityBuildHasher;
 use crate::hash::IdentityMap;
+use crate::heap::header_words::HeaderWords;
 #[cfg(ns_jit)]
 use crate::heap::walk::ScopeCursor;
 use crate::heap::walk::StackPosition;
@@ -2169,7 +2170,7 @@ impl InstalledBody {
     /// Whether the optimized code may go on in a frame that has its object
     /// already, one that keeps its registers for a block if `marked`: any
     /// copy takes one that keeps none, whose object the run loop ends where
-    /// the code's returns do not (`Heap::note_entered_object`); one that
+    /// the code's returns do not (`Heap::end_taken_over`); one that
     /// keeps them, only a copy that shares them with the block and whose
     /// returns, which alone can still read them, divorce it.
     #[cfg(ns_jit)]
@@ -3964,6 +3965,10 @@ pub(crate) struct FrameLayout {
     pub(crate) raw_start: u32,
     /// The words of the raw area; 0 for a body without one.
     pub(crate) raw_words: u16,
+    /// The words of the interpreter's header the frame holds while the code
+    /// runs; the rest of the header of a frame the run loop pushed waits beside
+    /// the stack (`Heap::take_over`).
+    pub(crate) kept: HeaderWords,
 }
 
 impl FrameLayout {
@@ -3974,6 +3979,7 @@ impl FrameLayout {
             extent,
             raw_start: extent,
             raw_words: 0,
+            kept: HeaderWords::ALL,
         }
     }
 
@@ -3985,9 +3991,28 @@ impl FrameLayout {
     }
 }
 
-/// Where machine code is entered, and one past the last word the entered
-/// code's frame reaches on the activation stack (`FrameLayout::extent`).
-type EntryAndEnd = (CodeOffset, StackPosition);
+/// Where machine code is entered at a frame the run loop pushed.
+#[derive(Clone, Copy)]
+struct FrameEntry {
+    entry: CodeOffset,
+    /// One past the last word the entered code's frame reaches on the
+    /// activation stack (`FrameLayout::extent`).
+    end: StackPosition,
+    /// `FrameLayout::kept` of that code.
+    kept: HeaderWords,
+}
+
+impl FrameEntry {
+    /// The entry of baseline code at `entry`, whose frame is the interpreter's
+    /// and ends before `end`.
+    fn of_baseline(entry: CodeOffset, end: StackPosition) -> FrameEntry {
+        FrameEntry {
+            entry,
+            end,
+            kept: HeaderWords::ALL,
+        }
+    }
+}
 
 /// An installed body, while it lives: its code, its method when it is
 /// one's, and the feedback base it was compiled against.
@@ -5326,18 +5351,18 @@ impl JitState {
     }
 
     /// `optimized_push_entry`, with the copy's deepest chain of inlined
-    /// scopes and how far its frame reaches (`FrameLayout::extent`).
+    /// scopes and how its frame is laid out.
     fn optimized_push(
         &self,
         code: &CompiledCode,
         feedback_base: FeedbackBase,
         key: Option<CustomizationKey>,
-    ) -> Option<(CodeOffset, u16, u32)> {
+    ) -> Option<(CodeOffset, u16, FrameLayout)> {
         let body = self.optimized_for(code, key)?;
         (body.feedback_base == feedback_base).then_some((
             CodeOffset(body.start + body.push_entry),
             body.deepest_chain,
-            body.layout.extent,
+            body.layout,
         ))
     }
 
@@ -9082,20 +9107,22 @@ pub(crate) fn entered(
         .jit
         .optimized_push(code, feedback_base, key)
         .filter(|_| mutator.heap.activation_reified(activation).is_none())
-        .filter(|(_, chain, extent)| {
+        .filter(|(_, chain, layout)| {
             mutator.heap.machine_frame_fits(
                 Heap::register_base_position(register_base),
                 *chain,
-                *extent,
+                layout.extent,
             )
         })
-        .map(|(entry, _, extent)| {
-            let end = Heap::register_base_position(register_base).register(extent);
-            (entry, end)
+        .map(|(entry, _, layout)| FrameEntry {
+            entry,
+            end: Heap::register_base_position(register_base).register(layout.extent),
+            kept: layout.kept,
         });
     let entry = optimized.or_else(|| {
         let entry = entry_of_frame(mutator, activation, code, feedback_base, 0)?;
-        Some((entry, mutator.heap.activation_stack_top()))
+        let end = mutator.heap.activation_stack_top();
+        Some(FrameEntry::of_baseline(entry, end))
     });
     match entry {
         Some(entry) => run_machine_code(mutator, activation, register_base, entry),
@@ -9196,7 +9223,8 @@ pub(crate) fn resumed(
                 mutator.jit.statistics.optimized_bodies_resumed += 1;
             }
             let end = mutator.heap.activation_stack_top();
-            run_machine_code(mutator, activation, register_base, (entry, end))
+            let entry = FrameEntry::of_baseline(entry, end);
+            run_machine_code(mutator, activation, register_base, entry)
         }
         _ => {
             mutator.heap.clear_compiled(activation);
@@ -9454,7 +9482,7 @@ pub(crate) fn at_back_edge(
         mutator,
         activation,
         register_base,
-        (entry, end),
+        FrameEntry::of_baseline(entry, end),
     ))
 }
 
@@ -9472,14 +9500,11 @@ const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
 #[cfg(ns_jit)]
 struct OptimizedSwitch {
     physical: ActivationReference,
-    entry: EntryAndEnd,
+    entry: FrameEntry,
     inlined: u16,
     /// The numbers the copy gives the scopes they run as, the innermost's first.
     scopes: Vec<optimizing::plan::ScopeId>,
     reified: bool,
-    /// Whether the run loop is to end that object, which the copy's returns do
-    /// not (`Heap::note_entered_object`).
-    notes_object: bool,
 }
 
 /// The installed copy of `activation`'s body for its key -- or the
@@ -9578,7 +9603,6 @@ fn switched_into_optimized(
         inlined,
         scopes,
         reified,
-        notes_object,
     } = switch;
     // The copy's frame takes in callers that stood in baseline code, which
     // are the interpreter's for it.
@@ -9631,9 +9655,6 @@ fn switched_into_optimized(
     }
     if reified {
         statistics.optimized_switches_reified += 1;
-    }
-    if notes_object {
-        mutator.heap.note_entered_object(physical);
     }
     let register_base = mutator.heap.activation_register_base(physical);
     // `at_back_edge` and `switch_refusal` found both stacks' room, and the
@@ -9739,7 +9760,11 @@ fn switch_into_optimized(
                     let end = Heap::register_base_position(base).register(body.layout.extent);
                     found = Some(OptimizedSwitch {
                         physical,
-                        entry: (CodeOffset(body.start + poll.entry), end),
+                        entry: FrameEntry {
+                            entry: CodeOffset(body.start + poll.entry),
+                            end,
+                            kept: body.layout.kept,
+                        },
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
                         scopes: (poll.facts.scopes.iter())
@@ -9747,7 +9772,6 @@ fn switch_into_optimized(
                             .map(|scope| scope.scope)
                             .collect(),
                         reified,
-                        notes_object: reified && !body.reifies,
                     });
                 }
                 None if refusal.is_none() => {
@@ -10127,7 +10151,7 @@ fn run_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
-    entry: EntryAndEnd,
+    entry: FrameEntry,
 ) -> Resumption {
     if !has_room_to_enter(mutator, |counts| &mut counts.at_a_push) {
         return Resumption::Interpreted {
@@ -10144,7 +10168,7 @@ fn enter_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
-    (entry, end): EntryAndEnd,
+    FrameEntry { entry, end, kept }: FrameEntry,
 ) -> Resumption {
     let Some(zone) = mutator.jit.zone.as_ref() else {
         panic!("internal: machine code is entered without a zone");
@@ -10165,6 +10189,9 @@ fn enter_machine_code(
     #[cfg(debug_assertions)]
     mutator.jit.verify_no_record();
     mutator.heap.note_entered_frame(activation);
+    if kept != HeaderWords::ALL {
+        mutator.heap.take_over(activation, kept);
+    }
     let kind = enter_block(mutator, &code, entry_stub, &block);
     left_a_push(mutator, activation, &block, kind)
 }
@@ -10226,6 +10253,7 @@ fn left_a_push(
     // A return first: the frame the run loop entered returned, so no frame
     // was materialized, none goes on interpreted and nothing exited.
     if kind == ExitKind::Returned as u64 {
+        mutator.heap.end_taken_over(activation);
         return Resumption::Returned {
             value: block.get(BlockWord::ExitProgramCounter.index()),
         };
@@ -10243,7 +10271,6 @@ fn left_a_push(
         // into the zone stays in it
         // (`r[vm.machine.no-return-address-at-safepoint]`).
         mutator.heap.clear_return_address(activation);
-        mutator.heap.restore_class_operand(activation);
     }
     // The innermost frame the exit materialized, or the entry's when no
     // compiled frame lay above it.
@@ -10255,6 +10282,11 @@ fn left_a_push(
         None => {
             let left = mutator.jit.exited_body(block);
             let innermost = materialize::materialize_at_entry(mutator, activation, kind);
+            #[cfg(debug_assertions)]
+            assert!(
+                !mutator.heap.is_taken_over(activation),
+                "internal: the entry's frame that left its code has its header again"
+            );
             (innermost.unwrap_or(activation), left)
         }
     };
@@ -12674,7 +12706,7 @@ fn run_machine_code(
     _mutator: &mut Mutator<'_>,
     _activation: ActivationReference,
     _register_base: RegisterBase,
-    _entry: EntryAndEnd,
+    _entry: FrameEntry,
 ) -> Resumption {
     unreachable!("internal: no body has machine code without a JIT")
 }

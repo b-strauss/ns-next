@@ -74,6 +74,23 @@ impl FrameRegisters {
             register_base: mutator.heap.activation_register_base(activation),
         }
     }
+
+    /// The state of `activation` while the frames of a stretch entered at it
+    /// stand, which goes on in none of its words before that code does.
+    fn of_standing(
+        mutator: &Mutator<'_>,
+        activation: ActivationReference,
+        program_counter: usize,
+    ) -> FrameRegisters {
+        let code = mutator.heap.code(mutator.heap.walked_code_id(activation));
+        FrameRegisters {
+            activation,
+            code: code.expect("internal: a running activation's code row is never freed"),
+            program_counter,
+            feedback_base: mutator.heap.walked_feedback_base(activation),
+            register_base: mutator.heap.walked_register_base(activation),
+        }
+    }
 }
 
 /// Why a stretch ended.
@@ -732,7 +749,7 @@ fn run_stretch<'gc, Mode: RunMode>(
             } => {
                 mutator
                     .heap
-                    .activation_set_program_counter(running.activation, running.program_counter);
+                    .set_walked_program_counter(running.activation, running.program_counter);
                 *frame = running;
                 return if at_loop_head {
                     Leave::SafepointAtLoopHead
@@ -1996,7 +2013,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                         .expect("internal: a switch names its code");
                     program_counter = handoff.program_counter;
                     feedback_base = handoff.feedback_base;
-                    register_base = mutator.heap.activation_register_base(activation);
+                    register_base = mutator.heap.walked_register_base(activation);
                     // A called body's poll stopped at a loop's head; any
                     // other stop at the instruction an exit handed over.
                     if matches!(transfer, Transfer::StoppedAtSafepoint) {
@@ -2026,7 +2043,7 @@ fn run_stretch<'gc, Mode: RunMode>(
     }
     mutator
         .heap
-        .activation_set_program_counter(activation, program_counter);
+        .set_walked_program_counter(activation, program_counter);
     *frame = FrameRegisters {
         activation,
         code,
@@ -3192,7 +3209,11 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             unreachable!("internal: a called body's return is its send's value")
         }
     };
-    handoff.switch_to(mutator, activation, program_counter as usize);
+    let running = FrameRegisters::of_standing(mutator, activation, program_counter as usize);
+    handoff.activation = running.activation;
+    handoff.code = Some(running.code);
+    handoff.program_counter = running.program_counter;
+    handoff.feedback_base = running.feedback_base;
     transfer
 }
 
@@ -3383,7 +3404,6 @@ fn into_standing<'gc>(
                 mutator
                     .jit
                     .count_returned(|counts| &mut counts.after_standing);
-                mutator.heap.end_entered_object();
                 value = mutator.heap.machine_value(word);
                 let popped = mutator.heap.pop_returned();
                 let (mut then, counted) = (popped.then, popped.counted);
@@ -3486,7 +3506,7 @@ fn machine_code_switch<'gc>(
     mut arrives: Arrival,
 ) -> Switched {
     loop {
-        let register_base = mutator.heap.activation_register_base(activation);
+        let register_base = mutator.heap.walked_register_base(activation);
         let Ok(arrived_at) = u32::try_from(program_counter) else {
             unreachable!("internal: a program counter fits 32 bits");
         };
@@ -3529,7 +3549,7 @@ fn machine_code_switch<'gc>(
                 program_counter,
             } => {
                 return Switched::Safepoint {
-                    running: FrameRegisters::of_activation(
+                    running: FrameRegisters::of_standing(
                         mutator,
                         activation,
                         program_counter as usize,
@@ -3545,12 +3565,6 @@ fn machine_code_switch<'gc>(
                     Arrival::BackEdge => &mut counts.at_a_loop_head,
                     Arrival::Standing => &mut counts.after_standing,
                 });
-                // Only an entry past the code's first instruction, or frames
-                // that went on from one, may have run a reified frame in code
-                // that ends no object.
-                if matches!(arrives, Arrival::BackEdge | Arrival::Standing) {
-                    mutator.heap.end_entered_object();
-                }
                 let value = mutator.heap.machine_value(value);
                 let popped = mutator.heap.pop_returned();
                 let (then, counted) = (popped.then, popped.counted);
@@ -3621,7 +3635,7 @@ fn machine_code_switch<'gc>(
             // Frames that stood below the one that returned went on, and an
             // exit left them again.
             Transfer::Stopped | Transfer::StoppedAtSafepoint => {
-                let frame = FrameRegisters::of_activation(
+                let frame = FrameRegisters::of_standing(
                     mutator,
                     handoff.activation,
                     handoff.program_counter,

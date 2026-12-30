@@ -3729,6 +3729,25 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
 
+r[vm.machine.taken-over-header]
+Before optimized code runs on a frame the run loop pushed, at its push or at a
+loop's head, the run loop takes the frame's header, and from there on the frame
+holds of it only the words its code uses, each where it was. The others wait
+beside the stack under the frame's place, until the code returns from the frame
+or the frame is made the interpreter's, whichever comes first. Whoever reads or
+writes a header word of a frame that may stand, or of one below it, reads it
+there: the collection, which traces and rewrites the values among them, the
+slide of the site ranges, the walks of senders and of stretches, a leaf that
+asks for the entry's registers, and the stop that names where the run loop had
+the frame. An exit writes the words back into the frame before it writes any
+other of its header; a return ends the object of a frame whose code tests for
+none, from the words that waited, and forgets them. No header waits for a frame
+that machine code does not stand in.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.unwind`](runtime.md#r-runtime.unwind),
+[`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
+
 r[vm.machine.standing-registers-traced]
 Every machine register that holds a tagged value the code goes on with past the
 stop of a stretch that stands -- a value live past the poll or the allocation,
@@ -4003,19 +4022,19 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
 
 r[vm.machine.returned-frame-never-read]
-Nothing reads a word of a frame's header, registers or raw area once
-machine code has returned from the frame. Its caller's code takes the
-value from a register and reads only its own frame, whose live words all
-lie before the returned one's; and the run loop, which pops a frame it
-entered machine code at, takes the frame's caller, its continuation, the
-count of its arguments and whether it counts from what it noted before
-the entry. While machine code runs, only one of these changes, the
-continuation, which the budget's leaf wraps to withhold an arming, and
-that leaf writes the note with it. A reified frame is divorced before its
-return, but for one the run loop entered in a copy that tests for no object,
-whose object it ends from what it noted. An exception, an asynchronous procedure
-call or a signal that arrives between the return and the entry's end may so
-write over the frame, past the arguments.
+Nothing reads a word of a frame's header, registers or raw area once machine
+code has returned from the frame. Its caller's code takes the value from a
+register and reads only its own frame, whose live words all lie before the
+returned one's; and the run loop, which pops a frame it entered machine code at,
+takes the frame's caller, its continuation, the count of its arguments and
+whether it counts from what it noted before the entry. While machine code runs,
+only one of these changes, the continuation, which the budget's leaf wraps to
+withhold an arming, and that leaf writes the note with it. A reified frame is
+divorced before its return, but for one the run loop entered in a copy that
+tests for no object, whose object it ends from the header it took
+([`vm.machine.taken-over-header`](#r-vm.machine.taken-over-header)). An
+exception, an asynchronous procedure call or a signal that arrives between the
+return and the entry's end may so write over the frame, past the arguments.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -4413,6 +4432,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | standing name check | debug | After every full collection freed the ids nothing names, every code id, feedback base, guard and level the frames of a stretch that stands name is checked to name what it did when the frames were read. | `vm.machine.standing-frames`, `vm.machine.code-ids-kept-with-code`, `vm.heap.id-reclaimed-only-when-unnamed` |
 | unread register overwriting | debug | Before a collection or a compaction a stretch stands through, every machine register the exit saved of which nothing says that the code goes on with it is written over with a word that is neither an address nor a tagged value, the float registers but where optimized code stopped in its middle. | `vm.machine.standing-registers-traced`, `vm.machine.compaction-remaps-every-holder` |
 | held stretch check | debug | After every compaction, every frame an exit left standing is stepped through from its stretch's topmost: each address must be a call's in an installed body, and no record of a leaving frame may be left over. | `vm.machine.standing-frames`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.leaving-frames` |
+| taken header check | debug | At every take of a frame's header each word the code does not keep is written over with a word that is no number and no value, every read of such a word in the frame from Rust is refused, no header may be left waiting once its frame's code has left it, and at every trace each header that waits must be a standing frame's. | `vm.machine.taken-over-header` |
 | return address word check | debug | Every trace of the activation stack asserts that the word for its return address of each of the interpreter's frames is 0. | `vm.machine.no-return-address-at-safepoint` |
 | entry block check | debug | At every return of a stretch to the run loop, no record of a leaving frame is left, and at every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current`, `vm.machine.leaving-frames` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |

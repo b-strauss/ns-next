@@ -14980,14 +14980,15 @@ an initializer's, a factory's or a superclass clause's frame, which is its
 current class once more (`kind_tag::runs_for_its_current_class`). Whoever asks
 such a frame what it runs reads the current class -- its kind
 (`Heap::activation_kind`), the frame object machine code makes of it -- and an
-exit writes the operand from it, in the header it writes whole and in the one
-the run loop's push wrote (`Heap::restore_class_operand`), since from there on
-the collector traces every word but the return address; a debug build holds the
-two equal at each push and each trace. An inlined scope's current class is
-computed before each instruction that reads it, and handed to its template. A
-test fills every such word the description leaves out as each call returns, in
-copies of every kind of body, ones that make blocks over their frame among them,
-and the program answers what the interpreter does
+exit writes the operand from it, in a header it writes whole; the one the run
+loop's push wrote waits beside the stack ("The return addresses lie in the
+frames", "The run loop's frame") and is given back with the operand it had,
+which the collector rewrote meanwhile. A debug build holds the two equal at each
+push and each trace. An inlined scope's current class is computed before each
+instruction that reads it, and handed to its template. A test fills every such
+word the description leaves out as each call returns, in copies of every kind of
+body, ones that make blocks over their frame among them, and the program answers
+what the interpreter does
 (`a_header_word_no_description_lists_is_read_by_no_one`).
 
 One address can be met in two ways. A call returns to it, and the value is
@@ -15617,22 +15618,20 @@ refused as well.
 comes in with its object is always the one the run loop enters machine code at,
 at a loop's head, and its return comes back to the run loop. The loop may read
 nothing of a frame that returned (`r[vm.machine.returned-frame-never-read]`), so
-it notes the object and its program counter before it enters
-(`Heap::note_entered_object`), takes the note afresh from the frame once a
-safepoint it stood through is served, since a collection rewrites the frame's
-word (`Heap::renote_entered_object`), and the return ends the object from the
-note (`Heap::end_entered_object`); a non-local return whose cut has divorced the
-frame drops the note, and an exit does too, whose frame's own return or unwind
-divorces it. The frame comes in unmarked, and may be marked when it returns:
-such a copy makes no block over its frame, so that the mark notes one it
-eliminated, which is no object and can be called by nothing afterwards. The note
-therefore keeps no register. An exit that makes such a block one after all
-leaves the frame to the interpreter, whose pop keeps them by the mark. The
-copy's code pays nothing, and the frame that does not come in so pays nothing
-either. The program counter is the last the frame stored before
-it came in: such a copy stores none, and the object, whose frame has returned,
-serves only to say so and as the identity its blocks name. A debug build's trap
-at a machine return lets this one frame pass.
+the object's word waits with the rest of the header beside the stack ("The
+return addresses lie in the frames", "The run loop's frame"), where a collection
+rewrites it, and the return ends the object from there (`Heap::end_taken_over`);
+a non-local return whose cut has divorced the frame ended it before, and an exit
+gives the word back to the frame, whose own return or unwind divorces it. The
+frame comes in unmarked, and may be marked when it returns: such a copy makes no
+block over its frame, so that the mark notes one it eliminated, which is no
+object and can be called by nothing afterwards. The object therefore keeps no
+register. An exit that makes such a block one after all leaves the frame to the
+interpreter, whose pop keeps them by the mark. The copy's code pays nothing, and
+the frame that does not come in so pays nothing either. The program counter is
+the last the frame stored before it came in: such a copy stores none, and the
+object, whose frame has returned, serves only to say so and as the identity its
+blocks name. A debug build's trap at a machine return lets this one frame pass.
 
 Rejected: a second optimizing compile of the body for reified frames. It
 doubles the compiles and the code of every such body, has a plan, polls and
@@ -19449,6 +19448,21 @@ frames" says, decision 3.
   debug build writes over everything from the returned frame's word to the
   fault room's end before anything is read, compares the note with the header
   at every exit, and traps in machine code before a reified frame returns.
+- **The run loop's frame.** A frame the run loop pushed has the whole header,
+  and optimized code that goes on in it keeps the words it uses and no other. So
+  the run loop takes the header before it enters (`Heap::take_over`,
+  `heap/taken_over.rs`), and the words the copy does not keep
+  (`HeaderWords::of_optimized`, `FrameLayout::kept`) wait beside the stack: a
+  list of headers in the order of their frames, one for each stretch entered so,
+  searched by the frame's place. Whatever walks the stack asks
+  `ActivationStack::walked_header_word`, which finds a word in either place, and
+  the collector traces the values that wait; an exit gives them back
+  (`Heap::give_header_back`), and a return drops them (`Heap::end_taken_over`).
+  A frame a call made has none, since its description says what the header would
+  (`r[vm.machine.taken-over-header]`). A debug build writes a word that is no
+  number and no value over each word the copy does not keep, refuses every
+  reader that goes to the frame for one, and holds at each trace of the stack
+  that no header waits for a frame that does not stand.
 - **On AArch64 `sp` stays on the thread's stack**, lowered once at the
   entry. The architecture requires every access through `sp` to be
   aligned to 16 bytes, which a frame of 8-byte words cannot promise. A

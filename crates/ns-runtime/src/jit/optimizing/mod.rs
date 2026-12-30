@@ -28,6 +28,10 @@ pub(crate) mod tries;
 pub(crate) mod verify;
 
 #[cfg(ns_jit)]
+use crate::bytecode::CodeKind;
+#[cfg(ns_jit)]
+use crate::heap::header_words::{HeaderUse, HeaderWords};
+#[cfg(ns_jit)]
 use crate::jit::FrameLayout;
 
 /// How far a compile speculates (`docs/design/execution.md`, "Speculation",
@@ -312,7 +316,14 @@ fn compile_planned(
     let Some((allocation, mut metadata)) = metadata::allocate_and_describe(&graph, &roles) else {
         return Err(Refusal::TooManyRegisters);
     };
-    let layout = frame_layout(graph.raw_start, allocation.slots, || {
+    let kept = HeaderWords::of_optimized(HeaderUse {
+        runs_a_block: snapshot.facts.kind == CodeKind::Block,
+        initializes: snapshot.facts.kind == CodeKind::Initializer,
+        reifies: graph.reifying,
+        notes_retained: graph.scope(plan::ScopeId::ROOT).notes_retained(),
+        addresses_own_slots: snapshot.facts.addresses_own_slots,
+    });
+    let layout = frame_layout(graph.raw_start, allocation.slots, kept, || {
         most_arguments_of_a_call(&graph, snapshot, tree)
     });
     body.macro_assembler.set_frame_layout(layout);
@@ -503,12 +514,17 @@ fn compile_planned(
 fn frame_layout(
     registers: u32,
     raw_words: u16,
+    kept: HeaderWords,
     most_arguments: impl FnOnce() -> u16,
 ) -> FrameLayout {
     if raw_words == 0 {
-        return FrameLayout::of_registers(registers);
+        return FrameLayout {
+            kept,
+            ..FrameLayout::of_registers(registers)
+        };
     }
     FrameLayout {
+        kept,
         extent: registers + u32::from(raw_words) + u32::from(most_arguments()),
         raw_start: registers,
         raw_words,

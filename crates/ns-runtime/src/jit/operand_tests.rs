@@ -25,7 +25,7 @@ use super::baseline;
 use super::macro_assembler::{Abi, MacroAssembler, Operand};
 use super::optimizing::description::FrameSlot;
 use super::stubs::SavedRegisters;
-use super::{CompileSettings, Resumption, enter_machine_code, install_body};
+use super::{CompileSettings, FrameEntry, Resumption, enter_machine_code, install_body};
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, Literal};
 use crate::compiler::Lowering;
 use crate::heap::{ActivationHeader, ActivationReference, Heap, Root, Word};
@@ -738,7 +738,12 @@ fn run_first_in_machine_code(
     let entry = ns_memory::CodeOffset(mutator.jit.bodies[index as usize].start + offset);
     let register_base = mutator.heap.activation_register_base(activation);
     let end = Heap::register_base_position(register_base).register(extent);
-    let resumption = enter_machine_code(mutator, activation, register_base, (entry, end));
+    let resumption = enter_machine_code(
+        mutator,
+        activation,
+        register_base,
+        FrameEntry::of_baseline(entry, end),
+    );
 
     let program_counter = match resumption {
         Resumption::Returned { value } => {

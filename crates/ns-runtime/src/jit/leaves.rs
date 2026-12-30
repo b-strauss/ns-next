@@ -1417,7 +1417,7 @@ fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a frame's registers lie in the stack, above the entry's");
     };
     // The frame the run loop entered machine code at has its header.
-    if Heap::register_base_position(heap.activation_register_base(entry)) == register_base {
+    if Heap::register_base_position(heap.walked_register_base(entry)) == register_base {
         heap.divorce_at_machine_return(entry);
         return DONE;
     }

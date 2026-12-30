@@ -41,6 +41,7 @@ pub(crate) mod layout;
 #[cfg(test)]
 pub(crate) use frames::with_stack_reservation;
 mod header;
+pub(crate) mod header_words;
 mod ids;
 pub(crate) mod limits;
 mod literal_rows;
@@ -64,6 +65,8 @@ mod space;
 pub(crate) mod standing;
 mod symbols;
 mod tables;
+#[cfg(ns_jit)]
+pub(crate) mod taken_over;
 mod value;
 pub(crate) mod walk;
 mod world;
@@ -874,10 +877,10 @@ struct ActivationStack {
     /// from, while that code runs (`Heap::note_entered_frame`).
     #[cfg(ns_jit)]
     entered: Option<ReturnedFrame>,
-    /// The object of that frame, where the code that runs ends none
-    /// (`Heap::note_entered_object`).
+    /// The headers of the frames the run loop pushed that optimized code runs
+    /// on, by their offsets, ascending (`Heap::take_over`).
     #[cfg(ns_jit)]
-    entered_object: Option<EnteredObject>,
+    taken_over: Vec<taken_over::TakenOver>,
     /// The compiled frames above the interpreter's, while they stand
     /// through a safepoint (`Heap::stand`).
     #[cfg(ns_jit)]
@@ -920,19 +923,6 @@ struct ReturnedFrame {
     /// Its continuation word, which one leaf changes while machine code
     /// runs, here as in the header (`Heap::withhold_arming_until_return`).
     continuation: Word,
-}
-
-/// The object of a frame the run loop entered machine code at whose returns
-/// end no object, and the program counter its header names, taken before the
-/// entry as `ReturnedFrame` is, since nothing reads the frame once the code
-/// returned.
-#[cfg(ns_jit)]
-struct EnteredObject {
-    /// As the header's reified word names it. No root: a collection the frame
-    /// stands through moves the object that word names, and the note is taken
-    /// afresh from there before the code goes on (`renote_entered_object`).
-    object: Word,
-    program_counter: u64,
 }
 
 /// The stack's top and innermost frame as `Heap::stack_extent` read them,
@@ -2237,7 +2227,7 @@ impl ActivationStack {
             #[cfg(ns_jit)]
             entered: None,
             #[cfg(ns_jit)]
-            entered_object: None,
+            taken_over: Vec::new(),
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
@@ -2313,14 +2303,37 @@ impl ActivationStack {
     /// Header word `field` of the frame at `offset`.
     #[inline(always)]
     fn header_word(&self, offset: u32, field: usize) -> Word {
+        #[cfg(all(ns_jit, debug_assertions))]
+        self.check_held(offset, field);
         Word::from_bits(self.frames.header_word(offset as usize, field))
     }
 
     /// Writes header word `field` of the frame at `offset`.
     #[inline(always)]
     fn set_header_word(&mut self, offset: u32, field: usize, word: Word) {
+        #[cfg(all(ns_jit, debug_assertions))]
+        self.check_held(offset, field);
         self.frames
             .set_header_word(offset as usize, field, word.bits());
+    }
+
+    /// Without a JIT no code takes a frame over.
+    #[cfg(not(ns_jit))]
+    #[inline(always)]
+    fn walked_header_word(&self, offset: u32, field: usize) -> Word {
+        self.header_word(offset, field)
+    }
+
+    #[cfg(not(ns_jit))]
+    #[inline(always)]
+    fn set_walked_header_word(&mut self, offset: u32, field: usize, word: Word) {
+        self.set_header_word(offset, field, word);
+    }
+
+    #[cfg(not(ns_jit))]
+    #[inline(always)]
+    fn walked_continuation(&self, offset: u32) -> Option<ContinuationRow> {
+        self.continuation(offset)
     }
 
     /// The flags of the frame at `offset`.
@@ -2341,6 +2354,12 @@ impl ActivationStack {
     #[inline(always)]
     fn window_end(&self, offset: u32) -> usize {
         offset as usize + frame_header::COUNT + self.register_count(offset)
+    }
+
+    /// `window_end` of a frame a walk meets.
+    fn walked_window_end(&self, offset: u32) -> usize {
+        let count = self.walked_header_word(offset, frame_header::REGISTER_COUNT);
+        offset as usize + frame_header::COUNT + frames::number_as_usize(count)
     }
 
     /// `window_end`, of a frame whose header machine code may have just
@@ -2382,7 +2401,7 @@ impl ActivationStack {
         }
         let top = frames::caller_top_of(caller, start);
         debug_assert!(
-            top >= self.window_end(frames::caller_offset_of(caller)),
+            top >= self.walked_window_end(frames::caller_offset_of(caller)),
             "internal: a frame's caller word records a top at or past its caller's window end"
         );
         top
@@ -2391,7 +2410,7 @@ impl ActivationStack {
     /// `top_without` for a walk of the stack, which reads the caller word of
     /// the frame at `offset` itself.
     fn top_when_pushed(&self, offset: u32, argument_count: u16) -> usize {
-        let caller = self.header_word(offset, frame_header::CALLER);
+        let caller = self.walked_header_word(offset, frame_header::CALLER);
         self.top_without(offset, usize::from(argument_count), caller)
     }
 
@@ -2418,13 +2437,13 @@ impl ActivationStack {
     /// returned from it.
     #[cfg(ns_jit)]
     fn as_returned(&self, offset: u32) -> ReturnedFrame {
-        let flags = self.flags(offset);
+        let flags = self.walked_flags_at(offset);
         ReturnedFrame {
             offset,
             argument_count: flags.argument_count,
             counted: flags.counted,
-            caller: self.header_word(offset, frame_header::CALLER),
-            continuation: self.header_word(offset, frame_header::CONTINUATION),
+            caller: self.walked_header_word(offset, frame_header::CALLER),
+            continuation: self.walked_header_word(offset, frame_header::CONTINUATION),
         }
     }
 
@@ -2433,6 +2452,19 @@ impl ActivationStack {
     #[inline(always)]
     fn caller(&self, offset: u32) -> Option<u32> {
         let word = self.header_word(offset, frame_header::CALLER);
+        word.is_small_integer()
+            .then(|| frames::caller_offset_of(word))
+    }
+
+    /// `flags` of a frame a walk meets.
+    fn walked_flags_at(&self, offset: u32) -> FrameFlags {
+        FrameFlags::of_word(self.walked_header_word(offset, frame_header::FLAGS))
+    }
+
+    /// `caller` of a frame a walk meets.
+    #[inline]
+    fn walked_caller(&self, offset: u32) -> Option<u32> {
+        let word = self.walked_header_word(offset, frame_header::CALLER);
         word.is_small_integer()
             .then(|| frames::caller_offset_of(word))
     }
@@ -2457,7 +2489,7 @@ impl ActivationStack {
     /// The offset of every live frame, innermost first, by the caller words.
     fn offsets(&self) -> impl Iterator<Item = u32> {
         let innermost = (self.innermost != NO_FRAME).then_some(self.innermost);
-        std::iter::successors(innermost, |offset| self.caller(*offset))
+        std::iter::successors(innermost, |offset| self.walked_caller(*offset))
     }
 
     /// Rewrites every live frame's feedback base through `slide`: a full
@@ -2465,14 +2497,15 @@ impl ActivationStack {
     fn slide_feedback_bases(&mut self, slide: &SiteSlide) {
         let offsets: Vec<u32> = self.offsets().collect();
         for offset in offsets {
-            let base = frames::number_as_u32(self.header_word(offset, frame_header::FEEDBACK_BASE));
+            let base =
+                frames::number_as_u32(self.walked_header_word(offset, frame_header::FEEDBACK_BASE));
             debug_assert!(
                 slide.holds(base),
                 "internal: a running frame's base {base} lies in no live range"
             );
             let moved = slide.remap(base);
             if moved != base {
-                self.set_header_word(
+                self.set_walked_header_word(
                     offset,
                     frame_header::FEEDBACK_BASE,
                     frames::number_word(u64::from(moved)),
@@ -5397,9 +5430,9 @@ impl<'gc> Heap<'gc> {
     #[cfg(debug_assertions)]
     fn frame_generation(&self, offset: u32) -> Option<u32> {
         let start = offset as usize;
-        let header = self.stack.frames.words().header(start)?;
+        self.stack.frames.words().header(start)?;
         let number = |field: usize| {
-            let word = header.word(field);
+            let word = self.stack.walked_header_word(offset, field);
             word.is_non_negative_small_integer()
                 .then(|| frames::number_of(word))
         };
@@ -5410,13 +5443,13 @@ impl<'gc> Heap<'gc> {
         if register_count > self.stack.frames.committed() - start - frame_header::COUNT {
             return None;
         }
-        let caller = header.word(frame_header::CALLER);
+        let caller = self.stack.walked_header_word(offset, frame_header::CALLER);
         let caller_below = caller.bits() == Word::NIL.bits()
             || (caller.is_small_integer() && frames::caller_offset_of(caller) < offset);
         if !caller_below {
             return None;
         }
-        let flags = header.word(frame_header::FLAGS);
+        let flags = self.stack.walked_header_word(offset, frame_header::FLAGS);
         if !flags.is_non_negative_small_integer()
             || usize::from(FrameFlags::of_word(flags).argument_count) > start
         {
@@ -9731,11 +9764,19 @@ impl<'gc> Heap<'gc> {
         let slot = start as usize + usize::from(index);
         #[cfg(debug_assertions)]
         {
-            let offset = start + frames::stack_offset(self.frame_argument_count(frame));
+            let arguments = self.frame_argument_count(frame);
+            let offset = start + frames::stack_offset(arguments);
             assert_eq!(
-                slot,
-                self.register_slot(offset, index),
+                usize::from(self.stack.walked_flags_at(offset).argument_count),
+                arguments,
                 "internal: register 0 lies where the frame's object says"
+            );
+            assert!(
+                usize::from(index) < arguments
+                    || (usize::from(index) >= arguments + frame_header::COUNT
+                        && slot < self.stack.walked_window_end(offset)),
+                "register {index} is outside its activation's register window, or one of its \
+                 header's numbers"
             );
         }
         #[cfg(not(debug_assertions))]
@@ -10766,6 +10807,8 @@ impl<'gc> Heap<'gc> {
             "only the top activation can be popped"
         );
         let offset = activation.offset as usize;
+        #[cfg(all(ns_jit, debug_assertions))]
+        self.stack.check_not_taken_over(activation.offset);
         let header = self.stack.frames.header(offset);
         let reified = header.word(frame_header::REIFIED).object_offset();
         let flags = FrameFlags::of_word(header.word(frame_header::FLAGS));
@@ -10843,75 +10886,6 @@ impl<'gc> Heap<'gc> {
         self.stack.entered = Some(self.stack.as_returned(activation.offset));
     }
 
-    /// Notes the object of `activation`'s frame, reified and keeping no
-    /// register for a block, before the run loop enters optimized code on it
-    /// that tests for no object at its returns, for `end_entered_object`.
-    #[cfg(ns_jit)]
-    pub(crate) fn note_entered_object(&mut self, activation: ActivationReference) {
-        debug_assert!(
-            !self.retains_registers(activation),
-            "internal: only a frame whose registers no block reads has its object noted"
-        );
-        self.note_object_again(activation);
-    }
-
-    /// `note_entered_object` for a frame whose code ran since and goes on.
-    ///
-    /// The frame may be marked by now, and its object still ends without the
-    /// registers. Code that tests for no object makes no block over its frame:
-    /// the mark is the note of one that it eliminated (`Node::NoteRetained`),
-    /// which is no object, so that nothing reads the registers once the code
-    /// returned. Where such a block is made one after all, the frame is the
-    /// interpreter's from then on (`materialize::make_blocks`), whose pop
-    /// keeps them by the mark, and the note is gone.
-    #[cfg(ns_jit)]
-    pub(crate) fn note_object_again(&mut self, activation: ActivationReference) {
-        self.check_activation(activation);
-        let header = self.stack.frames.header(activation.offset as usize);
-        let object = header.word(frame_header::REIFIED);
-        debug_assert!(
-            object.object_offset().is_some(),
-            "internal: only a reified frame has its object noted"
-        );
-        self.stack.entered_object = Some(EnteredObject {
-            object,
-            program_counter: header.word(frame_header::PROGRAM_COUNTER).bits(),
-        });
-    }
-
-    /// Takes what `note_entered_object` noted, if it did, afresh from the
-    /// frame, which stood through a safepoint that may have moved the object.
-    #[cfg(ns_jit)]
-    pub(crate) fn renote_entered_object(&mut self, activation: ActivationReference) {
-        if self.stack.entered_object.is_some() {
-            self.note_object_again(activation);
-        }
-    }
-
-    /// Ends the object `note_entered_object` noted, if it did, as the pop of
-    /// its frame does, the code that ran the frame having returned from it.
-    #[cfg(ns_jit)]
-    pub(crate) fn end_entered_object(&mut self) {
-        let Some(entered) = self.stack.entered_object.take() else {
-            return;
-        };
-        let Some(frame) = entered.object.object_offset() else {
-            unreachable!("internal: a reified frame's word names its object");
-        };
-        self.end_frame_object(frame, Word::NIL, entered.program_counter);
-    }
-
-    /// Forgets what `note_entered_object` noted: something else ended the
-    /// object, or its frame goes on.
-    #[cfg(ns_jit)]
-    pub(crate) fn forget_entered_object(&mut self) {
-        self.stack.entered_object = None;
-    }
-
-    /// Without a JIT the run loop enters no machine code.
-    #[cfg(not(ns_jit))]
-    pub(crate) fn end_entered_object(&mut self) {}
-
     /// The words `note_entered_frame` took: nothing here reads the frame.
     #[cfg(ns_jit)]
     fn take_entered_frame(&mut self) -> ReturnedFrame {
@@ -10928,7 +10902,6 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn forget_entered_frame(&mut self) {
         let taken = self.take_entered_frame();
-        self.forget_entered_object();
         #[cfg(debug_assertions)]
         {
             let now = self.stack.as_returned(taken.offset);
@@ -10942,16 +10915,6 @@ impl<'gc> Heap<'gc> {
         }
         #[cfg(not(debug_assertions))]
         let _ = taken;
-    }
-
-    /// `forget_entered_frame` for a frame that goes on standing in its code
-    /// below one an exit rebuilt (`jit::held`), and answers whether the end of
-    /// its object was the run loop's (`note_entered_object`).
-    #[cfg(ns_jit)]
-    pub(crate) fn leave_entered_frame_standing(&mut self) -> bool {
-        let notes_object = self.stack.entered_object.is_some();
-        self.forget_entered_frame();
-        notes_object
     }
 
     /// Has the return of `activation`, a frame machine code pushed and an
@@ -10984,7 +10947,7 @@ impl<'gc> Heap<'gc> {
     /// Whether a compiled frame that stands made the call of `activation`,
     /// whose caller word names another (`return_into_standing`).
     pub(crate) fn returns_into_standing(&self, activation: ActivationReference) -> bool {
-        self.stack.continuation(activation.offset).is_some()
+        self.stack.walked_continuation(activation.offset).is_some()
             && matches!(
                 self.activation_settled_continuation(activation),
                 Continuation::IntoStanding
@@ -11008,26 +10971,23 @@ impl<'gc> Heap<'gc> {
         let start = self.stack.frame_start(offset);
         let link = frames::caller_link_word(caller.offset, start, top.words());
         self.stack
-            .set_header_word(offset, frame_header::CALLER, link);
-        let Some(row) = self.stack.continuation(offset) else {
+            .set_walked_header_word(offset, frame_header::CALLER, link);
+        let Some(row) = self.stack.walked_continuation(offset) else {
             unreachable!("internal: a frame above standing ones returns into them");
         };
         match self.continuations.rows[row.0 as usize].as_mut() {
             Some(Continuation::ArmingWithheld(withheld)) => withheld.then = Continuation::Deliver,
             _ => {
                 self.continuations.take(row);
-                self.stack.set_continuation(offset, None);
+                self.stack.set_walked_continuation(offset, None);
             }
         }
+        let continuation = (self.stack).walked_header_word(offset, frame_header::CONTINUATION);
         if let Some(entered) = &mut self.stack.entered
             && entered.offset == offset
         {
             entered.caller = link;
-            entered.continuation = self
-                .stack
-                .frames
-                .header(offset as usize)
-                .word(frame_header::CONTINUATION);
+            entered.continuation = continuation;
         }
     }
 
@@ -11193,9 +11153,8 @@ impl<'gc> Heap<'gc> {
         // What lies apart goes back first: one no block names is not kept.
         self.rejoin_registers(frame_reference);
         let start = offset - usize::from(argument_count);
-        let end = self.stack.window_end(frames::stack_offset(offset));
-        let count =
-            usize::from(argument_count) + self.stack.register_count(frames::stack_offset(offset));
+        let end = (self.stack).walked_window_end(frames::stack_offset(offset));
+        let count = end - offset - frame_header::COUNT + usize::from(argument_count);
         let own_fields = self.frame_words(frame_reference).len() - frame_field::COUNT;
         debug_assert!(
             own_fields == 0 || own_fields == count,
@@ -11216,7 +11175,7 @@ impl<'gc> Heap<'gc> {
             ..
         } = self;
         let code_index = frames::number_as_usize(
-            stack.header_word(frames::stack_offset(offset), frame_header::CODE),
+            stack.walked_header_word(frames::stack_offset(offset), frame_header::CODE),
         );
         let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
             unreachable!("internal: a running frame names a live code row")
@@ -11888,7 +11847,7 @@ impl<'gc> Heap<'gc> {
         &self,
         activation: ActivationReference,
     ) -> &Continuation<'gc> {
-        let row = self.stack.continuation(activation.offset);
+        let row = self.stack.walked_continuation(activation.offset);
         match self.continuations.get(row) {
             Continuation::ArmingWithheld(withheld) => &withheld.then,
             then => then,
@@ -12091,6 +12050,8 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, Option<ClassReference<'gc>>) {
         self.check_activation(activation);
+        #[cfg(all(ns_jit, debug_assertions))]
+        self.stack.check_not_taken_over(activation.offset);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let current_class = header.word(frame_header::CURRENT_CLASS);
@@ -12122,6 +12083,8 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> (Value<'gc>, DispatchId) {
         self.check_activation(activation);
+        #[cfg(all(ns_jit, debug_assertions))]
+        self.stack.check_not_taken_over(activation.offset);
         let header = self.stack.frames.header(activation.offset as usize);
         let receiver = header.word(frame_header::RECEIVER);
         let guard = frames::number_as_u32(header.word(frame_header::GUARD));
@@ -12139,17 +12102,76 @@ impl<'gc> Heap<'gc> {
         self.activation_entered_level_of(activation.offset)
     }
 
+    /// The number header word `field` of `activation` holds, a frame a walk of
+    /// the stack meets, which optimized code may have taken over.
+    fn walked_number(&self, activation: ActivationReference, field: usize) -> u32 {
+        self.check_activation(activation);
+        frames::number_as_u32(self.stack.walked_header_word(activation.offset, field))
+    }
+
+    /// `activation_code_id` of a frame a walk meets.
+    pub(crate) fn walked_code_id(&self, activation: ActivationReference) -> CodeId {
+        CodeId::from_raw(self.walked_number(activation, frame_header::CODE))
+    }
+
+    /// `activation_feedback_base` of a frame a walk meets.
+    pub(crate) fn walked_feedback_base(&self, activation: ActivationReference) -> FeedbackBase {
+        FeedbackBase::from_raw(self.walked_number(activation, frame_header::FEEDBACK_BASE))
+    }
+
+    /// `activation_entered_level` of a frame a walk meets.
+    pub(crate) fn walked_entered_level_of(
+        &self,
+        activation: ActivationReference,
+    ) -> ApplicationIndex {
+        ApplicationIndex::from_raw(self.walked_number(activation, frame_header::ENTERED_LEVEL))
+    }
+
+    /// The guard `activation` recorded, a frame a walk meets.
+    pub(crate) fn walked_recorded_guard(&self, activation: ActivationReference) -> DispatchId {
+        DispatchId::from_bits(self.walked_number(activation, frame_header::GUARD))
+    }
+
+    /// Where `activation`, a frame a walk meets, stopped: one optimized code
+    /// took over where the run loop had it, as long as that code runs.
+    pub(crate) fn walked_program_counter(&self, activation: ActivationReference) -> u32 {
+        self.walked_number(activation, frame_header::PROGRAM_COUNTER)
+    }
+
+    /// `activation_set_program_counter` of a frame a walk meets: a call of its
+    /// own, since the run loop makes it as it leaves a stretch alone.
+    #[inline(never)]
+    pub(crate) fn set_walked_program_counter(
+        &mut self,
+        activation: ActivationReference,
+        program_counter: usize,
+    ) {
+        self.check_activation(activation);
+        let word = frames::number_word(program_counter as u64);
+        self.stack
+            .set_walked_header_word(activation.offset, frame_header::PROGRAM_COUNTER, word);
+    }
+
+    /// `activation_register_base` of a frame a walk meets.
+    pub(crate) fn walked_register_base(&self, activation: ActivationReference) -> RegisterBase {
+        self.check_activation(activation);
+        let flags = self
+            .stack
+            .walked_header_word(activation.offset, frame_header::FLAGS);
+        RegisterBase::of_position(
+            activation.offset - u32::from(FrameFlags::of_word(flags).argument_count),
+            #[cfg(debug_assertions)]
+            activation,
+        )
+    }
+
     /// The current class `frame`'s header holds, a frame an exit rebuilds
     /// (`jit::materialize`), whose handle no one has yet.
     #[cfg(ns_jit)]
     pub(crate) fn walked_current_class(&self, frame: PhysicalFrame) -> Option<ClassReference<'gc>> {
-        Word::from_bits(
-            self.stack
-                .frames
-                .committed_word(frame.offset() as usize + frame_header::CURRENT_CLASS),
-        )
-        .object_offset()
-        .map(|class| self.object_handle(class))
+        self.walked_word_of_header(frame, frame_header::CURRENT_CLASS)
+            .object_offset()
+            .map(|class| self.object_handle(class))
     }
 
     /// The application `frame`'s header records it entered at, a frame an
@@ -12169,10 +12191,7 @@ impl<'gc> Heap<'gc> {
         class: ClassReference<'gc>,
     ) {
         let word = self.store(Value::object(class));
-        self.stack.frames.set_committed_word(
-            frame.offset() as usize + frame_header::CURRENT_CLASS,
-            word.bits(),
-        );
+        self.set_walked_word_of_header(frame, frame_header::CURRENT_CLASS, word);
     }
 
     /// Records `guard` as the one `activation`'s own-slot instructions
@@ -12456,10 +12475,10 @@ impl<'gc> Heap<'gc> {
         let then = self.take_activation_continuation(activation);
         let withheld = Continuation::ArmingWithheld(Box::new(ArmingWithheld { code, then }));
         let row = self.continuations.store(withheld);
-        self.stack.set_continuation(activation.offset, row);
+        self.stack.set_walked_continuation(activation.offset, row);
         let word = self
             .stack
-            .header_word(activation.offset, frame_header::CONTINUATION);
+            .walked_header_word(activation.offset, frame_header::CONTINUATION);
         match &mut self.stack.entered {
             Some(entered) if entered.offset == activation.offset => entered.continuation = word,
             _ => unreachable!("internal: only the frame an entry was made at withholds an arming"),
@@ -12522,7 +12541,7 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> Continuation<'gc> {
         self.check_activation(activation);
-        match self.stack.continuation(activation.offset) {
+        match self.stack.walked_continuation(activation.offset) {
             None => Continuation::Deliver,
             Some(row) => self.continuations.take(row),
         }
@@ -12734,8 +12753,7 @@ impl<'gc> Heap<'gc> {
     /// whether a frame that notes it retains its registers.
     #[cfg(ns_jit)]
     fn walked_flags(&self, frame: PhysicalFrame) -> FrameFlags {
-        let place = frame.offset() as usize + frame_header::FLAGS;
-        FrameFlags::of_word(Word::from_bits(self.stack.frames.committed_word(place)))
+        self.stack.walked_flags_at(frame.offset())
     }
 
     /// The `FrameKind` a frame of a running activation of `kind`, whose
@@ -13971,23 +13989,6 @@ impl<'gc> Heap<'gc> {
         );
     }
 
-    /// Writes the operand of `activation`, a frame the run loop entered
-    /// machine code at and an exit left, from its current class where its
-    /// kind runs for one: optimized code keeps the current class alone,
-    /// and from here on the collector traces the header's words. The
-    /// header of a frame machine code pushed is written whole by the exit
-    /// (`write_machine_frame`).
-    #[cfg(ns_jit)]
-    pub(crate) fn restore_class_operand(&mut self, activation: ActivationReference) {
-        self.check_activation(activation);
-        let offset = activation.offset;
-        if kind_tag::runs_for_its_current_class(self.stack.flags(offset).kind_tag) {
-            let class = self.stack.header_word(offset, frame_header::CURRENT_CLASS);
-            self.stack
-                .set_header_word(offset, frame_header::OPERAND, class);
-        }
-    }
-
     /// `Leaf::Divorce`: the divorce of `activation`'s frame object as its
     /// pop divorces it (`pop_activation`), at the return of machine code
     /// whose frame was reified and retains its registers, which the
@@ -13997,17 +13998,18 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn divorce_at_machine_return(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
+        let frame = Heap::physical_frame_of(activation);
+        let word = |heap: &Self, field: usize| heap.walked_word_of_header(frame, field);
+        let reified = word(self, frame_header::REIFIED).object_offset();
+        let flags = FrameFlags::of_word(word(self, frame_header::FLAGS));
+        let program_counter = word(self, frame_header::PROGRAM_COUNTER).bits();
         let offset = activation.offset as usize;
-        let header = self.stack.frames.header(offset);
-        let reified = header.word(frame_header::REIFIED).object_offset();
-        let flags = FrameFlags::of_word(header.word(frame_header::FLAGS));
-        let program_counter = header.word(frame_header::PROGRAM_COUNTER).bits();
         let Some(frame) = reified else {
             unreachable!("internal: machine code divorces only a reified frame");
         };
         self.divorce(frame, offset, flags, program_counter);
         self.stack
-            .set_header_word(activation.offset, frame_header::REIFIED, Word::NIL);
+            .set_walked_header_word(activation.offset, frame_header::REIFIED, Word::NIL);
     }
 
     /// What machine code reads and writes to divorce a reified frame of a
@@ -14778,6 +14780,11 @@ impl<'gc> Heap<'gc> {
             return;
         }
         let code_addresses = stack.code_addresses;
+        // Every frame optimized code took over stands through this.
+        #[cfg(ns_jit)]
+        for taken in &mut stack.taken_over {
+            taken.trace(code_addresses, tracer);
+        }
         let top = stack.frames.top();
         let filler = Word::DEAD_REGISTER.bits();
         // The windows of the frames walked so far but for their arguments,
@@ -15213,7 +15220,7 @@ impl<'gc> Heap<'gc> {
                 .stack
                 .offsets()
                 .map(|offset| {
-                    let arguments = self.stack.flags(offset).argument_count;
+                    let arguments = self.stack.walked_flags_at(offset).argument_count;
                     self.stack.top_when_pushed(offset, arguments)
                 })
                 .fold(top, usize::max);
@@ -19387,10 +19394,140 @@ mod tests {
         }
     }
 
+    /// The header words optimized code keeps none of beside the receiver.
+    #[cfg(ns_jit)]
+    fn kept_by_a_plain_copy() -> header_words::HeaderWords {
+        header_words::HeaderWords::of_optimized(header_words::HeaderUse {
+            runs_a_block: false,
+            initializes: false,
+            reifies: false,
+            notes_retained: false,
+            addresses_own_slots: false,
+        })
+    }
+
+    /// The header of a frame optimized code took over is what every walk of
+    /// the stack reads, though the frame holds none of it, the collector moves
+    /// what it names, and an exit gives it back word for word.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.taken-over-header
+    #[test]
+    fn a_header_taken_over_is_moved_and_given_back() {
+        let mut heap = frame_heap();
+        for _ in 0..3 {
+            heap.allocate_self_referential(4);
+        }
+        let class = named_class(&mut heap, "Declaring");
+        let kind = ActivationKind::SuperclassClause(class);
+        let below = heap
+            .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+            .expect("the stack holds the frame");
+        let activation = heap
+            .push_activation(
+                ActivationHeader {
+                    kind,
+                    then: Continuation::Evaluated,
+                    ..suspendable_header(class, 1, first_above_header(1) + 1)
+                },
+                Arguments::Values(&[Value::small_integer(1)].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        heap.activation_set_program_counter(activation, 7);
+        heap.reify(activation);
+        let base = heap.activation_register_base(activation);
+        let code = heap.activation_code_id(activation);
+        let words = |heap: &Heap<'_>| {
+            (0..frame_header::COUNT)
+                .map(|field| heap.stack.frames.word(activation.offset as usize + field))
+                .collect::<Vec<_>>()
+        };
+        let pushed = words(&heap);
+
+        heap.take_over(activation, kept_by_a_plain_copy());
+
+        assert!(words(&heap).contains(&taken_over::NOT_KEPT) || !cfg!(debug_assertions));
+        assert_eq!(heap.walked_program_counter(activation), 7);
+        assert_eq!(heap.walked_code_id(activation).index(), code.index());
+        let walked = heap.walked_register_base(activation);
+        assert_eq!(
+            Heap::register_base_position(walked),
+            Heap::register_base_position(base)
+        );
+        assert!(heap.activation_is_evaluation_base(activation));
+        assert!(!heap.holds_its_object(activation));
+
+        let registers = Heap::register_base_position(base);
+        let mut stretch = standing::StandingFrames::new(
+            standing::StandingEntry {
+                below: activation,
+                registers,
+                argument_count: 1,
+                called: None,
+            },
+            None,
+        );
+        for field in [frame_header::RECEIVER, frame_header::CURRENT_CLASS] {
+            stretch.mark(StackPosition::of_words(activation.offset as usize + field));
+        }
+        heap.stand(stretch);
+        heap.collect_for_test(&mut []);
+        heap.take_standing();
+        heap.give_header_back(PhysicalFrame::of_header(activation.offset));
+
+        let given_back = words(&heap);
+        let object = |words: &[u64]| Word::from_bits(words[frame_header::REIFIED]).object_offset();
+        assert_ne!(object(&pushed), object(&given_back), "the object moved");
+        let frame = heap.frame_handle(object(&given_back).expect("the frame has its object"));
+        assert!(
+            heap.frame_activation(frame)
+                .is_some_and(|found| found.offset == activation.offset)
+        );
+        assert_eq!(
+            given_back[frame_header::OPERAND],
+            given_back[frame_header::CURRENT_CLASS]
+        );
+        for field in (0..frame_header::COUNT).filter(|field| !header_words::TAGGED.contains(field))
+        {
+            assert_eq!(pushed[field], given_back[field], "header word {field}");
+        }
+        assert!(matches!(
+            heap.pop_activation(activation).then,
+            Continuation::Evaluated
+        ));
+        assert!(heap.frame_activation(frame).is_none());
+        heap.pop_activation(below);
+    }
+
+    /// The return of a copy that tests for no object ends the object of the
+    /// frame it took over, last at the program counter the run loop stored.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.taken-over-header
+    #[test]
+    fn the_return_of_a_frame_taken_over_ends_its_object() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Returning");
+        let activation = heap
+            .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+            .expect("the stack holds the frame");
+        heap.activation_set_program_counter(activation, 5);
+        let frame = heap.reify(activation);
+
+        heap.note_entered_frame(activation);
+        heap.take_over(activation, kept_by_a_plain_copy());
+        heap.end_taken_over(activation);
+        heap.pop_returned();
+
+        assert!(heap.frame_activation(frame).is_none());
+        let ended_at = Word::from_bits(heap.frame_words(frame)[frame_field::PROGRAM_COUNTER]);
+        assert_eq!(frames::number_as_u32(ended_at), 5);
+        assert!(heap.stack.taken_over.is_empty());
+    }
+
     /// The operand of a frame that runs for a class is read by no one
     /// while optimized code keeps the current class alone: the frame's kind
     /// names that class, and an exit writes the operand from it, in the
-    /// header it writes whole and in one a push wrote.
+    /// header it writes whole.
     #[cfg(ns_jit)]
     // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
@@ -19418,11 +19555,6 @@ mod tests {
         };
         assert!(named.same(class));
 
-        heap.restore_class_operand(activation);
-        let [operand, current_class] = words(&heap);
-        assert_eq!(operand, current_class, "restored at an exit");
-
-        heap.spoil_operand(activation);
         let written = MachineFrame {
             kind: MachineKind::superclass_clause(),
             ..machine_frame_of(&mut heap, activation, false, None)

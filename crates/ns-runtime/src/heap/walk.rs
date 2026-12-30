@@ -553,12 +553,14 @@ impl<'gc> ScopeCursor<'gc> {
         }
         #[cfg(ns_jit)]
         heap.check_frame_below_is_read(Heap::physical_frame_of(activation));
-        let below = heap.stack.caller(activation.offset)?;
+        let below = heap.stack.walked_caller(activation.offset)?;
         Some(ScopeCursor {
             scope: heap.innermost_scope_of(PhysicalFrame::of_header(below)),
             // As the pre-pass decides it: no continuation at all, one that
             // is withheld included, and none that names a suspended sender.
-            callee_delivers: heap.stack.continuation(activation.offset).is_none(),
+            callee_delivers: (heap.stack)
+                .walked_continuation(activation.offset)
+                .is_none(),
         })
     }
 
@@ -675,7 +677,7 @@ impl<'gc> ScopeCursor<'gc> {
     /// The id of the body the scope runs.
     pub(crate) fn code_id(self, heap: &Heap<'gc>) -> CodeId {
         match self.found_at(heap) {
-            Where::Header(activation) => heap.activation_code_id(activation),
+            Where::Header(activation) => heap.walked_code_id(activation),
             #[cfg(ns_jit)]
             Where::Read(scope) => scope.code_id(),
             Where::Object(frame) => heap.frame_code_id_field(frame).unwrap_or_else(|| {
@@ -688,7 +690,7 @@ impl<'gc> ScopeCursor<'gc> {
     /// that addresses no own slot.
     pub(crate) fn entered_level(self, heap: &Heap<'gc>) -> ApplicationIndex {
         match self.found_at(heap) {
-            Where::Header(activation) => heap.activation_entered_level(activation),
+            Where::Header(activation) => heap.walked_entered_level_of(activation),
             #[cfg(ns_jit)]
             Where::Read(_) => {
                 unreachable!("internal: the ids a frame that stands names are its code's to say")
@@ -705,7 +707,7 @@ impl<'gc> ScopeCursor<'gc> {
     /// one, which resumes without.
     pub(crate) fn recorded_guard(self, heap: &Heap<'gc>) -> DispatchId {
         match self.found_at(heap) {
-            Where::Header(activation) => heap.activation_receiver_and_recorded_guard(activation).1,
+            Where::Header(activation) => heap.walked_recorded_guard(activation),
             #[cfg(ns_jit)]
             Where::Read(_) => {
                 unreachable!("internal: the ids a frame that stands names are its code's to say")
@@ -718,7 +720,7 @@ impl<'gc> ScopeCursor<'gc> {
     /// whose resumption derives it again.
     pub(crate) fn feedback_base(self, heap: &Heap<'gc>) -> FeedbackBase {
         match self.found_at(heap) {
-            Where::Header(activation) => heap.activation_feedback_base(activation),
+            Where::Header(activation) => heap.walked_feedback_base(activation),
             #[cfg(ns_jit)]
             Where::Read(scope) => scope.feedback_base(),
             Where::Object(_) => FeedbackBase::NOT_ASSIGNED,
@@ -1136,7 +1138,7 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn active_codes(&self) -> Vec<Rc<CompiledCode>> {
         let mut codes: Vec<Rc<CompiledCode>> = self
             .interpreters_scopes()
-            .map(|scope| scope.code(self))
+            .filter_map(|scope| self.code(scope.code_id(self)))
             .collect();
         for suspension in self.suspensions.suspended() {
             codes.extend(self.frame_code(suspension.frame));

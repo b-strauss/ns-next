@@ -270,8 +270,7 @@ pub(super) fn left_standing(mutator: &mut Mutator<'_>, entered: EnteredBy) -> Re
         unreachable!("internal: only a stretch that stands is left standing");
     };
     standing.entered = Some(entered);
-    let program_counter = u32::try_from(mutator.heap.activation_program_counter(activation))
-        .expect("internal: a program counter fits 32 bits");
+    let program_counter = mutator.heap.walked_program_counter(activation);
     Resumption::Safepoint {
         activation,
         program_counter,
@@ -899,7 +898,7 @@ fn entered_frames(
     above: Option<FrameAbove>,
 ) -> StandingFrames {
     let body = &mutator.jit.bodies[body as usize];
-    let argument_count = body.argument_count;
+    let (argument_count, kept) = (body.argument_count, body.layout.kept);
     let (below, called) = match entered {
         EnteredBy::APush(activation) => (activation, None),
         EnteredBy::ACall { sender, .. } => {
@@ -915,12 +914,13 @@ fn entered_frames(
         called,
     };
     let mut frames = StandingFrames::new(entry, above);
-    if let EnteredBy::APush(activation) = entered {
-        // The interpreter's push wrote this header, and optimized code keeps
-        // the current class alone of a word that repeats it.
-        mutator.heap.restore_class_operand(activation);
-        for word in 1..u32::from(HEADER_REGISTERS) {
-            frames.mark(registers.register(u32::from(argument_count) + word));
+    if let EnteredBy::APush(_) = entered {
+        let header = registers.register(u32::from(argument_count));
+        // The interpreter's push wrote these; the others wait beside the stack
+        // (`Heap::take_over`), which traces them there.
+        for word in kept.tagged() {
+            let word = u32::try_from(word).expect("internal: a header is a few words");
+            frames.mark(header.register(word));
         }
     }
     frames
@@ -1636,9 +1636,6 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
         };
         let return_address = block.get(BlockWord::RefusedReturnAddress.index());
         mutator.heap.set_walked_word(place, return_address);
-    }
-    if let EnteredBy::APush(activation) = entered {
-        mutator.heap.renote_entered_object(activation);
     }
     let Some(zone) = mutator.jit.zone.as_ref() else {
         unreachable!("internal: machine code stands in a zone");

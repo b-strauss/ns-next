@@ -310,11 +310,6 @@ impl<'gc> Heap<'gc> {
         object
     }
 
-    /// Where the header of `frame` holds the object of its scope.
-    fn object_word_of(frame: PhysicalFrame) -> StackPosition {
-        StackPosition::of_words(frame.offset() as usize + frame_header::REIFIED)
-    }
-
     /// Names the frame object `object` in the header of the frame of its scope,
     /// which was just written and whose register 0 lies at `registers`: from
     /// here on that frame is its activation, as any of the interpreter's.
@@ -324,8 +319,9 @@ impl<'gc> Heap<'gc> {
         registers: StackPosition,
         object: u64,
     ) {
-        self.set_walked_word(Heap::object_word_of(header), object);
-        let Some(object) = Word::from_bits(object).object_offset() else {
+        let object = Word::from_bits(object);
+        self.set_walked_word_of_header(header, frame_header::REIFIED, object);
+        let Some(object) = object.object_offset() else {
             unreachable!("internal: what is kept of a scope that has an object is the object");
         };
         let object = self.frame_handle(object);
@@ -684,8 +680,10 @@ impl<'gc> ReadScope<'_, 'gc> {
             && (self.frame.pushed.is_some() || self.frame.described.installed.reifies);
         let word = self.kept(|kept| &kept.objects).or_else(|| {
             in_header.then(|| {
+                let header = self.running.frame();
                 self.heap
-                    .walked_word(Heap::object_word_of(self.running.frame()))
+                    .walked_word_of_header(header, frame_header::REIFIED)
+                    .bits()
             })
         })?;
         let object = Word::from_bits(word).object_offset()?;

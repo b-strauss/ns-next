@@ -162,7 +162,7 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(entry) = heap.top_activation() else {
         unreachable!("internal: machine code runs above its entry's frame");
     };
-    let entry_base = Heap::register_base_position(heap.activation_register_base(entry));
+    let entry_base = Heap::register_base_position(heap.walked_register_base(entry));
     let entry = Heap::physical_frame_of(entry);
     if register_base == entry_base {
         return u64::from(EXIT);
@@ -376,14 +376,13 @@ fn pop_to_the_home(
         let Some(entry) = mutator.heap.top_activation() else {
             unreachable!("internal: machine code runs above its entry's frame");
         };
-        // The entry's frame has its header, whose return divorces it
-        // inline: the run loop's pop after it reads nothing of the frame.
-        if mutator.heap.activation_reified(entry).is_some() {
+        // The entry's return divorces it inline where its code does, and the
+        // run loop does past it otherwise: neither reads the frame after it.
+        if mutator.heap.holds_its_object(entry) {
             mutator.heap.divorce_at_machine_return(entry);
-            mutator.heap.forget_entered_object();
         }
         debug_assert!(
-            mutator.heap.activation_reified(entry).is_none(),
+            !mutator.heap.holds_its_object(entry),
             "internal: the run loop's pop of a returned frame divorces nothing"
         );
     }

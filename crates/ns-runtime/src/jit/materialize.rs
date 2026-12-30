@@ -1271,7 +1271,6 @@ pub(super) fn complete_header(
     let frame = walked.registers.header(installed.code.argument_count);
     match pushed {
         Some(activation) => {
-            heap.restore_class_operand(activation);
             heap.mark_stopped_in_machine_code(activation, program_counter);
         }
         None => {
@@ -1316,15 +1315,11 @@ fn write_headers(
             .heap
             .set_walked_word(receiver, word_of(scope.receiver));
         let Some(inlined) = scope.inlined else {
+            mutator.heap.give_header_back(frame);
             // Of a frame set apart, whose own words no collection followed, the
             // one kept, and otherwise the one the frame's call wrote.
             if let Some(class) = kept_class(mutator, RunningScope::OWN, &kept.classes) {
                 mutator.heap.set_walked_current_class(frame, class);
-                if !matches!(left.header, FrameHeader::Unwritten { .. })
-                    && let Some(entry) = mutator.heap.top_activation()
-                {
-                    mutator.heap.restore_class_operand(entry);
-                }
             }
             if let Some(class) = mutator.heap.walked_current_class(frame) {
                 classes.push((scope.number, class));

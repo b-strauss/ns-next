@@ -10,8 +10,7 @@
 use super::kind_tag;
 use super::walk::{PhysicalFrame, StackPosition};
 use super::{
-    ActivationReference, ActivationStack, CalleeArguments, FrameFlags, Heap, Word, frame_header,
-    frames,
+    ActivationReference, ActivationStack, CalleeArguments, Heap, Word, frame_header, frames,
 };
 use crate::bytecode::leftovers::{Asked, KeptSets};
 use crate::bytecode::{CodeKind, CompiledCode};
@@ -309,6 +308,20 @@ pub(super) struct BelowTheStretch {
     pub(super) callee_kind: u8,
 }
 
+/// Refuses a header that waits beside the stack for a frame no stretch was
+/// entered at: whoever took it over left without giving it back.
+#[cfg(debug_assertions)]
+fn check_taken_over_stand(stack: &ActivationStack) {
+    let entered: Vec<u32> = (stack.standing.iter().chain(&stack.standing_below))
+        .filter(|standing| standing.entry.called.is_none())
+        .map(|standing| standing.entry.below.offset)
+        .collect();
+    assert!(
+        (stack.taken_over.iter()).all(|taken| entered.contains(&taken.offset())),
+        "internal: a frame whose header waits beside the stack stands"
+    );
+}
+
 /// Traces the frames that stand above the interpreter's, and says where the
 /// walk begins below them; `None` where none stand.
 pub(super) fn trace_standing<T: crate::trace::Tracer>(
@@ -316,6 +329,8 @@ pub(super) fn trace_standing<T: crate::trace::Tracer>(
     left: &mut usize,
     tracer: &mut T,
 ) -> Option<BelowTheStretch> {
+    #[cfg(debug_assertions)]
+    check_taken_over_stand(stack);
     let mut standing = stack.standing.take()?;
     debug_assert_eq!(
         standing.entry.below.offset, stack.innermost,
@@ -405,7 +420,10 @@ pub(super) fn next_past_the_standing(
         // The frame it was entered at, which others may stand below.
         offset = entry.below.offset;
     }
-    (stack.caller(offset), stack.continuation(offset).is_none())
+    (
+        stack.walked_caller(offset),
+        stack.walked_continuation(offset).is_none(),
+    )
 }
 
 /// Where the walk goes on below `standing`, whose words, from its entry's
@@ -446,17 +464,17 @@ fn below_the_stretch(
         "internal: a stretch entered at a push stands on the frame pushed"
     );
     let pushed_at = stack.top_when_pushed(offset, entry.argument_count);
-    let claimed = header..claimed.end.max(stack.window_end(offset));
+    let claimed = header..claimed.end.max(stack.walked_window_end(offset));
     BelowTheStretch {
         pushed: Some(offset),
-        next: stack.caller(offset),
+        next: stack.walked_caller(offset),
         claimed,
         arguments,
         raw_area: (pushed_at < start).then_some(pushed_at..start),
         callee: (start, header),
-        callee_delivers: stack.continuation(offset).is_none(),
+        callee_delivers: stack.walked_continuation(offset).is_none(),
         #[cfg(debug_assertions)]
-        callee_kind: stack.flags(offset).kind_tag,
+        callee_kind: stack.walked_flags_at(offset).kind_tag,
     }
 }
 
@@ -496,18 +514,13 @@ impl Heap<'_> {
     /// Whether the flags word of `frame`, one that machine code runs and
     /// that notes it there, says that it keeps its registers for a block.
     pub(crate) fn walked_retains(&self, frame: PhysicalFrame) -> bool {
-        let word = self
-            .stack
-            .frames
-            .committed_word(frame.offset() as usize + frame_header::FLAGS);
-        FrameFlags::of_word(Word::from_bits(word)).retains_registers
+        self.walked_flags(frame).retains_registers
     }
 
     /// Whether `frame`, one of a block machine code runs, counts against the
     /// depth limit, as its prologue noted.
     pub(crate) fn walked_counts(&self, frame: PhysicalFrame) -> bool {
-        let place = frame.offset() as usize + frame_header::FLAGS;
-        FrameFlags::of_word(Word::from_bits(self.stack.frames.committed_word(place))).counted
+        self.walked_flags(frame).counted
     }
 
     /// Whether the word `bits` names an object of the nursery.
@@ -567,13 +580,7 @@ impl Heap<'_> {
         &self,
         frame: PhysicalFrame,
     ) -> (super::DispatchId, super::ApplicationIndex) {
-        let number = |field: usize| {
-            let word = self
-                .stack
-                .frames
-                .committed_word(frame.offset() as usize + field);
-            frames::number_as_u32(Word::from_bits(word))
-        };
+        let number = |field: usize| frames::number_as_u32(self.walked_word_of_header(frame, field));
         (
             super::DispatchId::from_bits(number(frame_header::GUARD)),
             super::ApplicationIndex::from_raw(number(frame_header::ENTERED_LEVEL)),

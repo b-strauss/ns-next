@@ -587,7 +587,7 @@ pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
 /// pop does (`divorce_if_reified`). Optimized code that makes none takes a
 /// reified frame in at a loop's head and tests for it nowhere: such a frame
 /// is the stretch's entry, and the run loop ends its object once the code
-/// returned (`Heap::end_entered_object`).
+/// returned (`Heap::end_taken_over`).
 pub(super) fn return_from(body: &mut BodyAssembler, operand: Operand) -> Lowering {
     if body.reifies {
         divorce_if_reified(body);

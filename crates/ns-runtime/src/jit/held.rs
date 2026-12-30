@@ -89,9 +89,6 @@ pub(crate) struct HeldStretch {
     top: StackPosition,
     entered: EnteredBy,
     entered_words: [u64; ENTERED_WORDS.len()],
-    /// Whether the code of the frame the run loop entered leaves the end of
-    /// its object to the run loop (`Heap::note_entered_object`).
-    notes_object: bool,
     /// The records of those of its frames that are to leave their code.
     leaving: LeavingRecords,
     /// What is known of the bodies its frames stand in.
@@ -364,10 +361,9 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
         forget_mark(mutator);
         return false;
     };
-    let notes_object = match entered {
-        EnteredBy::APush(_) => mutator.heap.leave_entered_frame_standing(),
-        EnteredBy::ACall { .. } => false,
-    };
+    if let EnteredBy::APush(_) = entered {
+        mutator.heap.forget_entered_frame();
+    }
     let above = mutator.heap.machine_activation_at(callee.header);
     mutator.heap.return_into_standing(above);
     let entered_words = ENTERED_WORDS.map(|word| mutator.jit.block.get(word.index()));
@@ -389,7 +385,6 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
         top,
         entered,
         entered_words,
-        notes_object,
         leaving,
         known,
         read: ReadFrames::default(),
@@ -511,7 +506,6 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     };
     if callee.is_none() {
         mutator.heap.clear_return_address(below);
-        mutator.heap.restore_class_operand(below);
     }
     let record = mutator.jit.held[index].leaving.remove(step.frame.registers);
     debug_assert_eq!(record.is_some(), step.leaves);
@@ -2038,9 +2032,6 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     match held.entered {
         EnteredBy::APush(activation) => {
             mutator.heap.note_entered_frame(activation);
-            if held.notes_object {
-                mutator.heap.note_object_again(activation);
-            }
         }
         EnteredBy::ACall { sender, .. } => {
             let sender = Heap::physical_frame_of(sender);
