@@ -14,7 +14,7 @@
 # runs each run from it, a job each: the suite under it, then run-corpus
 # under its modes. The release checks run here on AArch64 too, where a size
 # a type takes under its JIT shows. And once a platform's stress runs have
-# ended, 3,000 fresh generated programs run on it, half of them without debug
+# ended, 8,000 fresh generated programs run on it, half of them without debug
 # assertions (`generated.yml`; decided with the user on 2026-12-30), or as many
 # as the form's `programs` says, each platform its own from the run's seed. By
 # hand `run` offers them alone.
@@ -51,7 +51,7 @@ on:
         type: string
         default: ""
       programs:
-        description: How many generated programs each platform runs, half without debug assertions; empty for a night's 3000.
+        description: How many generated programs each platform runs, half without debug assertions; empty for a night's 8000.
         type: string
         default: ""
 

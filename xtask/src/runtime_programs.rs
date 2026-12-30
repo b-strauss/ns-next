@@ -295,7 +295,7 @@ fn files_in(directory: &Path) -> Result<Vec<(String, String)>, String> {
 
 /// How many programs a night runs on a platform (decided with the user on
 /// 2026-12-30).
-const NIGHT_COUNT: u64 = 3_000;
+const NIGHT_COUNT: u64 = 8_000;
 
 /// The platforms' names in `stress.yml`'s jobs, in the order of their seeds. The
 /// last runs by hand only.
@@ -311,7 +311,8 @@ fn estimate(build: Build) -> (u64, u64) {
     }
 }
 
-/// A job runs an hour at the most, as estimated.
+/// A job runs an hour at the most, as estimated: a build's share that takes
+/// longer is split into as few jobs as that needs, all of one length.
 const LONGEST_JOB_MINUTES: u64 = 60;
 
 /// The most a form may ask for: GitHub refuses a matrix of more than 256 jobs,
@@ -339,8 +340,8 @@ pub(crate) fn night(count: &str, seed: u64) -> Result<Vec<(&'static str, String)
         for (build, mut share) in rest.taken(each).shared(BOTH) {
             let (milliseconds, building) = estimate(build);
             let most = (LONGEST_JOB_MINUTES - building) * 60_000 / milliseconds;
-            while share.count > 0 {
-                let part = share.taken(most);
+            for jobs_left in (1..=share.count.div_ceil(most)).rev() {
+                let part = share.taken(share.count.div_ceil(jobs_left));
                 let minutes = building + (part.count * milliseconds).div_ceil(60_000);
                 jobs.push(format!(
                     "{{\"group\":\"{}\",\"programs\":\"{}\",\"seed\":\"{}\",\"timeout\":{}}}",
@@ -406,20 +407,19 @@ mod tests {
             platforms[1],
             (
                 "linux-arm",
-                "[{\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"3005\",\"timeout\":150},\
-                 {\"group\":\"generated-release\",\"programs\":\"1500\",\"seed\":\"4505\",\"timeout\":102}]"
+                "[{\"group\":\"generated-debug\",\"programs\":\"1334\",\"seed\":\"8005\",\"timeout\":135},\
+                 {\"group\":\"generated-debug\",\"programs\":\"1333\",\"seed\":\"9339\",\"timeout\":135},\
+                 {\"group\":\"generated-debug\",\"programs\":\"1333\",\"seed\":\"10672\",\"timeout\":135},\
+                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"12005\",\"timeout\":120},\
+                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"14005\",\"timeout\":120}]"
                     .to_string()
             )
         );
-        assert!(platforms[2].1.contains("\"seed\":\"6005\""));
-        // More than an hour's are several jobs'.
-        let (_, jobs) = &night("8000", 0).expect("a night")[0];
-        assert_eq!(jobs.matches("generated-debug").count(), 3);
-        assert_eq!(jobs.matches("generated-release").count(), 2);
-        assert!(
-            jobs.contains("\"programs\":\"400\",\"seed\":\"3600\""),
-            "{jobs}"
-        );
+        assert!(platforms[2].1.contains("\"seed\":\"16005\""));
+        // What an hour is enough for is one job's.
+        let (_, jobs) = &night("2000", 0).expect("a night")[0];
+        assert_eq!(jobs.matches("generated-debug").count(), 1);
+        assert_eq!(jobs.matches("generated-release").count(), 1);
         assert_eq!(
             night("0", 1),
             Err("programs: no program checks nothing".to_string())

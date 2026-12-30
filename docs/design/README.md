@@ -919,29 +919,31 @@ once, and a broken build reached `master`.
   default.
 - **Every night that `master` changed, and by hand**
   (`.github/workflows/stress.yml`): `stress-nightly` on Linux on x64 and
-  AArch64 and on Windows, an archive each, each platform's runs waiting only
-  for its own archive, a job a run; and `release-checks` on AArch64, where
-  the size tests pin the types of its JIT. Then 3,000 generated programs run on
-  each of the platforms (`.github/workflows/generated.yml`; decided with the
-  user on 2026-12-30), 1,500 in the debug build, from the platform's archive, and
-  1,500 without debug assertions, a build of the job's own. They are a job each,
-  which waits for the platform's stress runs, a failed one too, since an account
-  runs 20 jobs at a time. `cargo xtask stress-plan` shares them out: no
-  platform repeats another's seeds, and more programs than one job runs in an
-  hour are several jobs. Estimated from the development machine, a program
-  takes a runner two seconds in the debug build and three quarters of one in
-  the other, and so the two jobs 50 and 35 minutes, their timeouts three times
-  that. The command that repeats a failed program alone stands in the summary.
-  One fresh seed serves the whole night. By hand the workflow's form, or `gh workflow run stress.yml --ref
-  <branch> -f …`, names what runs: `os`, the platform, or all with macOS among
-  them; `run`, one of the seven, all, or the generated programs alone, whose number
-  on a platform `programs` says; `modes`, any modes in the run's place,
-  `COMPACT_CODE+DISCARD_OPTIMIZED`; `pacing`, dense or thin; and `seed`, a fresh
-  one where it is empty. A first job, `plan`, checks what was written into it
-  before anything else is built (`cargo xtask stress-plan`), and only the
-  archives and the runs asked for follow, `release-checks` only beside all of
-  them. Each step's pacing and seed stand in its log and in the workflow run's
-  summary, there with the command that fills in the form again:
+  AArch64 and on Windows, an archive each, each platform's runs waiting only for
+  its own archive, a job a run; and `release-checks` on AArch64, where the size
+  tests pin the types of its JIT. Then 8,000 generated programs run on each of
+  the platforms (`.github/workflows/generated.yml`; decided with the user on
+  2026-12-30), 4,000 in the debug build, from the platform's archive, and 4,000
+  without debug assertions, a build of each job's own. Their jobs wait for the
+  platform's stress runs, a failed one too, since an account runs 20 jobs at a
+  time. `cargo xtask stress-plan` shares them out: no platform repeats another's
+  seeds, and a build's programs, more than one job runs in an hour, are split
+  evenly into as few jobs as that needs. Estimated from the development machine,
+  a program takes a runner two seconds in the debug build and three quarters of
+  one in the other, which makes five jobs a platform: three of the debug build,
+  of 45 minutes, and two of the other, of 40, their timeouts three times that.
+  The command that repeats a failed program alone stands in the summary. One
+  fresh seed serves the whole night. By hand the workflow's form, or `gh
+  workflow run stress.yml --ref <branch> -f …`, names what runs: `os`, the
+  platform, or all with macOS among them; `run`, one of the seven, all, or the
+  generated programs alone, whose number on a platform `programs` says; `modes`,
+  any modes in the run's place, `COMPACT_CODE+DISCARD_OPTIMIZED`; `pacing`,
+  dense or thin; and `seed`, a fresh one where it is empty. A first job, `plan`,
+  checks what was written into it before anything else is built (`cargo xtask
+  stress-plan`), and only the archives and the runs asked for follow,
+  `release-checks` only beside all of them. Each step's pacing and seed stand in
+  its log and in the workflow run's summary, there with the command that fills
+  in the form again:
 
   ```bash
   gh workflow run stress.yml --ref <branch> -f os=ubuntu-24.04-arm -f run=moving-code -f pacing=dense -f seed=12345
