@@ -395,22 +395,21 @@ fn compile_against(
     body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
-    // First of all, since the closure a frame that stands runs, which says whose
-    // body it is, may be one its code never made.
-    let scope = stack_frame.read(&mutator.heap);
-    held::make_outward_readable(mutator, scope);
     // Decided before the metadata is asked for, which compiles the body
-    // again: a shipped frame is refused whatever its body.
+    // again, and before anything is kept of a frame that stands: a shipped
+    // frame is refused whatever its body.
     let origin = stack::origin(mutator, stack_frame).ok_or(NO_SOURCE)?;
     if module_is_shipped(mutator, &origin.mixin).ok_or(NO_SOURCE)? {
         return Err(String::from(SHIPPED_FRAME));
     }
+    let scope = stack_frame.read(&mutator.heap);
+    held::keep_makers_found(mutator, scope);
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
     let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
     let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
-        &mutator.heap,
+        mutator,
         stack_frame,
         in_scope.iter().map(|entry| entry.place),
     );
@@ -518,7 +517,7 @@ fn assignabilities(
             if !entry.assignable {
                 return Assignability::NotAssignable;
             }
-            if stack::vector_not_made(&mutator.heap, frame, entry.place) {
+            if stack::vector_not_made(mutator, frame, entry.place) {
                 return Assignability::NotMade;
             }
             let captured = match entry.place {

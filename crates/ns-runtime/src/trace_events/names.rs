@@ -763,7 +763,7 @@ mod tests {
         };
         crate::debugger::stack::frame_name(
             &mutator.heap,
-            crate::types::ActivationKind::Initializer(level, kind),
+            crate::heap::walk::ActivatedFor::Initializer(level, kind),
             Some(&origin),
             crate::debugger::metadata::again::qualified_name(mutator, mixin),
             None,

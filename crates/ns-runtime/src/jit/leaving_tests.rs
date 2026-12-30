@@ -1603,7 +1603,7 @@ fn read_every_scope(mutator: &crate::interpreter::Mutator<'_>) -> (Vec<ReadOfASc
                     let held = match standing {
                         Some(standing) => match standing.held(register)? {
                             ReadRegister::Value(value) => Ok(word(value)),
-                            ReadRegister::NotMade => Err(()),
+                            ReadRegister::Double(_) | ReadRegister::Block => Err(()),
                         },
                         None => Ok(word(scope.held(heap, register)?)),
                     };
@@ -1684,6 +1684,115 @@ fn hold_to_the_same(read: &[ReadOfAScope], rebuilt: &[ReadOfAScope]) {
                 held.is_err() || held == found,
                 "r{register}: {held:?}, {found:?}"
             );
+        }
+    }
+}
+
+thread_local! {
+    /// How many scopes of optimized code `hold_what_a_debugger_shows` showed, how
+    /// many of them ran a block no one had made, and how many shipped ones it
+    /// was refused an evaluation in.
+    static SHOWN: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// Shows every frame on the stack and its variables as a debugger does, where it
+/// stands, and holds what it says to what it says once each is the
+/// interpreter's.
+fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
+    use crate::debugger::{evaluation, stack, values::StopValues};
+    use crate::heap::read_scopes::ReadRegister;
+    use crate::heap::walk::StackPosition;
+    super::held::read_all(mutator);
+    let frames = stack::frames(mutator, StackPosition::OUTERMOST);
+    let [mut shown, mut unmade, mut refused] = SHOWN.get();
+    // Those whose receiver is a block no one made, which a debugger hands out.
+    let mut on_blocks = 0;
+    for frame in &frames {
+        let Some(running) = frame.read(&mutator.heap).compiled() else {
+            continue;
+        };
+        let read = mutator.heap.read_scope(running);
+        shown += 1;
+        unmade += usize::from(read.maker_of_unmade().is_some());
+        on_blocks += u64::from(matches!(read.held_receiver(), ReadRegister::Block));
+        if stack::is_shipped(mutator, frame) {
+            let before = mutator.jit.statistics;
+            let answer = evaluation::compile_with(mutator, frame, "1", &[], |_, dialect| {
+                evaluation::parsed("1", dialect)
+            });
+            assert_eq!(answer.err().as_deref(), Some(evaluation::SHIPPED_FRAME));
+            assert_eq!(
+                mutator.jit.statistics, before,
+                "it is refused before all else"
+            );
+            refused += 1;
+        }
+    }
+    SHOWN.set([shown, unmade, refused]);
+    let show = |mutator: &mut crate::interpreter::Mutator<'_>, frames: &[stack::StackFrame]| {
+        let mut values = StopValues::starting_at(0, Vec::new());
+        let apart = mutator.jit.statistics.frames_set_apart;
+        let trace = stack::stack_trace(mutator, frames, 0..0, false, &mut values);
+        let apart = mutator.jit.statistics.frames_set_apart - apart;
+        let variables: Vec<_> = (0..frames.len())
+            .map(|frame| stack::variables(mutator, frames, frame, &mut values))
+            .collect();
+        (trace, variables, apart)
+    };
+    let (trace, variables, apart) = show(mutator, &frames);
+    assert!(
+        apart <= on_blocks,
+        "a list of frames sets none apart: {apart}"
+    );
+    super::held::settle(mutator);
+    let frames = stack::frames(mutator, StackPosition::OUTERMOST);
+    let (rebuilt, rebuilt_variables, _) = show(mutator, &frames);
+    assert_eq!(trace, rebuilt);
+    for ((frame, shown), rebuilt) in trace.iter().zip(&variables).zip(&rebuilt_variables) {
+        assert_eq!(shown, rebuilt, "{}", frame.name);
+    }
+}
+
+crate::for_each_lowering! {
+    /// A debugger names every frame that stands and shows its variables as once
+    /// each is the interpreter's, those of a block no one made among them, whose
+    /// variables further out are its home's; the list of them sets no frame
+    /// apart; and an evaluation in a shipped one is refused before anything is
+    /// kept of it.
+    // spec: vm.machine.observers-after-exit
+    // spec: vm.machine.standing-frames
+    fn a_debugger_shows_a_frame_that_stands_as_the_interpreters(lowering) {
+        for (source, first, last) in [(EVERY_WAY_PAST, 0, 6), (SIGNALS_IN_A_BLOCK, 7, 9)] {
+            let mut interpreted = Subject::new(source, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let expected: Vec<(i64, i64)> = (first..=last)
+                .map(|value| (value, interpreted.send("run:", value).answer))
+                .collect();
+            for attaches in [false, true] {
+                let mut subject = Subject::new(source, lowering, true);
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                let _debugger = attaches.then(|| subject.interpreter.attach_debugger());
+                if source == SIGNALS_IN_A_BLOCK {
+                    body(&mut subject, "signalling:").jit.refuse();
+                }
+                for (value, answer) in &expected[..2] {
+                    subject.warm("run:", *value, *answer);
+                }
+                SHOWN.set([0; 3]);
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(hold_what_a_debugger_shows));
+                for (value, answer) in &expected {
+                    assert_eq!(subject.send("run:", *value).answer, *answer, "{value}");
+                }
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                assert!(no_frame_leaves(&mut subject));
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let [shown, unmade, refused] = SHOWN.get();
+                assert!(shown >= 4 && refused > 0, "{:?}", SHOWN.get());
+                assert_eq!(unmade > 0, source == SIGNALS_IN_A_BLOCK);
+            }
         }
     }
 }
@@ -2197,7 +2306,10 @@ fn evaluate_far_above_the_home(mutator: &mut crate::interpreter::Mutator<'_>) {
             evaluation::parsed(TEXT, dialect)
         });
         let code = compiled.unwrap_or_else(|refusal| panic!("{refusal}")).code;
+        let apart = mutator.jit.statistics.frames_set_apart;
         evaluation::opened_for(mutator, &frame, &code);
+        // The block's own frame, where that stands, and the home's.
+        assert!(mutator.jit.statistics.frames_set_apart - apart <= 2);
         assert_eq!(scope.program_counter(&mutator.heap), program_counter);
         read.push(mutator.jit.statistics.frames_read - before);
     }
@@ -2207,7 +2319,8 @@ fn evaluate_far_above_the_home(mutator: &mut crate::interpreter::Mutator<'_>) {
 crate::for_each_lowering! {
     /// The first evaluation in a block whose home stands thousands of frames
     /// further down reads the frames down to it, and each later one the block's
-    /// frame and the home alone, at their records.
+    /// frame and the home alone, at their records; and none sets another frame
+    /// apart than those two.
     // spec: vm.machine.standing-frames
     fn a_home_far_below_is_walked_to_once(lowering) {
         let mut subject = Subject::new(A_HOME_FAR_BELOW, lowering, true);

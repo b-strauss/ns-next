@@ -36,6 +36,7 @@ use crate::Symbol;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
 use crate::interpreter::FeedbackBase;
+use crate::interpreter::instantiate::InitializerBody;
 use crate::types::{ActivationKind, NewspeakError};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -301,6 +302,71 @@ enum Where<'heap, 'gc> {
         std::convert::Infallible,
         std::marker::PhantomData<&'heap ()>,
     ),
+}
+
+/// What a scope was activated for: an `ActivationKind`, but of a block that it is
+/// one, whose closure the compiled code of a scope that stands may never have
+/// made.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ActivatedFor<'gc> {
+    Method(Symbol),
+    Block,
+    TopLevel,
+    Initializer(ClassReference<'gc>, InitializerBody),
+    SuperclassClause(ClassReference<'gc>),
+    Factory(ClassReference<'gc>),
+}
+
+/// The scope a block was made in, as whoever reads its variables outward meets
+/// it.
+#[derive(Clone, Copy)]
+pub(crate) enum MadeIn<'gc> {
+    /// One that runs or is suspended.
+    Running(ScopeCursor<'gc>),
+    /// One that has returned: what its frame object still says.
+    Returned(FrameReference<'gc>),
+}
+
+impl<'gc> MadeIn<'gc> {
+    /// The scope that `frame`, the captured frame of a block, is of.
+    #[cfg(not(ns_jit))]
+    pub(crate) fn of_frame(heap: &Heap<'gc>, frame: FrameReference<'gc>) -> MadeIn<'gc> {
+        let running = ScopeCursor::of_running_frame(heap, frame);
+        running.map_or(MadeIn::Returned(frame), MadeIn::Running)
+    }
+
+    /// The scope, for what a frame object says of one that returned as of one
+    /// that runs: its kind and its class.
+    pub(crate) fn scope(self) -> ScopeCursor<'gc> {
+        match self {
+            MadeIn::Running(scope) => scope,
+            MadeIn::Returned(frame) => ScopeCursor::in_object(frame),
+        }
+    }
+
+    /// The scope, while it runs.
+    pub(crate) fn running(self) -> Option<ScopeCursor<'gc>> {
+        match self {
+            MadeIn::Running(scope) => Some(scope),
+            MadeIn::Returned(_) => None,
+        }
+    }
+
+    /// Its body; `None` where its frame object names none.
+    pub(crate) fn code(self, heap: &Heap<'gc>) -> Option<Rc<CompiledCode>> {
+        match self {
+            MadeIn::Running(scope) => Some(scope.code(heap)),
+            MadeIn::Returned(frame) => heap.frame_code(frame),
+        }
+    }
+
+    /// Whether its registers can be read (`Heap::frame_registers_kept`).
+    pub(crate) fn keeps_registers(self, heap: &Heap<'gc>) -> bool {
+        match self {
+            MadeIn::Running(_) => true,
+            MadeIn::Returned(frame) => heap.frame_registers_kept(frame),
+        }
+    }
 }
 
 /// A scope of a run -- a method's, a block's, an initializer's activation
@@ -681,16 +747,27 @@ impl<'gc> ScopeCursor<'gc> {
     }
 
     /// What the scope's method was sent as, of one that runs a method.
-    ///
-    /// Unlike `kind`, it may be asked of a scope whose block its compiled
-    /// code never made (`jit::held::make_readable`).
     pub(crate) fn sent_selector(self, heap: &Heap<'gc>) -> Option<Symbol> {
+        match self.activated_for(heap) {
+            ActivatedFor::Method(selector) => Some(selector),
+            _ => None,
+        }
+    }
+
+    /// `kind`, but for the closure a block's scope runs: unlike `kind`, it may
+    /// be asked of a scope whose block its compiled code never made
+    /// (`jit::held::make_readable`).
+    pub(crate) fn activated_for(self, heap: &Heap<'gc>) -> ActivatedFor<'gc> {
         if self.runs_a_block(heap) {
-            return None;
+            return ActivatedFor::Block;
         }
         match self.kind(heap) {
-            ActivationKind::Method(selector) => Some(selector),
-            _ => None,
+            ActivationKind::Method(selector) => ActivatedFor::Method(selector),
+            ActivationKind::Closure(_) => ActivatedFor::Block,
+            ActivationKind::TopLevel => ActivatedFor::TopLevel,
+            ActivationKind::Initializer(class, body) => ActivatedFor::Initializer(class, body),
+            ActivationKind::SuperclassClause(class) => ActivatedFor::SuperclassClause(class),
+            ActivationKind::Factory(class) => ActivatedFor::Factory(class),
         }
     }
 
@@ -744,6 +821,16 @@ impl<'gc> ScopeCursor<'gc> {
             #[cfg(ns_jit)]
             Where::Read(scope) => scope.closure(),
             Where::Object(frame) => heap.frame_closure(frame),
+        }
+    }
+
+    /// The scope's frame object, if it has one.
+    pub(crate) fn object(self, heap: &Heap<'gc>) -> Option<FrameReference<'gc>> {
+        match self.found_at(heap) {
+            Where::Header(activation) => heap.activation_reified(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.object(),
+            Where::Object(frame) => Some(frame),
         }
     }
 
@@ -863,9 +950,12 @@ impl<'gc> ScopeCursor<'gc> {
     /// Whether `shown` has something to answer, also where the code made no
     /// object of what the register holds.
     pub(crate) fn shows(self, heap: &Heap<'gc>, register: u16) -> bool {
-        if self.is_dead(heap, register, Asked::Tainted) {
-            return false;
-        }
+        !self.is_dead(heap, register, Asked::Tainted) && self.holds(heap, register)
+    }
+
+    /// Whether `held` has something to answer, also where the code made no
+    /// object of what the register holds.
+    pub(crate) fn holds(self, heap: &Heap<'gc>, register: u16) -> bool {
         match self.found_at(heap) {
             #[cfg(ns_jit)]
             Where::Read(scope) => scope.held(register).is_some(),
@@ -1028,16 +1118,13 @@ impl<'gc> Heap<'gc> {
         self.standing_scopes()
             .map(|scope| {
                 let program_counter = scope.program_counter(self);
-                if scope.runs_a_block(self) {
-                    return format!("block at {program_counter}");
-                }
-                let what = match scope.kind(self) {
-                    ActivationKind::Method(sent) => selector_of(scope, sent).to_string(),
-                    ActivationKind::Closure(_) => "block".to_owned(),
-                    ActivationKind::TopLevel => "top level".to_owned(),
-                    ActivationKind::Initializer(..) => "initializer".to_owned(),
-                    ActivationKind::SuperclassClause(_) => "superclass clause".to_owned(),
-                    ActivationKind::Factory(_) => "factory".to_owned(),
+                let what = match scope.activated_for(self) {
+                    ActivatedFor::Method(sent) => selector_of(scope, sent).to_string(),
+                    ActivatedFor::Block => "block".to_owned(),
+                    ActivatedFor::TopLevel => "top level".to_owned(),
+                    ActivatedFor::Initializer(..) => "initializer".to_owned(),
+                    ActivatedFor::SuperclassClause(_) => "superclass clause".to_owned(),
+                    ActivatedFor::Factory(_) => "factory".to_owned(),
                 };
                 format!("{what} at {program_counter}")
             })

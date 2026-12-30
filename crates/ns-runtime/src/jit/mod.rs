@@ -41,8 +41,8 @@ pub(crate) mod inlining_tests;
 #[cfg(not(ns_jit))]
 pub(crate) mod held {
     use super::Passes;
-    use crate::heap::walk::{PhysicalFrame, ScopeCursor};
-    use crate::heap::{FrameReference, Value};
+    use crate::heap::walk::{MadeIn, PhysicalFrame, ScopeCursor};
+    use crate::heap::{FrameReference, ObjectReference, Value};
     use crate::interpreter::Mutator;
 
     pub(crate) fn settle(_mutator: &mut Mutator<'_>) {}
@@ -84,10 +84,31 @@ pub(crate) mod held {
         scope.reified(&mut mutator.heap)
     }
 
-    pub(crate) fn make_outward_readable<'gc>(
-        _mutator: &mut Mutator<'gc>,
-        _scope: ScopeCursor<'gc>,
-    ) {
+    pub(crate) fn makers<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+    ) -> Vec<MadeIn<'gc>> {
+        let heap = &mutator.heap;
+        std::iter::successors(scope.captured(heap), |frame| heap.frame_captured(*frame))
+            .map(|frame| MadeIn::of_frame(heap, frame))
+            .collect()
+    }
+
+    pub(crate) fn keep_makers_found<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {}
+
+    pub(crate) fn shown<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+        register: u16,
+    ) -> Option<Value<'gc>> {
+        scope.shown(&mutator.heap, register)
+    }
+
+    pub(crate) fn closure<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+    ) -> Option<ObjectReference<'gc>> {
+        scope.closure(&mutator.heap)
     }
 
     pub(crate) fn make_reachable<'gc>(_mutator: &mut Mutator<'gc>, _frame: FrameReference<'gc>) {}

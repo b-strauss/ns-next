@@ -484,7 +484,9 @@ pub(crate) fn record_exit(
         first_arguments.push((code.argument_count > 0).then(|| match scope.compiled() {
             Some(running) => match mutator.heap.read_scope(running).held(0) {
                 Some(ReadRegister::Value(value)) => mutator.heap.machine_word_of(value),
-                Some(ReadRegister::NotMade) | None => crate::heap::Word::DEAD_REGISTER_BITS,
+                Some(ReadRegister::Double(_) | ReadRegister::Block) | None => {
+                    crate::heap::Word::DEAD_REGISTER_BITS
+                }
             },
             None => {
                 let base = (mutator.heap).activation_register_base(scope.standing_activation());

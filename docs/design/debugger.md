@@ -4525,11 +4525,13 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   machine code; the run loop could enter a reified frame in its body's
   reifying twin (`jit::entry_of_frame`), so this is a choice, not a
   necessity; a stop at an optimized poll is deoptimized before ("The stop").
-  A frame that stands in optimized code is set apart first, before the
-  expression is compiled, since the block it runs, which leads to the frames
-  outward, may be one its code never made (`held::make_outward_readable`),
-  and so is each frame outward the expression reaches
-  (`held::make_reachable`). The debugger makes the expression's closure
+  A frame that stands in optimized code is set apart as the evaluation begins
+  (`held::opened`), and so is each frame outward the expression reaches
+  (`held::make_reachable`), no other. What the expression is compiled against
+  is read without that, a refused one leaving every frame as it was; the
+  frames outward the frame's block was made in keep a record from then on, so
+  that the next evaluation finds each without the frames between
+  (`held::keep_makers_found`). The debugger makes the expression's closure
   itself, as a `MakeClosure` in the frame would, the stopped frame its
   creator, so that `LoadOuterLocal` and `StoreOuterLocal` at depth 1 reach
   the frame's registers. A block the expression creates can escape

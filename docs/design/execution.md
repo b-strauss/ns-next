@@ -16974,8 +16974,8 @@ for one in baseline code. An inlined callee, an accessor and a leaf run as
 always.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
-place that names the readers. `held::read_next` reads the frames of a stretch,
-one physical frame a step, the topmost first, and a cursor walks through the
+place that names the readers. `held::read_caller_of` reads the frames of a
+stretch, one physical frame a step, the topmost first, and a cursor walks through the
 stretch from then on (`ScopeCursor::below`). A frame of optimized code has no
 words for the headers of the scopes it inlined, and nothing is written into it:
 a cursor names a scope by the frame and the scope's number in the copy
@@ -16984,10 +16984,14 @@ frame's return address (`heap::read_scopes`, `ReadScope`), with the code's own
 words behind it: the values, the class its call wrote, the noted bits. The
 receiver, the block a scope runs and a register may be values the allocation
 keeps raw or never made: who needs one asks first (`ReadScope::runs_on_objects`,
-`ReadRegister::NotMade`), and has the frame set apart otherwise
-(`held::receiver`, `held::register`, `held::reified`). A frame of baseline code
-is the
-interpreter's but for its header, whose words nobody else uses:
+`ReadRegister`). A raw `Float` is boxed for the reader, and a block has the
+frame set apart (`held::receiver`, `held::register`, `held::reified`). What a
+block's scope is and where the block was made need no block: the code names the
+scope that would have made it, one of the same frame (`held::makers`,
+`ScopeCursor::activated_for`), so that a debugger's list of frames sets none
+apart. An argument the scope reads no more lies in its sender's slot, and is
+answered as from the interpreter's frame (`ReadScope::argument_left`). A frame
+of baseline code is the interpreter's but for its header, whose words nobody else uses:
 `materialize::complete_header` writes the missing ones, and the code goes on past
 its return as if nothing had been written. What was read is no root, so that
 whoever collects, moves objects or code, or swaps a word a frame returns by has
@@ -17152,7 +17156,8 @@ when it is asked for:
   and its number in the copy, since a position names no scope that has no header
   of its own, and it is answered from the copy's description. Nothing is written
   into the frame for it. A page of the frame list reads that page, a selected
-  frame that frame.
+  frame that frame. Neither sets a frame apart, but for a value shown that is a
+  block the code never made.
 - **A frame that is written is set apart.** An evaluation in it, a variable set,
   a value that must be an object though the code never made it, and a store of
   an object: each takes the whole physical frame, never one scope, since two

@@ -22,12 +22,12 @@ use super::values::StopValues;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{RunningScope, Scope, ScopeCursor, StackPosition};
+use crate::heap::walk::{ActivatedFor, MadeIn, RunningScope, Scope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
+use crate::jit::held;
 use crate::mixin::{MethodEntry, Mixin};
-use crate::types::ActivationKind;
 use crate::{Root, Symbol, Value};
 use ns_syntax::Span;
 
@@ -137,8 +137,8 @@ pub(crate) fn constructions_running<'gc>(
         .iter()
         .filter_map(|frame| {
             let frame = frame.read(heap);
-            match frame.kind(heap) {
-                ActivationKind::Initializer(..) => frame.receiver(heap).as_object(),
+            match frame.activated_for(heap) {
+                ActivatedFor::Initializer(..) => frame.receiver(heap).as_object(),
                 _ => None,
             }
         })
@@ -217,12 +217,11 @@ pub(crate) struct BodyKey {
     current_class: Option<usize>,
 }
 
-/// An `ActivationKind` as a `BodyKey` holds it: a block's closure names
-/// nothing its body's name depends on.
+/// An `ActivatedFor` as a `BodyKey` holds it.
 #[derive(PartialEq, Eq, Hash)]
 enum KindKey {
     Method(Symbol),
-    Closure,
+    Block,
     TopLevel,
     Initializer(usize, InitializerBody),
     SuperclassClause(usize),
@@ -232,15 +231,15 @@ enum KindKey {
 /// The key of `frame`, which runs `code`.
 fn body_key<'gc>(heap: &Heap<'gc>, frame: ScopeCursor<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
     let class_key = |class: ClassReference<'gc>| heap.object_identity_key(class);
-    let kind = match frame.kind(heap) {
-        ActivationKind::Method(selector) => KindKey::Method(selector),
-        ActivationKind::Closure(_) => KindKey::Closure,
-        ActivationKind::TopLevel => KindKey::TopLevel,
-        ActivationKind::Initializer(level, body) => KindKey::Initializer(class_key(level), body),
-        ActivationKind::SuperclassClause(declaring) => {
+    let kind = match frame.activated_for(heap) {
+        ActivatedFor::Method(selector) => KindKey::Method(selector),
+        ActivatedFor::Block => KindKey::Block,
+        ActivatedFor::TopLevel => KindKey::TopLevel,
+        ActivatedFor::Initializer(level, body) => KindKey::Initializer(class_key(level), body),
+        ActivatedFor::SuperclassClause(declaring) => {
             KindKey::SuperclassClause(class_key(declaring))
         }
-        ActivationKind::Factory(class) => KindKey::Factory(class_key(class)),
+        ActivatedFor::Factory(class) => KindKey::Factory(class_key(class)),
     };
     BodyKey {
         code: Rc::as_ptr(code).addr(),
@@ -313,20 +312,26 @@ pub(crate) fn origin_is_shipped(mutator: &Mutator<'_>, origin: Option<&BodyOrigi
 
 /// Whether `frame` is a block's activation.
 pub(crate) fn is_block(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Closure(_))
+    frame.read(heap).runs_a_block(heap)
 }
 
 /// Whether `frame` is a factory's activation, the stack trace's
 /// `FrameKind::Factory`: decided by the frame's kind, which every factory
 /// frame has, with metadata or without it.
 pub(crate) fn is_factory(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Factory(_))
+    matches!(
+        frame.read(heap).activated_for(heap),
+        ActivatedFor::Factory(_)
+    )
 }
 
 /// Whether `frame` is an initializer's activation, which answers its
 /// instance whatever ends it.
 pub(crate) fn is_initializer(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Initializer(..))
+    matches!(
+        frame.read(heap).activated_for(heap),
+        ActivatedFor::Initializer(..)
+    )
 }
 
 /// The body `frame` runs.
@@ -442,7 +447,7 @@ enum Temporary {
 }
 
 /// The frames a stopped frame's closure was made in: the closure's captured
-/// frame, that frame's closure's, and so on. At most as many as blocks nest.
+/// frame, that frame's closure's, and so on (`held::makers`).
 struct Makers<'frame> {
     stack_frame: &'frame StackFrame,
     /// Whether each of them, the nearest first, runs a fallback closure's
@@ -453,10 +458,11 @@ struct Makers<'frame> {
 }
 
 impl<'frame> Makers<'frame> {
-    fn of_frame(heap: &Heap<'_>, stack_frame: &'frame StackFrame) -> Makers<'frame> {
-        let first = stack_frame.read(heap).captured(heap);
-        let stand_in = std::iter::successors(first, |frame| heap.frame_captured(*frame))
-            .map_while(|frame| Some(heap.frame_code(frame)?.stands_in()))
+    fn of_frame(mutator: &mut Mutator<'_>, stack_frame: &'frame StackFrame) -> Makers<'frame> {
+        let scope = stack_frame.read(&mutator.heap);
+        let stand_in = held::makers(mutator, scope)
+            .into_iter()
+            .map_while(|maker| Some(maker.code(&mutator.heap)?.stands_in()))
             .collect();
         Makers {
             stack_frame,
@@ -574,7 +580,7 @@ pub(crate) fn shown_variables(
     metadata: &BodyMetadata,
 ) -> Vec<VariableEntry> {
     let program_counter = program_counter(&mutator.heap, stack_frame);
-    let mut makers = Makers::of_frame(&mutator.heap, stack_frame);
+    let mut makers = Makers::of_frame(mutator, stack_frame);
     metadata
         .variables_at(program_counter)
         .into_iter()
@@ -591,19 +597,16 @@ pub(crate) fn outer_frame(
     hops: u16,
 ) -> Option<OuterFrame> {
     let (code, origin, program_counter, restarted) = {
+        let scope = frame.read(&mutator.heap);
+        let makers = held::makers(mutator, scope);
+        let maker = *makers.get(usize::from(hops).checked_sub(1)?)?;
         let heap = &mutator.heap;
-        let mut target = frame.read(heap).captured(heap)?;
-        for _ in 1..hops {
-            target = heap.frame_captured(target)?;
-        }
-        let restarted = mutator.breakpoints.restarted.holds(heap, target);
-        let code = heap.frame_code(target)?;
-        let running = ScopeCursor::of_running_frame(heap, target);
-        let program_counter = running.map(|scope| scope.program_counter(heap));
-        // A frame object names its kind and class alike whether its
-        // activation is suspended or returned.
-        let read = running.unwrap_or_else(|| ScopeCursor::in_object(target));
-        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
+        let code = maker.code(heap)?;
+        let scope = maker.scope();
+        let restarted = (scope.object(heap))
+            .is_some_and(|object| mutator.breakpoints.restarted.holds(heap, object));
+        let program_counter = maker.running().map(|scope| scope.program_counter(heap));
+        let origin = origin_of(heap, &mutator.debug_metadata.members, scope, &code);
         (code, origin, program_counter, restarted)
     };
     let metadata = origin
@@ -634,7 +637,7 @@ pub(crate) fn stack_trace(
         let (code, named) = named_body(mutator, stack_frame, values);
         let heap = &mutator.heap;
         let frame = stack_frame.read(heap);
-        let kind = frame.kind(heap);
+        let kind = frame.activated_for(heap);
         let program_counter = frame.program_counter(heap) as usize;
         let location = named
             .origin
@@ -655,9 +658,11 @@ pub(crate) fn stack_trace(
                 location(mutator, origin, metadata, &code, standing)
             });
         let shipped = named.shipped;
-        let receiver = values.describe(mutator, frame.receiver(&mutator.heap), shipped);
+        let kind = frame_kind(kind, named.origin.as_ref());
+        let receiver = held::receiver(mutator, frame);
+        let receiver = values.describe(mutator, receiver, shipped);
         descriptions.push(FrameDescription {
-            kind: frame_kind(kind, named.origin.as_ref()),
+            kind,
             name: named.name.clone(),
             program_counter,
             source: code.source,
@@ -681,7 +686,7 @@ fn name_of<'gc>(
     let owner = origin.and_then(|origin| qualified_name(mutator, &origin.mixin));
     frame_name(
         heap,
-        frame.kind(heap),
+        frame.activated_for(heap),
         origin,
         owner,
         frame.current_class(heap),
@@ -726,16 +731,16 @@ pub(crate) fn frame_code(
 
 /// What a frame of `kind`, whose body belongs to `origin`, runs, a method by
 /// the selector its name takes (`frame_name`).
-fn frame_kind(kind: ActivationKind<'_>, origin: Option<&BodyOrigin>) -> FrameKind {
+fn frame_kind(kind: ActivatedFor<'_>, origin: Option<&BodyOrigin>) -> FrameKind {
     match kind {
-        ActivationKind::Method(sent) => FrameKind::Method {
+        ActivatedFor::Method(sent) => FrameKind::Method {
             selector: named_selector(sent, origin).to_string(),
         },
-        ActivationKind::Closure(_) => FrameKind::Block,
-        ActivationKind::Initializer(..) => FrameKind::Initializer,
-        ActivationKind::SuperclassClause(_) => FrameKind::SuperclassClause,
-        ActivationKind::Factory(_) => FrameKind::Factory,
-        ActivationKind::TopLevel => FrameKind::TopLevel,
+        ActivatedFor::Block => FrameKind::Block,
+        ActivatedFor::Initializer(..) => FrameKind::Initializer,
+        ActivatedFor::SuperclassClause(_) => FrameKind::SuperclassClause,
+        ActivatedFor::Factory(_) => FrameKind::Factory,
+        ActivatedFor::TopLevel => FrameKind::TopLevel,
     }
 }
 
@@ -778,8 +783,8 @@ fn origin_of<'gc>(
             .cloned()
             .or_else(|| level_mixin(class))
     };
-    match frame.kind(heap) {
-        ActivationKind::Method(selector) => {
+    match frame.activated_for(heap) {
+        ActivatedFor::Method(selector) => {
             let (mixin, selector) =
                 method_running(heap, members, frame.current_class(heap)?, selector, code)?;
             Some(BodyOrigin {
@@ -787,7 +792,7 @@ fn origin_of<'gc>(
                 member: Member::Method(selector),
             })
         }
-        ActivationKind::Initializer(level, body) => {
+        ActivatedFor::Initializer(level, body) => {
             let current = heap.initializer_mixin(level, body)?;
             let mixin = running_version(heap, &current, |version| {
                 body.code_of(version)
@@ -799,7 +804,7 @@ fn origin_of<'gc>(
                 member: Member::Initializer(body),
             })
         }
-        ActivationKind::SuperclassClause(declaring) => {
+        ActivatedFor::SuperclassClause(declaring) => {
             let mut index = 0;
             let mixin = heap
                 .nested_mixins(&level_mixin(declaring)?)
@@ -824,11 +829,11 @@ fn origin_of<'gc>(
                 member: Member::Clause(index),
             })
         }
-        ActivationKind::Factory(class) => Some(BodyOrigin {
+        ActivatedFor::Factory(class) => Some(BodyOrigin {
             mixin: declaration(class)?,
             member: Member::Factory,
         }),
-        ActivationKind::Closure(_) => {
+        ActivatedFor::Block => {
             let class = frame.current_class(heap)?;
             let body_less = heap.class_body_less_declaration(class).cloned();
             body_less
@@ -847,7 +852,7 @@ fn origin_of<'gc>(
                 })
                 .or_else(|| clause_block_origin(heap, members, &level_mixin(class)?, code))
         }
-        ActivationKind::TopLevel => None,
+        ActivatedFor::TopLevel => None,
     }
 }
 
@@ -1129,7 +1134,7 @@ fn family_holds(root: &Rc<CompiledCode>, code: &Rc<CompiledCode>) -> bool {
 /// its origin's mixin where no heap registered it, which name no module.
 pub(crate) fn frame_name<'gc>(
     heap: &Heap<'gc>,
-    kind: ActivationKind<'gc>,
+    kind: ActivatedFor<'gc>,
     origin: Option<&BodyOrigin>,
     qualified: Option<String>,
     class: Option<ClassReference<'gc>>,
@@ -1142,10 +1147,10 @@ pub(crate) fn frame_name<'gc>(
     let named_as =
         |body: InitializerBody| origin.map_or(body, |origin| body.named_as(&origin.mixin));
     match kind {
-        ActivationKind::Method(sent) => {
+        ActivatedFor::Method(sent) => {
             format!("{owner}>>{}", named_selector(sent, origin))
         }
-        ActivationKind::Closure(_) => match origin.map(|origin| &origin.member) {
+        ActivatedFor::Block => match origin.map(|origin| &origin.member) {
             Some(Member::Method(selector)) => format!("[] in {owner}>>{selector}"),
             Some(Member::Initializer(body)) => {
                 format!("[] in {}", initializer_name(&owner, named_as(*body)))
@@ -1156,8 +1161,8 @@ pub(crate) fn frame_name<'gc>(
             ),
             Some(Member::Factory) | None => format!("[] in {owner}"),
         },
-        ActivationKind::Initializer(_, body) => initializer_name(&owner, named_as(body)),
-        ActivationKind::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
+        ActivatedFor::Initializer(_, body) => initializer_name(&owner, named_as(body)),
+        ActivatedFor::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
             Some(Member::Clause(index)) => crate::interpreter::nested::clause_name(&owner, *index),
             // A body no version of the declaration holds yet -- the
             // install's fresh clause bodies while it evaluates them -- does
@@ -1165,13 +1170,13 @@ pub(crate) fn frame_name<'gc>(
             // clauses together rather than for one it may not be.
             _ => format!("{owner} inheritance clause"),
         },
-        ActivationKind::Factory(_) => {
+        ActivatedFor::Factory(_) => {
             let selector = crate::mixin::factory_entry_selector(
                 origin.and_then(|origin| origin.mixin.factory),
             );
             format!("{owner} class>>{selector}")
         }
-        ActivationKind::TopLevel => String::from("top level"),
+        ActivatedFor::TopLevel => String::from("top level"),
     }
 }
 
@@ -1377,7 +1382,7 @@ pub(crate) fn variables(
         .metadata
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
-    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
+    let read = read_values(mutator, stack_frame, &code, shown.as_deref());
     Some(
         read.into_iter()
             .map(|(name, value)| Variable {
@@ -1411,7 +1416,7 @@ pub(crate) fn frame_values<'gc>(
     let shown = metadata
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
-    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
+    let read = read_values(mutator, stack_frame, &code, shown.as_deref());
     Some((shipped, read))
 }
 
@@ -1419,22 +1424,19 @@ pub(crate) fn frame_values<'gc>(
 /// the entries of its metadata it shows (`shown_variables`), where it has
 /// some, as `frame_values` reads them.
 fn read_values<'gc>(
-    heap: &Heap<'gc>,
+    mutator: &mut Mutator<'gc>,
     stack_frame: &StackFrame,
     code: &Rc<CompiledCode>,
     shown: Option<&[VariableEntry]>,
 ) -> Vec<NamedValue<'gc>> {
-    with_reader(heap, stack_frame, code, |reader| {
-        let mut read = vec![(
-            String::from("self"),
-            Some(reader.frame.receiver(reader.heap)),
-        )];
-        match shown {
-            Some(shown) => named_variables(reader, shown, &mut read),
-            None => numbered_variables(reader, &mut read),
-        }
-        read
-    })
+    let mut reader = Reader::of_frame(mutator, stack_frame, code);
+    let receiver = held::receiver(reader.mutator, reader.frame);
+    let mut read = vec![(String::from("self"), Some(receiver))];
+    match shown {
+        Some(shown) => named_variables(&mut reader, shown, &mut read),
+        None => numbered_variables(&mut reader, &mut read),
+    }
+    read
 }
 
 /// Whether the variable at `place` of `stack_frame` is a vector variable
@@ -1442,18 +1444,15 @@ fn read_values<'gc>(
 /// reads it, is nil, the frame stopped before its `MakeVector`. A holder
 /// not available is no such case -- the variable lives nowhere any more.
 pub(crate) fn vector_not_made(
-    heap: &Heap<'_>,
+    mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     place: VariablePlace,
 ) -> bool {
     let VariablePlace::Vector { vector, .. } = place else {
         return false;
     };
-    let code = code(heap, stack_frame);
-    let holder = with_reader(heap, stack_frame, &code, |reader| match vector {
-        VectorHolder::Register(register) => reader.own(register),
-        VectorHolder::Outer { hops, register } => reader.outer(hops, register),
-    });
+    let code = code(&mutator.heap, stack_frame);
+    let holder = Reader::of_frame(mutator, stack_frame, &code).vector(vector);
     holder.is_some_and(|holder| holder.is_nil())
 }
 
@@ -1461,14 +1460,13 @@ pub(crate) fn vector_not_made(
 /// the variables view reads it (`Reader::place`): `false` for one the view
 /// shows as not available, which an evaluation refuses to read or write.
 pub(crate) fn available(
-    heap: &Heap<'_>,
+    mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     places: impl Iterator<Item = VariablePlace>,
 ) -> Vec<bool> {
-    let code = code(heap, stack_frame);
-    with_reader(heap, stack_frame, &code, |reader| {
-        places.map(|place| reader.is_available(place)).collect()
-    })
+    let code = code(&mutator.heap, stack_frame);
+    let mut reader = Reader::of_frame(mutator, stack_frame, &code);
+    places.map(|place| reader.is_available(place)).collect()
 }
 
 /// Whether `stack_frame` still holds everything a restart begins it with
@@ -1478,7 +1476,7 @@ pub(crate) fn can_start_again(heap: &Heap<'_>, stack_frame: &StackFrame) -> bool
     let frame = stack_frame.read(heap);
     let program_counter = frame.program_counter(heap) as usize;
     crate::interpreter::unwind::can_start_again(&code, program_counter, |register| {
-        frame.held(heap, register).is_some()
+        frame.holds(heap, register)
     })
 }
 
@@ -1505,29 +1503,34 @@ pub(crate) fn code_is_shipped(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) ->
     Some(module_is_shipped(mutator, &holder).unwrap_or(true))
 }
 
-/// Answers what `read` answers with the reader of `stack_frame`, which
-/// runs `code`: the frame read where it stands.
-fn with_reader<'gc, T>(
-    heap: &Heap<'gc>,
-    stack_frame: &StackFrame,
-    code: &Rc<CompiledCode>,
-    read: impl FnOnce(&Reader<'_, 'gc>) -> T,
-) -> T {
-    read(&Reader {
-        heap,
-        frame: stack_frame.read(heap),
-        code,
-    })
-}
-
 /// What reads one stopped frame's variables.
 struct Reader<'reader, 'gc> {
-    heap: &'reader Heap<'gc>,
+    /// Changed only where a frame that stands holds a value its code made no
+    /// object of (`held::shown`).
+    mutator: &'reader mut Mutator<'gc>,
     frame: ScopeCursor<'gc>,
     code: &'reader CompiledCode,
+    /// The scopes the frame's block was made in (`held::makers`).
+    makers: Vec<MadeIn<'gc>>,
 }
 
-impl<'gc> Reader<'_, 'gc> {
+impl<'reader, 'gc> Reader<'reader, 'gc> {
+    /// The reader of `stack_frame`, which runs `code`.
+    fn of_frame(
+        mutator: &'reader mut Mutator<'gc>,
+        stack_frame: &StackFrame,
+        code: &'reader CompiledCode,
+    ) -> Reader<'reader, 'gc> {
+        let frame = stack_frame.read(&mutator.heap);
+        let makers = held::makers(mutator, frame);
+        Reader {
+            mutator,
+            frame,
+            code,
+            makers,
+        }
+    }
+
     /// Register `register` of the frame itself, if it is a named one --
     /// an argument, or one past the header's numbers and below the first
     /// scratch register -- that is not tainted, and was not dropped after
@@ -1541,9 +1544,9 @@ impl<'gc> Reader<'_, 'gc> {
     /// the tainted ones are an inlined block's temporaries outside every
     /// stretch of theirs (`leftovers::with_ended_temporaries`), which the
     /// check keeps the reader from.
-    fn own(&self, register: u16) -> Option<Value<'gc>> {
+    fn own(&mut self, register: u16) -> Option<Value<'gc>> {
         is_named_register(self.code, register)
-            .then(|| self.frame.shown(self.heap, register))
+            .then(|| held::shown(self.mutator, self.frame, register))
             .flatten()
     }
 
@@ -1556,65 +1559,58 @@ impl<'gc> Reader<'_, 'gc> {
     /// frame an image decoded, whose record says neither, and whose nil may
     /// stand for a variable the return dropped, since the record has no word
     /// for one: such a nil is taken for that where the return would drop it.
-    fn outer(&self, hops: u16, register: u16) -> Option<Value<'gc>> {
-        let (target, code) = self.outward(hops, register)?;
+    fn outer(&mut self, hops: u16, register: u16) -> Option<Value<'gc>> {
+        let (maker, code) = self.outward(hops, register)?;
         // A running frame's registers are read only where the leftover
         // analysis calls them live, as the frame's own.
-        let value = match ScopeCursor::of_running_frame(self.heap, target) {
-            Some(running) => running.shown(self.heap, register)?,
-            None => self.heap.frame_held(target, register)?,
+        let value = match maker {
+            MadeIn::Running(scope) => held::shown(self.mutator, scope, register)?,
+            MadeIn::Returned(frame) => self.mutator.heap.frame_held(frame, register)?,
         };
-        let decoded = !self.heap.frame_registers_kept(target);
+        let heap = &self.mutator.heap;
+        let decoded = !maker.keeps_registers(heap);
         let dropped = decoded
             && value.is_nil()
-            && self
-                .heap
+            && heap
                 .registers_needed_no_more(&code, 0, Asked::Returned)
                 .iter()
                 .any(|range| range.contains(&register));
         (!dropped).then_some(value)
     }
 
-    /// The frame `outer` reads `register` of, with the body it runs, where that
-    /// frame has the register.
-    fn outward(&self, hops: u16, register: u16) -> Option<(FrameReference<'gc>, Rc<CompiledCode>)> {
-        if hops == 0 {
-            return None;
+    /// The scope `outer` reads `register` of, with the body it runs, where that
+    /// one has the register.
+    fn outward(&self, hops: u16, register: u16) -> Option<(MadeIn<'gc>, Rc<CompiledCode>)> {
+        let heap = &self.mutator.heap;
+        let hopped = usize::from(hops).checked_sub(1)?;
+        let maker = *self.makers.get(hopped)?;
+        let mut reach = self.code.outer_reach;
+        for hopped_from in &self.makers[..hopped] {
+            reach = hopped_from.code(heap)?.outer_reach;
         }
-        let mut target = self.frame.captured(self.heap)?;
-        let mut hopped_from = None;
-        for _ in 1..hops {
-            hopped_from = Some(self.heap.frame_code(target)?);
-            target = self.heap.frame_captured(target)?;
-        }
-        let reach = hopped_from
-            .as_deref()
-            .map_or(self.code.outer_reach, |code| code.outer_reach);
-        let code = self.heap.frame_code(target)?;
+        let code = maker.code(heap)?;
         // A block's reach passes through a fallback closure's body, whose
         // registers its making keeps for nobody (`CompiledCode::retains_for`).
-        if (reach == 0 || code.stands_in()) && !self.heap.frame_registers_kept(target) {
+        if (reach == 0 || code.stands_in()) && !maker.keeps_registers(heap) {
             return None;
         }
-        if !is_named_register(&code, register) {
-            return None;
-        }
-        Some((target, code))
+        is_named_register(&code, register).then_some((maker, code))
     }
 
     /// Whether `place` answers something, asked without the value: the code of a
     /// frame that stands may have made no object of it.
-    fn is_available(&self, place: VariablePlace) -> bool {
+    fn is_available(&mut self, place: VariablePlace) -> bool {
         match place {
             VariablePlace::Register(register) => {
-                is_named_register(self.code, register) && self.frame.shows(self.heap, register)
+                is_named_register(self.code, register)
+                    && self.frame.shows(&self.mutator.heap, register)
             }
             VariablePlace::Outer { hops, register } => {
                 let running = self
                     .outward(hops, register)
-                    .and_then(|(target, _)| ScopeCursor::of_running_frame(self.heap, target));
+                    .and_then(|(maker, _)| maker.running());
                 match running {
-                    Some(running) => running.shows(self.heap, register),
+                    Some(running) => running.shows(&self.mutator.heap, register),
                     None => self.outer(hops, register).is_some(),
                 }
             }
@@ -1627,16 +1623,13 @@ impl<'gc> Reader<'_, 'gc> {
     /// The variable at `place`; `None` where it lives nowhere any more:
     /// its register, or its vector's holder, is not available, or its
     /// place is `Nowhere`. A holder that holds no vector yet answers nil.
-    fn place(&self, place: VariablePlace) -> Option<Value<'gc>> {
+    fn place(&mut self, place: VariablePlace) -> Option<Value<'gc>> {
         match place {
             VariablePlace::Maker | VariablePlace::Nowhere => None,
             VariablePlace::Register(register) => self.own(register),
             VariablePlace::Outer { hops, register } => self.outer(hops, register),
             VariablePlace::Vector { vector, slot } => {
-                let vector = match vector {
-                    VectorHolder::Register(register) => self.own(register),
-                    VectorHolder::Outer { hops, register } => self.outer(hops, register),
-                }?;
+                let vector = self.vector(vector)?;
                 // A frame that has not run its `MakeVector` yet -- stopped
                 // at its push -- holds nil where the vector goes: the
                 // variable is in scope from its start, nil until written
@@ -1644,9 +1637,16 @@ impl<'gc> Reader<'_, 'gc> {
                 if vector.is_nil() {
                     return Some(Value::nil());
                 }
-                self.heap
-                    .array_element(vector.as_object()?, usize::from(slot))
+                (self.mutator.heap).array_element(vector.as_object()?, usize::from(slot))
             }
+        }
+    }
+
+    /// What the holder of a vector holds, read as a variable is.
+    fn vector(&mut self, holder: VectorHolder) -> Option<Value<'gc>> {
+        match holder {
+            VectorHolder::Register(register) => self.own(register),
+            VectorHolder::Outer { hops, register } => self.outer(hops, register),
         }
     }
 }
@@ -1662,7 +1662,7 @@ pub(crate) fn is_named_register(code: &CompiledCode, register: u16) -> bool {
 /// of a name -- the body's own come first -- read where it lives; a
 /// scratch register is never shown (decision 13).
 fn named_variables<'gc>(
-    reader: &Reader<'_, 'gc>,
+    reader: &mut Reader<'_, 'gc>,
     shown: &[VariableEntry],
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
@@ -1679,7 +1679,10 @@ fn named_variables<'gc>(
 /// by number -- an activation's from the activation stack, a suspended
 /// one's from its frame object (`Heap::frame_local`) -- but those the
 /// leftover analysis finds tainted (`Reader::own`).
-fn numbered_variables<'gc>(reader: &Reader<'_, 'gc>, read: &mut Vec<(String, Option<Value<'gc>>)>) {
+fn numbered_variables<'gc>(
+    reader: &mut Reader<'_, 'gc>,
+    read: &mut Vec<(String, Option<Value<'gc>>)>,
+) {
     let code = reader.code;
     let locals = (code.argument_count + HEADER_REGISTERS)..code.local_count;
     for register in (0..code.argument_count).chain(locals) {

@@ -749,6 +749,17 @@ pub(super) fn set_apart(
             };
             registers.push((of_scope, word));
         }
+        // An argument the code needs no more is in the interpreter's frame too.
+        let read = mutator
+            .heap
+            .read_scope(RunningScope::inlined(frame, scope.number));
+        for argument in 0..scope.code.argument_count {
+            if let Err(place) = registers.binary_search_by_key(&argument, |(each, _)| *each)
+                && let Some(word) = read.argument_left(argument)
+            {
+                registers.insert(place, (argument, word));
+            }
+        }
         (mutator.heap).keep_scope_apart(object, scope.code, &registers);
     }
     let mut kept = kept.borrow_mut();
@@ -1128,6 +1139,14 @@ impl Described {
         scope
     }
 
+    /// The number of the scope whose `MakeClosure` makes the point's block
+    /// `number`.
+    pub(crate) fn maker_of(&self, number: u16) -> u16 {
+        let objects = (self.optimized.as_ref()).map_or(&[][..], |(_, point)| &point.objects);
+        let VirtualObject::Block { home, .. } = &objects[usize::from(number)];
+        *home
+    }
+
     /// Where the header of its innermost scope would lie, of a frame whose
     /// register 0 lies at `registers`.
     pub(super) fn innermost_at(&self, registers: StackPosition) -> PhysicalFrame {
@@ -1346,6 +1365,11 @@ fn write_headers(
             caller,
         );
         let activation = write_and_adopt(mutator, &header);
+        // One made while the frame was set apart; any other is made once every
+        // frame is the stack's.
+        if let Some(Found::Word(closure)) = scope.runs.map(&found) {
+            mutator.heap.set_walked_word(operand, closure);
+        }
         // The description says which word notes it, read before any was
         // written.
         if scope.retains {

@@ -17,6 +17,7 @@ use super::values::StopValues;
 use crate::heap::walk::{RunningScope, ScopeCursor};
 use crate::heap::{ClassReference, ObjectReference};
 use crate::interpreter::Mutator;
+use crate::jit::held;
 use crate::mixin::Mixin;
 use crate::{Root, Value};
 
@@ -223,7 +224,8 @@ pub(crate) fn referrers(
     for (index, frame) in frames.iter().enumerate() {
         match frame {
             StackFrame::Running(scope) => {
-                if let Some(closure) = frame.read(&mutator.heap).closure(&mutator.heap) {
+                let read = frame.read(&mutator.heap);
+                if let Some(closure) = held::closure(mutator, read) {
                     frames_held.push(mutator.heap.stash(Value::object(closure)));
                 }
                 running.push(*scope);

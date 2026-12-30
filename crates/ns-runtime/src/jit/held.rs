@@ -33,8 +33,10 @@
 
 use crate::heap::read_scopes::{ReadFrame as CrossedFrame, ReadRegister};
 use crate::heap::standing::KeptOfScopes;
-use crate::heap::walk::{FromOutermost, PhysicalFrame, RunningScope, ScopeCursor, StackPosition};
-use crate::heap::{ActivationReference, FrameReference, Heap, Value};
+use crate::heap::walk::{
+    FromOutermost, MadeIn, PhysicalFrame, RunningScope, ScopeCursor, StackPosition,
+};
+use crate::heap::{ActivationReference, FrameReference, Heap, ObjectReference, Value};
 use crate::interpreter::Mutator;
 use ns_memory::CodeOffset;
 
@@ -964,23 +966,47 @@ pub(crate) fn opened<'gc>(
     object
 }
 
-/// Has the variables an expression evaluated in `scope` may name found: the
-/// scope's frame set apart, where it stands in optimized code, since the closure
-/// that names the frames outward may be one the code never made, and those frames
-/// read where they stand. Each of them has a record from here on, so that the next
-/// evaluation finds it without the frames between, however many stand there.
-pub(crate) fn make_outward_readable<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
-    if let Some(running) = scope.compiled() {
-        set_apart(mutator, running);
+/// The scopes the block of `scope`, one that was read, was made in: that one, the
+/// one whose block it runs was made in, and so on, each read where it stands. A
+/// block the code never made was made in a scope of the same frame, which the code
+/// says, so that nothing is made for it. At most as many as blocks nest.
+pub(crate) fn makers<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Vec<MadeIn<'gc>> {
+    let mut makers = Vec::new();
+    let mut inner = MadeIn::Running(scope);
+    loop {
+        let unmade = (inner.running().and_then(ScopeCursor::compiled))
+            .and_then(|running| mutator.heap.read_scope(running).maker_of_unmade());
+        let maker = match (unmade, inner) {
+            (Some(maker), _) => Some(MadeIn::Running(ScopeCursor::running(&mutator.heap, maker))),
+            (None, MadeIn::Running(scope)) => {
+                (scope.captured(&mutator.heap)).map(|frame| made_in(mutator, frame))
+            }
+            (None, MadeIn::Returned(frame)) => {
+                (mutator.heap.frame_captured(frame)).map(|frame| made_in(mutator, frame))
+            }
+        };
+        let Some(maker) = maker else {
+            return makers;
+        };
+        makers.push(maker);
+        inner = maker;
     }
-    let mut outward = scope.captured(&mutator.heap);
-    while let Some(frame) = outward {
-        if let Some(scope) = scope_of(mutator, frame)
+}
+
+fn made_in<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> MadeIn<'gc> {
+    scope_of(mutator, frame).map_or(MadeIn::Returned(frame), MadeIn::Running)
+}
+
+/// Has each scope that the block of `scope` was made in (`makers`) keep a record
+/// where it stands, so that the next evaluation in `scope` finds it without the
+/// frames between, however many stand there.
+pub(crate) fn keep_makers_found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
+    for maker in makers(mutator, scope) {
+        if let Some(scope) = maker.running()
             && let Some((index, frame)) = standing_place(mutator, scope)
         {
             kept_of_read(mutator, index, frame);
         }
-        outward = mutator.heap.frame_captured(frame);
     }
 }
 
@@ -1135,31 +1161,79 @@ pub(crate) fn reified<'gc>(
     object
 }
 
-/// The receiver of `scope`: a frame of optimized code that stands may hold a
-/// double it made no object of, whose frame is set apart then.
+/// The receiver of `scope`, which a frame of optimized code that stands may have
+/// made no object of: a double is boxed for the reader, as a number has no
+/// identity (`r[semantics.value.identity]`), and for a block the frame is set
+/// apart.
 pub(crate) fn receiver<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Value<'gc> {
-    if let Some(running) = scope.compiled()
-        && !mutator.heap.read_scope(running).runs_on_objects()
-    {
-        set_apart(mutator, running);
-    }
-    scope.receiver(&mutator.heap)
+    let Some(running) = scope.compiled() else {
+        return scope.receiver(&mutator.heap);
+    };
+    let held = mutator.heap.read_scope(running).held_receiver();
+    made_for_reader(mutator, running, held)
+        .unwrap_or_else(|| mutator.heap.read_scope(running).receiver())
 }
 
 /// Register `register` of `scope`, which the caller knows to hold a value: of a
-/// frame of optimized code that stands from where the code's description says.
-/// A value the code made no object of has its frame set apart.
+/// frame of optimized code that stands from where the code's description says,
+/// one it made no object of as `receiver` has it.
 pub(crate) fn register<'gc>(
     mutator: &mut Mutator<'gc>,
     scope: ScopeCursor<'gc>,
     register: u16,
 ) -> Value<'gc> {
     if let Some(running) = scope.compiled()
-        && let Some(ReadRegister::NotMade) = mutator.heap.read_scope(running).held(register)
+        && let Some(held) = mutator.heap.read_scope(running).held(register)
+        && let Some(value) = made_for_reader(mutator, running, held)
+    {
+        return value;
+    }
+    scope.register(&mutator.heap, register)
+}
+
+/// The value `held` of `running`, one of a frame of optimized code that stands;
+/// `None` for a block no one had made, which there is once the frame is set apart
+/// for it.
+fn made_for_reader<'gc>(
+    mutator: &mut Mutator<'gc>,
+    running: RunningScope,
+    held: ReadRegister<'gc>,
+) -> Option<Value<'gc>> {
+    match held {
+        ReadRegister::Value(value) => Some(value),
+        ReadRegister::Double(bits) => Some(mutator.new_float(f64::from_bits(bits))),
+        ReadRegister::Block => {
+            set_apart(mutator, running);
+            None
+        }
+    }
+}
+
+/// `ScopeCursor::shown` of `register`, also where the code made no object of it.
+pub(crate) fn shown<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+    register: u16,
+) -> Option<Value<'gc>> {
+    if scope.compiled().is_none() {
+        return scope.shown(&mutator.heap, register);
+    }
+    let shows = scope.shows(&mutator.heap, register);
+    shows.then(|| self::register(mutator, scope, register))
+}
+
+/// The closure `scope` runs, if it runs one: a frame of optimized code that never
+/// made it is set apart for it.
+pub(crate) fn closure<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Option<ObjectReference<'gc>> {
+    if let Some(running) = scope.compiled()
+        && (mutator.heap.read_scope(running).maker_of_unmade()).is_some()
     {
         set_apart(mutator, running);
     }
-    scope.register(&mutator.heap, register)
+    scope.closure(&mutator.heap)
 }
 
 /// Stores `value` in register `register` of `scope`. A frame of optimized code

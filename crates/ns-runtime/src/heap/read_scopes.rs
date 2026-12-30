@@ -12,7 +12,7 @@ use super::{
 use crate::bytecode::{CodeKind, CompiledCode, UnwindMarker};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::materialize::{Described, ScopeAt};
-use crate::jit::optimizing::description::DescribedPlace;
+use crate::jit::optimizing::description::{DescribedPlace, RawSlot};
 use crate::types::{ActivationKind, FrameKind};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -459,18 +459,30 @@ impl<'gc> ReadScope<'_, 'gc> {
         KeptOfScopes::found_for(listed(&kept), self.scope.number())
     }
 
-    /// The word at `place`, `None` for a value the code made no object of. One
-    /// that names no value is a register the collector's pre-pass dropped.
-    fn word_at(self, place: DescribedPlace) -> Option<Word> {
-        let bits = match place {
+    /// What lies at `place`. A word that names no value is a register the
+    /// collector's pre-pass dropped.
+    fn found_at(self, place: DescribedPlace) -> Found {
+        match place {
             DescribedPlace::Tagged(slot) => {
                 let slot = self.frame.registers.register(u32::from(slot.0));
-                self.heap.walked_word(slot)
+                Found::Word(Word::from_bits(self.heap.walked_word(slot)))
             }
-            DescribedPlace::Constant(bits) => bits,
-            _ => return None,
-        };
-        Some(Word::from_bits(bits))
+            DescribedPlace::Constant(bits) => Found::Word(Word::from_bits(bits)),
+            DescribedPlace::Raw(slot) => {
+                Found::Double(self.heap.walked_word(self.raw_position(slot)))
+            }
+            DescribedPlace::Virtual(number) => Found::Block(number),
+            DescribedPlace::Register(_) | DescribedPlace::FloatRegister(_) => {
+                unreachable!("internal: no value waits for a call in a machine register")
+            }
+        }
+    }
+
+    /// Where the raw word `slot` of its frame lies.
+    fn raw_position(self, slot: RawSlot) -> StackPosition {
+        let raw_area = self.frame.described.installed.layout.raw_start;
+        let raw_area = self.frame.registers.register(raw_area);
+        raw_area.register(u32::from(slot.0))
     }
 
     /// The number of `register` among those of its frame.
@@ -483,12 +495,12 @@ impl<'gc> ReadScope<'_, 'gc> {
     /// not, and whoever reads it asks first.
     pub(crate) fn runs_on_objects(self) -> bool {
         let said = self.scope.said;
-        let is_object = |place| self.word_at(place).is_some();
+        let is_object = |place| matches!(self.found_at(place), Found::Word(_));
         self.is_apart() || is_object(said.receiver) && said.runs.is_none_or(is_object)
     }
 
     fn object_at(self, place: DescribedPlace) -> Value<'gc> {
-        let Some(word) = self.word_at(place) else {
+        let Found::Word(word) = self.found_at(place) else {
             unreachable!(
                 "internal: whoever asks what a frame that stands runs on asks first whether it is \
                  made"
@@ -508,6 +520,35 @@ impl<'gc> ReadScope<'_, 'gc> {
         let object = self.is_apart().then(|| self.object())?;
         debug_assert!(object.is_some(), "internal: each scope set apart has one");
         object
+    }
+
+    /// Its receiver, or that the code made no object of it.
+    pub(crate) fn held_receiver(self) -> ReadRegister<'gc> {
+        if self.is_apart() {
+            return ReadRegister::Value(self.receiver());
+        }
+        self.read_as(self.found_at(self.scope.said.receiver))
+    }
+
+    fn read_as(self, found: Found) -> ReadRegister<'gc> {
+        match found {
+            Found::Word(word) => ReadRegister::Value(self.heap.load(word)),
+            Found::Double(bits) => ReadRegister::Double(bits),
+            Found::Block(_) => ReadRegister::Block,
+        }
+    }
+
+    /// The scope whose `MakeClosure` would have made the block it runs, where
+    /// the code never made that one: one of the same frame.
+    pub(crate) fn maker_of_unmade(self) -> Option<RunningScope> {
+        if self.is_apart() {
+            return None;
+        }
+        let Found::Block(number) = self.found_at(self.scope.said.runs?) else {
+            return None;
+        };
+        let maker = self.frame.described.maker_of(number);
+        Some(RunningScope::inlined(self.running.frame(), maker))
     }
 
     pub(crate) fn receiver(self) -> Value<'gc> {
@@ -625,6 +666,20 @@ impl<'gc> ReadScope<'_, 'gc> {
         })
     }
 
+    /// What lies in `register` where the frame's own body needs it no more and
+    /// it is an argument: the frame's sender stored it, in a slot of its own,
+    /// and the code writes no argument, so that it is there until a collection
+    /// drops it, as in the frame once that is the interpreter's
+    /// (`jit::materialize`).
+    pub(crate) fn argument_left(self, register: u16) -> Option<u64> {
+        if !self.running.is_own() || register >= self.scope.code().argument_count {
+            return None;
+        }
+        let slot = self.frame.registers.register(u32::from(register));
+        let word = self.heap.walked_word(slot);
+        (!Word::from_bits(word).is_dead_register()).then_some(word)
+    }
+
     /// What a reader wrote into `register` while the frame stood.
     fn written(self, register: u16) -> Option<Word> {
         let kept = self.frame.kept.as_ref()?.borrow();
@@ -648,11 +703,7 @@ impl<'gc> ReadScope<'_, 'gc> {
             Some(DescribedPlace::Tagged(slot)) => Place::Tagged(position(slot.0)),
             Some(DescribedPlace::Constant(bits)) => Place::Constant(bits),
             Some(DescribedPlace::Virtual(number)) => Place::Virtual(number),
-            Some(DescribedPlace::Raw(slot)) => {
-                let raw_area = self.frame.described.installed.layout.raw_start;
-                let raw_area = self.frame.registers.register(raw_area);
-                Place::Raw(raw_area.register(u32::from(slot.0)))
-            }
+            Some(DescribedPlace::Raw(slot)) => Place::Raw(self.raw_position(slot)),
             Some(DescribedPlace::Register(_) | DescribedPlace::FloatRegister(_)) => {
                 unreachable!("internal: no value waits for a call in a machine register")
             }
@@ -665,23 +716,36 @@ impl<'gc> ReadScope<'_, 'gc> {
         if let Some(object) = self.apart() {
             return (self.heap.frame_held(object, register)).map(ReadRegister::Value);
         }
-        let word = match self.written(register) {
-            Some(written) => written,
-            None => match self.word_at(self.described_place(register)?) {
-                Some(word) => word,
-                None => return Some(ReadRegister::NotMade),
+        let found = match self.written(register) {
+            Some(written) => Found::Word(written),
+            None => match self.described_place(register) {
+                Some(place) => self.found_at(place),
+                None => Found::Word(Word::from_bits(self.argument_left(register)?)),
             },
         };
-        (!word.is_dead_register()).then(|| ReadRegister::Value(self.heap.load(word)))
+        let is_dead = matches!(found, Found::Word(word) if word.is_dead_register());
+        (!is_dead).then(|| self.read_as(found))
     }
+}
+
+/// What lies at a place of a frame of optimized code that stands.
+#[derive(Clone, Copy)]
+enum Found {
+    Word(Word),
+    /// The bits of a `Float64` the code made no object of.
+    Double(u64),
+    /// The point's block of this number, which the code never made.
+    Block(u16),
 }
 
 /// What a register of a scope of optimized code that stands holds.
 #[derive(Clone, Copy)]
 pub(crate) enum ReadRegister<'gc> {
     Value(Value<'gc>),
-    /// A raw `Float64`, or a block, that the code made no object of.
-    NotMade,
+    /// The bits of a `Float64` the code made no object of.
+    Double(u64),
+    /// A block the code never made.
+    Block,
 }
 
 impl<'gc> ReadRegister<'gc> {
@@ -689,7 +753,7 @@ impl<'gc> ReadRegister<'gc> {
     pub(crate) fn made(self) -> Value<'gc> {
         match self {
             ReadRegister::Value(value) => value,
-            ReadRegister::NotMade => unreachable!(
+            ReadRegister::Double(_) | ReadRegister::Block => unreachable!(
                 "internal: whoever reads a register of a frame that stands asks first whether its \
                  value is made"
             ),
