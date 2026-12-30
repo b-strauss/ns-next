@@ -890,6 +890,11 @@ struct ActivationStack {
     /// the outermost first.
     #[cfg(ns_jit)]
     standing_below: Vec<standing::StandingFrames>,
+    /// The furthest position any of those reaches once the interpreter's frames
+    /// are written in its place, where the last collection read them
+    /// (`Heap::stand_below`); 0 where none stood.
+    #[cfg(ns_jit)]
+    furthest_rebuilt: usize,
     /// The stretches of compiled frames below a frame of the interpreter some
     /// of which are read, so that a cursor crosses them
     /// (`jit::held::make_readable`), by the interpreter's frame above.
@@ -2261,6 +2266,8 @@ impl ActivationStack {
             standing: None,
             #[cfg(ns_jit)]
             standing_below: Vec::new(),
+            #[cfg(ns_jit)]
+            furthest_rebuilt: 0,
             #[cfg(ns_jit)]
             read_stretches: BTreeMap::new(),
             code_addresses: CodeAddresses::default(),
@@ -15378,7 +15385,9 @@ impl<'gc> Heap<'gc> {
         if self.stack.standing.is_none() {
             // A pop may go back to a top above the present one
             // (`return_to_rebuilt`), whose words stay committed. One pass over
-            // the frames, as the trace before it made.
+            // the frames, as the trace before it made. And a compiled frame that
+            // waits is smaller than what an exit writes in its place, which its
+            // entry found the room for: that room stays too.
             let top = self.stack.frames.top();
             let furthest = self
                 .stack
@@ -15387,7 +15396,7 @@ impl<'gc> Heap<'gc> {
                     let arguments = self.stack.walked_flags_at(offset).argument_count;
                     self.stack.top_when_pushed(offset, arguments)
                 })
-                .fold(top, usize::max);
+                .fold(top.max(self.stack.furthest_rebuilt), usize::max);
             self.stack.frames.set_top(furthest);
             let bytes = self.stack.frames.shrink(pairs.stack, pairs.damped);
             self.stack.frames.set_top(top);

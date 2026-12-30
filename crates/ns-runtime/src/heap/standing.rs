@@ -62,6 +62,9 @@ pub(crate) struct StandingFrames {
     registers: Vec<(usize, u64)>,
     /// What was kept of frames that are to leave their code.
     kept: Vec<Rc<RefCell<KeptOfScopes>>>,
+    /// The furthest position one of them reaches once the interpreter's frames
+    /// are written in its place (`FrameLayout::room`).
+    furthest_rebuilt: usize,
 }
 
 /// What is kept of the scopes of a compiled frame that is to leave its code
@@ -138,7 +141,16 @@ impl StandingFrames {
             unneeded: Vec::new(),
             registers: Vec::new(),
             kept: Vec::new(),
+            furthest_rebuilt: 0,
         }
+    }
+
+    /// Says that the frame whose register 0 lies at `registers` may be replaced
+    /// by the interpreter's, which take `room` words from there on.
+    #[inline(always)]
+    pub(crate) fn may_reach(&mut self, registers: StackPosition, room: u32) {
+        let end = registers.register(room).words();
+        self.furthest_rebuilt = self.furthest_rebuilt.max(end);
     }
 
     /// Has a trace find what `kept` names.
@@ -494,10 +506,15 @@ impl Heap<'_> {
     }
 
     /// `stand` for the stretches that stand between frames of the
-    /// interpreter, the outermost first, until `forget_standing_below`.
+    /// interpreter, the outermost first, until `forget_standing_below`; none
+    /// where none stands. How far they reach is known past that, for the
+    /// collection's last step (`shrink_reservations`).
     pub(crate) fn stand_below(&mut self, stretches: Vec<StandingFrames>) {
+        self.stack.furthest_rebuilt = 0;
         for frames in &stretches {
             frames.drop_unneeded(&mut self.stack);
+            let furthest = self.stack.furthest_rebuilt.max(frames.furthest_rebuilt);
+            self.stack.furthest_rebuilt = furthest;
         }
         self.stack.standing_below = stretches;
     }

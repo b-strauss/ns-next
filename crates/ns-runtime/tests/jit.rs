@@ -13591,6 +13591,115 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A method of twelve thousand locals, three of them used, whose optimized frame
+/// is a few words and which the interpreter's in its place takes far more than
+/// the headroom a shrink leaves. It hands on what `action` answers, and a
+/// negative number goes a way no warm run took. `collected` hands it a block
+/// that runs for the first time, collects and goes on for a while. What `keep`
+/// keeps has the stress mode `SUSPEND_FRAMES` wait some forty safepoints.
+fn wide_frame() -> String {
+    let locals = (0..12_000).map(|number| format!("local{number}"));
+    let locals = locals.collect::<Vec<_>>().join(" ");
+    formatdoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            platform = platform.
+            kept ::= nil.
+          |
+        ) (
+          wide: number action: action = (
+            | {locals} |
+            local0:: number.
+            local6000:: number + 1.
+            local11999:: action value.
+            local11999 < 0 ifTrue: [^self cold: local11999 with: local0 + local6000].
+            ^local0 + local6000 + local11999
+          )
+          cold: answer with: number = (
+            ^answer * number
+          )
+          public run = (
+            | actions sum ::= 0. |
+            actions:: {{[1]. [2]. [3]. [4]. [5]. [6]. [7]. [8]. [9]}}.
+            1 to: 12000 do: [:index |
+              sum:: sum + (self wide: 1 action: (actions at: index \\\\ 9 + 1))].
+            ^sum
+          )
+          public keep = (
+            kept:: Array new: 40000.
+            1 to: 40000 do: [:index | kept at: index put: Object new].
+            platform kernel garbageCollect.
+          )
+          public collected = (
+            ^self wide: 10 action: [
+              platform kernel garbageCollect.
+              platform kernel garbageCollect.
+              1 to: 200 do: [:turn | self cold: turn with: turn].
+              -2]
+          )
+        ) : ()
+    "}
+}
+
+/// What `collected` of `wide_frame`'s answers, sent once `run` is warm, its
+/// collections giving the stack back as far as they may; `before` it, once the
+/// growth of the warm run is forgotten.
+fn collected_under_a_wide_frame(
+    lowering: Lowering,
+    before: impl FnOnce(&mut Interpreter),
+) -> (i64, JitStatistics) {
+    let (mut interpreter, class) = load_spending_with(&wide_frame(), lowering);
+    let platform = interpreter.platform();
+    let subject = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "instantiate",
+    );
+    assert_eq!(send_unary(&mut interpreter, &subject, "run"), 95_994);
+    // The first collection after a growth keeps what grew.
+    let kept = interpreter.send(&subject, Symbol::intern("keep"), &[]);
+    expect_ok(kept, "keep");
+    interpreter.set_shrink_pairs(ns_runtime::ShrinkPairs {
+        stack: ns_runtime::Shrink {
+            threshold: 0,
+            headroom: 0,
+        },
+        damped: false,
+        ..ns_runtime::ShrinkPairs::default()
+    });
+    before(&mut interpreter);
+    let answer = send_unary(&mut interpreter, &subject, "collected");
+    (answer, interpreter.jit_statistics())
+}
+
+ns_runtime::for_each_lowering! {
+    /// A full collection under an optimized frame that waits for an
+    /// interpreted callee gives the stack back only past what the
+    /// interpreter's frame takes in its place, which the frame then leaves its
+    /// code for.
+    // spec: vm.machine.exit-writes-every-scope
+    fn a_shrink_keeps_the_room_a_waiting_frame_is_rebuilt_in(lowering) {
+        let (answer, statistics) = collected_under_a_wide_frame(lowering, |_| {});
+        assert_eq!(answer, -42);
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.stretches_held > 0, "a frame waited: {statistics:?}");
+            assert!(statistics.optimized_bodies > 0, "it was optimized: {statistics:?}");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// The same where the frame is not returned into but suspended, at the
+    /// safepoint that collected.
+    // spec: vm.machine.exit-writes-every-scope
+    fn a_shrink_keeps_the_room_a_waiting_frame_is_suspended_from(lowering) {
+        let (answer, _) = collected_under_a_wide_frame(lowering, |interpreter| {
+            interpreter.set_stress(StressMode::SuspendFrames, true);
+        });
+        assert_eq!(answer, -42);
+    }
+}
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
     /// Six hundred edits of a hot method fill the code zone with bodies

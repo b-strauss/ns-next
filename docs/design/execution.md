@@ -13838,10 +13838,14 @@ record first (`held::keep_classes`), as an inlined scope's.
 interpreter's frames of every scope that stands (`FrameLayout::rebuilt`, the
 furthest any chain of scopes reaches). The prologue compares the larger of the
 two with the stack's end (`FrameLayout::room`), and so does each entry of the
-run loop's, so that an exit always finds the room and nothing can refuse it. A
-frame is written only as the topmost, so that no callee's words lie where it
-grows; a suspension that has suspended the ones above it knows where that ends
-(`Suspended::above_a_rebuilt_frame`).
+run loop's. A full collection that gives the stack's pages back while the frame
+waits below the interpreter's keeps that room: the walk that describes the
+frames that wait notes the furthest any of them reaches so
+(`StandingFrames::may_reach`), and the shrink counts it as used
+(`Heap::shrink_reservations`). So an exit always finds the room and nothing can
+refuse it. A frame is written only as the topmost, so that no callee's words lie
+where it grows; a suspension that has suspended the ones above it knows where
+that ends (`Suspended::above_a_rebuilt_frame`).
 
 **An interrupt point stores nothing.** Its description names each value the
 frame needs where it is (`PointPlaces`): in its slot, as a constant, or in a

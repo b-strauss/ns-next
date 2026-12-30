@@ -2745,9 +2745,10 @@ count then holds every scope. A scope's current class is computed from its
 receiver, or from a scope further out: a receiver that is a value held raw is a
 `Float`. The frames written may reach further than the frame did, and the stack
 has the room: the prologue, and every other way into the code, checked for the
-larger of the two with every inlined scope counted that can stand at once, and
-nothing lies above the frame by then. Nothing on the way collects or runs
-Newspeak code, since the values read are in no root.
+larger of the two with every inlined scope counted that can stand at once, a
+full collection that gives the stack's pages back keeps those that far past
+every frame that waits, and nothing lies above the frame by then. Nothing on the
+way collects or runs Newspeak code, since the values read are in no root.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),

@@ -332,6 +332,8 @@ struct FrameMap {
     /// The next map of the same site.
     next: u32,
     argument_count: u16,
+    /// `FrameLayout::room` of the body.
+    room: u32,
     /// Whether the header records a guard and an entered level.
     addresses_own_slots: bool,
     /// The words the frame needs, and those it has no use for, though another
@@ -409,8 +411,10 @@ impl WalkCompiled for Description {
             map = found.next;
         }
         if map == NONE {
+            let body = frame.call.body;
+            let room = mutator.jit.bodies[body as usize].layout.room();
             map = self.add_map(FrameMap::unread(
-                frame.call.body,
+                (body, room),
                 site.address,
                 frame.call.program_counter,
                 (callee_from, self.waits, retaining),
@@ -432,7 +436,7 @@ impl FrameMap {
     /// The map of the frames that stand so, before anything is read of what
     /// they hold.
     fn unread(
-        body: BodyIndex,
+        (body, room): (BodyIndex, u32),
         address: usize,
         program_counter: u32,
         (callee_from, waits, retaining): (Option<u32>, Awaits, bool),
@@ -446,6 +450,7 @@ impl FrameMap {
             retaining,
             next: NONE,
             argument_count: 0,
+            room,
             addresses_own_slots: false,
             needed: 0..0,
             unneeded: 0..0,
@@ -483,7 +488,7 @@ impl Description {
             let retaining = (installed.reifies || pushed == Some(innermost))
                 && mutator.heap.walked_retains(header);
             let map = description.add_map(FrameMap::unread(
-                body,
+                (body, installed.layout.room()),
                 return_address_of(block.get(BlockWord::ExitCodeAddress.index())),
                 u32::try_from(block.get(BlockWord::ExitProgramCounter.index()))
                     .expect("internal: an exit's program counter fits 32 bits"),
@@ -670,6 +675,7 @@ impl Description {
             .collect();
         for Frame { registers, map } in frames {
             let map = &self.maps[*map as usize];
+            standing.may_reach(*registers, map.room);
             if map.addresses_own_slots {
                 let header = registers.header(map.argument_count);
                 let (guard, level) = mutator.heap.walked_own_slot_ids(header);
@@ -928,6 +934,7 @@ fn entered_frames(
 /// `forget_held` ends it.
 pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     if mutator.jit.held.is_empty() {
+        mutator.heap.stand_below(Vec::new());
         return;
     }
     // What was read of the frames names objects no map lists.
