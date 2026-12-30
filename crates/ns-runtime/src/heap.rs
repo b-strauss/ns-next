@@ -13988,6 +13988,14 @@ impl<'gc> Heap<'gc> {
             .set_header_word(activation.offset, frame_header::RETURN_ADDRESS, none);
     }
 
+    /// Takes the return address out of the words of `popped`, a frame that is
+    /// gone, which are its sender's registers now.
+    #[cfg(ns_jit)]
+    pub(crate) fn forget_popped_return_address(&mut self, popped: PhysicalFrame) {
+        let place = popped.header().words() + frame_header::RETURN_ADDRESS;
+        (self.stack.frames).set_committed_word(place, frame_header::NO_RETURN_ADDRESS);
+    }
+
     /// The address of the last word before the position `end`.
     #[cfg(ns_jit)]
     pub(crate) fn last_word_address(&self, end: StackPosition) -> u64 {

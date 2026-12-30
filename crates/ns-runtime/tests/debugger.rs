@@ -23520,6 +23520,67 @@ mod standing_frames {
             }
         }
     }
+
+    /// A method whose shielded block, in machine code, sends one the
+    /// interpreter runs, which returns from the method past it.
+    const RETURNING_PAST: &str = indoc! {"
+        class ReturningPast = Object new (
+          | ensured ::= 0. |
+        ) (
+          kept: value = (
+            ^value
+          )
+          leave: action = (
+            ^action value
+          )
+          shielded: action leaves: leaves = (
+            [leaves ifTrue: [self leave: action] ifFalse: [self kept: 1]] ensure: [
+              | index ::= 0. |
+              [index < 30] whileTrue: [index:: index + (Array new: 1) size].
+              ensured:: ensured + 1
+            ].
+            ^ensured
+          )
+          left = (
+            self shielded: [^20] leaves: true.
+            ^0
+          )
+          public runWarm = (
+            ^self shielded: [0] leaves: false
+          )
+          public runLeaving = (
+            ^self left + ensured
+          )
+        )
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A scavenge while an `ensure:` block runs above a frame of machine code
+        /// whose send a non-local return ended: with a debugger attached the
+        /// frame's registers are all kept, the one among them where the popped
+        /// callee had its return address, which no trace may read.
+        // spec: vm.machine.no-return-address-at-safepoint
+        fn an_unwind_past_machine_code_leaves_no_return_address(lowering) {
+            for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+                let (mut interpreter, instance, _) = compiled(RETURNING_PAST, lowering);
+                interpreter.set_jit_enabled(compiles);
+                if compiles {
+                    interpreter.set_stress(StressMode::CompileEarly, true);
+                    interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+                }
+                let _remote = interpreter.attach_debugger();
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern("runWarm"), &[]);
+                    expect_ok(warm, "warm");
+                }
+                // Which has its own check of every word a trace reads.
+                #[cfg(debug_assertions)]
+                interpreter.set_stress(StressMode::CollectNursery, true);
+                let left = interpreter.send(&instance, Symbol::intern("runLeaving"), &[]);
+                assert_eq!(answered(&mut interpreter, left), 20 + 31);
+            }
+        }
+    }
 }
 
 #[path = "support/opened_programs.rs"]

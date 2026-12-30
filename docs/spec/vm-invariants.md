@@ -3594,7 +3594,8 @@ stands, and no trace, move, suspension or image reads one: a trace passes the
 return word of a standing frame over. Each address ends where its frame leaves
 machine code: a return, a non-local return's cut and an unwind pop the frame,
 and what is left of it lies in registers its caller's code never reads and every
-trace drops; an exit, and whoever has a standing frame written, writes 0 over
+trace drops, 0 written over the address where the caller goes on in the
+interpreter; an exit, and whoever has a standing frame written, writes 0 over
 the address of every frame it leaves to the interpreter, the address by which a
 rebuilt frame returns into one that stands kept beside the stack; and a refused call's is taken out of its caller's window before
 anything reads it. A build with debug assertions refuses, in every trace of the

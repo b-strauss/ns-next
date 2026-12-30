@@ -19533,8 +19533,11 @@ frames" says, decision 3.
   it, and a frame whose copy was given up has the return stub's there. A return,
   the cut and an unwind pop the frame, whose words then lie in registers of its
   caller that a send leaves dead, which the collector's pre-pass drops before it
-  traces them; an exit writes 0 into the word of every frame it leaves; and a
-  refused call's is taken out. A frame that is divorced alone, at its own
+  traces them; whoever makes the sender of a popped frame the interpreter's
+  writes 0 into that frame's word (`held::peel`), since a sender an unwind
+  stops at, to run its `ensure:` block, never ends its send, and a debugger
+  keeps the registers it names; an exit writes 0 into the word of every frame it
+  leaves; and a refused call's is taken out. A frame that is divorced alone, at its own
   return, keeps its word, since it still returns through it. A debug build's
   trace refuses a frame of the interpreter whose word is not 0, and a word
   inside the code zone's range unless its low bits are a number's tag, since a

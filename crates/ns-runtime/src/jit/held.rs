@@ -479,9 +479,16 @@ fn step_of(
 ///
 /// The frames above keep their words. They lie past the slots the rebuilt
 /// frame's call placed its arguments on, whose words an exit that rebuilds a
-/// waiting frame never writes (`materialize::rebuild`).
+/// waiting frame never writes (`materialize::rebuild`). One that was popped
+/// leaves its return address in a register of the rebuilt frame, which a trace
+/// for a debugger may read as a variable's where the send never ended: an
+/// unwind ran an `ensure:` block above it instead.
 fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     forget_read(mutator, index);
+    if returned {
+        let popped = mutator.jit.held[index].callee.header;
+        mutator.heap.forget_popped_return_address(popped);
+    }
     let held = &mutator.jit.held[index];
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
