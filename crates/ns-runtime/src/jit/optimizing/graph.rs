@@ -636,11 +636,12 @@ pub(crate) struct Phi {
     pub(crate) register: Option<u16>,
     pub(crate) value: ValueId,
     pub(crate) inputs: Vec<ValueId>,
-    /// What frames an earlier copy refused brought in the register at the
-    /// loop's head, if any did: one more input, whose value no block defines,
-    /// since such a frame comes in by the head's entry alone
-    /// (`metadata::head_restores`). The phi is of no kind and held in no form
-    /// that value is not of.
+    /// What frames bring in the register at the loop's head that no
+    /// predecessor does, if they do: what those an earlier copy refused
+    /// brought, or, in a register only a block may still read, what a dropped
+    /// variable left. One more input, whose value no block defines, since such
+    /// a frame comes in by the head's entry alone (`metadata::head_restores`).
+    /// The phi is of no kind and held in no form that value is not of.
     pub(crate) arrives: Option<Arrived>,
 }
 

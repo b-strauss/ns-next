@@ -1228,12 +1228,11 @@ fn names_only_words(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeadSource {
     Frame(u16),
-    /// The words of registers only a block reading the frame by reference may
-    /// still read (`retained_at`), all bound to one value: each holds it where
-    /// the frame made such a block of its scope's, and otherwise it, or what a
-    /// collection left in its place, `Word::DEAD_REGISTER` or `nil`. Where
-    /// none holds it nothing reads the value.
-    Retained(Vec<u16>),
+    /// The word of a register only a block reading the frame by reference may
+    /// still read (`retained_at`), a value of its own at the head: the
+    /// variable's, or what a collection or an exit left in its place,
+    /// `Word::DEAD_REGISTER`, which the code carries on as it is.
+    MayBeDropped(u16),
     Word(u64),
 }
 
@@ -1296,51 +1295,28 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
         .collect()
 }
 
-/// A frame word the pre-pass keeps at an interrupt point only where the
-/// frame made a block naming its registers by reference, since nobody else
-/// reads it any more: in an activation whose `retains_registers` is set
-/// (`Heap::retain_registers`), and otherwise it may be `nil`, which nobody
-/// reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RetainedBy {
-    /// The activation's scope, by its place in the point's chain, the
-    /// innermost first.
-    pub(crate) scope: u16,
-    /// Whether the word is an argument of the scope, and so a slot of the
-    /// next one out besides, whose flag keeps it too.
-    pub(crate) shared: bool,
-}
-
-/// The registers the interrupt point `described` owes a value whose frame
-/// words are kept only as `RetainedBy` says, in the physical numbering:
-/// none of `kept_at`'s, and none whose stretch has ended.
-fn retained_at(graph: &Graph, described: &InterruptPoint) -> Vec<(u16, RetainedBy)> {
+/// The registers the interrupt point `described` names whose frame words the
+/// pre-pass keeps only where the frame made a block naming its registers by
+/// reference (`Heap::retain_registers`), since nobody else reads them any more,
+/// in the physical numbering: none of `kept_at`'s, and none whose stretch has
+/// ended. That a frame made a block does not say that it holds the word: what
+/// no block it can still make names is dropped before it makes the next.
+fn retained_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
     let innermost = &described.scopes[0];
     if described
         .scopes
         .iter()
         .all(|scope| graph.scope(scope.scope).nilled.is_none())
     {
-        return Vec::new();
+        return HashSet::new();
     }
     let (scope, program_counter) = (innermost.scope, innermost.program_counter);
     let nilled = graph.nilled_at(scope, program_counter, Standing::Before);
     let lost = graph.lost_at(scope, program_counter, Standing::Before);
-    let mut retained = Vec::new();
-    for (index, scope) in described.scopes.iter().enumerate() {
-        let argument_count = graph.scope(scope.scope).argument_count;
-        for (own, _) in &scope.locations {
-            let register = scope.offset + own;
-            if nilled.contains(register) && !lost.contains(register) {
-                let retained_by = RetainedBy {
-                    scope: u16::try_from(index).expect("internal: a chain is short"),
-                    shared: *own < argument_count && index + 1 < described.scopes.len(),
-                };
-                retained.push((register, retained_by));
-            }
-        }
-    }
-    retained
+    (described.scopes.iter())
+        .flat_map(|scope| (scope.locations.iter()).map(|(own, _)| scope.offset + own))
+        .filter(|register| nilled.contains(*register) && !lost.contains(*register))
+        .collect()
 }
 
 /// A value the code at a loop's head goes on with: where it lies there, and
@@ -1421,6 +1397,14 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
     held
 }
 
+/// Whether the code takes `value` for no more than a word, so that it may be
+/// what a dropped variable left (`Word::DEAD_REGISTER`).
+fn is_any_word(graph: &Graph, value: ValueId) -> bool {
+    word_of_constant(graph, value).is_none()
+        && !graph.is_float(value)
+        && graph.kind(value) == ValueKind::Unknown
+}
+
 /// What a frame that switches into the code at the loop's head `head`, which
 /// `described`, the point of a poll there, stands at, brings it: every value
 /// live there, each phi's from its own register's word, into the register and
@@ -1431,10 +1415,10 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
 /// brought only where a collection may have dropped that word
 /// (`Heap::trace_stack`), and a constant only into a register. A `Float64` is
 /// decoded from its `Float`, and its cached word is that `Float`, or `nil`
-/// where the code makes another. A value kept for a block alone
-/// (`Allocation::needed_at`) is brought from the registers bound to it that one
-/// may read (`retained_at`). `None` where a value the code goes on with is in
-/// no such word and no constant: no frame enters there.
+/// where the code makes another. A register only a block may still read
+/// (`retained_at`) has a value of its own there, brought as the frame holds it,
+/// dropped or not. `None` where a value the code goes on with is in no such word
+/// and no constant: no frame enters there.
 pub(crate) fn head_restores(
     graph: &Graph,
     allocation: &Allocation,
@@ -1442,10 +1426,7 @@ pub(crate) fn head_restores(
     head: BlockId,
 ) -> Option<Vec<HeadRestore>> {
     let held = held_at(graph, described);
-    let retained: HashSet<u16> = (retained_at(graph, described).into_iter())
-        .map(|(register, _)| register)
-        .collect();
-    let defined = allocation.positions.phi_definition(head);
+    let retained = retained_at(graph, described);
     let mut restores = Vec::new();
     for each in values_at_head(graph, allocation, head)? {
         let value = each.value;
@@ -1471,13 +1452,13 @@ pub(crate) fn head_restores(
         } else if (graph.float_words.get(&value)).is_some_and(|word| !word.certain) {
             HeadSource::Word(Immediate::NIL.bits())
         } else {
-            let keepers: Vec<u16> = (each.bound.iter().copied())
-                .filter(|register| retained.contains(register))
-                .collect();
-            if keepers.is_empty() || allocation.needed_at(value, defined) {
+            let [register] = each.bound[..] else {
+                return None;
+            };
+            if !retained.contains(&register) || !is_any_word(graph, value) {
                 return None;
             }
-            HeadSource::Retained(keepers)
+            HeadSource::MayBeDropped(register)
         };
         restores.push(HeadRestore {
             value,
@@ -1605,15 +1586,6 @@ impl ScopeRegister {
 pub(crate) struct WordFact {
     pub(crate) register: ScopeRegister,
     pub(crate) holds: Holds,
-    /// Where the word is one only a block that reads the frame by reference
-    /// may still read: the activation that must have made one for the fact
-    /// to be asked. A frame that made none enters whatever the word holds,
-    /// and one that made a block enters with `Word::DEAD_REGISTER` there: a
-    /// frame drops the word once no block it could still make reads it, and
-    /// may make another block after that, which marks it as one that would. In
-    /// both neither the code nor anything after an exit reads the word, and
-    /// refusing it would keep a frame out for good that a collection met.
-    pub(crate) retained_by: Option<RetainedBy>,
 }
 
 /// What a frame word must hold for the value the code takes it for: a
@@ -1624,9 +1596,8 @@ pub(crate) struct WordFact {
 /// the very word of a constant, which the code may use for it, a `Float`
 /// constant's its `SmallFloat64`'s; or, of every register but a value's first,
 /// the value of those before it, which the code reads any of for it: the same
-/// word, or a `Float` of the same bits, since an exit may have boxed one twice.
-/// Where the frame holds no word in those before it, the register is held to
-/// what the first is (`jit::failed_facts`).
+/// word, or a `Float` of the same bits, since an exit may have boxed one twice
+/// (`jit::failed_facts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Holds {
     /// Nothing the code relies on, but that the registers after it hold the
@@ -1658,15 +1629,12 @@ pub(crate) type KnownOfScope<'plan> =
 /// as one and moves no node across the loop's head. So every register bound to
 /// a value live at the head whose frame word the frame holds (`held_at`)
 /// names a fact: the first of a value's the value's kind or word, every other
-/// its sameness with those before it. So does every register only a block
-/// reading the frame by reference may still read (`retained_at`), for a frame
-/// that made one and holds the word yet (`WordFact::retained_by`), the first
-/// that does standing for the value where the frame keeps none: the code writes
-/// one word into all of them at its exit. The facts of a value lie together,
-/// those of the registers the frame keeps first. A value none of them holds is
-/// brought from a constant or is read by nothing from the head on
-/// (`head_restores`), and one no longer live there asks for nothing: its words
-/// stay the frame's own.
+/// its sameness with those before it. The facts of a value lie together. A
+/// register only a block reading the frame by reference may still read
+/// (`retained_at`) names none: it has a value of its own at the head, which the
+/// code takes for no more than a word (`Builder::only_for_blocks`), so that the
+/// frame enters with what it holds there, a dropped one's word too. A value no
+/// longer live there asks for nothing: its words stay the frame's own.
 pub(crate) fn entry_facts(
     graph: &Graph,
     allocation: &Allocation,
@@ -1697,7 +1665,10 @@ pub(crate) fn entry_facts(
             .iter()
             .any(|stopped| graph.scope(stopped.scope).block.is_some());
     let held = held_at(graph, described);
-    let retained = retained_at(graph, described);
+    debug_assert!(
+        blocks_values_are_their_own(graph, allocation, described, head),
+        "internal: a register only a block may still read is a value of its own at a head"
+    );
     let mut words = Vec::new();
     let values = values_at_head(graph, allocation, head).unwrap_or_default();
     let listed: HashSet<ValueId> = values.iter().map(|each| each.value).collect();
@@ -1719,17 +1690,8 @@ pub(crate) fn entry_facts(
             refused = true;
         }
         let registers = each.bound.iter().copied();
-        // Those the frame keeps, then those it may keep for a block: the
-        // first stands for the value.
         let mut bound = registers
             .filter(|register| held.contains(register))
-            .map(|register| (register, None))
-            .chain(
-                retained
-                    .iter()
-                    .filter(|(register, _)| each.bound.contains(register))
-                    .map(|(register, retained_by)| (*register, Some(*retained_by))),
-            )
             .peekable();
         let constant = word_of_constant(graph, each.value);
         let kind = match constant {
@@ -1741,22 +1703,20 @@ pub(crate) fn entry_facts(
                 ValueKind::Unknown => Holds::Any,
             },
         };
-        let Some((register, retained_by)) = bound.next() else {
+        let Some(register) = bound.next() else {
             continue;
         };
         // A register alone that may hold anything is held to nothing.
         if kind == Holds::Any && bound.peek().is_none() {
             continue;
         }
-        let first = (register, retained_by, kind);
-        let others = bound.map(|(register, retained_by)| (register, retained_by, Holds::SameValue));
+        let others = bound.map(|register| (register, Holds::SameValue));
         words.extend(
-            std::iter::once(first)
+            std::iter::once((register, kind))
                 .chain(others)
-                .map(|(register, retained_by, holds)| WordFact {
+                .map(|(register, holds)| WordFact {
                     register: ScopeRegister::of_physical(&scopes, register),
                     holds,
-                    retained_by,
                 }),
         );
     }
@@ -1767,11 +1727,36 @@ pub(crate) fn entry_facts(
     }
 }
 
+/// Whether each register only a block may still read where `described` stands
+/// at the loop's head `head` is bound to a value no other register is, which the
+/// code takes for no more than a word. One the compile's block lies in is no
+/// frame's to bring (`EntryFacts::refused`).
+fn blocks_values_are_their_own(
+    graph: &Graph,
+    allocation: &Allocation,
+    described: &InterruptPoint,
+    head: BlockId,
+) -> bool {
+    let retained = retained_at(graph, described);
+    let values = values_at_head(graph, allocation, head).unwrap_or_default();
+    values.iter().all(|each| {
+        let eliminated = matches!(
+            graph.defining_node(each.value),
+            Some(Node::EliminatedBlock { .. })
+        );
+        let for_blocks = each
+            .bound
+            .iter()
+            .any(|register| retained.contains(register));
+        !for_blocks || eliminated || each.bound.len() == 1 && is_any_word(graph, each.value)
+    })
+}
+
 /// Checks the frame a switch brings into the code at the loop's head `head`,
 /// where `described`, the point of a poll there, stands, as `restores` brings
 /// it. Its words are the interpreter's: one the frame holds (`held_at`) holds
-/// what the head binds the register to, which the facts checked, and one the
-/// collector's pre-pass may have dropped holds nothing. With what the entry
+/// what the head binds the register to, which the facts checked, and one it may
+/// have dropped is brought only to a value that is no more than a word. With what the entry
 /// writes, the head finds everything it assumes (`allocate::Entry`) of every
 /// value live there, in its register and in its slot.
 fn replay_head_entry(
@@ -1784,9 +1769,7 @@ fn replay_head_entry(
     let position = allocation.positions.entry(head);
     let misplaced = |value: ValueId| VerifyError::Misplaced { value, position };
     let held = held_at(graph, described);
-    let retained: HashSet<u16> = (retained_at(graph, described).into_iter())
-        .map(|(register, _)| register)
-        .collect();
+    let retained = retained_at(graph, described);
     let values = values_at_head(graph, allocation, head).ok_or(VerifyError::Unaligned)?;
     let root = graph.scope(ScopeId::ROOT);
     // What a word of the frame is known to hold, the body's own receiver being
@@ -1815,11 +1798,10 @@ fn replay_head_entry(
             HeadSource::Frame(register) => {
                 held.contains(register) && is_of(in_word(*register), value)
             }
-            HeadSource::Retained(registers) => {
-                !allocation.needed_at(value, allocation.positions.phi_definition(head))
-                    && registers.iter().all(|register| {
-                        retained.contains(register) && is_of(in_word(*register), value)
-                    })
+            HeadSource::MayBeDropped(register) => {
+                retained.contains(register)
+                    && in_word(*register) == Some(value)
+                    && is_any_word(graph, value)
             }
             HeadSource::Word(bits) => {
                 let absent = word(value)
@@ -2719,12 +2701,10 @@ pub(crate) fn replay_with_leaf_calls(
     replay(graph, allocation, metadata, &lives, leaf_calls)
 }
 
-/// For each loop's head of `metadata`'s polls whose code goes on with a
-/// `Float64` it never reads, bound to registers two activations of the chain
-/// keep for a block alone and to none the frame needs, whether a frame may
-/// enter there.
+/// For each loop's head of `metadata`'s polls where a frame keeps two registers
+/// or more for blocks alone, whether a frame may enter there.
 #[cfg(test)]
-pub(crate) fn entries_where_two_scopes_retain_a_float(
+pub(crate) fn entries_where_two_registers_are_kept_for_blocks(
     graph: &Graph,
     allocation: &Allocation,
     metadata: &Metadata,
@@ -2736,23 +2716,7 @@ pub(crate) fn entries_where_two_scopes_retain_a_float(
         }
         let head = poll_target(graph, places.block).expect("a poll's block jumps to a head");
         let retained = retained_at(graph, point);
-        let held = held_at(graph, point);
-        let values = values_at_head(graph, allocation, head).unwrap_or_default();
-        let held_by_two = values.iter().any(|each| {
-            let keepers: Vec<_> = each
-                .bound
-                .iter()
-                .map(|register| retained.iter().find(|(kept, _)| kept == register))
-                .collect();
-            graph.is_float(each.value)
-                && !each.bound.iter().any(|register| held.contains(register))
-                && keepers.iter().all(Option::is_some)
-                && keepers.windows(2).any(|pair| {
-                    pair[0].map(|(_, keeper)| keeper) != pair[1].map(|(_, keeper)| keeper)
-                })
-                && !allocation.needed_at(each.value, allocation.positions.phi_definition(head))
-        });
-        if held_by_two {
+        if retained.len() > 1 {
             entries.push(head_restores(graph, allocation, point, head).is_some());
         }
     }

@@ -2403,7 +2403,18 @@ fn attached_after_the_collection(
     source: &str,
     lowering: Lowering,
 ) -> (Vec<Variable>, Option<String>) {
-    let (mut interpreter, instance) = dropping(source, lowering);
+    let (interpreter, instance) = dropping(source, lowering);
+    let (variables, refused, _) = attached_after_the_collection_of(interpreter, &instance);
+    (variables, refused)
+}
+
+/// `attached_after_the_collection` for the `Dropping` `instance` of
+/// `interpreter`, with what its run counted.
+#[cfg(debug_assertions)]
+fn attached_after_the_collection_of(
+    mut interpreter: Interpreter,
+    instance: &Root,
+) -> (Vec<Variable>, Option<String>, JitStatistics) {
     // Under it a collection comes before the one the program asks for.
     interpreter.set_stress(StressMode::CollectHeap, false);
     let (remotes, attached) = std::sync::mpsc::channel();
@@ -2417,11 +2428,115 @@ fn attached_after_the_collection(
         remote.send(Command::Terminate);
         (answer, remote)
     });
-    let result = run(&mut interpreter, &instance);
+    let result = run(&mut interpreter, instance);
     let (answer, remote) = agent.join().expect("the remote's thread");
     drop(remote);
     assert_terminated(result);
-    answer.unwrap_or_else(|failure| panic::resume_unwind(failure))
+    let (variables, refused) = answer.unwrap_or_else(|failure| panic::resume_unwind(failure));
+    (variables, refused, interpreter.jit_statistics())
+}
+
+/// `work:turns:warm:` drops `first`, which only the block of a conditional it
+/// goes past reads, at a scavenge in `note`. The first loop enters optimized
+/// code, the block after it, which names `second` alone, marks the frame as one
+/// whose block reads its registers, and the second loop leaves the code for the
+/// collection the debugger comes after.
+#[cfg(debug_assertions)]
+const DROPPING_BEFORE_THE_CODE: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      |
+        kernel = platform kernel.
+        runner = Runner new.
+        mixed ::= true.
+      |
+    ) (
+      class Runner = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      note = (
+        1 to: 2000 do: [:each | Array new: 50].
+      )
+      work: rare turns: turns warm: warm = (
+        |
+          first ::= START.
+          second ::= 2.
+          index ::= 0.
+          last ::= 0.
+        |
+        warm ifTrue: [runner ifTrue: [last:: first]].
+        rare ifTrue: [
+          first:: OTHER.
+          self note
+        ].
+        [index < (turns // 2)] whileTrue: [index:: index + 1].
+        mixed ifTrue: [second:: second + 3].
+        [index < turns] whileTrue: [
+          index:: index + 1.
+          rare ifTrue: [index = 6000 ifTrue: [
+            kernel garbageCollect.
+            [true] whileTrue: [last:: last + 1]
+          ]].
+        ].
+        ^second + index
+      )
+      public run = (
+        1 to: 600 do: [:round |
+          mixed:: round \\\\ 2 = 0 ifTrue: [runner] ifFalse: [true].
+          self work: false turns: 20 warm: round \\\\ 2 = 0.
+        ].
+        mixed:: runner.
+        ^self work: true turns: 10000 warm: false
+      )
+    ) : ()
+"};
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A variable a collection dropped before its frame went into optimized
+    /// code is not available after the frame left it, whatever the code took it
+    /// for -- a constant, another register's value, a raw double -- and though
+    /// the frame made a block of other variables meanwhile.
+    // spec: vm.activation.debugger-reads-no-dead-register
+    // spec: vm.machine.switch-into-optimized-code
+    fn optimized_code_brings_no_dropped_variable_back(lowering) {
+        for (start, other) in [
+            ("0", "7"),
+            ("turns", "7"),
+            ("0.5", "7.5"),
+            ("turns / 2.0", "7.5"),
+            ("self", "7"),
+        ] {
+            let source = DROPPING_BEFORE_THE_CODE
+                .replace("START", start)
+                .replace("OTHER", other);
+            for jit in [false, true] {
+                let (mut interpreter, instance) = dropping(&source, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_scavenge_threshold(64 * 1024);
+                interpreter.set_optimization_budget(500);
+                let (variables, _, statistics) =
+                    attached_after_the_collection_of(interpreter, &instance);
+                match lowering {
+                    Lowering::Optimized => assert_eq!(
+                        named(&variables, "first").value,
+                        VariableValue::Unavailable,
+                        "{start}, jit: {jit}"
+                    ),
+                    // Its first loop's block marks the frame before the
+                    // scavenge, which therefore drops nothing.
+                    Lowering::Reference => {
+                        assert_eq!(value_of(&variables, "first").label, other, "{start}");
+                    }
+                }
+                let stressed = std::env::vars().any(|(name, _)| name.starts_with("NS_NEXT_STRESS_"));
+                if statistics.optimized_bodies > 0 && !stressed && lowering == Lowering::Optimized {
+                    assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(debug_assertions)]

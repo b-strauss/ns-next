@@ -1431,7 +1431,7 @@ impl MacroAssembler {
     }
 
     /// `load_entering_register` of a word that may be dead -- one only a block
-    /// may still read (`optimizing::metadata::HeadSource::Retained`) -- or that
+    /// may still read (`optimizing::metadata::HeadSource::MayBeDropped`) -- or that
     /// is no value. Keeps the flags and every scratch register.
     pub(crate) fn load_entering_word(&mut self, target: Register, register: u16) {
         let slot = self.entering_slot(register);
@@ -1448,29 +1448,13 @@ impl MacroAssembler {
 
     /// `target :=` the frame word of the physical frame's register
     /// `physical`, which may be dead -- a loop's head reads one only a block
-    /// may still read (`optimizing::metadata::HeadSource::Retained`) -- or
+    /// may still read (`optimizing::metadata::HeadSource::MayBeDropped`) -- or
     /// which is read while the idiom scratch register, which the check of
     /// `load_physical_register` computes in, holds the value a cycle of moves
     /// saved. Keeps the flags and every scratch register.
     pub(crate) fn load_physical_unchecked_word(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
-    }
-
-    /// Goes to `dropped` where `word` is what stands in the frame word of a
-    /// register its frame needs no more: what the collector's pre-pass and an
-    /// exit write there, or the `nil` of a register nothing was assigned to.
-    /// Computes in the idiom scratch register alone.
-    pub(crate) fn jump_if_dropped(&mut self, word: Register, dropped: Label) {
-        let scratch = self.roles.idiom_scratch;
-        for left in [
-            crate::heap::Word::DEAD_REGISTER_BITS,
-            crate::heap::Immediate::NIL.bits(),
-        ] {
-            self.assembler.move_immediate(scratch, left);
-            self.assembler.compare(word, scratch);
-            self.assembler.jump_if(Condition::Equal, dropped);
-        }
     }
 
     /// `target :=` the 64 bits of the frame word of the physical frame's

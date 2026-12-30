@@ -1646,11 +1646,9 @@ mod tests {
         }
     }
 
-    /// A `Float64` that only registers two activations keep for a block of
-    /// their own each hold is in no one word an entering frame may take it
-    /// from: one of the activations may have dropped its word at a collection
-    /// while the other keeps the `Float`. A frame enters there all the same,
-    /// the value brought from each of them that holds one.
+    /// A `Float` that two registers keep for blocks alone, one of them a slot of
+    /// two activations, may be dropped from either while the other holds it. A
+    /// frame enters there all the same, each register a value of its own.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_frame_enters_where_two_scopes_retain_a_float() {
@@ -1664,12 +1662,12 @@ mod tests {
         let (allocation, metadata) =
             super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()))
                 .expect("a map names every slot");
-        let entries = super::metadata::entries_where_two_scopes_retain_a_float(
+        let entries = super::metadata::entries_where_two_registers_are_kept_for_blocks(
             &graph,
             &allocation,
             &metadata,
         );
-        assert!(!entries.is_empty(), "a poll holds such a Float64");
+        assert!(!entries.is_empty(), "a poll holds such registers");
         assert!(entries.iter().all(|entered| *entered), "{entries:?}");
     }
 

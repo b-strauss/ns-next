@@ -268,8 +268,6 @@ pub(crate) struct Allocation {
     /// (`liveness::entry_bindings`).
     pub(crate) bindings_at: Rc<EntryBindings>,
     ranges: Vec<Vec<(u32, u32)>>,
-    /// `Intervals::needed_at`'s.
-    needed: Option<Vec<Vec<(u32, u32)>>>,
 }
 
 /// Where the tagged words lie that the code at a poll or a trap goes on
@@ -345,13 +343,6 @@ impl Allocation {
         self.ranges[value.index()]
             .iter()
             .any(|(start, end)| *start <= position && position < *end)
-    }
-
-    /// Whether `value`, live at `position`, is so for more than a block the
-    /// frame may never have made (`Intervals::needed_at`).
-    pub(crate) fn needed_at(&self, value: ValueId, position: u32) -> bool {
-        let ranges = self.needed.as_ref().unwrap_or(&self.ranges);
-        super::liveness::range_end(&ranges[value.index()], position).is_some()
     }
 
     /// The allocatable registers that hold a value live at each position,
@@ -593,7 +584,6 @@ fn allocate_with<const FLOATS: bool>(
             sets: intervals.sets.clone(),
             bindings_at: Rc::clone(&intervals.entry_bindings),
             ranges: intervals.ranges.clone(),
-            needed: intervals.needed.clone(),
         },
     };
     for block in &intervals.positions.order {

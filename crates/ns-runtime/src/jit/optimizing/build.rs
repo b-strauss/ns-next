@@ -82,7 +82,7 @@ use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, Graph, GraphScope,
     HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind, Standing,
-    StepStarts, ValueId, ValueKind, unnamed_at,
+    StepStarts, ValueId, ValueKind, nilled_at, unnamed_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
@@ -2743,10 +2743,12 @@ struct LoopFacts {
     /// The registers named at the head that an instruction in a loop
     /// writes.
     written: RegisterSet,
-    /// What refused frames brought at the head, by its register
-    /// (`Snapshot::arrivals`): nothing in a register that holds an eliminated
-    /// block there, which no frame can bring, nor at the head of an inlined
-    /// scope's loop, whose body's own copies take the frames.
+    /// What a frame may bring at the head that no way of the graph does, by its
+    /// register: what refused frames brought (`Snapshot::arrivals`) -- nothing
+    /// at the head of an inlined scope's loop, whose body's own copies take the
+    /// frames --, and anything in a register only a block may still read, which
+    /// the frame may have dropped (`Builder::only_for_blocks`). Nothing in a
+    /// register that holds an eliminated block there, which no frame can bring.
     arrives: HashMap<usize, Arrived>,
     /// The registers something so arrives in at the head or at one of a loop
     /// inside this one: what a pass around it leaves there is that head's phi.
@@ -3144,27 +3146,59 @@ impl<'flat> Builder<'flat> {
         loops
     }
 
-    /// What refused frames brought at each block, as `LoopFacts::arrives` says.
-    /// One look at each block and at each register recorded.
+    /// The registers named at the top of the loop's head `block` that only a
+    /// block naming them by reference may still read, those that hold a block
+    /// the compile eliminated apart. A frame that comes in there may have
+    /// dropped the variable, whether or not it made a block since
+    /// (`r[runtime.memory.variable-lifetime]`), so no constant, no raw double
+    /// and no other register's value stands for one from the head on: each is a
+    /// value of its own there, a tagged word, which can be a dropped one's.
+    fn only_for_blocks(&self, block: usize) -> Vec<usize> {
+        let flat = self.flat;
+        let (scope, program_counter) = flat.stands_at(self.shapes[block].top);
+        let mut eliminated: Vec<usize> = Vec::new();
+        let mut next = Some((scope, program_counter));
+        while let Some((id, program_counter)) = next {
+            let owner = &flat.graph_scopes[id.0 as usize];
+            let held = owner.eliminated_before.get(program_counter as usize);
+            eliminated.extend(
+                (held.into_iter().flatten())
+                    .map(|(register, _)| usize::from(physical(owner.offset, *register))),
+            );
+            next = owner.parent;
+        }
+        let nilled = nilled_at(&flat.graph_scopes, scope, program_counter, Standing::Before);
+        (self.named[block].registers())
+            .filter(|register| {
+                nilled.contains(register_number(*register)) && !eliminated.contains(register)
+            })
+            .collect()
+    }
+
+    /// What frames bring at each block beside the graph's ways, as
+    /// `LoopFacts::arrives` says. One look at each block and at each register
+    /// recorded, and at each register named at a loop's head.
     fn arrivals(&self) -> Vec<HashMap<usize, Arrived>> {
         let root = &self.flat.graph_scopes[0];
         let at_head: HashMap<u32, &LoopArrivals> = (root.arrivals.iter())
             .map(|arrivals| (arrivals.head, arrivals))
             .collect();
-        (self.blocks.iter().zip(&self.shapes))
-            .map(|(block, shape)| {
+        (self.blocks.iter().zip(&self.shapes).enumerate())
+            .map(|(index, (block, shape))| {
                 let step = &self.flat.steps[shape.top];
                 let arrivals = (at_head.get(&step.program_counter))
                     .filter(|_| block.loop_head && step.scope == ScopeId::ROOT);
-                let Some(arrivals) = arrivals else {
-                    return HashMap::new();
-                };
-                let mut brought: HashMap<usize, Arrived> = (arrivals.registers.iter())
+                let mut brought: HashMap<usize, Arrived> = (arrivals.into_iter())
+                    .flat_map(|arrivals| &arrivals.registers)
                     .map(|(register, arrived)| (usize::from(*register), *arrived))
                     .collect();
                 let eliminated = root.eliminated_before.get(step.program_counter as usize);
                 for (register, _) in eliminated.into_iter().flatten() {
                     brought.remove(&usize::from(*register));
+                }
+                if block.loop_head {
+                    let dropped = self.only_for_blocks(index).into_iter();
+                    brought.extend(dropped.map(|register| (register, Arrived::Any)));
                 }
                 brought
             })
@@ -3308,7 +3342,7 @@ impl<'flat> Builder<'flat> {
         }
         let named: Vec<usize> = self.named[block].registers().collect();
         for register in named {
-            // What refused frames brought there is one more way in, which
+            // What frames bring there besides is one more way in, which
             // agrees with no other: the register takes its phi, and so it
             // does at the head of every loop around that one, whose back edge
             // brings it.

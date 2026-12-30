@@ -1362,7 +1362,7 @@ ns-runtime jit::arrivals::tests::what_arrived_only_climbs
 ns-runtime jit::closures::tests::a_futures_fields_lie_inside_its_layout
 ns-runtime jit::float_operations::tests::every_float_row_has_its_operation
 ns-runtime jit::float_operations::tests::every_row_with_a_float_operation_has_the_float_stub
-ns-runtime jit::inlining_tests::a_dropped_word_leaves_a_value_s_facts_to_the_words_still_held
+ns-runtime jit::inlining_tests::a_value_s_registers_are_held_to_its_first
 ns-runtime jit::integer_operations::tests::every_integer_row_has_its_operation_and_its_stub
 ns-runtime jit::macro_assembler::encoding_tests::an_abi_s_stack_slot_is_its_encoder_s
 ns-runtime jit::macro_assembler::encoding_tests::an_encoding_encodes_as_its_encoder

@@ -13875,14 +13875,10 @@ registers a frame needs depends on whether it made such a block
 point. So the snapshot carries two sets where a body can make one: `dead`,
 taking every such block as made, which says what a description names, and
 `nilled`, taking none as made, which says what the collector's pre-pass may drop
-and the entry at a loop's head must therefore not read (`metadata::kept_at`); a
-`Float64` in such words alone that no code reads from the head on stays in them,
-dropped or not, and is not brought. Where two activations of the chain keep such
-a word for blocks of their own, one of them may have dropped its word at a
-collection while the other holds the object, so that no word stands for the
-value and the head has no entry; a `Float64` alone is brought from such a word
-where the frame kept it, and not at all where it did not, since nothing reads
-the value then (`HeadSource::Retained`). The frame's `retains_registers` flag
+and the entry at a loop's head must therefore take for no value
+(`metadata::kept_at`): each register in the one set alone is a phi of its own at
+a head, a tagged word that may be a dropped variable's ("On-stack replacement
+into optimized code"). The frame's `retains_registers` flag
 tells the collector which form holds, so optimized code sets it where the
 interpreter would even if the compile eliminated the block
 (`Node::NoteRetained`), and an exit carries it into the frame it leaves.
@@ -15473,27 +15469,23 @@ is derived where the compile has it:
    interrupt point's metadata leaves to the frame
    (`metadata::kept_at`), or a scope's receiver or current class --
    names a fact: the first of a value's its kind or word, every other
-   its sameness with those before it (`Holds`). So does every register only a
-   block reading the frame by reference still reads
-   (`metadata::retained_at`), since the code's exits write one word
-   into all of them. Such a fact is asked only of a frame that made a
-   block and holds the word yet (`WordFact::retained_by`): in any other the
-   words may be dropped already, whose kind or sameness would keep every
-   such frame out for good, and nothing reads them, neither the code, which
-   reads no such value on, nor a block. The mark alone does not say that the
-   word is held. A name of a block keeps a variable until the `MakeClosure`
-   that makes the block, so that a frame that went past a conditional without
-   making its block drops what that block alone names, and the next
-   `MakeClosure`, of a block that names others, marks the frame all the same;
-   it needs no collection between, since an exit of optimized code drops such
-   a word as well. So which register stands for a value the frame alone says:
-   the first of them that holds a word is held to the value's kind or its
-   constant, and the later ones to that word (`jit::failed_facts`), those the
-   frame keeps coming first. A debug build asks the facts a second time as
-   though every such word were dropped before the frame made a block, which
-   changes nothing the others answer
-   (`jit::check_dropped_words_decide_nothing`). A value no such word holds is
-   a constant the entry brings or is read by nothing from the head on.
+   its sameness with those before it (`Holds`, `jit::failed_facts`). A
+   register only a block reading the frame by reference may still read
+   (`metadata::retained_at`) names none, since the frame may have dropped
+   the variable, and its mark does not say that it holds it. A name of a
+   block keeps a variable until the `MakeClosure` that makes the block, so
+   that a frame that went past a conditional without making its block drops
+   what that block alone names, and the next `MakeClosure`, of a block that
+   names others, marks the frame all the same; it needs no collection
+   between, since an exit of optimized code drops such a word as well.
+   Neither the code nor a block reads such a word, but the code's exit writes
+   it back for a marked frame, where a debugger finds it. So the builder
+   gives each such register a phi of its own at every head, which something
+   no way of the graph brings arrives in (`Builder::only_for_blocks`,
+   `Phi::arrives`): the code takes it for no more than a word, no constant,
+   no raw double and no other register's value, brings what the frame holds
+   (`HeadSource::MayBeDropped`) and carries a dropped one's word through. A
+   value no word holds is a constant the entry brings.
 2. **A binding**: which registers hold one value, the sameness above.
 3. **The scope chain**: each scope's body -- an inlined one by its code id, the
    copy's own by the copy having been found through it --, instruction, register

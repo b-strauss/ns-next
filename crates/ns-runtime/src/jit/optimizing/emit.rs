@@ -2338,7 +2338,7 @@ impl Emitter<'_> {
                 .filter(|restore| restore.register.is_some())
                 .filter_map(|restore| match &restore.source {
                     HeadSource::Frame(register) => Some(*register),
-                    HeadSource::Retained(_) | HeadSource::Word(_) => None,
+                    HeadSource::MayBeDropped(_) | HeadSource::Word(_) => None,
                 })
                 .collect();
             let through = body.macro_assembler.roles().integer_temporaries().left;
@@ -2372,11 +2372,7 @@ impl Emitter<'_> {
     /// machine register and the slot the head holds the value in; a
     /// `Float64`'s, decoded as a float operation decodes an operand, into its
     /// slot. The decode cannot decline (`HeadSlot::Raw`): a decline is a
-    /// defect, which stops the program -- but of a word kept for a block
-    /// alone, which the frame may have dropped (`HeadSource::Retained`) and is
-    /// not brought then. Of several such words the last the frame still keeps
-    /// is brought: each scope's register holds the value where that scope made
-    /// a block, and what a collection left otherwise.
+    /// defect, which stops the program.
     fn restore(body: &mut BodyAssembler, restore: &super::metadata::HeadRestore) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
@@ -2387,18 +2383,8 @@ impl Emitter<'_> {
         let scratch = macro_assembler.temporary(temporaries.right);
         match &restore.source {
             HeadSource::Frame(register) => macro_assembler.load_entering_register(word, *register),
-            HeadSource::Retained(registers) => {
-                let (first, others) = registers
-                    .split_first()
-                    .expect("internal: a value kept for blocks is in one's register");
-                macro_assembler.load_entering_word(word, *first);
-                for register in others {
-                    macro_assembler.load_entering_word(scratch, *register);
-                    let dropped = macro_assembler.assembler().label();
-                    macro_assembler.jump_if_dropped(scratch, dropped);
-                    macro_assembler.move_register(word, scratch);
-                    macro_assembler.assembler().bind(dropped);
-                }
+            HeadSource::MayBeDropped(register) => {
+                macro_assembler.load_entering_word(word, *register);
             }
             HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, *bits),
         }
@@ -2424,13 +2410,9 @@ impl Emitter<'_> {
         );
         macro_assembler.store_float(slot, double);
         let assembler = macro_assembler.assembler();
-        if matches!(restore.source, HeadSource::Retained(_)) {
-            assembler.bind(declined);
-        } else {
-            assembler.jump(decoded);
-            assembler.bind(declined);
-            assembler.trap();
-        }
+        assembler.jump(decoded);
+        assembler.bind(declined);
+        assembler.trap();
         assembler.bind(decoded);
     }
 }

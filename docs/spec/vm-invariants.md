@@ -2954,11 +2954,13 @@ value live at the head every one bound to a value the copy took for a
 `Float64` holds a `Float` -- a `SmallFloat64` by its tag or a boxed `Float` by
 its class word, checked without running Newspeak -- which the entry decodes into
 the value unchecked, and every two bound to one value hold the same word, or two
-`Float`s of the same bits -- a word only a block naming the frame's registers by
-reference reads held to this in a frame that made one and holds the word yet,
-since in any other nothing reads it: that a frame made a block does not say
-which, and what no block it can still make names is dropped before it makes the
-next --, and the room the copy's frame needs is there. What the code assumes is
+`Float`s of the same bits, and the room the copy's frame needs is there. A word
+only a block naming the frame's registers by reference may still read is held to
+nothing, since the frame may have dropped it, one that made a block since too:
+that a frame made a block does not say which, and what no block it can still
+make names is dropped before it makes the next. The code takes it at the head
+for no more than a word, a value of the register's own, and so leaves a dropped
+one dropped. What the code assumes is
 what every way into the head brings, never what a back edge knows of its own
 values. The copy's frame is laid out otherwise than the interpreter's and lies
 in its place, so the frame and those above it that the copy inlines are copied
@@ -2969,10 +2971,7 @@ kept or a constant, each stored into the slot the head takes it in -- a
 `Float64` decoded there --, and the words the code finds by the interpreter's
 number each to its place, and goes to the head itself. The words copied are read
 by nothing afterwards, and nothing collects before. A head where a value the
-code reads on lies in no such word has no entry, nor has one where a tagged
-value the code holds lies only in words activations of the chain keep for blocks
-alone, which one that made none may have dropped; a `Float64` no code reads on
-is brought from each such word that still holds a `Float`. A head whose scopes
+code reads on lies in no such word has no entry. A head whose scopes
 hold a block the compile eliminated, or run one, takes no such frame; a poll at
 a loop's head describes the looping scope at the head's own instruction, its
 first included -- which neither lowering makes a loop's head, but a body an
@@ -4422,7 +4421,6 @@ a test switches on for one interpreter is timed by its pacing alone.
 | VERIFY_CACHES | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
 | moving-code | stress | Objects, code and optimized copies moved and given up under one another: compactions move the code of frames whose copies are given up at the same safepoint or stand given up already, so an address a compaction or a leaving frame keeps in a second place is used stale. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.standing-frames`, `vm.machine.leaving-frames` |
 | dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
-| dropped words at a switch | debug | Every try to switch a frame into optimized code at a loop's head asks its facts a second time as though the frame had made a block after the collector dropped every word only a block may still read, and panics where that changes what the other words answer. It finds a fact that takes a dropped word for one the frame holds, not a word dropped while something still reads it. | `vm.machine.switch-into-optimized-code` |
 | leftover check of both lowerings | debug | Both lowerings assert on every body they emit that no instruction reads a register the leftover analysis taints and that every register above a send's slots is dead. | `vm.activation.dead-registers-nilled`, `vm.compiler.argument-slots-top-live-registers`, `vm.compiler.register-effects-declared` |
 | activation generation | debug | An activation handle and a register base carry the generation of the frame they were minted for, in its flags word; every access checks it, and checks the index against the top, the frame's window and its header. | `vm.handle.space-relative`, `vm.handle.activation-never-stored`, `vm.activation.register-in-window`, `vm.activation.unwind-target-is-frame` |
 | origin guard and move epoch | debug | Every handle carries the heap that minted it and the move epoch it was minted in; storing, comparing or reading one of another heap or an older epoch aborts. | `vm.heap.collection-only-at-safepoint`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.space-relative`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.handle.debugger-holds-no-bare-handle` |
