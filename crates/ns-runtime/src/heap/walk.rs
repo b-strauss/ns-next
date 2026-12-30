@@ -636,17 +636,6 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
-    /// Where the physical frame it runs in begins, above which every frame
-    /// further in lies; `None` for a suspended one.
-    pub(crate) fn frame_position(self, heap: &Heap<'gc>) -> Option<StackPosition> {
-        match self.found_at(heap) {
-            Where::Header(activation) => Some(heap.position_of(activation)),
-            #[cfg(ns_jit)]
-            Where::Read(scope) => Some(scope.frame_position()),
-            Where::Object(_) => None,
-        }
-    }
-
     /// Whether the two stand at the same scope. A cursor held while its
     /// activation returned names none (`ActivationReference::names`).
     pub(crate) fn is_at(self, other: ScopeCursor<'gc>) -> bool {
@@ -800,6 +789,20 @@ impl<'gc> ScopeCursor<'gc> {
             #[cfg(ns_jit)]
             Where::Read(scope) => scope.runs_a_block(),
             Where::Object(_) => matches!(self.kind(heap), ActivationKind::Closure(_)),
+        }
+    }
+
+    /// Whether the depth limit counts the scope: every one does but a block
+    /// that runs above its maker as the control flow it stands for.
+    pub(crate) fn is_counted(self, heap: &Heap<'gc>) -> bool {
+        if !heap.may_hold_uncounted() {
+            return true;
+        }
+        match self.found_at(heap) {
+            Where::Header(activation) => heap.activation_is_counted(activation),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => scope.is_counted(),
+            Where::Object(frame) => heap.suspended_is_counted(frame),
         }
     }
 

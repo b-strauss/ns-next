@@ -11414,6 +11414,24 @@ impl<'gc> Heap<'gc> {
         self.uncounted
     }
 
+    /// Whether the depth limit counts `activation` (`FrameFlags::counted`).
+    pub(crate) fn activation_is_counted(&self, activation: ActivationReference) -> bool {
+        self.check_activation(activation);
+        self.stack.flags(activation.offset).counted
+    }
+
+    /// Whether the depth limit counts the suspended activation of `frame`, as it
+    /// goes on doing.
+    pub(crate) fn suspended_is_counted(&self, frame: FrameReference<'gc>) -> bool {
+        match self.married(frame) {
+            Married::Row(row) => match self.suspensions.row(row) {
+                StoredRegisters::Suspended(suspension) => suspension.counted,
+                StoredRegisters::Apart(_) => true,
+            },
+            _ => true,
+        }
+    }
+
     // ---------- Suspended activations ----------
     //
     // A suspended activation lives off the stack: its program counter and

@@ -46,8 +46,10 @@ use ns_syntax::Span;
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{ActivatedFor, MadeIn, RunningScope, ScopeCursor, StackPosition};
-use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference};
+use crate::heap::walk::{
+    ActivatedFor, MadeIn, PhysicalFrame, RunningScope, ScopeCursor, StackPosition,
+};
+use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::FACTORY_INITIALIZE;
 use crate::jit::held;
@@ -162,10 +164,11 @@ pub(crate) struct Stepping {
     action: StepAction,
     /// The frame the step steps in.
     frame: Holder,
-    /// The innermost frame that was there when a step into began, the only
-    /// step that asks: it and every frame below it are no push of the
-    /// step's (`was_there`). `None` for any other step.
-    innermost: Option<Innermost>,
+    /// How deep the innermost frame lies that was there when a step into
+    /// began, the only step that asks, or, once the program returned below it,
+    /// the innermost of those still there: it and every frame below it are no
+    /// push of the step's (`fell`). `None` for any other step.
+    there: Option<Depth>,
     /// Every body whose statement starts the step patched for the
     /// stepping frame: its own and its inlined blocks', by address.
     flooded: HashMap<usize, Rc<CompiledCode>, IdentityBuildHasher>,
@@ -234,36 +237,75 @@ pub(crate) struct Stepping {
     aim: Option<Aim>,
 }
 
-/// The innermost frame that was on the stack when a step into began, or, once
-/// the program returned below it, the innermost of those still there. One frame
-/// says it of all, however many stand between the one the step was taken in and
-/// the one it steps in: what lies above it was pushed since.
-#[derive(Clone, Copy)]
-enum Innermost {
-    /// It runs and begins at the first, `scope` its number in the copy its
-    /// frame runs: the scopes it inlined begin where it does, and were pushed
-    /// since. The frame itself may be gone and another
-    /// lie there or below, before the step has seen the top: that one's sender
-    /// was there, so what it sends is no more the step's than its own push.
-    Running(StackPosition, u16),
-    /// It is suspended into the frame the step holds by this key.
-    Suspended(u32),
-    /// It was popped, and its sender, which is suspended, is resumed next.
-    Resumed,
+/// How deep an activation lies: counted from the run's outermost end, as HotSpot
+/// counts the frames whose pop an agent asked for (`JvmtiFramePop`), and never
+/// where it lies. A scope that optimized code inlined has no place of its own
+/// until its frame is written out, and what is written may be larger than the
+/// code's frame was, so that a place neither names an activation nor says which
+/// of two was pushed first, once one of them was popped. The depth count does:
+/// every push raises it and every return lowers it, wherever they are made, a
+/// suspended activation stays counted, and an inlined scope is counted wherever
+/// the stack is looked at.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Depth {
+    /// The activation and those below it that the depth limit counts.
+    counted: usize,
+    /// The ones it exempts from the activation, itself included, down to the
+    /// first it counts: a block that runs above its maker as the control flow
+    /// it stands for, nested no deeper than the source nests them.
+    exempt: usize,
 }
 
-impl Innermost {
-    /// The frame of the interpreter's that begins at `position`.
-    fn interpreted(position: StackPosition) -> Innermost {
-        Innermost::Running(position, RunningScope::OWN)
+impl Depth {
+    /// The depth of `scope`, where `counted` of the activations from it down
+    /// are counted.
+    fn of_scope<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>, counted: usize) -> Depth {
+        let mut exempt = 0;
+        let mut next = Some(scope);
+        while let Some(scope) = next.filter(|scope| !scope.is_counted(&mutator.heap)) {
+            exempt += 1;
+            next = held::sender(mutator, scope);
+        }
+        Depth { counted, exempt }
     }
-}
 
-/// The number of `scope`, one that runs, in the copy its frame runs.
-fn number_of(scope: ScopeCursor<'_>) -> u16 {
-    scope
-        .named()
-        .map_or(RunningScope::OWN, RunningScope::number)
+    /// The depth of the innermost activation there is.
+    fn of_the_top(mutator: &mut Mutator<'_>) -> Depth {
+        let counted = mutator.heap.counted_depth();
+        match mutator.heap.top_activation() {
+            Some(top) => Depth::of_scope(mutator, ScopeCursor::standing(top), counted),
+            None => Depth { counted, exempt: 0 },
+        }
+    }
+
+    /// The depth of the scope `scope` returns to, `scope` at `self`.
+    fn below<'gc>(self, mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Depth {
+        if !scope.is_counted(&mutator.heap) {
+            return Depth {
+                exempt: self.exempt - 1,
+                ..self
+            };
+        }
+        let counted = self.counted - 1;
+        match held::sender(mutator, scope) {
+            Some(sender) => Depth::of_scope(mutator, sender, counted),
+            None => Depth { counted, exempt: 0 },
+        }
+    }
+
+    /// The depth of `scope`, found from the top down its senders.
+    fn found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Depth {
+        let mut depth = Depth::of_the_top(mutator);
+        let mut next = mutator.heap.top_activation().map(ScopeCursor::standing);
+        while let Some(above) = next {
+            if above.is_at(scope) {
+                return depth;
+            }
+            depth = depth.below(mutator, above);
+            next = held::sender(mutator, above);
+        }
+        unreachable!("internal: a step begins in a scope of the stack")
+    }
 }
 
 /// What a smart step into stops at (`docs/design/debugger.md`, decision
@@ -346,7 +388,7 @@ impl Stepping {
         Stepping {
             action,
             frame: Holder::Left,
-            innermost: None,
+            there: None,
             flooded: HashMap::default(),
             return_point: None,
             after_send: None,
@@ -1309,28 +1351,71 @@ pub(crate) fn carry_into(
     keep_exits(mutator, exits);
 }
 
-/// A frame was just popped otherwise than by a return to its caller's
-/// send (`Continuation::Deliver`), and nothing has been pushed or resumed
-/// since: every frame the step names that lies above the top of the
-/// stack is gone, and every name the step knew it by is `Holder::Left`
-/// from here on, which no activation is; where the innermost frame that was
-/// there when the step began is one, the top is it, or, where the popped frame
-/// returns `to_suspended`, the sender resumed next. Done before
-/// anything takes its place on the stack, since an activation pushed or
-/// resumed there may take its offset, which is all a release build
-/// compares. The popped frame is found by its offset rather than handed
-/// in, so that the return path keeps no handle alive across its pop.
-pub(crate) fn popped(mutator: &mut Mutator<'_>, to_suspended: bool) {
+/// An unwind is about to pop `frame`, the top of the stack: every name the step
+/// knew it by, or one that lay above it, is `Holder::Left` from here on, which
+/// no activation is. Told at the pop and by the frame, before anything takes its
+/// place: a sender that is resumed, or one that stands in machine code and is
+/// written out, may lie where the popped one did or above it, so that the top
+/// says nothing of what was popped afterwards.
+pub(crate) fn popping(mutator: &mut Mutator<'_>, frame: PhysicalFrame) {
+    forget(mutator, |_, scope| !frame.is_above(scope.frame()));
+}
+
+/// The run loop popped a frame otherwise than by a return to its caller's send
+/// (`Continuation::Deliver`), and nothing has been pushed, resumed or written
+/// out since: a frame returned to in machine code is no continuation's but
+/// `Continuation::IntoStanding`'s, which reports nothing. So what the step names
+/// above the top is what was popped, as `popping` has it. The frame is not
+/// handed in, so that the return path keeps no handle alive across its pop.
+pub(crate) fn popped(mutator: &mut Mutator<'_>) {
+    forget(mutator, |heap, scope| heap.lies_above_the_top(scope));
+}
+
+/// The program goes on with the innermost activation there is, and what is
+/// pushed from here on was not there when the step began: where the stack fell
+/// below the innermost that was, the one on top is that one now. Asked wherever
+/// a pop is told of, and at each safepoint a step into takes, which a return
+/// ends at while its request is held.
+pub(crate) fn fell(mutator: &mut Mutator<'_>) {
+    if mutator
+        .stepping
+        .as_ref()
+        .is_some_and(|stepping| stepping.there.is_some())
+    {
+        let depth = Depth::of_the_top(mutator);
+        fell_to(mutator, depth);
+    }
+}
+
+/// `top`, which an unwind arrived at, is about to return to its sender, which
+/// may push again before a safepoint shows the step that the stack fell.
+pub(crate) fn returning(mutator: &mut Mutator<'_>, top: ActivationReference) {
+    if mutator
+        .stepping
+        .as_ref()
+        .is_some_and(|stepping| stepping.there.is_some())
+    {
+        let depth = Depth::of_the_top(mutator);
+        let below = depth.below(mutator, ScopeCursor::standing(top));
+        fell_to(mutator, below);
+    }
+}
+
+/// The stack was as low as `depth`.
+fn fell_to(mutator: &mut Mutator<'_>, depth: Depth) {
+    if let Some(stepping) = &mut mutator.stepping {
+        stepping.there = stepping.there.map(|there| there.min(depth));
+    }
+}
+
+/// Every name the step and its one-shots have for a scope `gone` says was popped
+/// is `Holder::Left` from here on.
+fn forget<'gc>(mutator: &mut Mutator<'gc>, gone: impl Fn(&Heap<'gc>, RunningScope) -> bool) {
+    let heap = &mutator.heap;
     let Some(stepping) = &mut mutator.stepping else {
         return;
     };
-    let heap = &mutator.heap;
-    let gone = |holder: Holder| {
-        matches!(
-            holder,
-            Holder::Running(running) if heap.lies_above_the_top(running)
-        )
-    };
+    let gone = |holder: Holder| matches!(holder, Holder::Running(scope) if gone(heap, scope));
     if gone(stepping.frame) {
         stepping.frame = Holder::Left;
     }
@@ -1351,15 +1436,6 @@ pub(crate) fn popped(mutator: &mut Mutator<'_>, to_suspended: bool) {
         stepping.origin = None;
         stepping.origin_left = true;
     }
-    if let Some(Innermost::Running(position, _)) = stepping.innermost {
-        let top = heap.top_activation().map(|top| heap.position_of(top));
-        if top.is_none_or(|top| position.is_above(top)) {
-            stepping.innermost = match top {
-                _ if to_suspended => Some(Innermost::Resumed),
-                top => top.map(Innermost::interpreted),
-            };
-        }
-    }
     mutator.breakpoints.forget_one_shot_holders(gone);
 }
 
@@ -1379,7 +1455,8 @@ pub(crate) fn popped(mutator: &mut Mutator<'_>, to_suspended: bool) {
 /// starts, says where the program goes on; the step's frame stays
 /// `Holder::Left` until then.
 pub(crate) fn frame_left(mutator: &mut Mutator<'_>, now_on_top: Option<ActivationReference>) {
-    popped(mutator, false);
+    popped(mutator);
+    fell(mutator);
     went_on(mutator, now_on_top);
 }
 
@@ -1879,11 +1956,10 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
     if stepping.action != StepAction::Into {
         return HeldStep::GoOn;
     }
-    // Where the program returned below the innermost frame that was there, what
-    // is pushed from here on may lie at its place and is a push all the same.
-    returned_to(mutator, mutator.heap.position_of(top), top);
+    fell(mutator);
     let standing = ScopeCursor::standing(top);
-    if was_there(mutator, standing) || inline_code_of_step(mutator, standing) {
+    let depth = Depth::of_the_top(mutator);
+    if was_there(mutator, depth) || inline_code_of_step(mutator, standing) {
         return HeldStep::GoOn;
     }
     if rewound_into_factory(mutator, top) {
@@ -2205,6 +2281,7 @@ fn sent_by_step<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> bool 
         return false;
     };
     let stepping_frame = stepping.frame;
+    let mut depth = Depth::found(mutator, top).below(mutator, top);
     let mut next = held::sender(mutator, top);
     while let Some(sender) = next {
         let held = known_holder(mutator, sender);
@@ -2213,36 +2290,24 @@ fn sent_by_step<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> bool 
         {
             return stands_at_aim(mutator, sender);
         }
-        if was_there(mutator, sender)
+        if was_there(mutator, depth)
             || !is_filtered(mutator, &StackFrame::of_scope(&mutator.heap, sender))
         {
             return false;
         }
+        depth = depth.below(mutator, sender);
         next = held::sender(mutator, sender);
     }
     false
 }
 
-/// Whether `scope`, one of the running stack's, was there when the step into in
-/// progress began. So was the stepping frame, which whoever walks down to it asks
-/// for first.
-fn was_there<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
-    let innermost = (mutator.stepping.as_ref()).and_then(|stepping| stepping.innermost);
-    match innermost {
-        // Below a running frame that was there every one was, the suspended
-        // ones included.
-        Some(Innermost::Running(position, number)) => {
-            scope.frame_position(&mutator.heap).is_none_or(|begins| {
-                !begins.is_above(position) && (begins != position || number_of(scope) <= number)
-            })
-        }
-        // Every running frame lies above the suspended ones, and a walk down
-        // those comes to this one first.
-        Some(Innermost::Suspended(key)) => {
-            known_holder(mutator, scope).is_some_and(|held| held.same_frame(Holder::Suspended(key)))
-        }
-        Some(Innermost::Resumed) | None => false,
-    }
+/// Whether an activation at `depth` was there when the step into in progress
+/// began. So was the stepping frame, which whoever walks down to it asks for
+/// first.
+fn was_there(mutator: &Mutator<'_>, depth: Depth) -> bool {
+    (mutator.stepping.as_ref())
+        .and_then(|stepping| stepping.there)
+        .is_some_and(|there| depth <= there)
 }
 
 /// Whether `scope`, a frame of the step standing at its call, sends what
@@ -2411,10 +2476,6 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
     named.extend(stepping.after_send.map(|(holder, _)| holder));
     named.extend(stepping.begun_in);
     named.extend(stepping.origin);
-    let mut innermost = match stepping.innermost {
-        Some(Innermost::Running(position, _)) => Some(position),
-        _ => None,
-    };
     // Walked over the live activations, which alone may be read: a handle
     // the step holds is compared, never read through.
     let mut next = mutator.heap.top_activation();
@@ -2423,86 +2484,31 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
             break;
         }
         next = held::sender(mutator, ScopeCursor::standing(live)).and_then(ScopeCursor::activation);
-        let is_innermost =
-            innermost.is_some_and(|position| !mutator.heap.position_of(live).is_above(position));
         let is_named = named
             .iter()
             .any(|held| held.same_frame(Holder::running(live)));
-        if is_innermost || is_named {
+        if is_named {
             let frame = mutator.heap.reify(live);
             let key = hold(mutator, frame);
             rename(mutator, Holder::running(live), Holder::Suspended(key));
-            if is_innermost && let Some(stepping) = &mut mutator.stepping {
-                stepping.innermost = Some(Innermost::Suspended(key));
-                innermost = None;
-            }
         }
-    }
-}
-
-/// `top` is the innermost of the frames there are, and none that began at `from`
-/// or above it before stands there any more: where the innermost that was there
-/// when the step began did, `top` is that from here on.
-///
-/// `top` stands there for the scopes of one that begins at `from`: itself, or
-/// what a frame of optimized code was made (`rebuilt`).
-fn returned_to(mutator: &mut Mutator<'_>, from: StackPosition, top: ActivationReference) {
-    let onto = mutator.heap.position_of(top);
-    if let Some(stepping) = &mut mutator.stepping
-        && let Some(Innermost::Running(position, _)) = stepping.innermost
-        && !from.is_above(position)
-    {
-        stepping.innermost = Some(Innermost::interpreted(onto));
-    }
-}
-
-/// The frame of optimized code on top, which began at `from`, was made the
-/// interpreter's: `frames`, the innermost first, each with its scope's number.
-/// The methods it inlined begin past where whatever ran above it did, since it
-/// held no more than its code uses, so that by their places alone each would be a
-/// push since (`returned_to`); but where the innermost that was there is one of
-/// its scopes, those further in were pushed since and stay so.
-#[cfg(ns_jit)]
-pub(crate) fn rebuilt(
-    mutator: &mut Mutator<'_>,
-    from: StackPosition,
-    frames: &[(u16, ActivationReference)],
-) {
-    let Some(Innermost::Running(position, number)) =
-        (mutator.stepping.as_ref()).and_then(|stepping| stepping.innermost)
-    else {
-        return;
-    };
-    let was_there = |scope: u16| from != position || scope <= number;
-    if let Some((_, top)) = frames.iter().find(|(scope, _)| was_there(*scope)) {
-        returned_to(mutator, from, *top);
     }
 }
 
 /// `frame`, suspended, was resumed as `activation`: if the step holds it,
 /// every name the step knew it by -- the stepping frame's, its return
-/// point's, its one-shots' -- is `activation` from here on. So is the innermost
-/// frame that was there when the step began, where that is `frame` or was the
-/// one that returned to it.
+/// point's, its one-shots' -- is `activation` from here on. It was counted all
+/// along, and where the one that returned to it was popped it is on top now.
 pub(crate) fn resumed<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: FrameReference<'gc>,
     activation: ActivationReference,
 ) {
-    let key = suspended_key(mutator, frame);
-    let position = mutator.heap.position_of(activation);
-    let Some(stepping) = &mut mutator.stepping else {
+    fell(mutator);
+    let Some(key) = suspended_key(mutator, frame) else {
         return;
     };
-    let is_innermost = match stepping.innermost {
-        Some(Innermost::Suspended(innermost)) => key == Some(innermost),
-        Some(Innermost::Resumed) => true,
-        Some(Innermost::Running(..)) | None => false,
-    };
-    if is_innermost {
-        stepping.innermost = Some(Innermost::interpreted(position));
-    }
-    let Some(key) = key else {
+    let Some(stepping) = &mut mutator.stepping else {
         return;
     };
     stepping.suspended.retain(|(held, _)| *held != key);
@@ -2602,18 +2608,10 @@ fn start<'gc>(
     mutator.stepping = Some(Box::new(Stepping::new(action, returned)));
     let (frame, body) = stepping_frame(mutator, taken_in);
     // Only a step into asks what is a push of its own.
-    let innermost = (action == StepAction::Into).then(|| match top.frame_position(&mutator.heap) {
-        Some(position) => Innermost::Running(position, number_of(top)),
-        None => match holder_of(mutator, top) {
-            Holder::Suspended(key) => Innermost::Suspended(key),
-            Holder::Running(_) | Holder::Left => {
-                unreachable!("internal: a scope that runs has a position")
-            }
-        },
-    });
+    let there = (action == StepAction::Into).then(|| Depth::found(mutator, top));
     if let Some(stepping) = &mut mutator.stepping {
         stepping.frame = frame;
-        stepping.innermost = innermost;
+        stepping.there = there;
     }
     if action == StepAction::Into && body.2.is_none() && !top.is_at(taken_in) {
         see_return_to(mutator, taken_in, frame);

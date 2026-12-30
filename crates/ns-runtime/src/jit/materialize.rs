@@ -894,16 +894,6 @@ pub(crate) fn rebuild<'gc>(
         Held::Block(number) => Found::Block(number),
     };
     let innermost = write_headers(mutator, left, &scopes, &kept.0, found);
-    if mutator.stepping.is_some() {
-        let frames: Vec<(u16, ActivationReference)> = (scopes.iter())
-            .map(|scope| {
-                let registers = register_base.register(u32::from(scope.offset));
-                let header = registers.header(scope.code.argument_count);
-                (scope.number, mutator.heap.machine_activation_at(header))
-            })
-            .collect();
-        stepping::rebuilt(mutator, register_base, &frames);
-    }
     // Before a block is made, whose home's object may be one of them.
     for scope in &scopes {
         let registers = register_base.register(u32::from(scope.offset));

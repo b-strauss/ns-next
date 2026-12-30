@@ -19389,6 +19389,66 @@ mod restarting {
         }
     }
 
+    /// `run` sends `after` in the statement a return forced on its block goes on
+    /// in, so that the one is pushed where the other lay. The block is an
+    /// activation under the reference lowering alone.
+    const PUSHED_AGAIN: &str = indoc! {"
+        class PushedAgain = Object new () (
+          pause = (
+            ^1
+          )
+          bottom = (
+            ^self pause
+          )
+          sure = (
+            ^true
+          )
+          after = (
+            ^20
+          )
+          public run = (
+            ^(self sure ifTrue: [self bottom] ifFalse: [0]) + self after
+          )
+        ) : ()
+    "};
+
+    /// The step an unwind goes on with past a method's reported exit takes the
+    /// next push in the statement the program goes on in for one, though it
+    /// lies where the block forced to return did.
+    // spec: runtime.unwind
+    #[test]
+    fn a_step_past_a_forced_return_stops_in_the_next_push() {
+        let ((end, stood), answer) = stopped_at(
+            PUSHED_AGAIN,
+            Lowering::Reference,
+            "PushedAgain",
+            "^1",
+            |remote| {
+                let bottom = method_breakpoint("PushedAgain", &[], false, "bottom");
+                set_method_breakpoints(remote, vec![bottom]);
+                let id = only_method_breakpoint(&expect_method_breakpoints(remote), true);
+                let value = Some(evaluated(remote, 2, "7"));
+                remote.send(Command::ForceReturn { frame: 2, value });
+                let reason = loop {
+                    match remote.next_event(EVENT_TIMEOUT) {
+                        Some(Event::Continued) => {}
+                        Some(Event::Stopped { reason, .. }) => break reason,
+                        other => panic!("a stop was expected, not {other:?}"),
+                    }
+                };
+                let stood = standing(remote, PUSHED_AGAIN);
+                clear_and_continue(remote, "PushedAgain");
+                (method_end(reason, id), stood)
+            },
+        );
+        assert_eq!(end, "exit");
+        assert_eq!(
+            stood,
+            (String::from("PushedAgain>>after"), String::from("^20"))
+        );
+        assert_eq!(answer, 27);
+    }
+
     ns_runtime::for_each_lowering! {
         /// A forced return without a value answers `nil`.
         fn a_forced_return_without_a_value_answers_nil(lowering) {
@@ -23445,6 +23505,116 @@ mod standing_frames {
                 let mode = (lowering, true, optimizes);
                 assert_eq!(forced_past_an_ensure(mode, run, false), expected);
             }
+        }
+    }
+
+    /// Each `down:` shields the next deeper one, whose shielding method and
+    /// blocks its optimized code holds inline.
+    const NESTED_SHIELDS: &str = indoc! {"
+        class NestedShields = Object new (
+          | log ::= 0. |
+        ) (
+          note: value = (
+            log:: (log * 7 + value) \\\\ 1009.
+            ^value
+          )
+          bottom = (
+            ^1
+          )
+          once: block = (
+            ^(block value: 1) + 1
+          )
+          down: depth = (
+            | answer |
+            answer:: [
+              self once: [:first | | a ::= first. b ::= a + first. |
+                self once: [:second | | c ::= second. d ::= c + b. |
+                  (depth > 0 ifTrue: [self down: depth - 1] ifFalse: [self bottom])
+                    + a + b + c + d]]
+            ] ensure: [self note: depth].
+            ^answer + depth
+          )
+          public run = (
+            log:: 0.
+            ^(self down: 4) * 1009 + log
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `NESTED_SHIELDS` stands while the innermost block of
+    /// its outermost `down:` is started again from the bottom, each `ensure:`
+    /// block on the way stepped over, and what it comes to.
+    fn stepped_through_nested_shields(
+        lowering: Lowering,
+        optimizes: bool,
+    ) -> (Vec<(String, String, String)>, i64) {
+        let (mut interpreter, instance, _) = compiled(NESTED_SHIELDS, lowering);
+        interpreter.set_jit_enabled(optimizes);
+        interpreter.set_stress(StressMode::CompileEarly, optimizes);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let remote = interpreter.attach_debugger();
+        let first = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(31)),
+            ..LineBreakpoint::at_offset(line_start(NESTED_SHIELDS, "^1"))
+        };
+        set_line_breakpoints(&remote, "NestedShields", vec![first]);
+        let (places, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "NestedShields");
+                // Its exit by the unwind is the stop in the first block.
+                let bottom = method_breakpoint("NestedShields", &[], false, "bottom");
+                set_method_breakpoints(remote, vec![bottom]);
+                only_method_breakpoint(&expect_method_breakpoints(remote), true);
+                let (frames, _) = page(remote, 0, 60);
+                let frame = (frames.iter())
+                    .rposition(|frame| frame.name == "NestedShields>>down:")
+                    .expect("the outermost activation")
+                    - 6;
+                let mut places = Vec::new();
+                let mut command = Command::RestartFrame { frame };
+                for _ in 0..6 {
+                    remote.send(command);
+                    command = Command::StepOver;
+                    let reason = loop {
+                        match remote.next_event(EVENT_TIMEOUT) {
+                            Some(Event::Stopped { reason, .. }) => break format!("{reason:?}"),
+                            Some(Event::Continued) => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    };
+                    let (name, statement) = standing(remote, NESTED_SHIELDS);
+                    places.push((reason, name, statement));
+                }
+                set_breakpoints(remote, "NestedShields", Vec::new());
+                expect_breakpoints(remote, "NestedShields");
+                continue_stopped(remote);
+                places
+            },
+            || {
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                    expect_ok(warm, "warm");
+                }
+                interpreter.send(&instance, Symbol::intern("run"), &[])
+            },
+        );
+        let answer = match result {
+            Ok(root) => small_integer(&mut interpreter, &root),
+            Err(_) => -1,
+        };
+        (places, answer)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step in an `ensure:` block an unwind runs goes on with the unwind,
+        /// and is told of each frame popped into machine code that stands below
+        /// before that code's frame is written out, which may lie where the
+        /// popped one did: it stops where it does interpreted.
+        // spec: vm.machine.standing-frames
+        fn a_step_follows_an_unwind_through_the_machine_code_below(lowering) {
+            let interpreted = stepped_through_nested_shields(lowering, false);
+            assert_eq!(stepped_through_nested_shields(lowering, true), interpreted);
         }
     }
 

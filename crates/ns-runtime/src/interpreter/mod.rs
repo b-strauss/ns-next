@@ -3360,7 +3360,7 @@ impl<'gc> Mutator<'gc> {
     /// first, as `vm::finish` resumes it for a return, so that the next top
     /// is the activation the unwind goes on with -- whose `ensure:` block it
     /// runs, or which it arrives at -- as if it had been on the stack all
-    /// along. A step in progress learns of the pop (`stepping::popped`),
+    /// along. A step in progress learns of the pop (`stepping::popping`),
     /// told before a resumed sender can take the popped frame's offset;
     /// where a step whose frame the unwind popped goes on is decided once
     /// the unwind stops popping (`breakpoint::unwind_stopped`), so that no
@@ -3381,14 +3381,11 @@ impl<'gc> Mutator<'gc> {
         passes: Passes,
     ) {
         let into_standing = self.heap.returns_into_standing(top);
-        let popped = self.heap.pop_activation(top);
         let stepping = FOLLOWED && self.stepping.is_some();
-        // Until one of the frames that stand below is the interpreter's, the
-        // top lies below them all, and a step would take each for gone.
-        if stepping && !into_standing {
-            let to_suspended = matches!(popped.then, Continuation::ReturnToSuspended(_));
-            crate::debugger::stepping::popped(self, to_suspended);
+        if stepping {
+            crate::debugger::stepping::popping(self, Heap::physical_frame_of(top));
         }
+        let popped = self.heap.pop_activation(top);
         match popped.then {
             Continuation::ReturnToSuspended(suspended) => {
                 let ReturnToSuspended { sender, then } = *suspended;
@@ -3399,9 +3396,9 @@ impl<'gc> Mutator<'gc> {
         }
         if into_standing {
             crate::jit::held::uncover(self, passes);
-            if stepping {
-                crate::debugger::stepping::popped(self, false);
-            }
+        }
+        if stepping {
+            crate::debugger::stepping::fell(self);
         }
         self.release_depth_reserve_if_ended();
     }

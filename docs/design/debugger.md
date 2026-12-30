@@ -4384,17 +4384,23 @@ step taken in an inlined block steps in the block's creator, and the frames
 between the two, the receiver's `ifTrue:` among them, and what they send to are
 not the step's. A frame that runs a flooded block stands for the stepping
 frame's inline code and is no push, nor is a frame that was on the stack when
-the step began. One frame says that of all of them, the innermost
-(`stepping::Innermost`), by its place on the stack or, suspended, by its frame
-object: every frame at or below it was there, and it is the top once the program
-returned below it, so that a frame the stepping frame pushes later at its place
-is a push. A frame of optimized code that is made the interpreter's once what
-ran above it returned lays the methods it inlined past the place that was named.
-Where that whole frame was there, the innermost of them is the one named from
-there on; where the innermost there was one of its scopes, the place holds that
-scope's number, and the methods inlined further in are pushes since
-(`stepping::rebuilt`;
-`a_step_out_of_a_block_stops_in_the_handler_around_its_maker`). So a step begins,
+the step began. One number says that of all of them: how deep the innermost of
+them lies, counted from the outermost activation (`stepping::Depth`), as HotSpot
+numbers the frames whose pop an agent asked for (`JvmtiFramePop`,
+`jvmtiEnvThreadState.hpp`). It is the depth count, which every push raises and
+every return lowers wherever it is made, a suspended activation counted all
+along and an inlined scope wherever the stack is looked at; a block the depth
+limit exempts, which shares its maker's count, lies one deeper than that one.
+What lies deeper is a push since, and once the stack fell below that depth the
+top's takes its place (`stepping::fell`), so that a frame the stepping frame
+pushes later is a push. A step never tells it by where a frame lies: a scope
+that optimized code inlined has no place until its frame is written out, and
+that may then reach past one popped before
+(`a_step_out_of_a_block_stops_in_the_handler_around_its_maker`,
+`a_step_past_a_forced_return_stops_in_the_next_push`). For the same reason a
+frame an unwind pops is told to the step at the pop and by its name
+(`stepping::popping`), not found afterwards above the top
+(`a_step_follows_an_unwind_through_the_machine_code_below`). So a step begins,
 and knows a push, without walking the frames between, however many they are
 (`a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`). A
 flooded block, or the stepping frame itself, is known suspended as it is running

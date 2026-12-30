@@ -469,9 +469,12 @@ impl<'gc> ReadScope<'_, 'gc> {
         (self.frame.registers).register(u32::from(self.scope.offset()))
     }
 
-    /// Where the frame it runs in begins.
-    pub(crate) fn frame_position(self) -> StackPosition {
-        self.frame.registers
+    /// Whether the depth limit counts it, as its frame's prologue noted for a
+    /// block, the one kind of body that may be exempt.
+    pub(crate) fn is_counted(self) -> bool {
+        !self.running.is_own()
+            || !self.runs_a_block()
+            || self.heap.walked_counts(self.running.frame())
     }
 
     /// Its activation where the run loop pushed its frame and it is the frame's

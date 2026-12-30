@@ -1064,7 +1064,7 @@ mod tests {
     /// words `platform_choices` finds in it, and why no test left out reaches
     /// one. The count makes a further choice in such a file a decision of its own:
     /// whoever adds one says here why the reason covers it.
-    const CHOOSING: [(&str, usize, &str); 5] = [
+    const CHOOSING: [(&str, usize, &str); 4] = [
         (
             "ns-analyzer/src/file_uri.rs",
             1,
@@ -1080,11 +1080,6 @@ mod tests {
             1,
             "`serve_commands_under_standing_frames`, which only the safepoint below frames of \
              machine code calls (`interpreter/safepoint.rs`)",
-        ),
-        (
-            "ns-runtime/src/debugger/stepping.rs",
-            1,
-            "`rebuilt`, which only the exit of optimized code calls (`jit/materialize.rs`)",
         ),
         (
             "ns-tooling/src/processor.rs",
