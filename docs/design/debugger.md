@@ -4389,10 +4389,13 @@ the step began. One frame says that of all of them, the innermost
 object: every frame at or below it was there, and it is the top once the program
 returned below it, so that a frame the stepping frame pushes later at its place
 is a push. A frame of optimized code that is made the interpreter's once what
-ran above it returned lays the methods it inlined past the place that was named,
-and the innermost of them is the one named from there on
-(`stepping::returned_to`). So a step begins, and knows a push, without walking
-the frames between, however many they are
+ran above it returned lays the methods it inlined past the place that was named.
+Where that whole frame was there, the innermost of them is the one named from
+there on; where the innermost there was one of its scopes, the place holds that
+scope's number, and the methods inlined further in are pushes since
+(`stepping::rebuilt`;
+`a_step_out_of_a_block_stops_in_the_handler_around_its_maker`). So a step begins,
+and knows a push, without walking the frames between, however many they are
 (`a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`). A
 flooded block, or the stepping frame itself, is known suspended as it is running
 (`a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation`).

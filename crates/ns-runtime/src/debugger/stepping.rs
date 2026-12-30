@@ -240,14 +240,30 @@ pub(crate) struct Stepping {
 /// the one it steps in: what lies above it was pushed since.
 #[derive(Clone, Copy)]
 enum Innermost {
-    /// It runs and begins here. The frame itself may be gone and another
+    /// It runs and begins at the first, `scope` its number in the copy its
+    /// frame runs: the scopes it inlined begin where it does, and were pushed
+    /// since. The frame itself may be gone and another
     /// lie there or below, before the step has seen the top: that one's sender
     /// was there, so what it sends is no more the step's than its own push.
-    Running(StackPosition),
+    Running(StackPosition, u16),
     /// It is suspended into the frame the step holds by this key.
     Suspended(u32),
     /// It was popped, and its sender, which is suspended, is resumed next.
     Resumed,
+}
+
+impl Innermost {
+    /// The frame of the interpreter's that begins at `position`.
+    fn interpreted(position: StackPosition) -> Innermost {
+        Innermost::Running(position, RunningScope::OWN)
+    }
+}
+
+/// The number of `scope`, one that runs, in the copy its frame runs.
+fn number_of(scope: ScopeCursor<'_>) -> u16 {
+    scope
+        .named()
+        .map_or(RunningScope::OWN, RunningScope::number)
 }
 
 /// What a smart step into stops at (`docs/design/debugger.md`, decision
@@ -1335,12 +1351,12 @@ pub(crate) fn popped(mutator: &mut Mutator<'_>, to_suspended: bool) {
         stepping.origin = None;
         stepping.origin_left = true;
     }
-    if let Some(Innermost::Running(position)) = stepping.innermost {
+    if let Some(Innermost::Running(position, _)) = stepping.innermost {
         let top = heap.top_activation().map(|top| heap.position_of(top));
         if top.is_none_or(|top| position.is_above(top)) {
             stepping.innermost = match top {
                 _ if to_suspended => Some(Innermost::Resumed),
-                top => top.map(Innermost::Running),
+                top => top.map(Innermost::interpreted),
             };
         }
     }
@@ -2215,9 +2231,11 @@ fn was_there<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
     match innermost {
         // Below a running frame that was there every one was, the suspended
         // ones included.
-        Some(Innermost::Running(position)) => scope
-            .frame_position(&mutator.heap)
-            .is_none_or(|begins| !begins.is_above(position)),
+        Some(Innermost::Running(position, number)) => {
+            scope.frame_position(&mutator.heap).is_none_or(|begins| {
+                !begins.is_above(position) && (begins != position || number_of(scope) <= number)
+            })
+        }
         // Every running frame lies above the suspended ones, and a walk down
         // those comes to this one first.
         Some(Innermost::Suspended(key)) => {
@@ -2394,7 +2412,7 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
     named.extend(stepping.begun_in);
     named.extend(stepping.origin);
     let mut innermost = match stepping.innermost {
-        Some(Innermost::Running(position)) => Some(position),
+        Some(Innermost::Running(position, _)) => Some(position),
         _ => None,
     };
     // Walked over the live activations, which alone may be read: a handle
@@ -2426,22 +2444,38 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
 /// or above it before stands there any more: where the innermost that was there
 /// when the step began did, `top` is that from here on.
 ///
-/// `from` is where `top` itself begins, or, where a frame of optimized code was
-/// made the interpreter's, `top` the last of those it stands for, where that
-/// frame did. The methods it inlined begin past where whatever ran above it did,
-/// since it held no more than its code uses, so that by their places alone each
-/// would be a push since.
-pub(crate) fn returned_to(
-    mutator: &mut Mutator<'_>,
-    from: StackPosition,
-    top: ActivationReference,
-) {
+/// `top` stands there for the scopes of one that begins at `from`: itself, or
+/// what a frame of optimized code was made (`rebuilt`).
+fn returned_to(mutator: &mut Mutator<'_>, from: StackPosition, top: ActivationReference) {
     let onto = mutator.heap.position_of(top);
     if let Some(stepping) = &mut mutator.stepping
-        && let Some(Innermost::Running(position)) = &mut stepping.innermost
-        && !from.is_above(*position)
+        && let Some(Innermost::Running(position, _)) = stepping.innermost
+        && !from.is_above(position)
     {
-        *position = onto;
+        stepping.innermost = Some(Innermost::interpreted(onto));
+    }
+}
+
+/// The frame of optimized code on top, which began at `from`, was made the
+/// interpreter's: `frames`, the innermost first, each with its scope's number.
+/// The methods it inlined begin past where whatever ran above it did, since it
+/// held no more than its code uses, so that by their places alone each would be a
+/// push since (`returned_to`); but where the innermost that was there is one of
+/// its scopes, those further in were pushed since and stay so.
+#[cfg(ns_jit)]
+pub(crate) fn rebuilt(
+    mutator: &mut Mutator<'_>,
+    from: StackPosition,
+    frames: &[(u16, ActivationReference)],
+) {
+    let Some(Innermost::Running(position, number)) =
+        (mutator.stepping.as_ref()).and_then(|stepping| stepping.innermost)
+    else {
+        return;
+    };
+    let was_there = |scope: u16| from != position || scope <= number;
+    if let Some((_, top)) = frames.iter().find(|(scope, _)| was_there(*scope)) {
+        returned_to(mutator, from, *top);
     }
 }
 
@@ -2463,10 +2497,10 @@ pub(crate) fn resumed<'gc>(
     let is_innermost = match stepping.innermost {
         Some(Innermost::Suspended(innermost)) => key == Some(innermost),
         Some(Innermost::Resumed) => true,
-        Some(Innermost::Running(_)) | None => false,
+        Some(Innermost::Running(..)) | None => false,
     };
     if is_innermost {
-        stepping.innermost = Some(Innermost::Running(position));
+        stepping.innermost = Some(Innermost::interpreted(position));
     }
     let Some(key) = key else {
         return;
@@ -2569,7 +2603,7 @@ fn start<'gc>(
     let (frame, body) = stepping_frame(mutator, taken_in);
     // Only a step into asks what is a push of its own.
     let innermost = (action == StepAction::Into).then(|| match top.frame_position(&mutator.heap) {
-        Some(position) => Innermost::Running(position),
+        Some(position) => Innermost::Running(position, number_of(top)),
         None => match holder_of(mutator, top) {
             Holder::Suspended(key) => Innermost::Suspended(key),
             Holder::Running(_) | Holder::Left => {

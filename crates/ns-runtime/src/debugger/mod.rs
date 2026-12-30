@@ -513,6 +513,13 @@ impl StressReader {
                         let evaluated: Vec<(String, Option<ValueDescription>)> = variables
                             .iter()
                             .filter_map(|variable| match &variable.value {
+                                // An evaluation of it would compute it,
+                                // before the program does.
+                                VariableValue::Shown(value)
+                                    if value.class_name == "FutureImplementation" =>
+                                {
+                                    None
+                                }
                                 VariableValue::Shown(value) => {
                                     Some((variable.name.clone(), Some(value.clone())))
                                 }

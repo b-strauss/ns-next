@@ -260,8 +260,8 @@ impl RunningScope {
         self.frame
     }
 
-    /// Its number in the copy the frame runs.
-    #[cfg(ns_jit)]
+    /// Its number in the copy the frame runs, greater than that of every scope
+    /// it was inlined into.
     pub(crate) fn number(self) -> u16 {
         self.scope
     }
