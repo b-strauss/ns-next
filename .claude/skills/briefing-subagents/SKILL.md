@@ -98,6 +98,8 @@ below that applies:
     runs under a limit of its own, `timeout --kill-after=10 <seconds>`, about
     ten times what it should take: when a command is moved to the background
     or its shell ends, what it started runs on, and nothing else stops it.
+    On Windows `timeout` ends the program it started and not that one's
+    children, so it stands before the test binary, never before `cargo`.
     Before the subagent reports, it lists the processes it started that still
     run, those whose parent is gone too, and ends them, its own only.
 
