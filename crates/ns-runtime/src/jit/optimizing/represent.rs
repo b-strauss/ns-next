@@ -823,9 +823,14 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
     let count = splits.len();
     shift_blocks(graph, head, count);
     let moved_head = BlockId::of_index(head + count);
-    let (scope, program_counter, stands_at) = {
+    let (scope, program_counter, stands_at, way) = {
         let block = &graph.blocks[head];
-        (block.scope, block.program_counter, block.stands_at)
+        (
+            block.scope,
+            block.program_counter,
+            block.stands_at,
+            block.way,
+        )
     };
     let mut inserted = Vec::with_capacity(count);
     for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
@@ -838,6 +843,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
                 scope,
                 program_counter,
                 stands_at,
+                way,
                 phis: Vec::new(),
                 nodes,
                 end: End::Jump(moved_head),
@@ -1918,6 +1924,7 @@ mod tests {
             scope: ScopeId::ROOT,
             program_counter: 0,
             stands_at: (ScopeId::ROOT, 0),
+            way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
             nodes,
             end,
@@ -2362,6 +2369,7 @@ mod tests {
             scope: ScopeId::ROOT,
             program_counter: step_starts.first().map_or(0, |(_, counter)| *counter),
             stands_at: (ScopeId::ROOT, 0),
+            way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
             nodes,
             end,

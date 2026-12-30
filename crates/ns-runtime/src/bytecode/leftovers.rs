@@ -337,6 +337,11 @@ fn join_into(
 pub(crate) struct SortedRanges(Vec<Range<u16>>);
 
 impl SortedRanges {
+    /// No register.
+    pub(crate) const fn none() -> SortedRanges {
+        SortedRanges(Vec::new())
+    }
+
     /// The registers of `ranges`, which may lie in any order and overlap.
     pub(crate) fn from_ranges(mut ranges: Vec<Range<u16>>) -> SortedRanges {
         ranges.retain(|range| !range.is_empty());

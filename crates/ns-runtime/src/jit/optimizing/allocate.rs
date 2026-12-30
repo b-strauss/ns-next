@@ -1407,7 +1407,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// description names there and where that is.
     fn point(&mut self, position: u32, block: BlockId, kind: PointKind) {
         let unnamed = Rc::clone(&self.intervals.unnamed[self.allocation.points.len()]);
-        let shared = &self.graph.shared;
+        let shared = self.graph.shared_in(block);
         let end = u16::try_from(self.intervals.register_count).unwrap_or(u16::MAX);
         let registers = (unnamed.on_every_way().outside(0..end))
             .filter(|register| !shared.contains(*register))
@@ -1532,7 +1532,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         let node = &graph.block(block).nodes[index];
         // A `Copy` says which value a register is bound to and does nothing.
         if let Node::Copy { .. } = node {
-            self.bindings.bind(node, &graph.shared);
+            self.bindings.bind(node, graph.shared_in(block));
             return;
         }
         let use_position = self.positions().node_use(block, index);
@@ -1540,7 +1540,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         self.free_dead(use_position);
         if let Node::Frame { .. } = node {
             self.frame_node(block, index, use_position);
-            self.bindings.bind(node, &graph.shared);
+            self.bindings.bind(node, graph.shared_in(block));
             return;
         }
         let mut moves = Vec::new();
@@ -1606,7 +1606,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             };
             self.record(value, definition, location);
         }
-        self.bindings.bind(node, &graph.shared);
+        self.bindings.bind(node, graph.shared_in(block));
     }
 
     /// The frame node at `index` of `block`: every value that lives past it

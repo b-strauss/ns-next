@@ -306,7 +306,7 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
             {
                 enters(&bindings, *id, fallback)?;
             }
-            super::liveness::bind(&mut bindings, node, &graph.shared);
+            super::liveness::bind(&mut bindings, node, graph.shared_in(*id));
         }
         for successor in block.end.successors() {
             enters(&bindings, *id, successor)?;
@@ -1040,6 +1040,7 @@ mod tests {
                 crate::jit::optimizing::graph::ScopeId::ROOT,
                 program_counter,
             ),
+            way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
             nodes,
             end,

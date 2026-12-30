@@ -81,8 +81,8 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, Graph, GraphScope,
-    HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind, Standing,
-    StepStarts, ValueId, ValueKind, nilled_at, unnamed_at,
+    HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, Retention, ScopeId, SizedKind,
+    Standing, StepStarts, ValueId, ValueKind, WayId, nilled_at, unnamed_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
@@ -1212,10 +1212,19 @@ impl<'snapshot> Flat<'snapshot> {
     /// compile.
     fn name_registers(&mut self, retaining: bool, mut left: RangesLeft) -> Result<(), Refusal> {
         let stretches = stretches_of_chains(&self.graph_scopes);
+        let retention = |id: ScopeId| {
+            let decides = self.graph_scopes[id.0 as usize].notes_retained()
+                || (retaining && id == ScopeId::ROOT);
+            if decides {
+                Retention::ByRun
+            } else {
+                Retention::None
+            }
+        };
         self.unnamed = (self.steps.iter())
             .map(|step| {
                 let place = stands_at_of(&self.graph_scopes, step);
-                let unnamed = unnamed_at(&self.graph_scopes, retaining, place, Standing::Before);
+                let unnamed = unnamed_at(&self.graph_scopes, &retention, place, Standing::Before);
                 // The step's own copy, which goes with the build, and past it
                 // the four sets each of its interrupt points keeps, mostly one
                 // (`liveness::UnnamedThere`), with the stretches that have
@@ -3036,6 +3045,7 @@ impl<'flat> Builder<'flat> {
                 scope: shape.scope,
                 program_counter: shape.program_counter,
                 stands_at: self.flat.stands_at(shape.top),
+                way: WayId::default(),
                 phis: Vec::new(),
                 nodes: Vec::new(),
                 end: End::Frame,

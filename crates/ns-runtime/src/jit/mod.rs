@@ -9914,7 +9914,8 @@ fn switch_refusal<'gc>(
     // registers it names while the copy runs, and which only the copy's own
     // return can keep them for: past it nothing reads the frame.
     if chain.iter().zip(&facts.scopes).any(|(activation, scope)| {
-        held::keeps_registers(mutator, *activation) && !scope.decides_retention
+        held::keeps_registers(mutator, *activation)
+            && scope.retention == optimizing::graph::Retention::None
     }) || (reified && !body.takes_reified(held::keeps_registers(mutator, physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);

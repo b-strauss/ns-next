@@ -283,11 +283,12 @@ fn compile_planned(
     let mut graph = build::build_inlined_copy(tree, plan, speculation)?;
     body.reifies = graph.reifying;
     let first_copied = snapshot.facts.argument_count + crate::bytecode::HEADER_REGISTERS;
+    let shared_at_entry = graph.shared_in(graph::BlockId(0));
     body.copied_into_the_frame = (0..snapshot.facts.copied_count)
-        .filter(|position| graph.shared.contains(first_copied + position))
+        .filter(|position| shared_at_entry.contains(first_copied + position))
         .collect();
     body.entered_nil = (first_copied + snapshot.facts.copied_count..snapshot.facts.local_count)
-        .filter(|register| graph.shared.contains(*register))
+        .filter(|register| shared_at_entry.contains(*register))
         .collect();
     represent::choose_representations(&mut graph, speculation);
     #[cfg(all(test, debug_assertions))]

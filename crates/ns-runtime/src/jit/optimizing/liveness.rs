@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
 
-use super::graph::{BlockId, End, Graph, Node, ScopeId, Standing, ValueId};
+use super::graph::{BlockId, End, Graph, Node, ScopeId, Standing, ValueId, WayId};
 use super::tries::{BindingMap, BindingMaps, ValueSet, ValueSets};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
@@ -425,14 +425,15 @@ pub(crate) fn entry_bindings(
         // reads: a way back may bring it another value than the ways before.
         // Elsewhere one stays bound, and no point names it.
         if positions.is_reached_again(graph, *block) {
-            let (scope, program_counter) = graph.block(*block).stands_at;
-            let unnamed = graph.unnamed_at(scope, program_counter, Standing::Before);
+            let head = graph.block(*block);
+            let unnamed = graph.unnamed_at(head.way, head.stands_at, Standing::Before);
             entry = maps.without(entry, &unnamed);
         }
+        let shared = graph.shared_in(*block);
         for phi in &graph.block(*block).phis {
             if let Some(register) = phi.register {
                 debug_assert!(
-                    !graph.shared.contains(register),
+                    !shared.contains(register),
                     "internal: a register blocks share has no phi"
                 );
                 maps.set(&mut entry, register, Some(phi.value));
@@ -454,7 +455,7 @@ pub(crate) fn entry_bindings(
             {
                 leave(fallback, &mut bindings);
             }
-            bindings.bind(node, &graph.shared);
+            bindings.bind(node, shared);
         }
         for successor in graph.block(*block).end.successors() {
             leave(successor, &mut bindings);
@@ -654,6 +655,16 @@ pub(crate) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (Scope
     }
 }
 
+/// The way the frame stands on at the interrupt point `kind` of `block`: its
+/// block's, or, at a poll, that of the loop's head it goes on at.
+pub(crate) fn way_at(graph: &Graph, block: BlockId, kind: PointKind) -> WayId {
+    let block = match kind {
+        PointKind::Frame { .. } | PointKind::Trap { .. } => block,
+        PointKind::Poll => poll_target(graph, block).expect("internal: a poll's block jumps back"),
+    };
+    graph.block(block).way
+}
+
 /// What an interrupt point leaves out where its instruction runs again and,
 /// for a frame node that calls, where its callee delivers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,6 +687,7 @@ impl UnnamedThere {
 /// liveness keeps no value for and the descriptions list none of.
 pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> UnnamedThere {
     let (scope, program_counter, _) = point_of(graph, block, kind);
+    let way = way_at(graph, block, kind);
     let calls = match kind {
         PointKind::Frame { node } => match &graph.block(block).nodes[node] {
             Node::Frame { instruction, .. } => instruction.calls(),
@@ -684,8 +696,8 @@ pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> U
         PointKind::Poll | PointKind::Trap { .. } => false,
     };
     let unnamed = |standing| Unnamed {
-        entirely: graph.unnamed_at(scope, program_counter, standing),
-        unless_retained: graph.unneeded_at(scope, program_counter, standing, None),
+        entirely: graph.unnamed_at(way, (scope, program_counter), standing),
+        unless_retained: graph.unneeded_at(way, (scope, program_counter), standing, None),
     };
     UnnamedThere {
         before: unnamed(Standing::Before),
@@ -716,6 +728,7 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
     let mut bindings = BoundRegisters::new(register_count);
     for block in order {
         bindings.enter(&entry_bindings, *block);
+        let shared = graph.shared_in(*block);
         let reads = &mut reads[block.index()];
         let mut name = |bindings: &BoundRegisters, there: UnnamedThere, position: u32| {
             let ways = std::iter::once((&there.before, position))
@@ -725,7 +738,7 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
                     let Some(value) = bindings.get(register) else {
                         continue;
                     };
-                    if graph.shared.contains(register) {
+                    if shared.contains(register) {
                         continue;
                     }
                     let (needed, last) = &mut last_named[value.index()];
@@ -772,7 +785,7 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
             if node.calls_leaf() {
                 leaf_calls.push(position);
             }
-            bindings.bind(node, &graph.shared);
+            bindings.bind(node, shared);
         }
         let end_use = positions.end_use(*block);
         if let Some(value) = graph.block(*block).end.uses() {
@@ -1278,7 +1291,7 @@ pub(crate) mod tests {
                 for (register, bound) in (0..).zip(bindings) {
                     if let Some(value) = bound
                         && !way.entirely.contains(register)
-                        && !graph.shared.contains(register)
+                        && !graph.shared_in(block).contains(register)
                     {
                         let need = if way.unless_retained.contains(register) {
                             Need::Retained
@@ -1316,7 +1329,7 @@ pub(crate) mod tests {
                     let point = (block, PointKind::Trap { node: Some(index) }, position);
                     named(graph, point, &bindings, &mut reads);
                 }
-                bind(&mut bindings, node, &graph.shared);
+                bind(&mut bindings, node, graph.shared_in(block));
             }
             let position = positions.end_use(block);
             reads.extend(
@@ -1752,6 +1765,7 @@ pub(crate) mod tests {
             scope: ScopeId::ROOT,
             program_counter: number,
             stands_at: (ScopeId::ROOT, number),
+            way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
             nodes: (0..values)
                 .filter(|_| number == 0)
