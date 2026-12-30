@@ -891,7 +891,7 @@ pub(crate) fn rebuild<'gc>(
         Held::Double(number) => Found::Word(boxes[number]),
         Held::Block(number) => Found::Block(number),
     };
-    let innermost = write_headers(mutator, left, &scopes, &kept.0.classes, found);
+    let innermost = write_headers(mutator, left, &scopes, &kept.0, found);
     // Before a block is made, whose home's object may be one of them.
     for scope in &scopes {
         let registers = register_base.register(u32::from(scope.offset));
@@ -1288,13 +1288,14 @@ pub(super) fn complete_header(
 /// frame `left` itself, each at the program counter it stopped at and with its
 /// receiver and the closure it runs as `found` says, an inlined one's current
 /// class found, which optimized code computes only before a frame node of the
-/// scope, but for those `kept_classes` has; and makes each the stack's.
+/// scope, but for those `kept` has, as it may the guard; and makes each the
+/// stack's.
 /// Answers the innermost.
 fn write_headers(
     mutator: &mut Mutator<'_>,
     left: &LeftFrame<'_>,
     scopes: &[ScopeRead<'_>],
-    kept_classes: &[(u16, u64)],
+    kept: &KeptOfScopes,
     found: impl Fn(Held) -> Found,
 ) -> ActivationReference {
     // A block's word holds `nil` until it is made.
@@ -1317,7 +1318,7 @@ fn write_headers(
         let Some(inlined) = scope.inlined else {
             // Of a frame set apart, whose own words no collection followed, the
             // one kept, and otherwise the one the frame's call wrote.
-            if let Some(class) = kept_class(mutator, RunningScope::OWN, kept_classes) {
+            if let Some(class) = kept_class(mutator, RunningScope::OWN, &kept.classes) {
                 mutator.heap.set_walked_current_class(frame, class);
                 if !matches!(left.header, FrameHeader::Unwritten { .. })
                     && let Some(entry) = mutator.heap.top_activation()
@@ -1354,7 +1355,7 @@ fn write_headers(
             Found::Word(bits) => ClassedReceiver::Word(bits),
             Found::Block(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
         };
-        let class = kept_class(mutator, scope.number, kept_classes)
+        let class = kept_class(mutator, scope.number, &kept.classes)
             .unwrap_or_else(|| scope_class(mutator, classed, inlined.class, &classes));
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
@@ -1384,13 +1385,19 @@ fn write_headers(
         if scope.retains {
             mutator.heap.retain_registers(activation);
         }
+        let guard = kept.guards.get(&scope.number);
+        if let Some((guard, level)) = guard {
+            mutator
+                .heap
+                .record_guard_and_level(activation, *guard, *level);
+        }
         // The frame's write recorded the entered level of the class it
         // found in the header: the class written above, never one a
         // callee that ran on these slots left. No program compiled from
         // source inlines a scope addressing its own slots, so only this
         // says the order holds for an image's.
         #[cfg(debug_assertions)]
-        if scope.code.addresses_own_slots {
+        if scope.code.addresses_own_slots && guard.is_none() {
             debug_assert_eq!(
                 mutator.heap.walked_entered_level(frame),
                 mutator

@@ -10,9 +10,11 @@ use super::leaving::{AtSafepoint, SEEN, SeenBody};
 use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Ran, Subject, a_stress_mode_is_on, expect_ok};
 use super::{BodyState, Tier};
-use crate::bytecode::CompiledCode;
+use crate::bytecode::{CompiledCode, Instruction, Literal};
+use crate::heap::ClassReference;
 use crate::interpreter::inline_cache::MethodSide;
-use crate::interpreter::method_code;
+use crate::interpreter::{Mutator, method_code};
+use crate::mixin::MethodEntry;
 use crate::{Lowering, Symbol};
 
 /// `nested:kind:` stands several times in recursion, across a call too heavy
@@ -89,6 +91,211 @@ const NESTED: &str = indoc! {"
       )
     ) : ()
 "};
+
+/// `outer:` of a `Lower` inlines `store:`, which `doctored_stores` has store
+/// 99 into the first slot its class declares and 77 into the second. Between the
+/// two `change`, which a test keeps from machine code, does what `how` says: 1
+/// installs an edit that swaps the two slots, 2 one that changes a method alone,
+/// 3 forwards the receiver to an instance of another class with two slots, and 0
+/// nothing; all but the last then have the old space collected. `run:` answers the two slots' digits, and 7 before them where the
+/// second store was refused.
+const OWN_SLOTS_CHANGED_ABOVE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        mirror ::= nil.
+        how ::= 0.
+        lower ::= nil.
+        refused ::= 0.
+      |
+    ) (
+      class Lower = Object new (
+        | public first ::= 1. public second ::= 2. |
+      ) (
+        public plain = (
+          ^1
+        )
+        store: subject = (
+          | stored |
+          stored:: 99.
+          subject change.
+          stored:: 77.
+          ^stored
+        )
+        public outer: subject = (
+          ^(self store: subject) + 0
+        )
+      )
+
+      class Other = Object new (
+        | public first ::= 3. public second ::= 4. |
+      ) ()
+
+      installSwapped = (
+        | builder |
+        builder:: (ClassMirror reflecting: Lower) mixin declaration asBuilder.
+        builder header source: 'class Lower = Object new (| public second ::= 2. public first ::= 1. |)'.
+        builder install.
+        ^0
+      )
+
+      installMethod = (
+        | builder |
+        builder:: (ClassMirror reflecting: Lower) mixin declaration asBuilder.
+        builder instanceSide methods addFromSource: 'public plain = (^2)'.
+        builder install.
+        ^0
+      )
+
+      forward = (
+        mirror
+          elementsOf: {lower}
+          forwardIdentityToElementsOf: {Other new}
+          ifFail: [refused:: 9].
+        ^0
+      )
+
+      public change = (
+        how = 1 ifTrue: [self installSwapped].
+        how = 2 ifTrue: [self installMethod].
+        how = 3 ifTrue: [self forward].
+        how = 0 ifFalse: [self collect].
+        ^0
+      )
+
+      collect = (
+        | index ::= 0. last |
+        2 timesRepeat: [
+          last:: (Array new: 400000) size.
+          index:: 0.
+          [index < 20] whileTrue: [
+            last:: {index. index}.
+            index:: index + 1.
+          ].
+        ].
+        ^last
+      )
+
+      public take: handed = (
+        mirror:: handed.
+        ^0
+      )
+
+      public run: what = (
+        how:: what.
+        refused:: 0.
+        lower:: Lower new.
+        [lower outer: self] on: Error do: [:error | refused:: 7].
+        ^refused * 10000 + (lower first * 100) + lower second
+      )
+    ) : ()
+"};
+
+/// Has `store:` of `OWN_SLOTS_CHANGED_ABOVE`'s `Lower`, whose class `class` is
+/// the module's, store what it loads into its own slots, as only an image's code
+/// does out of an initializer.
+fn doctored_stores<'gc>(mutator: &mut Mutator<'gc>, class: ClassReference<'gc>) {
+    let selector = Symbol::intern("store:");
+    let application = mutator.heap.class_application(class).expect("a class");
+    let (root, superclass) = (application.mixin.clone(), application.superclass.clone());
+    let nested = (mutator.heap.nested_mixins(&root).iter())
+        .map(|nested| {
+            // Each is a declaration of the module made here, not of the one loaded.
+            let copy = Rc::new((**nested).clone().with_declared_nested(Vec::new()));
+            if nested.name.as_str() != "Lower" {
+                return copy;
+            }
+            let mut method = (**nested.compiled_method(selector).expect("`store:`")).clone();
+            let mut instructions = Vec::new();
+            for instruction in method.code.instructions() {
+                instructions.push(instruction.clone());
+                let Instruction::LoadLiteral {
+                    destination,
+                    literal: Literal::SmallInteger(number @ (99 | 77)),
+                } = instruction
+                else {
+                    continue;
+                };
+                instructions.push(Instruction::InitializeSlot {
+                    source: destination,
+                    own_index: u32::from(number == 77),
+                });
+            }
+            let end = instructions.len();
+            assert_eq!(end, method.code.instructions().len() + 2, "both stores");
+            let mut code = CompiledCode::new(
+                method.code.kind,
+                instructions,
+                method.code.argument_count,
+                method.code.register_count,
+                method.code.copied_count,
+                vec![(0, 0..end)],
+                method.code.source,
+            );
+            code.local_count = method.code.local_count;
+            method.code = Rc::new(code);
+            let mut lower = Rc::unwrap_or_clone(copy);
+            let method = MethodEntry::Compiled(Rc::new(method));
+            lower.methods.insert(selector, method);
+            Rc::new(lower)
+        })
+        .collect();
+    let doctored = Rc::new((*root).clone().with_declared_nested(nested));
+    let application = mutator.apply_mixin(&doctored, superclass.as_ref());
+    assert!(mutator.heap.class_set_application(class, application));
+}
+
+crate::for_each_lowering! {
+    /// An inlined scope that addresses its own slots, whose class's slots are
+    /// replaced above its frame while that stands, goes on with the guard and
+    /// the level it was entered at: a store into a slot that moved is refused as
+    /// the interpreter's is, never made in the other's place, and so where the
+    /// frame was set apart before, and where a collection reclaimed ids since.
+    // spec: vm.machine.exit-writes-every-scope
+    // spec: vm.machine.own-slot-access-guarded
+    // spec: vm.dispatch.slot-guard-checked
+    fn an_inlined_scope_keeps_the_guard_of_its_own_slots(lowering) {
+        let subject = |jit| {
+            let source = OWN_SLOTS_CHANGED_ABOVE;
+            let mut subject = Subject::doctored(source, lowering, true, doctored_stores);
+            subject.interpreter.set_jit_enabled(jit);
+            let mirror = subject.interpreter.enter(|mutator| {
+                let mirror = mutator.vm_mirror();
+                mutator.stash(mirror)
+            });
+            let instance = &subject.instance;
+            let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
+            expect_ok(handed, "take:");
+            body(&mut subject, "change").jit.refuse();
+            subject.warm("run:", 0, 9977);
+            subject
+        };
+        for (how, expected) in [(1, 79_902), (2, 9_977), (3, 70_304)] {
+            for collecting in [false, true] {
+                let answered = [false, true].map(|jit| {
+                    let mut subject = subject(jit);
+                    let mode = StressMode::CollectHeap;
+                    if collecting {
+                        subject.interpreter.set_stress(mode, true);
+                    }
+                    let read = subject.send("run:", how);
+                    (read.answer, read.before, read.after)
+                });
+                let [(interpreted, ..), (ran, before, after)] = answered;
+                assert_eq!(interpreted, expected, "{how}, {collecting}");
+                assert_eq!(ran, expected, "{how}, {collecting}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                assert!(
+                    after.inlined_frames_materialized > before.inlined_frames_materialized,
+                    "{how}, {collecting}: `store:` was inlined"
+                );
+                assert!(after.frames_read > before.frames_read, "{how}, {collecting}");
+            }
+        }
+    }
+}
 
 /// The kinds of value `NESTED` answers.
 const KINDS: [i64; 4] = [1, 2, 3, 4];

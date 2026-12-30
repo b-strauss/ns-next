@@ -2570,14 +2570,14 @@ apart ([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), as
 one that stores an object in it does. What was read holds only until the next
 collection, move of the objects, compaction or change of a word a frame returns
 by, before each of which it is forgotten. An observer that needs a frame in the
-interpreter's layout has it, and each above it in its stretch, written so,
-stopped at its call: a switch into optimized code that takes the frame in, and a
-suspension, which has every one written. A debugger's stop, a step, a
-breakpoint's decision, an evaluation, an install and a bulk forward leave them
-standing. An exit makes each block
-its frame's code never made and that is live there, at a poll as anywhere else,
-before anything reads or rebuilds the stack, and an image carries no machine
-state.
+interpreter's layout has it written so, stopped at its call: a switch into
+optimized code, which takes in a frame of baseline code with those above it, and
+a suspension, which writes each once those above it are suspended. A frame of
+optimized code is written so only with nothing above it. A debugger's stop, a
+step, a breakpoint's decision, an evaluation, an install and a bulk forward
+leave them standing. An exit makes each block its frame's code never made and
+that is live there, at a poll as anywhere else, before anything reads or
+rebuilds the stack, and an image carries no machine state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),

@@ -16902,7 +16902,7 @@ frame costs, however deep the program stands: at the top of a recursion the same
 program takes the same steps at five thousand frames as at twenty
 (`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). At a poll the
 same holds, and the one safepoint that needs every frame, the stress mode
-`SUSPEND_FRAMES`'s, writes the others itself (`held::settle`). The full exit,
+`SUSPEND_FRAMES`'s, takes them one by one (`held::suspend`). The full exit,
 which writes every frame of the stretch, is taken where a stretch is longer than
 a frame's caller word can say, 2^28 words (`held::may_stand`).
 
@@ -17054,9 +17054,10 @@ it forgotten first (`held::forget_what_was_read`).
   (`materialize::scope_class`), where the interpreter's scope runs on in the class
   it was entered at. So both have the classes kept first, in the frames' records
   (`KeptOfScopes::classes`). The words a frame holds are forwarded
-  by the collector's description of it. A scope that addresses its own slots
-  keeps the guard of its push as well, which nothing here holds: with one inlined,
-  which no program compiled from source has, all are rebuilt.
+  by the collector's description of it. An inlined scope that addresses its own
+  slots, which only an image holds, has the guard and the level its push would
+  have recorded kept as well (`KeptOfScopes::guards`), and whoever writes the
+  frame writes those. A full collection follows both.
 
 **Rebuilt are** (`held::peel`, one physical frame, always the topmost of its
 stretch, the others standing below it):
@@ -17064,10 +17065,12 @@ stretch, the others standing below it):
 - the frame an unwind stops at, and the one a return comes to where no entry can
   be made: it is on top by then;
 - the frames a switch into optimized code takes in, which goes on in the
-  interpreter's frames;
-- every one, at a suspension (`held::settle`), which copies every register of
-  each into its object. The frames above keep their words, since a frame that
-  waits is written nowhere past the slots of its call.
+  interpreter's frames: baseline code's, each rebuilt where it stands, since its
+  words are the interpreter's, so that those above it keep theirs;
+- each in turn, at a suspension (`held::suspend`), which copies every register
+  of each into its object: the topmost is suspended before the next is rebuilt.
+
+A frame of optimized code is so rebuilt only where nothing lies above it.
 
 No frame is rebuilt twice between the call that made it and its return.
 

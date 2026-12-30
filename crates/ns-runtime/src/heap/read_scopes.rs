@@ -6,8 +6,8 @@
 use super::standing::KeptOfScopes;
 use super::walk::{FromOutermost, PhysicalFrame, Place, RunningScope, Scope, StackPosition};
 use super::{
-    ActivationReference, ClassReference, CodeId, FrameFields, FrameReference, Heap,
-    ObjectReference, Value, Word, frame_field, frame_header, frames,
+    ActivationReference, ApplicationIndex, ClassReference, CodeId, DispatchId, FrameFields,
+    FrameReference, Heap, ObjectReference, Value, Word, frame_field, frame_header, frames,
 };
 use crate::bytecode::{CodeKind, CompiledCode, UnwindMarker};
 use crate::interpreter::inline_cache::FeedbackBase;
@@ -99,12 +99,13 @@ impl<'gc> Heap<'gc> {
         (callee, start): (PhysicalFrame, StackPosition),
         caller: PhysicalFrame,
     ) {
-        let mut read = self.stack.read_stretches.get_mut(&above.into());
-        #[cfg(debug_assertions)]
-        if let Some(read) = &mut read {
+        let read = self.stack.read_stretches.get_mut(&above.into());
+        let optimized = read.and_then(|read| {
+            #[cfg(debug_assertions)]
             read.unlinked.remove(&callee.into());
-        }
-        match read.and_then(|read| read.optimized.get_mut(&callee.into())) {
+            read.optimized.get_mut(&callee.into())
+        });
+        match optimized {
             Some(read) => read.below = Some(caller),
             None => self.link_standing(callee, start, caller),
         }
@@ -245,6 +246,23 @@ impl<'gc> Heap<'gc> {
     /// one that is no frame of optimized code that was read.
     pub(crate) fn read_classes(&self, frame: PhysicalFrame) -> Vec<(u16, u64)> {
         (self.read_frame(frame)).map_or_else(Vec::new, |read| read.classes.clone())
+    }
+
+    /// The guard and the entered level the interpreter's push of `running`, one
+    /// that was read, would record (`pushed_header`).
+    pub(crate) fn read_guard(&self, running: RunningScope) -> (DispatchId, ApplicationIndex) {
+        let read = self.read_scope(running);
+        let level = (read.current_class())
+            .and_then(|class| self.class_application_index(class))
+            .unwrap_or(ApplicationIndex::UNREGISTERED);
+        // Nothing the code made no object of has slots.
+        let guard = match read.held_receiver() {
+            ReadRegister::Value(receiver) if self.receiver_has_level(receiver, level) => {
+                self.dispatch_id(receiver)
+            }
+            _ => DispatchId::NONE,
+        };
+        (guard, level)
     }
 
     /// The word that names `frame`.

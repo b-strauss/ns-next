@@ -41,11 +41,25 @@ pub(crate) mod inlining_tests;
 #[cfg(not(ns_jit))]
 pub(crate) mod held {
     use super::Passes;
-    use crate::heap::walk::{MadeIn, PhysicalFrame, RunningScope, ScopeCursor};
+    use crate::heap::walk::{MadeIn, PhysicalFrame, RunningScope, ScopeCursor, StackPosition};
     use crate::heap::{FrameReference, ObjectReference, Value};
     use crate::interpreter::Mutator;
 
-    pub(crate) fn settle(_mutator: &mut Mutator<'_>) {}
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(
+            dead_code,
+            reason = "only the stress mode SUSPEND_FRAMES suspends a run"
+        )
+    )]
+    pub(crate) fn suspend<'gc>(
+        mutator: &mut Mutator<'gc>,
+        floor: StackPosition,
+    ) -> Option<FrameReference<'gc>> {
+        #[cfg(debug_assertions)]
+        crate::debugger::stepping::suspending(mutator, floor);
+        mutator.heap.suspend_activations(floor)
+    }
 
     pub(crate) fn keep_classes(_mutator: &mut Mutator<'_>) {}
 

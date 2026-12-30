@@ -23,11 +23,11 @@
 //!
 //! A frame is made the interpreter's once it is on top (`uncover`,
 //! `returned_into`), and under others where a switch into optimized code takes
-//! it in (`make_all_interpreted_down_to`), or the stress mode `SUSPEND_FRAMES`
-//! takes every frame into its object (`settle`): one physical frame at a time
-//! from the topmost down (`peel`), which then is the frame the others stand
-//! below, a step whose cost is that frame's own. A debugger's stop leaves them
-//! standing.
+//! it in (`make_all_interpreted_down_to`), one of baseline code: one physical
+//! frame at a time from the topmost down (`peel`), which then is the frame the
+//! others stand below, a step whose cost is that frame's own. The stress mode
+//! `SUSPEND_FRAMES` takes each into its object once it is on top (`suspend`). A
+//! debugger's stop leaves them standing.
 //!
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
@@ -558,9 +558,40 @@ fn stands_no_more(mutator: &mut Mutator<'_>, index: usize, frame: &WalkedFrame) 
     mutator.jit.stood_in.all.take(body);
 }
 
-/// Makes every held frame the interpreter's, as an exit that rebuilds every
-/// frame would have: what whoever changes the frames, or what they are read by,
-/// asks first. Each frame costs what its exit would have.
+/// Suspends every activation of the run at `floor` or above into its frame
+/// object, and answers the topmost's (`Heap::suspend_activations`): those of the
+/// interpreter's above the innermost held stretch, then the topmost of that one,
+/// made the interpreter's once nothing lies above it, and so on, so that no frame
+/// is rebuilt below another. Each costs what its exit and its suspension would.
+#[cfg_attr(
+    not(debug_assertions),
+    expect(
+        dead_code,
+        reason = "only the stress mode SUSPEND_FRAMES suspends a run"
+    )
+)]
+pub(crate) fn suspend<'gc>(
+    mutator: &mut Mutator<'gc>,
+    floor: StackPosition,
+) -> Option<FrameReference<'gc>> {
+    let mut suspended = None;
+    loop {
+        let index = (mutator.jit.held.len().checked_sub(1))
+            .filter(|index| !floor.is_above(mutator.jit.held[*index].entry));
+        let until = index.map_or(floor, |index| mutator.jit.held[index].callee.registers);
+        #[cfg(debug_assertions)]
+        crate::debugger::stepping::suspending(mutator, until);
+        suspended = mutator.heap.suspend_next(until, suspended);
+        let Some(index) = index else {
+            return Some(suspended?.top);
+        };
+        peel(mutator, index, true);
+    }
+}
+
+/// Makes every held frame the interpreter's where it stands, which tests hold
+/// what is read of a frame that stands to.
+#[cfg(test)]
 pub(crate) fn settle(mutator: &mut Mutator<'_>) {
     while let Some(index) = mutator.jit.held.len().checked_sub(1) {
         peel(mutator, index, false);
@@ -738,21 +769,13 @@ pub(crate) fn read_all(mutator: &mut Mutator<'_>) {
 /// interpreter's runs on in the class it was entered at. Such a frame leaves
 /// its code at its callee's return. Costs what `read_all` does.
 ///
-/// A scope that addresses its own slots also keeps the guard its push recorded,
-/// which no frame that stands does for one it inlined: all are made the
-/// interpreter's then. No program compiled from source has one, only an image
-/// may.
+/// An inlined scope that addresses its own slots keeps the guard and the entered
+/// level its push would have recorded as well, by which the interpreter goes on.
+/// No program compiled from source has one, only an image may.
 pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
     read_all(mutator);
-    let addresses_own_slots = (mutator.jit.held.iter())
-        .flat_map(|held| held.read.frames.values())
-        .flat_map(|read| read.described.scopes())
-        .any(|scope| scope.is_inlined_with_own_slots());
-    if addresses_own_slots {
-        settle(mutator);
-        return;
-    }
     for index in 0..mutator.jit.held.len() {
+        keep_guards(mutator, index);
         let held = &mutator.jit.held[index];
         // The objects of one set apart have them.
         let frames: Vec<PhysicalFrame> = (held.read.frames.values())
@@ -769,6 +792,23 @@ pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
                 kept_of_read(mutator, index, frame).borrow_mut().classes = classes;
             }
         }
+    }
+}
+
+/// `keep_classes` for the guards of the stretch at `index`, each kept as it was
+/// before the first change.
+fn keep_guards(mutator: &mut Mutator<'_>, index: usize) {
+    let scopes: Vec<(PhysicalFrame, u16)> = (mutator.jit.held[index].read.frames.values())
+        .flat_map(|read| {
+            let inlined =
+                (read.described.scopes()).filter(|scope| scope.is_inlined_with_own_slots());
+            inlined.map(|scope| (read.itself.header, scope.number()))
+        })
+        .collect();
+    for (frame, scope) in scopes {
+        let guard = mutator.heap.read_guard(RunningScope::inlined(frame, scope));
+        let kept = kept_of_read(mutator, index, frame);
+        kept.borrow_mut().guards.entry(scope).or_insert(guard);
     }
 }
 
@@ -1115,13 +1155,30 @@ fn number_in_copy(scope: ScopeCursor<'_>) -> u16 {
 }
 
 /// Makes `frame`, and every frame above it on the stack, the interpreter's, for
-/// whoever takes them all into one.
+/// whoever takes them all into one: frames of baseline code, which are as large
+/// as the interpreter's and rebuilt where they stand, below others.
 pub(super) fn make_all_interpreted_down_to(mutator: &mut Mutator<'_>, frame: PhysicalFrame) {
     while let Some(index) = mutator.jit.held.len().checked_sub(1)
         && mutator.jit.held[index].callee.header.is_above(frame)
     {
+        #[cfg(debug_assertions)]
+        assert!(
+            !topmost_is_optimized(mutator, index),
+            "internal: a frame of optimized code is rebuilt on top alone"
+        );
         peel(mutator, index, false);
     }
+}
+
+/// Whether the topmost frame of the stretch at `index` runs optimized code.
+#[cfg(debug_assertions)]
+fn topmost_is_optimized(mutator: &Mutator<'_>, index: usize) -> bool {
+    let held = &mutator.jit.held[index];
+    let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
+    let step = step_below(mutator, &held.callee, &mut leaving);
+    Described::frame_of(mutator, &step.frame)
+        .optimized
+        .is_some()
 }
 
 /// The held stretch the frame with a scope at `frame` stands in, which was read,

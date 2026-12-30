@@ -481,9 +481,8 @@ pub enum Continuation<'gc> {
     /// rebuilt, and the one below it on the stack: the topmost of them made
     /// the call it returns to, and is entered again with its value
     /// (`jit::held`). A frame that machine code pushed delivers, so that this
-    /// stands for `Deliver` alone, until the frame is made the interpreter's.
-    /// A suspension, an image and a stop of the debugger never meet one: each
-    /// has the frames made the interpreter's first.
+    /// stands for `Deliver` alone, until the frame is made the interpreter's or
+    /// suspended. No image has one, which is written while nothing runs.
     IntoStanding,
 }
 

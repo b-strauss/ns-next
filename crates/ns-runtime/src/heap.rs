@@ -3630,6 +3630,16 @@ fn count_value<'gc>(count: usize) -> Value<'gc> {
     Value::small_integer(count.min(SMALL_INTEGER_MAX))
 }
 
+/// The activations of a run suspended so far, from the top down
+/// (`Heap::suspend_next`).
+pub(crate) struct Suspended<'gc> {
+    pub(crate) top: FrameReference<'gc>,
+    lowest: FrameReference<'gc>,
+    /// Where the lowest had its header, and whether it delivers its value.
+    header: usize,
+    delivers: bool,
+}
+
 impl<'gc> Heap<'gc> {
     /// A `Heap` built on the spot -- rather than the one `Interpreter` owns --
     /// is an empty space: every object and frame accessor indexes directly
@@ -10958,6 +10968,19 @@ impl<'gc> Heap<'gc> {
         self.stack.set_continuation(activation.offset, row);
     }
 
+    /// Records `guard` and `level` in the header of `activation`, whose code
+    /// addresses its own slots: those its push recorded.
+    #[cfg(ns_jit)]
+    pub(crate) fn record_guard_and_level(
+        &mut self,
+        activation: ActivationReference,
+        guard: DispatchId,
+        level: ApplicationIndex,
+    ) {
+        self.check_activation(activation);
+        self.write_machine_guard_words(activation.offset as usize, guard, level);
+    }
+
     /// Whether a compiled frame that stands made the call of `activation`,
     /// whose caller word names another (`return_into_standing`).
     pub(crate) fn returns_into_standing(&self, activation: ActivationReference) -> bool {
@@ -11368,6 +11391,7 @@ impl<'gc> Heap<'gc> {
     /// go into an `Array` made here, without a collection
     /// (`allocate_register_array`), so that the whole takes time and memory in
     /// the windows of the activations suspended.
+    #[cfg(any(test, not(ns_jit)))]
     #[cfg_attr(
         not(any(test, debug_assertions)),
         expect(
@@ -11379,6 +11403,23 @@ impl<'gc> Heap<'gc> {
         &mut self,
         floor: StackPosition,
     ) -> Option<FrameReference<'gc>> {
+        Some(self.suspend_next(floor, None)?.top)
+    }
+
+    /// `suspend_activations` for the activations of `floor` and above that lie
+    /// below those `above` says were suspended before, whose lowest returns to
+    /// the first of these; and what the next ones are told. A run whose frames
+    /// stand in machine code is suspended so, each made the interpreter's once
+    /// those above it are gone (`jit::held::suspend`).
+    #[cfg_attr(
+        not(any(test, debug_assertions)),
+        expect(dead_code, reason = "as `suspend_activations`")
+    )]
+    pub(crate) fn suspend_next(
+        &mut self,
+        floor: StackPosition,
+        above: Option<Suspended<'gc>>,
+    ) -> Option<Suspended<'gc>> {
         let floor = floor.words();
         if floor >= self.stack.frames.top() {
             return None;
@@ -11406,9 +11447,9 @@ impl<'gc> Heap<'gc> {
         // The header of the activation suspended just before, the one this
         // one sent to: a callee that lay on this one's slots covers its
         // registers from there up, which are dead.
-        let mut callee_header = usize::MAX;
+        let mut callee_header = above.as_ref().map_or(usize::MAX, |above| above.header);
         // Whether that activation delivers its value to this one.
-        let mut callee_delivers = false;
+        let mut callee_delivers = above.as_ref().is_some_and(|above| above.delivers);
         for (position, offset) in suspended.into_iter().enumerate() {
             debug_assert_eq!(
                 offset, self.stack.innermost,
@@ -11418,7 +11459,12 @@ impl<'gc> Heap<'gc> {
             let flags = self.stack.flags(offset);
             let then = match self.stack.continuation(offset) {
                 None => Continuation::Deliver,
-                Some(row) => self.continuations.take(row),
+                Some(row) => match self.continuations.take(row) {
+                    // The compiled frame it returns into is suspended next, and
+                    // what it delivers to is that one's frame.
+                    Continuation::IntoStanding => Continuation::Deliver,
+                    then => then,
+                },
             };
             let asked = self.stack.asks(flags.retains_registers, callee_delivers);
             callee_delivers = matches!(then, Continuation::Deliver);
@@ -11510,7 +11556,26 @@ impl<'gc> Heap<'gc> {
             self.stack.innermost = caller.unwrap_or(NO_FRAME);
             self.stack.live -= 1;
         }
-        frames.first().copied()
+        let (Some(top), Some(lowest)) = (frames.first(), frames.last()) else {
+            unreachable!("internal: one was suspended");
+        };
+        let top = match above {
+            None => *top,
+            Some(above) => {
+                let sender = self.store(Value::object(self.frame_object(*top)));
+                let returning = above.lowest.offset;
+                let range = block_range(self.space.words(), header_index(returning));
+                self.space.words_mut()[range][FIELDS + frame_field::SENDER] = sender.bits();
+                self.write_barrier(returning, sender);
+                above.top
+            }
+        };
+        Some(Suspended {
+            top,
+            lowest: *lowest,
+            header: callee_header,
+            delivers: callee_delivers,
+        })
     }
 
     /// Resumes the suspended activation of `frame`, which must be

@@ -8,8 +8,9 @@ use indoc::indoc;
 use super::Tier;
 use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
 use super::standing::{AskedBy, READ, SPOILED, STOOD, Stood};
+use crate::heap::ClassReference;
 use crate::interpreter::inline_cache::MethodSide;
-use crate::interpreter::method_code;
+use crate::interpreter::{Mutator, method_code};
 use crate::{HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, Symbol};
 
 pub(super) fn expect_ok(result: HostResult, what: &str) -> Root {
@@ -76,6 +77,17 @@ impl Subject {
     /// `source`'s, each body compiled at its first entry and, where
     /// `optimizes`, optimized once `warm` ran them for their feedback.
     pub(super) fn new(source: &str, lowering: Lowering, optimizes: bool) -> Subject {
+        Subject::doctored(source, lowering, optimizes, |_, _| {})
+    }
+
+    /// `new` with the module's class handed to `doctor` before it is
+    /// instantiated.
+    pub(super) fn doctored(
+        source: &str,
+        lowering: Lowering,
+        optimizes: bool,
+        doctor: impl for<'gc> FnOnce(&mut Mutator<'gc>, ClassReference<'gc>),
+    ) -> Subject {
         let module = ns_syntax::parse(source).expect("parse");
         let origin = crate::SourceOrigin::File("test.ns".into());
         let resolved = crate::resolve(module, source.into(), origin)
@@ -91,6 +103,10 @@ impl Subject {
         interpreter.set_collection_floor(1 << 20);
         interpreter.set_optimization_budget(i64::MAX);
         let class = interpreter.load_module(&resolved);
+        interpreter.enter(|mutator| {
+            let class = mutator.fetch(&class).as_object().expect("the class");
+            doctor(mutator, class);
+        });
         let platform = interpreter.platform();
         let instance = expect_ok(
             interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),

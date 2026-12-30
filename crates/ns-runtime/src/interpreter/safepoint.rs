@@ -549,15 +549,9 @@ impl Interpreter {
             if let Some(stress) = &mut self.world.stress_mut().suspend_frames
                 && stress.due(traced_size)
             {
-                // A suspension copies every register of every frame into its
-                // object, from which a frame is resumed as the interpreter's.
-                self.enter(crate::jit::held::settle);
                 rebuilt |= self.enter(|mutator| {
                     let running = mutator.heap.top_activation();
-                    // A step follows the frames it names to where
-                    // they are resumed.
-                    crate::debugger::stepping::suspending(mutator, floor);
-                    match mutator.heap.suspend_activations(floor) {
+                    match crate::jit::held::suspend(mutator, floor) {
                         Some(top) => {
                             #[cfg(all(test, ns_jit))]
                             crate::jit::inlining_tests::forget_the_poll_s_frame(mutator);

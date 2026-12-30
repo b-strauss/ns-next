@@ -16,7 +16,7 @@ use super::{
 use crate::bytecode::leftovers::{Asked, KeptSets};
 use crate::bytecode::{CodeKind, CompiledCode};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -77,6 +77,9 @@ pub(crate) struct KeptOfScopes {
     /// The current classes of the scopes it inlined, kept before what the code
     /// finds them from was replaced (`jit::held::keep_classes`).
     pub(crate) classes: Vec<(u16, u64)>,
+    /// The guard and the entered level that the push of a scope it inlined would
+    /// have recorded, kept as `classes` is, for one that addresses its own slots.
+    pub(crate) guards: BTreeMap<u16, (super::DispatchId, super::ApplicationIndex)>,
     /// The registers of the frame a reader wrote that its code keeps nowhere
     /// they could be written to, with what each holds now, which names no
     /// object (`jit::held::set_register`).
@@ -218,6 +221,7 @@ impl StandingFrames {
                 objects,
                 classes,
                 written: _, // names no object
+                guards: _,  // ids, which the roots name (`jit::standing::roots_into`)
                 is_apart: _,
                 retain: _,
                 interpreted: _,

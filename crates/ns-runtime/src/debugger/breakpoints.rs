@@ -26,6 +26,7 @@ use super::remote::{
     BreakpointId, BreakpointState, Event, HitCondition, LineBreakpoint, LogPart, MethodBreakpoint,
     MethodBreakpointState, ModuleName, StopReason,
 };
+#[cfg(debug_assertions)]
 use super::stack::StackFrame;
 use super::stepping::{FilterDecisions, Holder, StepFilters, inlined_blocks};
 use crate::Root;
@@ -36,6 +37,7 @@ use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, FrameReference, Heap, MixinId};
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::{shipped_module_named_by_id, shipped_module_text};
+#[cfg(debug_assertions)]
 use crate::jit::held;
 use crate::mixin::{Mixin, MixinMethod};
 

@@ -21,6 +21,7 @@
 //! block all the while, and in no register, so that one word is all a
 //! compaction has to rewrite of where it was made.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -29,7 +30,7 @@ use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
-use crate::heap::standing::{FrameAbove, StandingEntry, StandingFrames};
+use crate::heap::standing::{FrameAbove, KeptOfScopes, StandingEntry, StandingFrames};
 use crate::heap::walk::{FromOutermost, StackPosition};
 use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap, Word};
 use crate::interpreter::Mutator;
@@ -654,7 +655,7 @@ impl Description {
 
     /// Marks the words of each of `frames` by its map, but for those that
     /// `leaving` says were set apart, and adds the ids its
-    /// header records to `names`.
+    /// header records to `names`, and those `leaving` keeps for its scopes.
     fn apply(
         &self,
         mutator: &Mutator<'_>,
@@ -668,6 +669,12 @@ impl Description {
             .filter(|record| record.is_apart())
             .map(|record| record.registers.into())
             .collect();
+        for kept in kept_by(leaving) {
+            for (guard, level) in kept.borrow().guards.values() {
+                names.guards.push(*guard);
+                names.levels.push(*level);
+            }
+        }
         for Frame { registers, map } in frames {
             let map = &self.maps[*map as usize];
             if map.addresses_own_slots {
@@ -992,9 +999,13 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
 /// Has a trace find what `records` keep of their frames, which no map of the
 /// code lists.
 fn add_kept(standing: &mut StandingFrames, records: &LeavingRecords) {
-    for kept in records.iter().filter_map(|record| record.kept.as_ref()) {
+    for kept in kept_by(records) {
         standing.add_kept(kept);
     }
+}
+
+fn kept_by(records: &LeavingRecords) -> impl Iterator<Item = &Rc<RefCell<KeptOfScopes>>> {
+    records.iter().filter_map(|record| record.kept.as_ref())
 }
 
 /// Forgets what `describe_held` read, the collection over.
