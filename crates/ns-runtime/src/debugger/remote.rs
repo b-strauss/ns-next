@@ -67,8 +67,9 @@ pub enum Command {
     /// `ensure:` block runs, and the host's send answers the error
     /// "the debugger terminated the program".
     Terminate,
-    /// The stopped program's activations, innermost first.
-    StackTrace,
+    /// `count` of the stopped program's activations, innermost first, from the
+    /// `start`th: what is asked for is read, however deep the stack is.
+    StackTrace { start: usize, count: usize },
     /// The variables of the stopped program's activation at index `frame`
     /// of the stack trace.
     Variables { frame: usize },
@@ -583,6 +584,12 @@ pub struct ClassName {
 }
 
 impl Command {
+    /// Asks for every activation of the stopped program.
+    pub const WHOLE_STACK: Command = Command::StackTrace {
+        start: 0,
+        count: usize::MAX,
+    };
+
     /// The command's name, as a refusal names it.
     pub fn name(&self) -> &'static str {
         match self {
@@ -592,7 +599,7 @@ impl Command {
             Command::StepOut => "StepOut",
             Command::RunToPosition { .. } => "RunToPosition",
             Command::Terminate => "Terminate",
-            Command::StackTrace => "StackTrace",
+            Command::StackTrace { .. } => "StackTrace",
             Command::Variables { .. } => "Variables",
             Command::FrameCode { .. } => "FrameCode",
             Command::Children { .. } => "Children",
@@ -640,8 +647,15 @@ pub enum Event {
         returned: Option<ReturnedValue>,
         elsewhere: bool,
     },
-    /// The answer to `Command::StackTrace`.
-    StackTrace(Vec<FrameDescription>),
+    /// The answer to `Command::StackTrace`: `frames` those from the `start`th
+    /// on, `total` how many the stack has, and `shown` the index of the first
+    /// that is not hidden (`FrameDescription::hidden`), which a step steps from.
+    StackTrace {
+        frames: Vec<FrameDescription>,
+        start: usize,
+        total: usize,
+        shown: usize,
+    },
     /// The answer to `Command::Variables`, `Command::Children` and
     /// `Command::Instances`.
     Variables(Vec<Variable>),
@@ -649,15 +663,14 @@ pub enum Event {
     /// stack trace names the frame; its bytecode as
     /// `bytecode::disassemble_marked` lists it, marked at the instruction
     /// the frame stands at -- for a frame below the top, the send it
-    /// waits on; and the listing of the baseline machine code the frame
-    /// goes on in once the program does -- its body's lean code, or its
-    /// twin for a frame reified -- marked at the return of the call it
-    /// waits on. `None` for every frame a return to does not resume in
-    /// machine code: the top frame, which stands at the stop's safepoint
-    /// rather than at a call, a frame that runs interpreted, a suspended
-    /// one, and one whose machine code is gone or not compiled yet. No
-    /// frame goes on in optimized code from a stop
-    /// (`docs/design/debugger.md`, "The stop"). The listing is boxed, so
+    /// waits on; and the listing of the machine code the frame goes on in
+    /// once the program does -- the optimized copy it stands in, its body's
+    /// lean code, or its twin for a frame reified -- marked at the return of
+    /// the call it waits on. `None` for every frame a return to does not
+    /// resume in machine code: the top frame, which stands at the stop's
+    /// safepoint rather than at a call, a frame that runs interpreted, a
+    /// suspended one, and one whose machine code is gone or not compiled yet.
+    /// The listing is boxed, so
     /// that every other event stays as small as it was.
     FrameCode {
         body: String,
@@ -733,8 +746,13 @@ pub enum Referrer {
     Object(Variable),
     /// The variable `name` of the frame at index `frame` of the stack
     /// trace, running or suspended into its frame object -- `self` for its
-    /// receiver -- which holds it.
-    Stack { frame: usize, name: String },
+    /// receiver -- which holds it; `frame_name` the frame's name, as the stack
+    /// trace gives it.
+    Stack {
+        frame: usize,
+        frame_name: String,
+        name: String,
+    },
 }
 
 /// How many instances one class declaration has (`Command::InstanceCounts`):

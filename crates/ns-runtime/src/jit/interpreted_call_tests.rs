@@ -842,10 +842,10 @@ fn stopped_at(
             match event {
                 Event::Stopped { reason, .. } => {
                     heard.push(format!("{reason:?}"));
-                    control.send(Command::StackTrace);
+                    control.send(Command::WHOLE_STACK);
                     continue;
                 }
-                Event::StackTrace(frames) => heard.extend(
+                Event::StackTrace { frames, .. } => heard.extend(
                     (frames.iter())
                         .map(|frame| format!("{} {}", frame.name, frame.program_counter)),
                 ),

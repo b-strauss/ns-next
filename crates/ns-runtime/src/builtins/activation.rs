@@ -83,14 +83,19 @@ pub(crate) fn execute<'gc>(
             Some(Ok(Step::Value(Value::nil())))
         }
         ActivationPrimitive::Terminate => {
-            held::read_all(mutator);
-            let members = &mutator.debug_metadata.members;
-            let lines = mutator.heap.describe_activations(members);
-            mutator.last_unhandled_compiled = (mutator.heap.standing_scopes().zip(&lines))
-                .filter(|(scope, _)| scope.is_compiled(&mutator.heap))
-                .map(|(_, line)| line.clone())
-                .collect();
-            mutator.last_unhandled_stack = lines;
+            // The stack is the host's, whose run this ends; an evaluation's
+            // error ends the evaluation, and the program's frames below it,
+            // however many stand, are read by none.
+            if !mutator.breakpoints.evaluating() {
+                held::read_all(mutator);
+                let members = &mutator.debug_metadata.members;
+                let lines = mutator.heap.describe_activations(members);
+                mutator.last_unhandled_compiled = (mutator.heap.standing_scopes().zip(&lines))
+                    .filter(|(scope, _)| scope.is_compiled(&mutator.heap))
+                    .map(|(_, line)| line.clone())
+                    .collect();
+                mutator.last_unhandled_stack = lines;
+            }
             // Within an evaluation the termination ends at the evaluation's
             // base, whose answer is this exception, held here, the one
             // place that knows it.
@@ -202,7 +207,7 @@ fn activation_leaf<'gc>(
             None => Value::nil(),
         },
         SubjectLeaf::NextHandler => {
-            match scope.and_then(|start| next_active_handler(mutator, start)) {
+            match scope.and_then(|start| next_active_handler(mutator, frame, start)) {
                 Some(handler) => Value::object(mutator.new_activation_object(handler)),
                 None => Value::nil(),
             }
@@ -312,8 +317,8 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
     ))
 }
 
-/// The frame of the first activation outward of `start` -- not `start`
-/// itself -- whose code carries the `on:do:` marker and whose
+/// The frame of the first activation outward of `start`, the scope of
+/// `frame` -- not `start` itself -- whose code carries the `on:do:` marker and whose
 /// handler is active, reified only once it is found; `None` past the
 /// run's base. The walk goes on into suspended frames, as `sender` does.
 /// It reifies nothing it passes, so that a signal allocates the same
@@ -326,16 +331,15 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
 /// (`docs/design/debugger.md`, "Evaluation", "Its errors"); and a walk
 /// that starts below the base -- the search of an exception the program
 /// signalled before the stop, which the expression passes or signals
-/// again -- finds none either.
+/// again -- finds none either. So no frame of the program's is read, however many
+/// stand.
 fn next_active_handler<'gc>(
     mutator: &mut Mutator<'gc>,
+    frame: FrameReference<'gc>,
     start: ScopeCursor<'gc>,
 ) -> Option<FrameReference<'gc>> {
     let evaluating = mutator.breakpoints.evaluating();
-    if evaluating {
-        held::read_all(mutator);
-    }
-    if evaluating && !reaches_evaluation_base(&mutator.heap, start) {
+    if evaluating && !runs_within_the_evaluation(mutator, frame) {
         return None;
     }
     let mut walked = start;
@@ -355,15 +359,20 @@ fn next_active_handler<'gc>(
     }
 }
 
-/// Whether `start`, or a sender of it, is the base of the expression the
-/// debugger evaluates: whether `start` runs within the evaluation.
-fn reaches_evaluation_base<'gc>(heap: &crate::heap::Heap<'gc>, start: ScopeCursor<'gc>) -> bool {
-    let mut walked = Some(start);
-    while let Some(activation) = walked {
-        if activation.is_evaluation_base(heap) {
+/// Whether the scope of `frame`, which runs, runs within the expression the
+/// debugger evaluates: whether the walk from the top meets it no later than the
+/// evaluation's base, where it ends (`checked::lies_above_the_base` says why it
+/// meets each).
+fn runs_within_the_evaluation<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> bool {
+    let mut walked = ScopeCursor::innermost(&mutator.heap);
+    while let Some(scope) = walked {
+        if scope.is_scope_of(&mutator.heap, frame) {
             return true;
         }
-        walked = activation.sender(heap);
+        if scope.is_evaluation_base(&mutator.heap) {
+            return false;
+        }
+        walked = held::sender(mutator, scope);
     }
     false
 }
@@ -701,7 +710,8 @@ mod tests {
         let text = method_name(mutator, frame).expect("it runs a method");
         let named = stack::stack_trace(
             mutator,
-            std::slice::from_ref(stack_frame),
+            &mut stack::RunFrames::only(stack_frame.clone()),
+            (0, 1),
             0..0,
             false,
             &mut StopValues::starting_at(0, Vec::new()),

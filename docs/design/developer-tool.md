@@ -307,11 +307,11 @@ stale. x64 is written in Intel syntax, AArch64 in the architecture's.
 and, if the frame goes on in machine code, that code's listing, in the
 format `--print-bytecode` and `--print-code` print, each marked where
 the frame stands -- the bytecode at the instruction the frame is at,
-the machine code where the call the frame waits on returns. A stopped
-frame goes on in its body's baseline code or, reified, in its twin,
-never in an optimized copy, since a frame that goes on mid-body goes on
-in the baseline code ([execution.md](execution.md), "The optimizing
-tier's foundation"); so the listing is one of those two. The MCP
+the machine code where the call the frame waits on returns. A frame below
+the topmost stands in the code that called ([execution.md](execution.md),
+"A stop leaves the frames standing") and goes on there, in its body's
+baseline code, in its twin or in an optimized copy, which it may have been
+inlined into; the listing is that code's. The MCP
 server's tool `debug_code` passes the text on, a window of its lines
 (decision 38). DAP's `disassemble`
 request is built on memory addresses
@@ -1253,19 +1253,25 @@ and "no frame at that index" past the stack -- answers
 `Event::FrameCode { body, bytecode, machine }`: the frame's body named
 as the stack trace names it, its bytecode marked at the frame's program
 counter, and, for a running frame whose activation is compiled, the
-code its return resumes (`jit::frame_code_listing`): the body's lean
-code compiled against the frame's feedback base, or its twin for a
-reified frame -- `None` where the frame goes on interpreted, for a
-suspended frame, and for a reified frame whose twin is not compiled
-yet, since asking compiles nothing. The bytes are read from the zone;
-the positions and annotations, which an install keeps nowhere, come
-from the same body assembled again with annotating on, a debug build
-holding every byte to the zone's -- the precedent of the debugger's
-metadata, compiled again on demand; the data words are zeroed as an
-install's listing has them, and the mark is the return of the frame's
-one call at its program counter (`ProgramCounterMap`'s `returns`). The
-top frame of a stop runs in the interpreter, so its machine code is
-`None`; a caller that called from machine code has one.
+code its return resumes (`jit::frame_code_listing`): the optimized copy it
+stands in, or the body's lean code compiled against the frame's feedback
+base, or its twin for a reified frame -- `None` where the frame goes on
+interpreted, for a suspended frame, and for a reified frame whose twin is
+not compiled yet, since asking compiles nothing. A frame that is to leave its
+copy, one an expression was evaluated in for example, goes on in the baseline
+code, and that is what is listed. The bytes are read from the zone. Of
+baseline code the positions and annotations, which an install keeps nowhere,
+come from the same body assembled again with annotating on, a debug build
+holding every byte to the zone's -- the precedent of the debugger's metadata,
+compiled again on demand --, and the mark is the return of the frame's one
+call at its program counter (`ProgramCounterMap`'s `returns`). A copy's
+listing has neither (`jit::standing_code_listing`): what its plan was made
+from has changed since, so that it could not be compiled again as it was. It
+names the body and the key the copy is of, whichever of its scopes the frame
+is, and is marked at the frame's own return address; `--print-code` prints
+the copy with both at its install. The data words are zeroed as an install's
+listing has them. The top frame of a stop runs in the interpreter, so its
+machine code is `None`; a caller that called from machine code has one.
 
 Open: [issue 337](../issues/0337-no-stress-mode-asks-stopped-frame-for-its.md),
 no stress mode asks a stopped frame for its code.
@@ -1330,16 +1336,15 @@ does so for every tree of the inlining corpus;
 its install; and `bytecode.rs`'s tests pin the mark.
 `crates/ns-runtime/tests/debugger.rs` pins `FrameCode`: the marked
 bytecode under both lowerings, the refusals, and a caller in baseline
-code and in its twin. `crates/ns-cli/src/listing.rs`'s unit tests pin
-each kind's text, the mark and, on x64, the decoder's names;
-`listing/aarch64.rs`'s its own on AArch64; `tests/cli.rs` the options,
-their refusals, one write per listing beside the program's standard
-error, and the whole listing of a body without a send on Windows x64
-(`a_leafless_body_pins_its_listing`, its base masked);
-`tests/debug_adapter.rs` `nsNext/frameCode`; `tests/mcp.rs`
-`debug_code` and `debug_trace_listing`; and `mcp/trace_listings.rs`'s
-unit tests every kind of record rendered as `--print-*` prints it, and
-every listing of a whole run so
+code, in its twin and in an optimized copy. `crates/ns-cli/src/listing.rs`'s
+unit tests pin each kind's text, the mark and, on x64, the decoder's names;
+`listing/aarch64.rs`'s its own on AArch64; `tests/cli.rs` the options, their
+refusals, one write per listing beside the program's standard error, and the
+whole listing of a body without a send on Windows x64
+(`a_leafless_body_pins_its_listing`, its base masked); `tests/debug_adapter.rs`
+`nsNext/frameCode`; `tests/mcp.rs` `debug_code` and `debug_trace_listing`; and
+`mcp/trace_listings.rs`'s unit tests every kind of record rendered as
+`--print-*` prints it, and every listing of a whole run so
 (`every_listing_of_a_run_is_rendered_as_it_is_printed`).
 A test of machine code asserts the lines that must occur,
 never a whole listing but that one, and the CLI's and the MCP server's

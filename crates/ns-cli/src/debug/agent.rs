@@ -29,7 +29,7 @@ use super::host::{HostStart, HostState, TERMINATED_LINE};
 use super::protocol::{self, THREAD_ID};
 use super::sources::Sources;
 use super::stepping::{LineStep, Phase};
-use super::stopped::{self, Frames, Stop, Target};
+use super::stopped::{self, Extent, PageOfFrames, Stop, Target};
 
 /// What the agent's thread is handed.
 pub(crate) enum Input {
@@ -1053,16 +1053,23 @@ impl Agent {
         }
     }
 
-    /// Whether the stop's frames are known, asking the VM for them when
-    /// they were not asked yet; `None` while they are on their way.
-    pub(super) fn frames_known(&mut self) -> Option<Result<(), String>> {
-        match self.stop.frames() {
-            Frames::Known(_) => Some(Ok(())),
-            Frames::Asked => None,
-            Frames::Refused(reason) => Some(Err(reason.clone())),
-            Frames::Missing => {
+    /// Whether the `count` frames of the stop from `start` are known, asking
+    /// the VM for them when they were not asked yet, and what the stack comes
+    /// to; `None` while an answer is on its way, after which a page it did not
+    /// hold is asked for.
+    pub(super) fn frames_known(
+        &mut self,
+        start: usize,
+        count: usize,
+    ) -> Option<Result<Extent, String>> {
+        match self.stop.frames(start, count) {
+            PageOfFrames::Known(extent) => Some(Ok(extent)),
+            PageOfFrames::Asked => None,
+            PageOfFrames::Refused(reason) => Some(Err(reason)),
+            PageOfFrames::Missing { start, count } => {
                 let generation = self.stop.generation();
-                if !self.command(Command::StackTrace, Reply::Frames { generation }) {
+                let command = Command::StackTrace { start, count };
+                if !self.command(command, Reply::Frames { generation }) {
                     return Some(Err("the debugger is detached".to_string()));
                 }
                 self.stop.frames_asked();
@@ -1071,16 +1078,30 @@ impl Agent {
         }
     }
 
+    /// The index of the frame the VM steps from, the first that is not hidden,
+    /// once it is known with its description: the topmost but at an
+    /// exception's stop. `None` while an answer is on its way.
+    pub(super) fn shown_frame_known(&mut self) -> Option<Result<Extent, String>> {
+        match self.frames_known(0, 1)? {
+            Ok(extent) => self.frames_known(extent.shown, 1),
+            refused => Some(refused),
+        }
+    }
+
     fn try_stack_trace(&mut self, request: &protocol::Request) -> Option<Outcome> {
         let arguments: protocol::StackTraceArguments =
             serde_json::from_value(request.arguments.clone()).unwrap_or_default();
-        if let Err(reason) = self.frames_known()? {
-            return Some(Err(reason));
-        }
-        let (total, page) = self.stop.page(
-            arguments.start_frame.unwrap_or(0),
-            arguments.levels.unwrap_or(0),
-        );
+        let start = arguments.start_frame.unwrap_or(0);
+        // DAP's 0 levels are every frame.
+        let count = match arguments.levels.unwrap_or(0) {
+            0 => usize::MAX,
+            levels => levels,
+        };
+        let total = match self.frames_known(start, count)? {
+            Ok(extent) => extent.total,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let page = self.stop.page(start, count);
         // Only the texts of the frames shown: a client that asks for the
         // top frame first reads no other module's text.
         let modules: BTreeSet<ModuleName> = page
@@ -1737,7 +1758,12 @@ impl Agent {
             Reply::Frames { generation } => {
                 if generation == self.stop.generation() {
                     match event {
-                        Event::StackTrace(frames) => self.stop.frames_answered(frames),
+                        Event::StackTrace {
+                            frames,
+                            start,
+                            total,
+                            shown,
+                        } => (self.stop).frames_answered(start, frames, Extent { total, shown }),
                         Event::Refused { reason, .. } => self.stop.frames_refused(reason),
                         _ => {}
                     }
@@ -2223,7 +2249,7 @@ fn answers(event: &Event, pending: &Pending) -> bool {
         Event::Refused {
             command: refused, ..
         } => refused == command,
-        Event::StackTrace(_) => command == "StackTrace",
+        Event::StackTrace { .. } => command == "StackTrace",
         Event::Variables(_) => matches!(command, "Variables" | "Children" | "Instances"),
         Event::Breakpoints { module, .. } => {
             command == "SetBreakpoints" && pending.module.as_ref() == Some(module)

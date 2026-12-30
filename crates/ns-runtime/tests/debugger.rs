@@ -415,7 +415,7 @@ fn a_stop_only_command_while_running_is_refused() {
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
         run_into_endless_loop(&remote, FOREVER);
-        remote.send(Command::StackTrace);
+        remote.send(Command::WHOLE_STACK);
         remote.send(Command::FrameCode { frame: 0 });
         for expected in ["StackTrace", "FrameCode"] {
             match remote.next_event(EVENT_TIMEOUT) {
@@ -567,7 +567,7 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
 fn a_command_queued_between_runs_is_refused() {
     let (mut interpreter, instance) = instance_of(RUNS, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
-    remote.send(Command::StackTrace);
+    remote.send(Command::WHOLE_STACK);
     remote.send(Command::FrameCode { frame: 0 });
     remote.send(Command::Terminate);
     let count = expect_ok(run(&mut interpreter, &instance), "the run");
@@ -778,8 +778,8 @@ fn while_stopped_after<T: Send + 'static>(
 }
 
 fn stack_trace(remote: &DebugRemote) -> Vec<FrameDescription> {
-    match request(remote, Command::StackTrace) {
-        Event::StackTrace(frames) => frames,
+    match request(remote, Command::WHOLE_STACK) {
+        Event::StackTrace { frames, .. } => frames,
         other => panic!("a stack trace was expected, not {other:?}"),
     }
 }
@@ -4379,6 +4379,94 @@ fn a_caller_in_its_twin_lists_the_twin() {
     assert_eq!(listing.tier, CodeTier::Twin);
 }
 
+/// A caller that stands in optimized code goes on there, and so does the one it
+/// inlined into it: both answer the copy, marked at the return of the one call
+/// they wait on, until something is evaluated in one of them, which then leaves
+/// the copy.
+#[cfg(ns_jit)]
+// spec: vm.machine.standing-frames
+#[test]
+fn a_caller_that_stands_in_optimized_code_lists_it() {
+    const NESTED: &str = indoc! {"
+        class Nested = Object new (| stops ::= 0. |) (
+          pause = (
+            stops:: stops + 1
+          )
+          inner: value = (
+            self pause.
+            ^value + 1
+          )
+          outer: value = (
+            ^(self inner: value) + 1
+          )
+          public run = (
+            | sum ::= 0. |
+            1 to: 30 do: [:each | sum:: self outer: each].
+            ^sum
+          )
+        ) : ()
+    "};
+    let (mut interpreter, instance, _) = compiled(NESTED, Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
+    // Whatever the environment says: each has the callers leave their copy,
+    // or vacates the caches that say what is inlined.
+    for mode in [
+        StressMode::PatchStatements,
+        StressMode::StepDebugger,
+        StressMode::CompactCode,
+        StressMode::CollectHeap,
+        StressMode::SuspendFrames,
+        StressMode::ForceDeopts,
+        StressMode::DiscardOptimized,
+        StressMode::LeaveCallers,
+        StressMode::PauseDebugger,
+        StressMode::InterpretCallees,
+        StressMode::ClearCaches,
+    ] {
+        interpreter.set_stress(mode, false);
+    }
+    let remote = interpreter.attach_debugger();
+    assert_eq!(send_answered(&mut interpreter, &instance, "run"), 32);
+    let breakpoint = LineBreakpoint {
+        hit_condition: Some(HitCondition::Equal(20)),
+        ..LineBreakpoint::at_offset(line_start(NESTED, "stops:: stops + 1"))
+    };
+    set_line_breakpoints(&remote, "Nested", vec![breakpoint]);
+    let (((inner, outer), left), result, _) = debugged_by(
+        remote,
+        |remote| {
+            resolved(&expect_breakpoints(remote, "Nested"));
+            expect_breakpoint_stop(remote);
+            let listed = |frame| {
+                *frame_code(remote, frame)
+                    .2
+                    .expect("it goes on in machine code")
+            };
+            let standing = (listed(1), listed(2));
+            assert_eq!(evaluation::value_label(remote, 1, "value"), "20");
+            let left = frame_code(remote, 1).2.map(|machine| machine.tier);
+            continue_stopped(remote);
+            (standing, left)
+        },
+        || interpreter.send(&instance, Symbol::intern("run"), &[]),
+    );
+    assert_eq!(answered(&mut interpreter, result), 32);
+    assert_eq!(inner.tier, CodeTier::Optimized);
+    // The copy is the block's that sends `outer:`, which it inlined as well.
+    assert!(
+        inner.body.name.starts_with("[] in ") && inner.body.name.ends_with("Nested>>run"),
+        "{:?}",
+        inner.body
+    );
+    assert_eq!(inner, outer, "one copy runs both");
+    let mark = inner.mark.expect("the listing marks the return");
+    assert!(mark > 0 && mark <= inner.code_end, "{mark}");
+    assert_eq!(inner.key, None, "a block has one copy");
+    assert_ne!(left, Some(CodeTier::Optimized));
+}
+
 /// The listing `FrameCode` answers for frame 1, which runs `caller`, when
 /// `FRAME_CODE`'s `selector` stops at the breakpoint in `sum:`, every body
 /// warmed into machine code first; checked for what every frame's listing
@@ -4405,6 +4493,10 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
         interpreter.set_stress(StressMode::CollectHeap, false);
         interpreter.set_stress(StressMode::SuspendFrames, false);
         interpreter.set_stress(StressMode::ForceDeopts, false);
+        // These have a copy of the caller's, or its leaving, take the place of
+        // the baseline code asked for.
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_stress(StressMode::LeaveCallers, false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
     // The stress mode `DISCARD_OPTIMIZED` forces an exit at every tenth point,
@@ -14616,7 +14708,7 @@ mod evaluation {
     use ns_runtime::debugger::Evaluation;
 
     /// What evaluating `expression` in the frame at index `frame` answers.
-    fn evaluate(remote: &DebugRemote, frame: usize, expression: &str) -> Evaluation {
+    pub(super) fn evaluate(remote: &DebugRemote, frame: usize, expression: &str) -> Evaluation {
         match request(
             remote,
             Command::Evaluate {
@@ -14632,7 +14724,7 @@ mod evaluation {
 
     /// The label of the value `expression` answers in the frame at index
     /// `frame`, which must answer one.
-    fn value_label(remote: &DebugRemote, frame: usize, expression: &str) -> String {
+    pub(super) fn value_label(remote: &DebugRemote, frame: usize, expression: &str) -> String {
         match evaluate(remote, frame, expression) {
             Evaluation::Value(value) => value.label,
             other => panic!("{expression} was expected to answer a value, not {other:?}"),
@@ -15699,7 +15791,10 @@ mod evaluation {
             let compiled = after.optimized_bodies > before.optimized_bodies;
             assert_eq!(compiled, optimizes, "{after:?}");
             assert!(after.stretches_held > before.stretches_held, "{after:?}");
-            assert!(after.frames_peeled >= before.frames_peeled + 2, "{after:?}");
+            assert!(
+                after.returns_into_standing > before.returns_into_standing,
+                "{after:?}"
+            );
         }
         answered(&mut interpreter, result)
     }
@@ -21432,7 +21527,7 @@ mod memory_view {
         referrers
             .iter()
             .map(|referrer| match referrer {
-                Referrer::Stack { frame, name } => format!("frame {frame} {name}"),
+                Referrer::Stack { frame, name, .. } => format!("frame {frame} {name}"),
                 Referrer::Object(variable) => {
                     format!("{} {}", variable.name, shown(variable).class_name)
                 }
@@ -22079,6 +22174,504 @@ ns_runtime::for_each_lowering! {
                     >= 1,
                 "`loop:` runs as an optimized copy"
             );
+        }
+    }
+}
+
+/// What a stop costs while compiled frames stand below it, and that it shows
+/// and goes on as the interpreter would.
+mod standing_frames {
+    use super::evaluation::value_label;
+    use super::*;
+    use ns_runtime::debugger::Evaluation;
+
+    /// `down:` recurses as deep as it is told, in machine code, and at its foot
+    /// sends `middle`, which sends `work`, whose statements are stepped
+    /// through: one that calls, one that signals a hundred times to a handler
+    /// next to it, one that makes a block, one whose block returns from a
+    /// method by a non-local return, one that unwinds past an `ensure:`.
+    const DEEP: &str = indoc! {"
+        class Deep = Object new (
+          | public ensured ::= 0. |
+        ) (
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          signalling = (
+            | sum ::= 0. |
+            100 timesRepeat: [
+              sum:: sum + ([Exception new signal] on: Exception do: [:each | each resume: 1])
+            ].
+            ^sum
+          )
+          each: action = (
+            action value: 1.
+            ^0
+          )
+          leaving = (
+            self each: [:value | ^value].
+            ^9
+          )
+          unwinding = (
+            ^[[Error new signal. 1] ensure: [ensured:: ensured + 1]]
+              on: Error do: [:error | error return: 1]
+          )
+          work = (
+            | made total |
+            total:: self weigh: 1.
+            total:: total + self signalling.
+            made:: [:value | value + total].
+            total:: made value: 1.
+            total:: total + self leaving.
+            total:: total + self unwinding.
+            ^total
+          )
+          middle = (
+            | answer |
+            answer:: self work.
+            answer:: answer + 1.
+            ^answer
+          )
+          down: depth = (
+            | own = depth. |
+            self weigh: own.
+            depth = 0 ifTrue: [^self middle].
+            ^(self down: depth - 1) + own - depth + 1
+          )
+          public run = (
+            30 timesRepeat: [self down: 5].
+            ^self down: 20
+          )
+          public far = (
+            30 timesRepeat: [self down: 5].
+            ^self down: 9000
+          )
+        ) : ()
+    "};
+
+    /// What `DEEP`'s `middle` answers: 4 of `weigh:`, 100 of the signals and a
+    /// 1 each of the block, `leaving`, `unwinding` and its own.
+    const FOOT: i64 = 108;
+
+    /// How many frames a run `depth` deep has in `work`: that and `middle`, the
+    /// recursion's, the run's own and, where no conditional is inlined, the
+    /// block that sends `middle`.
+    fn frames_at(lowering: Lowering, depth: usize) -> usize {
+        depth + 4 + usize::from(lowering == Lowering::Reference)
+    }
+
+    /// The page of the frame list from `start` on, of `count` frames, and how
+    /// many there are.
+    fn page(remote: &DebugRemote, start: usize, count: usize) -> (Vec<FrameDescription>, usize) {
+        match request(remote, Command::StackTrace { start, count }) {
+            Event::StackTrace { frames, total, .. } => (frames, total),
+            other => panic!("a stack trace was expected, not {other:?}"),
+        }
+    }
+
+    /// The machine code's counters around one run of `selector` in `DEEP`,
+    /// stopped by `agent` from the breakpoint at `work`'s first statement on
+    /// once the recursion is as deep as the run goes, its frames standing in
+    /// optimized code, or in baseline code where it does not `optimize`.
+    fn at_the_foot(
+        (lowering, optimizes): (Lowering, bool),
+        selector: &'static str,
+        depth: i64,
+        agent: impl FnOnce(&DebugRemote) + Send + 'static,
+    ) -> (JitStatistics, JitStatistics) {
+        let (mut interpreter, instance, _) = compiled(DEEP, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "warm",
+        );
+        let offset = line_start(DEEP, "total:: self weigh: 1.");
+        let remote = interpreter.attach_debugger();
+        set_line_breakpoints(
+            &remote,
+            "Deep",
+            vec![LineBreakpoint {
+                hit_condition: Some(HitCondition::GreaterOrEqual(31)),
+                ..LineBreakpoint::at_offset(offset)
+            }],
+        );
+        let before = interpreter.jit_statistics();
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "Deep");
+                agent(remote);
+                set_breakpoints(remote, "Deep", Vec::new());
+                expect_breakpoints(remote, "Deep");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let after = interpreter.jit_statistics();
+        assert_eq!(answered(&mut interpreter, result), depth + FOOT);
+        (before, after)
+    }
+
+    /// How many frames were read, and made the interpreter's, between two
+    /// counts.
+    fn read_and_rebuilt((before, after): (JitStatistics, JitStatistics)) -> (u64, u64) {
+        (
+            after.frames_read - before.frames_read,
+            after.frames_peeled - before.frames_peeled,
+        )
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A stop, the first page of its frames, their number, ten steps, one of
+        /// them past a hundred signals and one past an unwind, and evaluations
+        /// that answer, that handle an error of their own and that end with one,
+        /// read and rebuild as many frames nine thousand deep as twenty deep, in
+        /// optimized code and in baseline code; and the number of frames is
+        /// right.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.exit-writes-every-scope
+        fn a_stop_and_its_steps_read_no_more_frames_on_a_deep_stack(lowering) {
+            for optimizes in [true, false] {
+                let cost = |selector, depth: i64| {
+                    read_and_rebuilt(at_the_foot((lowering, optimizes), selector, depth, move |remote| {
+                        let (frames, total) = page(remote, 0, 10);
+                        assert_eq!(frames.len(), 10);
+                        assert_eq!(frames[0].name, "Deep>>work");
+                        assert_eq!(frames[4].name, "Deep>>down:");
+                        let depth = usize::try_from(depth).expect("it is small");
+                        assert_eq!(total, frames_at(lowering, depth));
+                        for number in 0..10 {
+                            let command = if number % 2 == 0 { Command::StepOver } else { Command::StepInto };
+                            step(remote, command);
+                            page(remote, 0, 3);
+                            variables(remote, Command::Variables { frame: 0 });
+                        }
+                        assert_eq!(value_label(remote, 0, "1 + 2"), "3");
+                        let handled = "[Error new signal. 0] on: Error do: [:error | error return: 7]";
+                        assert_eq!(value_label(remote, 0, handled), "7");
+                        for expression in ["Error new signal", "1 unheardOf"] {
+                            match evaluation::evaluate(remote, 0, expression) {
+                                Evaluation::Error { .. } => {}
+                                other => panic!("{expression} was expected to fail, not {other:?}"),
+                            }
+                        }
+                    }))
+                };
+                let (near, far) = (cost("run", 20), cost("far", 9_000));
+                if runs_in_machine_code(lowering) {
+                    assert_eq!(near, far);
+                }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The last frames of nine thousand are walked to once a stop, however
+        /// often they are listed, read and evaluated in, and no one but the
+        /// frame an evaluation runs in is set apart.
+        // spec: vm.machine.standing-frames
+        // spec: vm.activation.registers-apart
+        fn frames_far_below_are_walked_to_once_a_stop(lowering) {
+            let cost = |turns: usize| {
+                at_the_foot((lowering, true), "far", 9_000, move |remote| {
+                    let all = frames_at(lowering, 9_000);
+                    for _ in 0..turns {
+                        let (frames, total) = page(remote, all - 14, 20);
+                        assert_eq!((frames.len(), total), (14, all));
+                        // `down: 9000` lies above `far` alone.
+                        let shown = variables(remote, Command::Variables { frame: all - 2 });
+                        assert_eq!(value_of(&shown, "depth").label, "9000");
+                        assert_eq!(value_label(remote, all - 4, "depth + own"), "17996");
+                    }
+                })
+            };
+            let (once, often) = (cost(1), cost(20));
+            if runs_in_machine_code(lowering) {
+                assert_eq!(often.1.frames_set_apart - often.0.frames_set_apart, 1);
+                let ((read_once, rebuilt_once), (read_often, rebuilt_often)) =
+                    (read_and_rebuilt(once), read_and_rebuilt(often));
+                assert!(read_once >= 9_000 / 11, "{read_once}");
+                assert!(read_often <= read_once + 19 * 4, "{read_once} and {read_often}");
+                assert_eq!(rebuilt_once, rebuilt_often);
+            }
+        }
+    }
+
+    /// Where a program stood at each stop: its topmost frames' names and
+    /// statements, how many frames there were and the variables of the topmost.
+    type Stops = Vec<(Vec<(String, Option<String>)>, usize, Vec<String>)>;
+
+    /// The stops of `run` in `source`, a module `Ways`, from the breakpoint in `pause` on, the steps
+    /// of `plan` taken in turn until the program ended or stopped a hundred
+    /// times, none in a frame of the classes `filtered`, and its answer.
+    fn stops_of(
+        (source, filtered): (&'static str, &[&str]),
+        (lowering, compiles): (Lowering, bool),
+        plan: Vec<Command>,
+    ) -> (Stops, i64) {
+        const MODULE: &str = "Ways";
+        let (mut interpreter, instance, _) = compiled(source, lowering);
+        interpreter.set_jit_enabled(compiles);
+        if compiles {
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
+        }
+        let offset = line_start(source, "ensured:: ensured + 1.\n    ^self");
+        let (stops, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| {
+                remote.send(Command::SetStepFilters {
+                    shipped: true,
+                    classes: filtered
+                        .iter()
+                        .map(|&class| ClassName {
+                            module: module_named("Ways"),
+                            path: vec![class.to_owned()],
+                        })
+                        .collect(),
+                });
+                set_breakpoints(remote, MODULE, vec![offset]);
+            },
+            move |remote| {
+                expect_step_filters_set(remote);
+                expect_first_stop(remote, MODULE);
+                set_breakpoints(remote, MODULE, Vec::new());
+                expect_breakpoints(remote, MODULE);
+                let mut stops = Stops::new();
+                for command in plan.into_iter().cycle().take(100) {
+                    let (frames, total) = page(remote, 0, 6);
+                    let names = frames
+                        .into_iter()
+                        .map(|frame| {
+                            let statement = frame.location.filter(|_| !frame.shipped);
+                            (
+                                frame.name,
+                                statement.map(|place| place.statement.text(source).to_owned()),
+                            )
+                        })
+                        .collect();
+                    let shown = variables(remote, Command::Variables { frame: 0 })
+                        .iter()
+                        .map(|variable| {
+                            let value = variable.value.shown();
+                            let label = value.map_or("not available", |value| &value.label);
+                            format!("{} = {label}", variable.name)
+                        })
+                        .collect();
+                    stops.push((names, total, shown));
+                    remote.send(command);
+                    assert!(matches!(
+                        remote.next_event(EVENT_TIMEOUT),
+                        Some(Event::Continued)
+                    ));
+                    loop {
+                        match remote.next_event(Duration::from_millis(10)) {
+                            Some(Event::Stopped { .. }) => break,
+                            None if run_finished() => return stops,
+                            None => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    }
+                }
+                continue_stopped(remote);
+                stops
+            },
+        );
+        (stops, answered(&mut interpreter, result))
+    }
+
+    /// `outer:` inlines `inner:`, which inlines `innermost:`, whose call stops;
+    /// `turning:` steps in a loop whose head takes it into a copy;
+    /// `add:` meets a value not computed yet, whose computation stops, and
+    /// `past:` is left by an error and by a non-local return from above it.
+    /// `run` warms them with the breakpoint set, whose statement it runs only
+    /// afterwards, so that the copies which call its method stand at the stop.
+    const WAYS: &str = indoc! {"
+        class Ways = Object new (
+          | stopping ::= false. ensured ::= 0. |
+        ) (
+          class Probe of: ways = Object new (
+            ||
+              public first = self add: second.
+              public second = ways pause.
+            ||
+          ) (
+            add: value = (
+              | sum |
+              sum:: 1 + value.
+              sum:: sum + (value + 1).
+              ^sum
+            )
+          )
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          public pause = (
+            stopping ifFalse: [^self weigh: 1].
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          innermost: value = (
+            | mine = value. |
+            self pause.
+            ^mine + 1
+          )
+          inner: value = (
+            | mine = value. answer |
+            answer:: self innermost: mine.
+            answer:: answer + mine.
+            ^answer
+          )
+          outer: value = (
+            | mine = value. answer block = [:added | mine + added]. |
+            answer:: self inner: mine.
+            answer:: answer + (block value: 1).
+            ^answer
+          )
+          turning: turns = (
+            | index ::= 0. sum ::= 0. |
+            [index < turns] whileTrue: [
+              sum:: sum + (self outer: index).
+              index:: index + 1
+            ].
+            ^sum
+          )
+          each: action = (
+            self pause.
+            action value: 5.
+            ^0
+          )
+          past: how = (
+            | mine = how. |
+            [
+              how = 0 ifTrue: [self each: [:value | ^value + mine]].
+              self each: [:value | Error new signal].
+            ] ensure: [ensured:: ensured + 1].
+            ^mine
+          )
+          ways: turns = (
+            | sum |
+            sum:: self turning: turns.
+            sum:: sum + (Probe of: self) first.
+            sum:: sum + (self past: 0).
+            sum:: sum + ([self past: 1] on: Error do: [:error | error return: 7]).
+            ^sum
+          )
+          public run = (
+            | answer |
+            60 timesRepeat: [self ways: 5].
+            stopping:: true.
+            answer:: self ways: 4.
+            ^answer
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// Steps out of, over and into frames that optimized code had inlined,
+        /// that a loop's head takes into a copy again and that an error or a
+        /// non-local return ends stop where the interpreter alone stops, with
+        /// the same frames, the same number of them and the same variables.
+        // spec: vm.machine.optimized-frame-is-interpreters
+        // spec: vm.machine.standing-frames
+        fn steps_stop_where_the_interpreter_stops(lowering) {
+            let (into, over, out) = (Command::StepInto, Command::StepOver, Command::StepOut);
+            let plans = [
+                vec![over.clone()],
+                vec![into.clone()],
+                vec![out.clone()],
+                vec![out.clone(), over.clone()],
+                vec![over.clone(), over.clone(), out.clone()],
+                vec![into.clone(), over.clone(), out.clone()],
+                vec![into.clone(), into, out, over],
+            ];
+            for plan in plans {
+                let interpreted = stops_of((WAYS, &[]), (lowering, false), plan.clone());
+                let standing = stops_of((WAYS, &[]), (lowering, true), plan.clone());
+                assert_eq!(standing, interpreted, "by {plan:?}");
+            }
+        }
+    }
+
+    /// `choose` hands its block to `ifTrue:` of a `Chooser`, whose `again:` runs
+    /// it in a loop and notes each turn: the block is the conditional's
+    /// fallback, and a step taken in it steps in `choose`.
+    const CHOOSING: &str = indoc! {"
+        class Ways = Object new (
+          | stopping ::= false. ensured ::= 0. chooser = Chooser new. |
+        ) (
+          class Chooser = Object new () (
+            public ifTrue: action = (
+              ^self again: action
+            )
+            again: action = (
+              | index ::= 0. |
+              [index < 6] whileTrue: [
+                action value.
+                note.
+                index:: index + 1
+              ].
+              ^index
+            )
+          )
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          note = (
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          pause = (
+            stopping ifFalse: [^self weigh: 1].
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          choose = (
+            | seen ::= 0. |
+            chooser ifTrue: [
+              self pause.
+              seen:: seen + 1
+            ].
+            ^seen
+          )
+          public run = (
+            60 timesRepeat: [self choose].
+            stopping:: true.
+            ^self choose
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The frames between a fallback block and the method it steps in were
+        /// there before the step, and what they send is not the step's, whether
+        /// they run interpreted or a loop's head took them into a copy.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_into_passes_what_a_copy_sends_between_its_block_and_its_method(lowering) {
+            for plan in [
+                vec![Command::StepOut, Command::StepInto],
+                vec![Command::StepOut, Command::StepInto, Command::StepInto],
+            ] {
+                let program = (CHOOSING, ["Chooser"].as_slice());
+                let interpreted = stops_of(program, (lowering, false), plan.clone());
+                let standing = stops_of(program, (lowering, true), plan.clone());
+                assert_eq!(standing, interpreted, "by {plan:?}");
+            }
         }
     }
 }

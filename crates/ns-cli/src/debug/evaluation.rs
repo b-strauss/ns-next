@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::agent::{Agent, Conversion, to_value};
 use super::protocol;
 use super::stepping::NO_SUCH_FRAME;
-use super::stopped::Target;
+use super::stopped::{Stop, Target};
 
 /// The message of an evaluation the VM stopped before it answered: a
 /// hover's past its bound, or one a pause aborted.
@@ -314,7 +314,11 @@ impl Agent {
             .iter()
             .map(|referrer| match referrer {
                 Referrer::Object(variable) => self.stop.variable(variable),
-                Referrer::Stack { frame, name } => self.stop.stack_referrer(*frame, name),
+                Referrer::Stack {
+                    frame,
+                    frame_name,
+                    name,
+                } => Stop::stack_referrer(*frame, frame_name, name),
             })
             .collect();
         json!({ "variables": variables })

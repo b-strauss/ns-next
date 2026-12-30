@@ -33,14 +33,40 @@ pub(crate) enum Target {
     Returned(ReturnedValue),
 }
 
-/// The stop's frames, as far as the agent has them.
-pub(crate) enum Frames {
-    /// Not asked of the VM yet.
-    Missing,
-    /// Asked; the answer is on its way.
+/// The stop's frames, as far as the agent has them: the VM is asked for the
+/// pages the client and the steps read, never for the whole stack, since each
+/// frame it describes is one it reads.
+#[derive(Default)]
+struct Frames {
+    /// How many there are, and which is the first an exception's stop does not
+    /// hide, once the VM answered a page.
+    extent: Option<Extent>,
+    /// Those answered so far, by their indices.
+    known: BTreeMap<usize, FrameDescription>,
+    /// Whether an answer is on its way.
+    asked: bool,
+    /// Why the VM refused the ask.
+    refused: Option<String>,
+}
+
+/// What each page says of the whole stack.
+#[derive(Clone, Copy)]
+pub(crate) struct Extent {
+    pub(crate) total: usize,
+    /// The index of the frame the VM steps from: the first that is not hidden.
+    pub(crate) shown: usize,
+}
+
+/// Whether the agent has the frames it reads next (`Stop::frames`).
+pub(crate) enum PageOfFrames {
+    Known(Extent),
+    /// Those of `start` and `count` are to be asked of the VM.
+    Missing {
+        start: usize,
+        count: usize,
+    },
+    /// An answer is on its way.
     Asked,
-    Known(Vec<FrameDescription>),
-    /// The VM refused the ask, for this reason.
     Refused(String),
 }
 
@@ -69,7 +95,7 @@ impl Stop {
     pub(crate) fn new() -> Stop {
         Stop {
             generation: 0,
-            frames: Frames::Missing,
+            frames: Frames::default(),
             returned: None,
             references: BTreeMap::new(),
             values: BTreeMap::new(),
@@ -97,7 +123,7 @@ impl Stop {
 
     fn clear(&mut self) {
         self.generation += 1;
-        self.frames = Frames::Missing;
+        self.frames = Frames::default();
         self.returned = None;
         self.references.clear();
         self.values.clear();
@@ -117,51 +143,65 @@ impl Stop {
             .is_some_and(|count| usize::try_from(target).is_ok_and(|target| target < count))
     }
 
-    pub(crate) fn frames(&self) -> &Frames {
-        &self.frames
+    /// Whether the `count` frames from `start`, as many of them as there are,
+    /// are known.
+    pub(crate) fn frames(&self, start: usize, count: usize) -> PageOfFrames {
+        if let Some(reason) = &self.frames.refused {
+            return PageOfFrames::Refused(reason.clone());
+        }
+        if let Some(extent) = self.frames.extent {
+            let end = start.saturating_add(count).min(extent.total);
+            // Counted rather than looked up one by one: the indices are
+            // distinct.
+            if start >= end || self.frames.known.range(start..end).count() == end - start {
+                return PageOfFrames::Known(extent);
+            }
+        }
+        if self.frames.asked {
+            return PageOfFrames::Asked;
+        }
+        PageOfFrames::Missing { start, count }
     }
 
     pub(crate) fn frames_asked(&mut self) {
-        self.frames = Frames::Asked;
+        self.frames.asked = true;
     }
 
-    pub(crate) fn frames_answered(&mut self, frames: Vec<FrameDescription>) {
-        self.frames = Frames::Known(frames);
+    /// The VM answered `frames`, those from the `start`th on.
+    pub(crate) fn frames_answered(
+        &mut self,
+        start: usize,
+        frames: Vec<FrameDescription>,
+        extent: Extent,
+    ) {
+        self.frames.asked = false;
+        self.frames.extent = Some(extent);
+        self.frames.known.extend((start..).zip(frames));
     }
 
     pub(crate) fn frames_refused(&mut self, reason: String) {
-        self.frames = Frames::Refused(reason);
+        self.frames.asked = false;
+        self.frames.refused = Some(reason);
     }
 
-    /// The number of frames and, of them, the `levels` from `start` (every
-    /// one for `levels` 0) with their indices; empty unless the frames are
-    /// known.
-    pub(crate) fn page(
-        &self,
-        start: usize,
-        levels: usize,
-    ) -> (usize, Vec<(usize, FrameDescription)>) {
-        let Frames::Known(frames) = &self.frames else {
-            return (0, Vec::new());
-        };
-        let levels = if levels == 0 { frames.len() } else { levels };
-        let page = frames
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(levels)
-            .map(|(index, frame)| (index, frame.clone()))
-            .collect();
-        (frames.len(), page)
+    /// Of the `count` frames from `start`, those known, with their indices.
+    pub(crate) fn page(&self, start: usize, count: usize) -> Vec<(usize, FrameDescription)> {
+        self.frames
+            .known
+            .range(start..start.saturating_add(count))
+            .map(|(index, frame)| (*index, frame.clone()))
+            .collect()
     }
 
-    /// Whether the frame at `index` exists; `true` while the frames are not
+    /// The frame at `index`, if it is known.
+    pub(crate) fn frame(&self, index: usize) -> Option<&FrameDescription> {
+        self.frames.known.get(&index)
+    }
+
+    /// Whether the frame at `index` exists; `true` while no frame is
     /// known, the VM then deciding.
     pub(crate) fn has_frame(&self, index: usize) -> bool {
-        match &self.frames {
-            Frames::Known(frames) => index < frames.len(),
-            _ => true,
-        }
+        self.frames.extent.is_none_or(|extent| index < extent.total)
     }
 
     pub(crate) fn returned(&self) -> Option<&ReturnedValue> {
@@ -246,19 +286,11 @@ impl Stop {
     }
 
     /// A referrer on the stack (`Referrer::Stack`): the variable `name` of
-    /// the frame at `frame`, named `frame <id> <name>` by the frame's DAP
-    /// id. What it holds is the value its referrers were asked of, so it
-    /// shows the frame's name, when the stop's frames are known, and
-    /// neither a value reference nor children: a `virtual` variable,
-    /// naming a place.
-    pub(crate) fn stack_referrer(&self, frame: usize, name: &str) -> protocol::Variable {
-        let frame_name = match &self.frames {
-            Frames::Known(frames) => frames
-                .get(frame)
-                .map(|known| known.name.clone())
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
+    /// the frame at `frame`, whose name is `frame_name`, named
+    /// `frame <id> <name>` by the frame's DAP id. What it holds is the value
+    /// its referrers were asked of, so it shows the frame's name and neither a
+    /// value reference nor children: a `virtual` variable, naming a place.
+    pub(crate) fn stack_referrer(frame: usize, frame_name: &str, name: &str) -> protocol::Variable {
         let (_, mut shown) = Self::without_value("");
         shown.presentation_hint = Some(protocol::VariablePresentationHint {
             kind: Some("virtual"),
@@ -266,7 +298,7 @@ impl Stop {
         });
         protocol::Variable {
             name: format!("frame {} {name}", frame + 1),
-            value: frame_name,
+            value: frame_name.to_string(),
             shown,
         }
     }
@@ -344,6 +376,56 @@ pub(crate) fn stack_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(name: &str) -> FrameDescription {
+        FrameDescription {
+            name: name.to_string(),
+            kind: ns_runtime::debugger::FrameKind::Method {
+                selector: name.to_string(),
+            },
+            program_counter: 0,
+            source: Span::new(0, 0),
+            location: None,
+            receiver: described(0, false),
+            shipped: false,
+            hidden: false,
+        }
+    }
+
+    /// The agent asks for the frames that are read and no other, one page at a
+    /// time, and knows how many there are from the first.
+    #[test]
+    fn a_page_of_frames_is_asked_for_once_and_alone() {
+        let mut stop = Stop::new();
+        stop.begin(None);
+        let missing = |stop: &Stop, start, count| match stop.frames(start, count) {
+            PageOfFrames::Missing { start, count } => Some((start, count)),
+            _ => None,
+        };
+        assert_eq!(missing(&stop, 0, 2), Some((0, 2)));
+        stop.frames_asked();
+        assert!(matches!(stop.frames(0, 2), PageOfFrames::Asked));
+        let extent = Extent {
+            total: 10_000,
+            shown: 0,
+        };
+        stop.frames_answered(0, vec![frame("a"), frame("b")], extent);
+        assert!(matches!(
+            stop.frames(0, 2),
+            PageOfFrames::Known(Extent { total: 10_000, .. })
+        ));
+        assert!(matches!(stop.frames(10_000, 5), PageOfFrames::Known(_)));
+        assert_eq!(missing(&stop, 1, 2), Some((1, 2)));
+        assert_eq!(missing(&stop, 0, usize::MAX), Some((0, usize::MAX)));
+        stop.frames_asked();
+        stop.frames_answered(9_999, vec![frame("z")], extent);
+        assert!(matches!(stop.frames(9_999, 20), PageOfFrames::Known(_)));
+        let names: Vec<_> = (stop.page(1, usize::MAX).into_iter())
+            .map(|(index, frame)| (index, frame.name))
+            .collect();
+        assert_eq!(names, [(1, "b".to_string()), (9_999, "z".to_string())]);
+        assert!(stop.has_frame(9_999) && !stop.has_frame(10_000));
+    }
 
     fn described(id: u32, withheld: bool) -> ValueDescription {
         ValueDescription {

@@ -149,8 +149,7 @@ pub(crate) fn start(
         Command::ForceReturn { frame, value } => (*frame, Some(*value)),
         _ => unreachable!("internal: only a `RestartFrame` and a `ForceReturn` unwind"),
     };
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     if stack::is_shipped(mutator, stack_frame) {
         return Err(String::from(SHIPPED_FRAME));
     }
@@ -172,8 +171,7 @@ pub(crate) fn start(
         }
     };
     // Read again: the value's lookup borrowed the stop.
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     match action {
         StartedAction::Restart => stepping::stop_at_restart(mutator, stack_frame),
         StartedAction::ForceReturn(_) => {
@@ -184,7 +182,7 @@ pub(crate) fn start(
     // the slot it stands at is not fetched again for the step to go past, nor
     // for a reach already counted.
     mutator.breakpoints.forget_the_stopped_fetch();
-    let reified = stack::reified(&mut mutator.heap, stack_frame);
+    let reified = stack::reified(mutator, stack_frame);
     let frame = mutator
         .heap
         .stash(Value::object(mutator.heap.frame_object(reified)));

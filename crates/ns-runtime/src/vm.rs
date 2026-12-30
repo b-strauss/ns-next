@@ -296,6 +296,11 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     // (`jit::at_back_edge`), which is handed it.
     #[cfg(ns_jit)]
     let outer_floor = interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(floor));
+    // The base is on the stack already.
+    let outer_depth = interpreter.enter_in_run(|mutator| {
+        let below = mutator.heap.counted_depth() - 1;
+        mutator.breakpoints.replace_depth_below_run(below)
+    });
     let result = if counting {
         run_counting(interpreter, frame, floor)
     } else {
@@ -303,6 +308,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     };
     #[cfg(ns_jit)]
     interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(outer_floor));
+    interpreter.enter_in_run(|mutator| mutator.breakpoints.replace_depth_below_run(outer_depth));
     result
 }
 

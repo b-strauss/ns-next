@@ -150,7 +150,7 @@
 > `interpreter/safepoint.rs` (`Interpreter::safepoint`, which serves the
 > debugger first, `SafepointOutcome`, `PAUSE_DEBUGGER`'s schedule), `vm.rs`
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
-> (`held::settle`, in every JIT build); the patchable slots and
+> (`held`, the frames that stand below the topmost); the patchable slots and
 > their originals (`bytecode/compact.rs`, `EncodedBody::patch_all`,
 > `restore_all`, `original`; `CompiledCode::patch_all`, `is_patched` in
 > `bytecode.rs`), the run loop's `Breakpoint` arm and its decision (`vm.rs`;
@@ -305,10 +305,9 @@ debugging API at the safepoint". What it and the later stages build on:
   `jit/materialize.rs`); a frame running machine code reads as the interpreter's
   word for word once an exit has written it, the blocks its copy eliminated
   made. An exit writes the topmost physical frame alone; those that called it
-  stand in machine code until `held::settle` writes them, which the debugger's
-  stop and termination and the stress mode `SUSPEND_FRAMES` ask for before
-  anything reads the stack ([execution.md](execution.md), "The interpreter runs
-  above standing frames"; "The stop" below). A frame that stopped at a poll goes
+  stand in machine code, at a debugger's stop too, and whoever reads one reads
+  it there ([execution.md](execution.md), "A stop leaves the frames standing";
+  "The stop" below). A frame that stopped at a poll goes
   back into its copy at its loop's next backward jump (there, "Back into
   optimized code after an exit"). Freeing a body's machine code is safe for
   frames stopped in it, which go on interpreted (`jit/mod.rs`, `abandon`). An
@@ -516,8 +515,11 @@ The commands (`debugger::Command`):
   ("Continuing and terminating" below); served whether the program is
   stopped or running, and answered by no event: the host's send answers
   the error.
-- `StackTrace` -- the stopped program's activations, innermost first;
-  answered by `Event::StackTrace`, a `FrameDescription` each.
+- `StackTrace { start, count }` -- `count` of the stopped program's
+  activations, innermost first, from the `start`th; answered by
+  `Event::StackTrace { frames, start, total, shown }`, a `FrameDescription`
+  each, how many the stack has, and the index of the first that is not hidden,
+  which a step steps from. Only what is asked for is described.
 - `Variables { frame }` -- the variables of the activation at index
   `frame` of the stack trace; answered by `Event::Variables`, or refused
   with "no frame at that index".
@@ -633,8 +635,9 @@ The commands (`debugger::Command`):
   15, "A stopped frame's code"); answered by `Event::FrameCode { body,
   bytecode, machine }`: the frame's name as the stack trace names it,
   its body's bytecode marked at the instruction it stands at, and, for a
-  frame that goes on in machine code, the listing of its baseline code
-  or its twin, marked where the call it waits on returns
+  frame that goes on in machine code, the listing of that code -- its
+  baseline code, its twin, or the optimized copy it stands in, whose own
+  body the listing names --, marked where the call it waits on returns
   (`jit::frame_code_listing`), `None` otherwise; or refused with "no
   frame at that index". Served only at a stop.
 
@@ -938,11 +941,11 @@ Compiled frames stand while the commands that stop nothing are served
 [execution.md](execution.md), "Frames stand through a collection"): a breakpoint
 gives up every copy that holds the body, whose frames then leave it, and the
 other commands change no frame. While an expression is evaluated none is served
-under the frames: it waits for the safepoint they then take the exit for, the
-one that can abort the evaluation. `disconnect` is no command of the VM's: a
-connecting agent drops both halves of the remote, which detaches the debugger
-with every breakpoint removed ("Detaching"), and a listening one, which serves
-another client next, sends the configuration commands that remove every
+under the frames: it waits for the safepoint their topmost then takes the exit
+for, the one that can abort the evaluation. `disconnect` is no command of the
+VM's: a connecting agent drops both halves of the remote, which detaches the
+debugger with every breakpoint removed ("Detaching"), and a listening one, which
+serves another client next, sends the configuration commands that remove every
 breakpoint and continues a stopped program; either way the program runs on
 ("Launching, the start and the end").
 
@@ -952,14 +955,11 @@ by review only.
 
 ### The stop
 
-A stop (`Interpreter::stop`, `debugger/mod.rs`) finds every frame of the
-stack the interpreter's word for word before the agent reads it
-(`r[vm.machine.observers-after-exit]`;
-`a_stop_at_an_optimized_poll_finds_the_interpreter_s_frame`). The frame the
+A stop (`Interpreter::stop`, `debugger/mod.rs`) finds the topmost frame the
+interpreter's word for word (`r[vm.machine.observers-after-exit]`;
+`a_stop_at_an_optimized_poll_finds_the_interpreter_s_frame`): the frame the
 machine code stopped in left it by an exit, which made the blocks its copy had
-eliminated, and those that stood below it are written once, before the
-safepoint serves anything (`held::settle`), or as the stop begins where the
-pause it is for came later.
+eliminated. Those that called it stand as they are.
 
 The stop then sends `Stopped { reason, returned, elsewhere }` -- a pause's, a
 breakpoint's with the ids standing at its slot, an exception
@@ -982,10 +982,14 @@ bit set, which stays set: once the program goes on, the next safepoint
 clears it and finds the queue empty. A pause asked while stopped likewise
 stays set, and stops the program again at the next safepoint.
 
+The topmost frame is the interpreter's by then, and the compiled frames below it
+stand. A stop rebuilds none of them and reads one only once a command asks for it
+([execution.md](execution.md), "A stop leaves the frames standing").
+
 The stop is a `debugger::Stop`: where it stands -- whether it is an
 exception's and hides its machinery, a caught one's, a header stop --,
 the run's floor, the agent it serves, the values it handed out, the
-frames it walked and what it owes the program once it goes on -- the
+frames it walked so far and what it owes the program once it goes on -- the
 slot its frame stands at, gone past once, and whether the run loop reads
 the frame on top again (`AfterStop`). An `Evaluate` or a `SetVariable`
 leaves it with `Served::Evaluate`, kept in the `Debugger` while the
@@ -994,8 +998,10 @@ expression runs, with the name of the variable a `SetVariable` sets
 it again (`Interpreter::serve_evaluation`): it answers `Evaluated`, or
 `VariableSet` for a `SetVariable` whose expression answered, and goes on
 serving, its value ids still valid, with no second `Stopped`. Its frames
-are walked again after an evaluation, which may have moved them, and the
-slot it owes the top frame is named by the top frame as it is then.
+are walked again after an evaluation under which one was suspended or rebuilt
+(`RunFrames::stand_as`), and otherwise keep the names it knew them by, so that
+an evaluation in a frame far below walks to it once a stop. The slot it owes the
+top frame is named by the top frame as it is then.
 
 Open: [issue 169](../issues/0169-a-pause-racing-a-stop-stops-twice.md),
 a pause racing a stop stops twice.
@@ -1005,14 +1011,13 @@ a pause racing a stop stops twice.
 `Continue` answers `Continued` and returns into the safepoint, which goes
 on with the stress mode `PAUSE_DEBUGGER`, the other stress modes and a pending
 collection, and clears the VM's request; the run loop goes on from the
-frame the stretch left, a frame the stop deoptimized in baseline code.
+frame the stretch left, one that left optimized code at a poll in baseline code.
 
 `Terminate` -- at a stop, or drained while the program runs -- clears a
 pause still pending, which the end of the run makes moot, ends a step in
 progress, whose request would lower the depth limit for the `ensure:`
-blocks the unwind runs and whose one-shots would stop in them, makes the frame
-an optimized poll left go on in baseline code, so that the unwind pops
-interpreter frames, and makes `Interpreter::safepoint` answer
+blocks the unwind runs and whose one-shots would stop in them, and makes
+`Interpreter::safepoint` answer
 `SafepointOutcome::Terminate` at once, the rest of the safepoint undone: a
 request still standing is served at the next poll. The run loop
 (`vm::take_safepoint`) calls `vm::unwind_at_safepoint`, which raises the
@@ -1092,10 +1097,10 @@ A suspended frame is held for the stop as a `Root` of its frame object
 (`stack::StackFrame::Suspended`) and read from it: its kind, its code, the
 program counter it stores (`Heap::frame_stored_program_counter`), its
 receiver and its registers (`Heap::frame_local`;
-`the_stack_reaches_suspended_senders`). The walk is made once per stop,
-at the first command that reads the stack, since nothing pushes or pops
-while the program is stopped, so reading every frame's variables costs
-the stack's depth, not its square.
+`the_stack_reaches_suspended_senders`). The walk goes on from where the last
+command left it, since nothing pushes or pops while the program is stopped, so
+reading every frame's variables costs the stack's depth, not its square, and
+reading the topmost's costs none of it.
 
 A `FrameDescription` (`stack::stack_trace`) gives, innermost first:
 
@@ -1291,8 +1296,18 @@ either (`Heap::activation_held`, `Heap::frame_held`): a collection before
 the attachment dropped a variable past its last read
 ("Every variable is kept" above).
 
-Reading changes nothing: no compiled mark is cleared, and every frame goes
-on as it would have, but the one the stop deoptimized, in baseline code.
+Reading changes nothing: no compiled mark is cleared, and every frame goes on in
+the code it stands in, but the topmost, which left it for the stop, and one shown
+with a block its code never made, which leaves it at its callee's return.
+
+**The frames are walked to as they are asked for** (`RunFrames`): a page of the
+trace, the variables of a frame or an evaluation in it walk down to the last
+frame they name and no further, and what was walked to stays known while the
+program is stopped. A client pages the trace, as the plugin's Frames view and the
+MCP server's `debug_stack` do, and is told how many frames there are without a
+walk: the depth limit's counter counts them (`RunFrames::count`). The DAP agent
+asks the VM for the frames a client or a step by line reads, and keeps them for
+the stop (`ns-cli`'s `Stop::frames`).
 
 Open: [issue 160](../issues/0160-each-stop-walks-every-method-family-per-frame.md),
 each stop walks every method family per frame.
@@ -1662,14 +1677,13 @@ limit spends 99% of its run in the stops, so that the weight makes a deep
 stack's stops five to eight times rarer than counting a stack word once did,
 while a shallow program's, which cost little, are paced by its heap -- exactly
 as a pause does: right after the debugger is served, before anything else at the
-safepoint changes the stack or the heap, a frame its optimized code's poll left
-deoptimized first. No debugger need be attached: the stop takes its commands
-from a `CommandSource`, the attached debugger's channels or the mode's reader
-(`debugger::StressReader`), which asks for the stack trace, the variables of
-every frame and the first eight children of every value a variable has,
-evaluates the first eight named variables of the top frame that have a value or
-are shown as not available, then continues; a refusal is the stop misreading its
-own stack, and panics. The stack trace and the variables are read through the
+safepoint changes the stack or the heap. No debugger need be attached: the stop
+takes its commands from a `CommandSource`, the attached debugger's channels or
+the mode's reader (`debugger::StressReader`), which asks for the stack trace,
+the variables of every frame and the first eight children of every value a
+variable has, evaluates the first eight named variables of the top frame that
+have a value or are shown as not available, then continues; a refusal is the
+stop misreading its own stack, and panics. The stack trace and the variables are read through the
 metadata as an agent's are, so every frame's body is found by its declaration
 and compiled again on the first stop in it, and its name, its location and its
 named variables, the outer chain of a block included, are read at real stops; a
@@ -1892,7 +1906,7 @@ tests do not.
   arguments, an instance's fields and an `Array`'s children paged, a value
   id that does not outlive its stop, a frame index past the stack
   refused, a pause that stops compiled recursion at a poll of baseline
-  machine code, and a stop at a poll of optimized code deoptimized; where
+  machine code, and a stop at a poll that leaves optimized code; where
   the JIT's counters are exact, the last two assert the machine code they
   name. `heap.rs`'s unit tests
   hold the bits: a debugger pause lowers the depth limit, serving the VM's
@@ -4407,8 +4421,7 @@ expression that ends with an error answers `Event::Evaluated` with it, the
 variable unwritten.
 
 Reading a compiled frame needs nothing; a frame whose variable is set, or
-that is restarted or forced to return, goes on in the interpreter -- a stop
-at an optimized poll having been deoptimized first ("The stop"): its
+that is restarted or forced to return, goes on in the interpreter: its
 compiled mark is cleared (`r[vm.machine.written-frame-goes-on-interpreted]`;
 `Heap::clear_compiled`, as the run loop does
 where it gives a frame to the interpreter), as
@@ -4525,7 +4538,7 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   that it goes on interpreted -- a frame the debugger may write needs no
   machine code; the run loop could enter a reified frame in its body's
   reifying twin (`jit::entry_of_frame`), so this is a choice, not a
-  necessity; a stop at an optimized poll is deoptimized before ("The stop").
+  necessity.
   A frame that stands in optimized code is set apart as the evaluation begins
   (`held::opened`), and so is each frame outward the expression reaches
   (`held::make_reachable`), no other. What the expression is compiled against

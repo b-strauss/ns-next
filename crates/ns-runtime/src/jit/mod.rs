@@ -41,7 +41,7 @@ pub(crate) mod inlining_tests;
 #[cfg(not(ns_jit))]
 pub(crate) mod held {
     use super::Passes;
-    use crate::heap::walk::{MadeIn, PhysicalFrame, ScopeCursor};
+    use crate::heap::walk::{MadeIn, PhysicalFrame, RunningScope, ScopeCursor};
     use crate::heap::{FrameReference, ObjectReference, Value};
     use crate::interpreter::Mutator;
 
@@ -52,6 +52,24 @@ pub(crate) mod held {
     pub(crate) fn make_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame, _sender: bool) {}
 
     pub(crate) fn make_sender_readable<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {
+    }
+
+    pub(crate) fn sender<'gc>(
+        mutator: &mut Mutator<'gc>,
+        scope: ScopeCursor<'gc>,
+    ) -> Option<ScopeCursor<'gc>> {
+        scope.sender(&mutator.heap)
+    }
+
+    pub(crate) fn running<'gc>(
+        mutator: &mut Mutator<'gc>,
+        running: RunningScope,
+    ) -> ScopeCursor<'gc> {
+        ScopeCursor::running(&mutator.heap, running)
+    }
+
+    pub(crate) fn innermost_held(_mutator: &Mutator<'_>) -> Option<(usize, PhysicalFrame)> {
+        None
     }
 
     pub(crate) fn read_all(_mutator: &mut Mutator<'_>) {}
@@ -88,10 +106,31 @@ pub(crate) mod held {
         mutator: &mut Mutator<'gc>,
         scope: ScopeCursor<'gc>,
     ) -> Vec<MadeIn<'gc>> {
+        let mut inner = MadeIn::Running(scope);
+        std::iter::from_fn(|| {
+            inner = maker(mutator, inner)?;
+            Some(inner)
+        })
+        .collect()
+    }
+
+    pub(crate) fn maker_of_unmade<'gc>(
+        _mutator: &Mutator<'gc>,
+        _scope: ScopeCursor<'gc>,
+    ) -> Option<ScopeCursor<'gc>> {
+        None
+    }
+
+    pub(crate) fn maker<'gc>(
+        mutator: &mut Mutator<'gc>,
+        inner: MadeIn<'gc>,
+    ) -> Option<MadeIn<'gc>> {
         let heap = &mutator.heap;
-        std::iter::successors(scope.captured(heap), |frame| heap.frame_captured(*frame))
-            .map(|frame| MadeIn::of_frame(heap, frame))
-            .collect()
+        let captured = match inner {
+            MadeIn::Running(scope) => scope.captured(heap),
+            MadeIn::Returned(frame) => heap.frame_captured(frame),
+        };
+        captured.map(|frame| MadeIn::of_frame(heap, frame))
     }
 
     pub(crate) fn keep_makers_found<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {}
@@ -1907,6 +1946,11 @@ struct InstalledBody {
     /// of the padding after them; both `end` for a body that has none.
     words: u32,
     words_end: u32,
+    /// The bytes from the body's start to the end of its last instruction, what
+    /// aligns its data words not counted: where a listing of it stops
+    /// (`standing_code_listing`).
+    #[cfg(ns_jit)]
+    instructions_end: u32,
     map: ProgramCounterMap,
     /// The multiple of bytes the body starts at, its assembler's alignment
     /// or `BODY_ALIGNMENT`, whichever is the greater: a compaction keeps it
@@ -5951,10 +5995,81 @@ fn captured_code(body: &baseline::BaselineBody, tier: CodeTier) -> PendingCode {
     }
 }
 
-/// The listing of the baseline code a return to `activation` resumes --
-/// a frame stopped in machine code (`Heap::activation_is_compiled`), named
-/// `name` -- marked at the return of the call it waits on, as `resumed`
-/// would find that code: its body's lean code compiled into this zone
+/// The listing of the machine code a return to `scope`, a frame the debugger
+/// names `name`, goes on in, marked at the return of the call it waits on;
+/// `None` of one that goes on interpreted. A frame of optimized code that
+/// stands goes on in that code (`standing_code_listing`), unless it is to leave
+/// it: then, and as any other compiled frame, in its body's baseline code
+/// (`baseline_code_listing`). `name_of` names a scope as the debugger does.
+#[cfg(ns_jit)]
+pub(crate) fn frame_code_listing<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+    name: &str,
+    name_of: impl Fn(ScopeCursor<'gc>) -> String,
+) -> Option<CodeListing> {
+    if let Some(running) = scope.compiled() {
+        if let Some((body, returns_to)) = held::stays_in(mutator, running.frame()) {
+            let own = crate::heap::walk::RunningScope::own_of(running.frame());
+            let own = ScopeCursor::running(&mutator.heap, own);
+            return standing_code_listing(mutator, body, returns_to, own, &name_of(own));
+        }
+    } else if !(scope.activation())
+        .is_some_and(|activation| mutator.heap.activation_is_compiled(activation))
+    {
+        return None;
+    }
+    baseline_code_listing(mutator, scope, name)
+}
+
+/// The listing of the optimized code installed at `body`, which `own`, named
+/// `name`, stands in with every scope the code inlined, marked at `returns_to`,
+/// the offset its callee returns to. Its bytes alone, with no position of an
+/// instruction and no name of what a call reaches: an install keeps neither, and
+/// the copy cannot be compiled again as it was, since what its plan was made
+/// from has changed. The data words are zeroed, as in every listing.
+#[cfg(ns_jit)]
+fn standing_code_listing<'gc>(
+    mutator: &Mutator<'gc>,
+    body: BodyIndex,
+    returns_to: u32,
+    own: ScopeCursor<'gc>,
+    name: &str,
+) -> Option<CodeListing> {
+    let state = &mutator.jit;
+    let installed = &state.bodies[body as usize];
+    let zone = state.zone.as_ref()?;
+    let words = installed.words..installed.words_end;
+    let mut bytes = zone.writer.bytes(installed.start..words.end)?;
+    bytes[(words.start - installed.start) as usize..].fill(0);
+    let listed = PendingCode {
+        tier: CodeTier::Optimized,
+        key: None,
+        architecture: macro_assembler::Abi::host().architecture(),
+        base_address: zone
+            .writer
+            .zone()
+            .executable_address(CodeOffset(installed.start)) as u64,
+        bytes,
+        code_end: installed.instructions_end,
+        words: words
+            .step_by(8)
+            .map(|word| (word - installed.start, DataWord::Other))
+            .collect(),
+        positions: Vec::new(),
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+    };
+    let key = (installed.key).map(|key| crate::trace_events::key_names(mutator, key));
+    Some(CodeListing {
+        key,
+        ..listed.frame_listing(&own.code(&mutator.heap), name, returns_to)
+    })
+}
+
+/// The listing of the baseline code a return to `scope`, a frame stopped in
+/// machine code and named `name`, resumes, marked at the return of the call it
+/// waits on, as `resumed` would find that code: its body's lean code compiled into this zone
 /// against the frame's feedback base, or that code's twin for a frame
 /// reified. `None` where `resumed` would go on interpreted, and for a
 /// reified frame whose twin is not compiled yet, which its resumption
@@ -5970,22 +6085,19 @@ fn captured_code(body: &baseline::BaselineBody, tier: CodeTier) -> PendingCode {
 /// too. The data words are listed by kind with their bytes zeroed, as an install's
 /// listing has them: the zone's hold addresses of the run.
 #[cfg(ns_jit)]
-pub(crate) fn frame_code_listing(
-    mutator: &Mutator<'_>,
-    activation: ActivationReference,
+fn baseline_code_listing<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
     name: &str,
 ) -> Option<CodeListing> {
     let state = &mutator.jit;
-    let code = mutator.heap.activation_code(activation);
-    let Ok(program_counter) = u32::try_from(mutator.heap.activation_program_counter(activation))
-    else {
-        unreachable!("internal: a program counter fits 32 bits");
-    };
+    let code = scope.code(&mutator.heap);
+    let program_counter = scope.program_counter(&mutator.heap);
     let lean = state.installed(&code)?;
-    if lean.feedback_base != mutator.heap.activation_feedback_base(activation) {
+    if lean.feedback_base != scope.feedback_base(&mutator.heap) {
         return None;
     }
-    let (body, tier, copy) = if mutator.heap.activation_reified(activation).is_some() {
+    let (body, tier, copy) = if scope.object(&mutator.heap).is_some() {
         let twin = state.entrant_body(lean.twin?)?;
         (twin, CodeTier::Twin, baseline::BodyCopy::Twin)
     } else {
@@ -6049,10 +6161,11 @@ pub(crate) fn frame_code_listing(
 }
 
 #[cfg(not(ns_jit))]
-pub(crate) fn frame_code_listing(
-    _mutator: &Mutator<'_>,
-    _activation: ActivationReference,
+pub(crate) fn frame_code_listing<'gc>(
+    _mutator: &Mutator<'gc>,
+    _scope: crate::heap::walk::ScopeCursor<'gc>,
     _name: &str,
+    _name_of: impl Fn(crate::heap::walk::ScopeCursor<'gc>) -> String,
 ) -> Option<CodeListing> {
     None
 }
@@ -6233,6 +6346,8 @@ fn install_body(
         site_places: body.site_places,
         #[cfg(all(ns_jit, debug_assertions))]
         operation_starts: body.code.operation_starts,
+        #[cfg(ns_jit)]
+        instructions_end: body.instructions_end,
         reifies: body.reifies,
         twin: None,
         lean: None,
@@ -9345,6 +9460,8 @@ struct OptimizedSwitch {
     physical: ActivationReference,
     entry: EntryAndEnd,
     inlined: u16,
+    /// The numbers the copy gives the scopes they run as, the innermost's first.
+    scopes: Vec<optimizing::plan::ScopeId>,
     reified: bool,
     /// Whether the run loop is to end that object, which the copy's returns do
     /// not (`Heap::note_entered_object`).
@@ -9445,6 +9562,7 @@ fn switched_into_optimized(
         physical,
         entry,
         inlined,
+        scopes,
         reified,
         notes_object,
     } = switch;
@@ -9488,6 +9606,9 @@ fn switched_into_optimized(
     if mutator.heap.activation_is_compiled(physical) {
         mutator.heap.clear_compiled(physical);
     }
+    if mutator.stepping.is_some() {
+        name_folded_frames(mutator, innermost, physical, &scopes);
+    }
     mutator.heap.fold_inlined_scopes(physical, inlined);
     let statistics = &mut mutator.jit.statistics;
     statistics.optimized_switches += 1;
@@ -9509,6 +9630,32 @@ fn switched_into_optimized(
         mutator.jit.statistics.folding_entries_returned += 1;
     }
     Some(resumption)
+}
+
+/// A step in progress knows the activations from `innermost` down to
+/// `physical`, whose frame takes them in, by the `scopes` they are there from
+/// here on.
+#[cfg(ns_jit)]
+fn name_folded_frames(
+    mutator: &mut Mutator<'_>,
+    innermost: ActivationReference,
+    physical: ActivationReference,
+    scopes: &[optimizing::plan::ScopeId],
+) {
+    use crate::debugger::stepping::Holder;
+    let frame = Heap::physical_frame_of(physical);
+    let mut above = Some(ScopeCursor::standing(innermost));
+    for scope in scopes {
+        let (Some(folded), Ok(number)) = (above, u16::try_from(scope.0)) else {
+            unreachable!("internal: each of a copy's scopes is numbered in 16 bits");
+        };
+        above = folded.below(&mutator.heap);
+        let folded = folded.standing_activation();
+        let stands = crate::heap::walk::RunningScope::inlined(frame, number);
+        let position = mutator.heap.position_of(folded);
+        let onto = (Holder::Running(stands), Some(position));
+        crate::debugger::stepping::rename(mutator, Holder::running(folded), onto);
+    }
 }
 
 /// Where `innermost`, interpreted at the backward jump to `target`, enters
@@ -9565,23 +9712,26 @@ fn switch_into_optimized(
                         })
                 });
             let mut first_refusal = None;
-            let entry =
-                standing.find_map(|poll| match switch_refusal(mutator, body, poll, &chain) {
-                    None => Some(poll.entry),
-                    Some(reason) => {
-                        first_refusal = first_refusal.or(Some(reason));
-                        None
-                    }
-                });
+            let entry = standing.find(|poll| match switch_refusal(mutator, body, poll, &chain) {
+                None => true,
+                Some(reason) => {
+                    first_refusal = first_refusal.or(Some(reason));
+                    false
+                }
+            });
             match entry {
-                Some(entry) => {
+                Some(poll) => {
                     let base = mutator.heap.activation_register_base(physical);
                     let end = Heap::register_base_position(base).register(body.layout.extent);
                     found = Some(OptimizedSwitch {
                         physical,
-                        entry: (CodeOffset(body.start + entry), end),
+                        entry: (CodeOffset(body.start + poll.entry), end),
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
+                        scopes: (poll.facts.scopes.iter())
+                            .take(chain.len() - 1)
+                            .map(|scope| scope.scope)
+                            .collect(),
                         reified,
                         notes_object: reified && !body.reifies,
                     });

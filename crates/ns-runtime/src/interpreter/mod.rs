@@ -2749,6 +2749,9 @@ impl<'gc> Mutator<'gc> {
                         .is_some_and(|frame| frame.same(captured_frame))
                 };
                 let counted = !(inlinable && control_flow && created_by_sender(&self.heap));
+                if !counted {
+                    self.heap.note_uncounted();
+                }
                 let receiver = self.heap.frame_receiver(captured_frame);
                 let current_class = self.heap.frame_current_class(captured_frame);
                 let temporaries = code.registers_above_header();
@@ -3180,6 +3183,9 @@ impl<'gc> Mutator<'gc> {
                 .heap
                 .activation_reified(sender_activation)
                 .is_some_and(|frame| frame.same(captured_frame)));
+        if !counted {
+            self.heap.note_uncounted();
+        }
         let register_base = window.register_base();
         if window.start() != argument_base {
             self.heap.place_in_slots(window, argument_base);
@@ -3377,7 +3383,9 @@ impl<'gc> Mutator<'gc> {
         let into_standing = self.heap.returns_into_standing(top);
         let popped = self.heap.pop_activation(top);
         let stepping = FOLLOWED && self.stepping.is_some();
-        if stepping {
+        // Until one of the frames that stand below is the interpreter's, the
+        // top lies below them all, and a step would take each for gone.
+        if stepping && !into_standing {
             crate::debugger::stepping::popped(self);
         }
         match popped.then {
@@ -3390,6 +3398,9 @@ impl<'gc> Mutator<'gc> {
         }
         if into_standing {
             crate::jit::held::uncover(self, passes);
+            if stepping {
+                crate::debugger::stepping::popped(self);
+            }
         }
         self.release_depth_reserve_if_ended();
     }

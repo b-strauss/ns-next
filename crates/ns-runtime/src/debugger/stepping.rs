@@ -46,10 +46,11 @@ use ns_syntax::Span;
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{RunningScope, Scope, ScopeCursor, StackPosition};
+use crate::heap::walk::{ActivatedFor, MadeIn, RunningScope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::FACTORY_INITIALIZE;
+use crate::jit::held;
 use crate::types::{ActivationKind, BuiltinClass};
 use crate::{Root, Value};
 
@@ -383,9 +384,10 @@ fn begin_in(
     let Some(top) = mutator.heap.top_activation() else {
         return;
     };
-    let taken_in = shown.map_or(ScopeCursor::standing(top), |frame| {
-        frame.read(&mutator.heap)
-    });
+    let taken_in = match shown {
+        Some(frame) => frame.found(mutator),
+        None => ScopeCursor::standing(top),
+    };
     let started_filtered = is_filtered(mutator, shown.unwrap_or(&StackFrame::running(top)));
     // A step out taken in a block leaves the send that took it, in the
     // frame that send runs in (decision 17).
@@ -399,10 +401,8 @@ fn begin_in(
     let taken_on_top = shown.is_none() && left.is_none();
     // A factory has no statement of its own: a step over at its stop goes
     // on, as a step into, to the initializer it pushes (decision 12).
-    let action = match (action, step_from.scope()) {
-        (StepAction::Over, Scope::Standing(frame))
-            if stack::is_factory(&mutator.heap, &StackFrame::running(frame)) =>
-        {
+    let action = match (action, step_from.activated_for(&mutator.heap)) {
+        (StepAction::Over, ActivatedFor::Factory(_)) if step_from.name().is_some() => {
             StepAction::Into
         }
         _ => action,
@@ -1001,13 +1001,12 @@ fn made_by(code: &CompiledCode, index: u32) -> Option<Rc<CompiledCode>> {
 /// its sender: the callee of the send `creator` stands at, within which
 /// `frame` runs. `None` when `creator` is not met.
 fn callee_of<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     frame: ScopeCursor<'gc>,
     creator: ScopeCursor<'gc>,
 ) -> Option<ScopeCursor<'gc>> {
-    let heap = &mutator.heap;
     let mut above = frame;
-    while let Some(sender) = above.sender(heap) {
+    while let Some(sender) = held::sender(mutator, above) {
         if sender.is_at(creator) {
             return Some(above);
         }
@@ -1038,7 +1037,7 @@ fn callee_of<'gc>(
 /// dropped after its last read, which only a stress mode's step meets, is
 /// none it could still run.
 fn took_closure<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     callee: ScopeCursor<'gc>,
     frame: ScopeCursor<'gc>,
     delivered: bool,
@@ -1046,23 +1045,23 @@ fn took_closure<'gc>(
     if callee.is_at(frame) {
         return true;
     }
-    let heap = &mutator.heap;
-    let Some(closure) = frame.closure(heap) else {
+    let Some(closure) = held::closure(mutator, frame) else {
         return false;
     };
     let is_closure =
         |value: Value<'gc>| value.as_object().is_some_and(|object| object.same(closure));
-    let parameters: Vec<Value<'gc>> = (0..callee.code(heap).argument_count)
-        .filter_map(|index| callee.held(heap, index))
-        .collect();
-    if is_closure(callee.receiver(heap)) || parameters.iter().copied().any(is_closure) {
+    let mut parameters: Vec<Value<'gc>> = Vec::new();
+    for index in 0..callee.code(&mutator.heap).argument_count {
+        if callee.holds(&mutator.heap, index) {
+            parameters.push(held::register(mutator, callee, index));
+        }
+    }
+    if is_closure(held::receiver(mutator, callee)) || parameters.iter().copied().any(is_closure) {
         return true;
     }
-    let handles_a_message = delivered
-        && matches!(
-            callee.kind(heap),
-            ActivationKind::Method(selector) if selector == Symbol::DOES_NOT_UNDERSTAND
-        );
+    let heap = &mutator.heap;
+    let handles_a_message =
+        delivered && callee.sent_selector(heap) == Some(Symbol::DOES_NOT_UNDERSTAND);
     handles_a_message
         && parameters
             .first()
@@ -1093,9 +1092,11 @@ fn delivers_a_message(code: &CompiledCode, waiting_at: usize) -> bool {
 /// The frame that created the closure `frame` runs, while it runs or is
 /// suspended; `None` for a frame that runs no closure, and for one whose
 /// creator returned.
-fn creator_of<'gc>(mutator: &Mutator<'gc>, frame: ScopeCursor<'gc>) -> Option<ScopeCursor<'gc>> {
-    let heap = &mutator.heap;
-    ScopeCursor::of_running_frame(heap, frame.captured(heap)?)
+fn creator_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    frame: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    held::maker(mutator, MadeIn::Running(frame))?.running()
 }
 
 /// The body `scope` runs, its declaration and its metadata
@@ -1213,7 +1214,7 @@ pub(crate) fn stop_at_entry(
 /// reported to the step as any unwind's are.
 pub(crate) fn stop_at_restart(mutator: &mut Mutator<'_>, frame: &StackFrame) {
     end(mutator);
-    let scope = frame.read(&mutator.heap);
+    let scope = frame.found(mutator);
     start(mutator, StepAction::Out, scope, scope, None, None, None);
     let Some(stepping) = &mut mutator.stepping else {
         return;
@@ -1542,23 +1543,22 @@ pub(crate) fn handler_found<'gc>(mutator: &mut Mutator<'gc>, handler: FrameRefer
 /// through the suspended ones, before `handler`'s frame is passed:
 /// `handler` itself counts as met.
 fn steps_at_or_above<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     top: ActivationReference,
     handler: FrameReference<'gc>,
 ) -> bool {
-    let Some(stepping) = &mutator.stepping else {
+    let Some(stepping_frame) = mutator.stepping.as_ref().map(|stepping| stepping.frame) else {
         return false;
     };
-    let heap = &mutator.heap;
     let mut next = Some(ScopeCursor::standing(top));
     while let Some(scope) = next {
-        if known_holder(mutator, scope).is_some_and(|held| stepping.frame.same_frame(held)) {
+        if known_holder(mutator, scope).is_some_and(|held| stepping_frame.same_frame(held)) {
             return true;
         }
-        if scope.is_scope_of(heap, handler) {
+        if scope.is_scope_of(&mutator.heap, handler) {
             return false;
         }
-        next = scope.sender(heap);
+        next = held::sender(mutator, scope);
     }
     false
 }
@@ -1640,7 +1640,8 @@ pub(crate) fn method_left(mutator: &mut Mutator<'_>, ids: Vec<BreakpointId>, lea
 /// is renamed as it leaves otherwise. For `STEP_DEBUGGER`'s check as
 /// it ends a step itself.
 #[cfg(debug_assertions)]
-pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
+pub(crate) fn frame_still_there(mutator: &mut Mutator<'_>) -> bool {
+    held::read_all(mutator);
     let Some(stepping) = &mutator.stepping else {
         return true;
     };
@@ -1669,7 +1670,8 @@ pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
 /// report never came. For `STEP_DEBUGGER`'s check as it ends a step
 /// itself.
 #[cfg(debug_assertions)]
-pub(crate) fn still_waiting_for_a_handler(mutator: &Mutator<'_>) -> bool {
+pub(crate) fn still_waiting_for_a_handler(mutator: &mut Mutator<'_>) -> bool {
+    held::read_all(mutator);
     let Some(stepping) = &mutator.stepping else {
         return true;
     };
@@ -1748,15 +1750,13 @@ pub(crate) fn went_on_past_filtered(
     };
     let (frame, started_filtered, begun_in) =
         (stepping.frame, stepping.started_filtered, stepping.begun_in);
-    let begun_here = |mutator: &Mutator<'_>| {
-        takes(mutator, frame, activation)
-            || begun_in.is_some_and(|begun| begun.same_frame(Holder::running(activation)))
-    };
+    let begun_here = takes(mutator, frame, activation)
+        || begun_in.is_some_and(|begun| begun.same_frame(Holder::running(activation)));
     let past_a_factory_s_entry = stack::is_factory(&mutator.heap, &StackFrame::running(activation))
         && mutator.heap.activation_program_counter(activation) > 0;
     let passes = past_a_factory_s_entry
         || passed_by_every_step(mutator, activation)
-        || (!(started_filtered && begun_here(mutator))
+        || (!(started_filtered && begun_here)
             && is_filtered(mutator, &StackFrame::running(activation)));
     if !passes {
         return false;
@@ -1813,14 +1813,17 @@ fn decide_filtered(mutator: &Mutator<'_>, frame: &StackFrame, filters: &StepFilt
 /// The first frame from `from` down its senders, through the suspended
 /// ones, that the step filters do not filter; `None` when every one is.
 fn first_unfiltered<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     from: ActivationReference,
 ) -> Option<ScopeCursor<'gc>> {
-    let heap = &mutator.heap;
-    std::iter::successors(Some(ScopeCursor::standing(from)), |scope| {
-        scope.sender(heap)
-    })
-    .find(|scope| !is_filtered(mutator, &StackFrame::of_scope(heap, *scope)))
+    let mut next = Some(ScopeCursor::standing(from));
+    while let Some(scope) = next {
+        if !is_filtered(mutator, &StackFrame::of_scope(&mutator.heap, scope)) {
+            break;
+        }
+        next = held::sender(mutator, scope);
+    }
+    next
 }
 
 /// The safepoint of a step into that holds its request: a frame on top
@@ -1870,7 +1873,7 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
         .between
         .iter()
         .any(|(held, _)| held.same_frame(Holder::running(top)));
-    if was_there || inline_code_of_step(mutator, top) {
+    if was_there || inline_code_of_step(mutator, ScopeCursor::standing(top)) {
         return HeldStep::GoOn;
     }
     if rewound_into_factory(mutator, top) {
@@ -1882,7 +1885,7 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
     // So does `Object`'s initializer, and `Top`'s, whatever the filters.
     if is_filtered(mutator, &StackFrame::running(top))
         || passed_by_every_step(mutator, top)
-        || !sent_by_step(mutator, top)
+        || !sent_by_step(mutator, ScopeCursor::standing(top))
     {
         return HeldStep::GoOn;
     }
@@ -1968,21 +1971,22 @@ fn rewound_into_factory(mutator: &mut Mutator<'_>, top: ActivationReference) -> 
     if !fresh_initializer {
         return false;
     }
-    let Some(factory) = ScopeCursor::standing(top)
-        .sender(heap)
-        .and_then(ScopeCursor::activation)
-    else {
+    let Some(factory) = held::sender(mutator, ScopeCursor::standing(top)) else {
         return false;
     };
-    let at_its_initializer = stack::is_factory(heap, &StackFrame::running(factory))
-        && heap.activation_program_counter(factory) == FACTORY_INITIALIZE;
+    let Some(running) = factory.name() else {
+        return false;
+    };
+    let heap = &mutator.heap;
+    let at_its_initializer = matches!(factory.activated_for(heap), ActivatedFor::Factory(_))
+        && index_of(mutator, factory) == FACTORY_INITIALIZE;
     let steps_in_it = mutator
         .stepping
         .as_ref()
-        .is_some_and(|stepping| stepping.frame.same_frame(Holder::running(factory)));
+        .is_some_and(|stepping| stepping.frame.same_frame(Holder::Running(running)));
     if !at_its_initializer
         || steps_in_it
-        || is_filtered(mutator, &StackFrame::running(factory))
+        || is_filtered(mutator, &StackFrame::of_scope(heap, factory))
         || !sent_by_step(mutator, factory)
     {
         return false;
@@ -2000,7 +2004,7 @@ fn rewound_into_factory(mutator: &mut Mutator<'_>, top: ActivationReference) -> 
 /// first initializer above them that does. An initializer its own class's
 /// factory pushes has no header stop: the factory's stop is that level's,
 /// and the step from it stops at the initializer's first statement.
-fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
+fn enters_at_header(mutator: &mut Mutator<'_>, top: ActivationReference) -> bool {
     let heap = &mutator.heap;
     let ActivationKind::Initializer(level, _) = heap.activation_kind(top) else {
         return false;
@@ -2008,12 +2012,13 @@ fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
     if heap.activation_program_counter(top) != 0 {
         return false;
     }
-    let Some(sender) = ScopeCursor::standing(top).sender(heap) else {
+    let Some(sender) = held::sender(mutator, ScopeCursor::standing(top)) else {
         return false;
     };
-    match sender.kind(heap) {
-        ActivationKind::Factory(class) => !class.same(level),
-        ActivationKind::Initializer(..) => {
+    let heap = &mutator.heap;
+    match sender.activated_for(heap) {
+        ActivatedFor::Factory(class) => !class.same(level),
+        ActivatedFor::Initializer(..) => {
             let code = sender.code(heap);
             let index = index_of(mutator, sender);
             index < code.instruction_count()
@@ -2023,10 +2028,10 @@ fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
                         | Instruction::InitializeAppliedLevel { .. }
                 )
         }
-        ActivationKind::Method(_)
-        | ActivationKind::Closure(_)
-        | ActivationKind::TopLevel
-        | ActivationKind::SuperclassClause(_) => false,
+        ActivatedFor::Method(_)
+        | ActivatedFor::Block
+        | ActivatedFor::TopLevel
+        | ActivatedFor::SuperclassClause(_) => false,
     }
 }
 
@@ -2062,15 +2067,16 @@ pub(crate) fn begin_at_header(mutator: &mut Mutator<'_>, action: StepAction) {
     let top = mutator.heap.top_activation();
     // The metadata first, which may compile, before any handle is read.
     let placed = top.is_some_and(|top| stack::running_body(mutator, top).2.is_some());
-    let sender = top.and_then(|top| ScopeCursor::standing(top).sender(&mutator.heap));
-    let (Some(top), Some(sender), StepAction::Over | StepAction::Into, true) =
-        (top, sender, action, placed)
-    else {
+    let (Some(top), StepAction::Over | StepAction::Into, true) = (top, action, placed) else {
         begin(mutator, action, None);
         return;
     };
     let started_filtered = is_filtered(mutator, &StackFrame::running(top));
     end(mutator);
+    let Some(sender) = held::sender(mutator, ScopeCursor::standing(top)) else {
+        begin(mutator, action, None);
+        return;
+    };
     // `top` stands above the sender but is left out of `between`, which
     // only a held request reads: the request is dropped at once.
     start(mutator, StepAction::Into, sender, sender, None, None, None);
@@ -2184,30 +2190,27 @@ pub(super) fn first_statement(code: &CompiledCode) -> usize {
 /// in, end the walk: what they send is not the step's. A smart step into
 /// a send takes only what the walk reaches standing at that send
 /// (`stands_at_aim`).
-fn sent_by_step(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
+fn sent_by_step<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> bool {
     let Some(stepping) = &mutator.stepping else {
         return false;
     };
     let stepping_frame = stepping.frame;
     let between: Vec<Holder> = stepping.between.iter().map(|(held, _)| *held).collect();
     let is_between = |held: Holder| between.iter().any(|other| other.same_frame(held));
-    let heap = &mutator.heap;
-    let mut next = ScopeCursor::standing(top).sender(heap);
+    let mut next = held::sender(mutator, top);
     while let Some(sender) = next {
         let held = known_holder(mutator, sender);
         if held.is_some_and(|held| stepping_frame.same_frame(held))
-            || sender
-                .activation()
-                .is_some_and(|activation| inline_code_of_step(mutator, activation))
+            || sender.name().is_some() && inline_code_of_step(mutator, sender)
         {
             return stands_at_aim(mutator, sender);
         }
         if held.is_some_and(is_between)
-            || !is_filtered(mutator, &StackFrame::of_scope(heap, sender))
+            || !is_filtered(mutator, &StackFrame::of_scope(&mutator.heap, sender))
         {
             return false;
         }
-        next = sender.sender(heap);
+        next = held::sender(mutator, sender);
     }
     false
 }
@@ -2228,14 +2231,15 @@ fn stands_at_aim<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
     }
 }
 
-/// Whether `activation` runs a block the step flooded for the stepping
-/// frame, which stands for that frame's inline code.
-fn inline_code_of_step(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
+/// Whether `running`, a scope of the stack, runs a block the step flooded for
+/// the stepping frame, which stands for that frame's inline code.
+fn inline_code_of_step<'gc>(mutator: &Mutator<'gc>, running: ScopeCursor<'gc>) -> bool {
     let Some(stepping) = &mutator.stepping else {
         return false;
     };
-    let code = mutator.heap.activation_code(activation);
-    stepping.flooded.contains_key(&address(&code)) && takes(mutator, stepping.frame, activation)
+    let code = running.code(&mutator.heap);
+    let frame = stepping.frame;
+    stepping.flooded.contains_key(&address(&code)) && taken_by(mutator, frame, running)
 }
 
 /// Whether a one-shot for `holder` is taken in `running`: in that
@@ -2246,21 +2250,35 @@ fn inline_code_of_step(mutator: &Mutator<'_>, activation: ActivationReference) -
 /// inline copy. Ignored in any other activation of the body: a recursive
 /// call, or a block of the same home running in a callee.
 pub(crate) fn takes(mutator: &Mutator<'_>, holder: Holder, running: ActivationReference) -> bool {
-    if holder.same_frame(Holder::running(running)) {
-        return true;
-    }
-    let heap = &mutator.heap;
-    let mut captured = heap.activation_captured(running);
-    while let Some(frame) = captured {
-        let creator = ScopeCursor::of_running_frame(heap, frame)
-            .unwrap_or_else(|| ScopeCursor::in_object(frame));
-        let creator = known_holder(mutator, creator);
-        if creator.is_some_and(|creator| holder.same_frame(creator)) {
-            return true;
+    taken_by(mutator, holder, ScopeCursor::standing(running))
+}
+
+/// `takes` of any scope that runs.
+fn taken_by<'gc>(mutator: &Mutator<'gc>, holder: Holder, running: ScopeCursor<'gc>) -> bool {
+    let is_held =
+        |scope| known_holder(mutator, scope).is_some_and(|known| holder.same_frame(known));
+    let mut scope = running;
+    while !is_held(scope) {
+        match held::maker_of_unmade(mutator, scope) {
+            Some(maker) => scope = maker,
+            None => {
+                // From here on frame objects name them, which nothing of the
+                // stack is read for, however far down a block was made.
+                let heap = &mutator.heap;
+                let captured = scope.captured(heap);
+                return std::iter::successors(captured, |frame| heap.frame_captured(*frame)).any(
+                    |frame| {
+                        let known = match heap.running_scope(frame) {
+                            Some(running) => Some(Holder::Running(running)),
+                            None => suspended_key(mutator, frame).map(Holder::Suspended),
+                        };
+                        known.is_some_and(|known| holder.same_frame(known))
+                    },
+                );
+            }
         }
-        captured = heap.frame_captured(frame);
     }
-    false
+    true
 }
 
 /// Records the value the instruction before slot `index` of `code`
@@ -2371,16 +2389,18 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
         if !mutator.heap.lies_above(live, floor) {
             break;
         }
-        next = ScopeCursor::standing(live)
-            .sender(&mutator.heap)
-            .and_then(ScopeCursor::activation);
+        next = held::sender(mutator, ScopeCursor::standing(live)).and_then(ScopeCursor::activation);
         if named
             .iter()
             .any(|held| held.same_frame(Holder::running(live)))
         {
             let frame = mutator.heap.reify(live);
             let key = hold(mutator, frame);
-            rename(mutator, Holder::running(live), Holder::Suspended(key));
+            rename(
+                mutator,
+                Holder::running(live),
+                (Holder::Suspended(key), None),
+            );
         }
     }
 }
@@ -2399,15 +2419,12 @@ pub(crate) fn resumed<'gc>(
     if let Some(stepping) = &mut mutator.stepping {
         stepping.suspended.retain(|(held, _)| *held != key);
     }
-    rename(mutator, Holder::Suspended(key), Holder::running(activation));
     let position = mutator.heap.position_of(activation);
-    if let Some(stepping) = &mut mutator.stepping {
-        for (held, held_position) in &mut stepping.between {
-            if held.same_frame(Holder::running(activation)) {
-                *held_position = Some(position);
-            }
-        }
-    }
+    rename(
+        mutator,
+        Holder::Suspended(key),
+        (Holder::running(activation), Some(position)),
+    );
 }
 
 /// The key the step holds the suspended `frame` by, if it does.
@@ -2445,10 +2462,17 @@ fn hold<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> u32 {
     key
 }
 
-/// Every name `from` of the step's is `onto` from here on: the stepping
-/// frame's, its return point's, the frame it was begun in, its origin and
-/// its one-shots'.
-fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
+/// Every name `from` of the step's is `onto` from here on, which runs at
+/// `position`, if it runs: the stepping frame's, its return point's, the frame it
+/// was begun in, its origin and its one-shots'. So where a frame is resumed as an
+/// activation, where a scope that optimized code inlined gets one of its own
+/// (`jit::materialize`), and where a loop's head takes the interpreter's frame
+/// into a copy (`jit::name_folded_frames`).
+pub(crate) fn rename(
+    mutator: &mut Mutator<'_>,
+    from: Holder,
+    (onto, onto_position): (Holder, Option<StackPosition>),
+) {
     if let Some(stepping) = &mut mutator.stepping {
         if stepping.frame.same_frame(from) {
             stepping.frame = onto;
@@ -2456,7 +2480,7 @@ fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
         for (held, position) in &mut stepping.between {
             if held.same_frame(from) {
                 *held = onto;
-                *position = None;
+                *position = onto_position;
             }
         }
         if let Some((caller, index)) = stepping.return_point
@@ -2537,10 +2561,8 @@ fn frames_between<'gc>(
         if frame.same_frame(held) {
             break;
         }
-        let heap = &mutator.heap;
-        let position = scope.position(heap);
-        between.push((held, position));
-        next = scope.sender(heap);
+        between.push((held, scope.position(&mutator.heap)));
+        next = held::sender(mutator, scope);
     }
     between
 }
@@ -2561,27 +2583,40 @@ type FrameBody = (
 /// creator's next statement start, out of the creator. A creator that
 /// returned leaves the block a frame of its own.
 fn stepping_frame<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> (Holder, FrameBody) {
-    let mut captured = top.captured(&mutator.heap);
+    let mut scope = top;
     let mut frame = holder_of(mutator, top);
     let mut body = body_of(mutator, top);
-    while let Some(creator) =
-        captured.and_then(|captured| ScopeCursor::of_running_frame(&mutator.heap, captured))
+    // The body of the creator is asked of the frame object the block names,
+    // so that a block's step reads no frame down to where it was made.
+    while creator_inlines(mutator, scope, &body.0)
+        && let Some(creator) = creator_of(mutator, scope)
     {
         let creator_body = body_of(mutator, creator);
-        let (block, _, _) = &body;
-        let (code, _, metadata) = &creator_body;
-        let inlined = metadata.is_some()
-            && inlined_blocks(code)
-                .iter()
-                .any(|inlined| Rc::ptr_eq(inlined, block));
-        if !inlined {
+        if creator_body.2.is_none() {
             break;
         }
-        captured = creator.captured(&mutator.heap);
+        scope = creator;
         frame = holder_of(mutator, creator);
         body = creator_body;
     }
     (frame, body)
+}
+
+/// Whether `scope` runs `block`, a block the compiler lowered inline in the
+/// body of its creator (`inlined_blocks`).
+fn creator_inlines<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+    block: &Rc<CompiledCode>,
+) -> bool {
+    let heap = &mutator.heap;
+    let creator = match held::maker_of_unmade(mutator, scope) {
+        Some(maker) => Some(maker.code(heap)),
+        None => (scope.captured(heap)).and_then(|frame| heap.frame_code(frame)),
+    };
+    creator.is_some_and(|creator| {
+        (inlined_blocks(&creator).iter()).any(|inlined| Rc::ptr_eq(inlined, block))
+    })
 }
 
 /// Patches every statement start of the body of `frame` and of each block
@@ -2759,10 +2794,13 @@ fn return_slot<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: Holder,
 ) -> Option<(Holder, Rc<CompiledCode>, usize, bool)> {
-    let heap = &mutator.heap;
     let sender = match frame {
-        Holder::Running(running) => ScopeCursor::running(heap, running).sender(heap)?,
+        Holder::Running(running) => {
+            let running = held::running(mutator, running);
+            held::sender(mutator, running)?
+        }
         Holder::Suspended(key) => {
+            let heap = &mutator.heap;
             let own = mutator.stepping.as_ref().and_then(|stepping| {
                 stepping
                     .suspended
@@ -2777,7 +2815,7 @@ fn return_slot<'gc>(
         }
         Holder::Left => return None,
     };
-    let (code, standing) = (sender.code(heap), index_of(mutator, sender));
+    let (code, standing) = (sender.code(&mutator.heap), index_of(mutator, sender));
     let caller = holder_of(mutator, sender);
     let point = standing + 1;
     if point >= code.instruction_count() || call_destination(&code.instruction(standing)).is_none()

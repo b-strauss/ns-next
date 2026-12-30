@@ -13113,9 +13113,9 @@ it stands: a frame object for an inlined activation and the non-local return
 into an inlined home (stage 4, [issue
 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)). A frame at a
 poll of optimized code stands there, or is made the interpreter's whole, its
-blocks included, before a debugger's stop or termination or the stress mode
-`SUSPEND_FRAMES` reads or rebuilds the stack ("Frames stand through a
-collection"; [debugger.md](debugger.md), "The stop"). The interpreter stays the
+blocks included, before a debugger's stop or termination or a stress mode that
+suspends or patches takes over ("Frames stand through a collection";
+[debugger.md](debugger.md), "The stop"). The interpreter stays the
 source of truth ([liveness-and-reflection.md](liveness-and-reflection.md), "The
 unifying principle"): every compiled frame can be turned into the interpreted
 activations it stands for, and nothing a program, the collector, the debugger or
@@ -13489,13 +13489,14 @@ sees.
   every write to an activation, a restart and a forced return likewise.
   A leaf is handed the values it works on and reads no activation
   (`r[vm.machine.leaf-contract]`), inside an inlined scope or outside.
-  Reading an inlined activation through its metadata without leaving the
-  code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
-  is decided for the debugger and not built ("A stop leaves the frames
-  standing").
+  In a frame that stands below the one that left, an inlined activation is
+  read through the copy's description without leaving the code, as
+  Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`; "The
+  interpreter runs above standing frames").
 
 Open: [issue 401](../issues/0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md),
-the debugger reads an inlined activation only after an exit.
+the debugger reads an inlined activation only after an exit: what it asks for is
+built, and the issue is closed with the branch.
 
 ### Non-local return and unwinding
 
@@ -15600,8 +15601,8 @@ room for the registers, and then marks the frame as one that retains them, so
 that the divorce copies them.
 
 **A frame that has its object enters any copy of its own body.** A reified frame
--- its block made in the interpreter or in the baseline twin, its object by a
-debugger's stop, a `sender` or an exit that found the block live -- switches at
+-- its block made in the interpreter or in the baseline twin, its object by an
+evaluation, a `sender` or an exit that found the block live -- switches at
 a loop's head into its own copy (`InstalledBody::takes_reified`), whether that
 tests for the object or not. One that is marked as well, whose registers a block
 reads, needs a copy that reifies, whose returns alone still have the registers
@@ -16651,15 +16652,14 @@ each request does:
 | a scavenge, a full collection, a compaction, `MOVE_OBJECTS`, `CLEAR_CACHES`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `COMPACT_CODE` | stand | never left |
 | an optimizing compile, or a request parked for one | stand | never left; a frame in baseline code leaves at its next backward jump, whose run-out the install armed, and switches |
 | breakpoints, step filters, a mark removed (`DEBUGGER_COMMANDS`) | stand; those in code a breakpoint gave up leave it, the innermost at once and every other at its callee's return | the innermost at its loop's next backward jump, once a copy is compiled afresh, and never while the breakpoint stands in what it would inline |
-| the first method breakpoint set, which follows every frame as it is popped | leave, all of them | at the next backward jump |
-| a pause, a step, an exception's stop, a request while an expression is evaluated, a termination | leave, all of them: the stop reads and writes every variable, runs code above the frames and restarts them | at the next backward jump after the stop |
-| `SUSPEND_FRAMES`, `PATCH_STATEMENTS`, `STEP_DEBUGGER`, `PAUSE_DEBUGGER` | leave, as at a stop | at the next backward jump |
-| `FORCE_DEOPTS`, whose exit is what it tests | leave | at the next backward jump |
+| the first method breakpoint set | stand | never left |
+| a pause, a step, an exception's stop, a request while an expression is evaluated, a termination | the topmost leaves, the others stand ("A stop leaves the frames standing") | the topmost at the next backward jump after the stop |
+| `PATCH_STATEMENTS`, `STEP_DEBUGGER`, `PAUSE_DEBUGGER` | as at a stop | as after a stop |
+| `SUSPEND_FRAMES` | leave, all of them | at the next backward jump |
+| `FORCE_DEOPTS`, whose exit is what it tests | the topmost leaves | at the next backward jump |
 
 "At the next backward jump" is of a loop the copy has an entry for, and "Back
-into optimized code after an exit" says what every other does. The rows that say
-"leave, all of them" are to say that they stand but for the topmost, decided
-and not built ("A stop leaves the frames standing").
+into optimized code after an exit" says what every other does.
 
 A compile needs no frame: it reads the bodies' code, their caches and their
 feedback, which no frame holds, and its install only appends code
@@ -16671,7 +16671,8 @@ A command that stops nothing changes what later passes meet, never a frame
 (`Interpreter::serve_commands_under_standing_frames`). A breakpoint gives up
 every copy that holds the body, that of the innermost frame included, so that
 the very next pass stops at the patched statement. A `Terminate` among the
-commands is put back for the safepoint the frames then take the exit for. While
+commands is put back for the safepoint the topmost frame then takes the exit
+for. While
 an expression is evaluated no command is served under the frames, one that comes
 once they were found to stand included: it waits for the same exit, since only
 the safepoint after it knows of the evaluation, and an abort served here would
@@ -16900,12 +16901,10 @@ frame at all ("A callee without machine code", below). So an exit costs what its
 frame costs, however deep the program stands: at the top of a recursion the same
 program takes the same steps at five thousand frames as at twenty
 (`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). At a poll the
-same holds, and a safepoint that needs every frame then writes the others itself
-(`held::settle`). The full exit, which writes every frame of the stretch, is
-taken while a step is in progress, an expression is evaluated or a method
-breakpoint is set, each of which follows every frame as it is popped; and where
-a stretch is longer than a frame's caller word can say, 2^28 words
-(`held::may_stand`).
+same holds, and the one safepoint that needs every frame, the stress mode
+`SUSPEND_FRAMES`'s, writes the others itself (`held::settle`). The full exit,
+which writes every frame of the stretch, is taken where a stretch is longer than
+a frame's caller word can say, 2^28 words (`held::may_stand`).
 
 **The rebuilt frame returns into the stretch.** Its caller word names the last
 frame below that the interpreter knows, and its continuation is
@@ -16961,9 +16960,8 @@ many frames stand, and counts neither as an exit
   reserve; a send that has no call site, every one of the reference lowering
   among them; a send that pushes no activation, or not one alone -- a mirror row
   that is no leaf, a slot that handles a message not understood, one nothing
-  handles, a wrong count of arguments, a nested class's creation --; and any
-  call while a step is in progress, an expression is evaluated or a method
-  breakpoint is set (`interpreted_calls::call`).
+  handles, a wrong count of arguments, a nested class's creation
+  (`interpreted_calls::call`).
 
 `NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
 optimized code makes of a body or a block with machine code go this way
@@ -16999,7 +16997,9 @@ it forgotten first (`held::forget_what_was_read`).
 | Reader | What it reads |
 |---|---|
 | the leaves on an activation (`builtins/activation.rs`) | the scopes down to the one asked for, and to its sender for `sender`; an unwind marker's registers |
-| the handler search (`next_active_handler`) | the scopes it passes and each marker's registers |
+| the handler search (`next_active_handler`) | the scopes it passes and each marker's registers; while an expression is evaluated none below the evaluation's base |
+| a debugger's stop (`debugger/stack.rs`, `RunFrames`) | the scopes down to the one a command names, and those a page of the frame list holds |
+| a debugger's step (`debugger/stepping.rs`) | the scopes between the topmost and the one the step is taken in, and those a block nests in |
 | the last unhandled stack, an overrun of the depth limit's reserve | every scope |
 | what stands above the reserve's frame (`held::scope_above`) | the scopes of its stretch |
 | the search for the body to compile, and for a copy to switch into | the headers of baseline callers, up to the first frame of optimized code (`make_baseline_callers_readable`) |
@@ -17065,12 +17065,9 @@ stretch, the others standing below it):
   be made: it is on top by then;
 - the frames a switch into optimized code takes in, which goes on in the
   interpreter's frames;
-- every one, at a stop of a debugger's or of a stress mode that stops or
-  patches, at a breakpoint's decision and at a suspension (`held::settle`). A stop
-  writes variables, runs evaluations above the frames and restarts them, and a
-  suspension copies every register of each into its object. The frames above keep
-  their words, since a frame that waits is written nowhere past the slots of its
-  call. For a stop this is to end ("A stop leaves the frames standing").
+- every one, at a suspension (`held::settle`), which copies every register of
+  each into its object. The frames above keep their words, since a frame that
+  waits is written nowhere past the slots of its call.
 
 No frame is rebuilt twice between the call that made it and its return.
 
@@ -17138,18 +17135,12 @@ its copy is given up, one walk of the whole stretch for each body.
 
 ### A stop leaves the frames standing
 
-**Decided with the user on 2026-12-29; built is that a frame of optimized code
-is read where it stands, with nothing written into it, and set apart where that
-is not enough, which an evaluation and a variable set have done to the frames
-they reach.** No stop leaves a frame standing for them yet. Today a stop, a
-step, an evaluation and a method breakpoint have every frame that stands rebuilt
-first ("Which safepoints they stand through", the rows that say "leave, all of
-them"). A stop then costs a rebuild for each frame below it, though the user
-looks at one, and the whole program goes on in the interpreter's frames. And
-each frame is rebuilt under its callee, where an interpreted frame, which is
-larger, finds no room once the optimized one is laid out in fewer words. So a
-stop is to rebuild the topmost frame alone, and work is done for the others only
-when it is asked for:
+Built, decided with the user on 2026-12-29. A stop, a breakpoint's decision, a
+step, an evaluation and a method breakpoint rebuild the topmost frame alone,
+which the exit does that led there, and work is done for the others only when it
+is asked for. So a stop and a step take the same at ten thousand frames as at
+twenty (`a_stop_and_its_steps_read_no_more_frames_on_a_deep_stack`), and the
+program goes on in the code its frames stand in:
 
 - **A frame is read where it stands.** A scope is named by its physical frame
   and its number in the copy, since a position names no scope that has no header
@@ -17174,6 +17165,18 @@ when it is asked for:
   is in progress, an expression is evaluated or a method breakpoint is set, an
   unwind makes every frame it pops the interpreter's first, and the cut hands
   over to the unwinder.
+- **A step names a scope where it runs.** Its frame, the frame it returns to and
+  those it passes are named by the physical frame and the scope's number
+  (`stepping::Holder`). When an exit gives an inlined scope a frame of its own,
+  or a loop's head takes the interpreter's frames into a copy, the step's names
+  change with it (`stepping::rename`). A one-shot patches
+  the body it stands in, whose copies are given up for it, so that the frame
+  leaves its code at its callee's return and meets the slot interpreted.
+- **How many frames there are is counted, not walked** (`RunFrames::count`): the
+  depth counter counts each activation the limit does, inlined ones too, and the
+  run remembers what it was at its start. Where an activation the limit does not
+  count may stand, which only the reference lowering makes, or one is suspended,
+  the frames are walked.
 
 Every operation the debugger has today stays, on every frame. HotSpot and
 Strongtalk do the same: they read a compiled frame through its description, keep

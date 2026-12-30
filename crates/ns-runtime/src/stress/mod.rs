@@ -560,7 +560,7 @@ impl Stress {
     }
 
     /// Whether a mode is on that does more at a safepoint than collect, move
-    /// objects or code, or free code, and so needs every frame to be the
+    /// objects or code, or free code, and so needs the topmost frame to be the
     /// interpreter's there.
     #[cfg(ns_jit)]
     pub(crate) fn need_the_interpreters_frames(&self) -> bool {
@@ -616,8 +616,9 @@ impl Stress {
             verify_caches: _,
             kept_stop: _,
             compilations: _,
-            // Under these no compiled frame stands
-            // (`need_the_interpreters_frames`).
+            // Under these the topmost frame leaves its code
+            // (`need_the_interpreters_frames`), and their turn is the run
+            // loop's.
             clear_caches: _,
             suspend_frames: _,
             pause_debugger: _,
@@ -632,38 +633,6 @@ impl Stress {
             compact_code,
             leave_callers,
         }
-    }
-
-    /// Whether a mode is on that stops the run at a safepoint as a debugger
-    /// does, or patches its bodies.
-    pub(crate) fn stop_or_patch(&self) -> bool {
-        let Stress {
-            // These stop no run and patch no body.
-            compile_early: _,
-            optimize_early: _,
-            force_deopts: _,
-            discard_optimized: _,
-            reenter_loops: _,
-            interpret_callees: _,
-            countdown: _,
-            #[cfg(ns_jit)]
-                back_offs: _,
-            exit_loops: _,
-            widened_before: _,
-            heap: _,
-            clear_caches: _,
-            suspend_frames: _,
-            compact_code: _,
-            leave_callers: _,
-            verify_caches: _,
-            // A stop `PAUSE_DEBUGGER` made, and what it compiled there.
-            kept_stop: _,
-            compilations: _,
-            pause_debugger,
-            patch_statements,
-            step_debugger,
-        } = self;
-        pause_debugger.is_some() || step_debugger.is_some() || patch_statements.is_on()
     }
 
     /// How many times `mode` has acted since it was switched on or the boot

@@ -2194,6 +2194,12 @@ impl ActivationStack {
         )
     }
 
+    /// Whether a collection leaves every variable where it is, one past its last
+    /// read included: every one is kept, or an evaluation runs.
+    fn drops_no_variable(&self) -> bool {
+        self.keeps_every_variable || self.evaluation_runs
+    }
+
     /// What is asked of the registers of a frame at the program counter it
     /// stands at (`leftovers::Asked`), `retaining` saying whether it keeps
     /// them past its return.
@@ -2206,7 +2212,7 @@ impl ActivationStack {
     /// other question keeps.
     #[inline(always)]
     fn asks(&self, retaining: bool, callee_delivers: bool) -> Asked {
-        if self.keeps_every_variable || self.evaluation_runs {
+        if self.drops_no_variable() {
             Asked::Tainted
         } else if callee_delivers {
             Asked::InSend { retaining }
@@ -2997,6 +3003,8 @@ pub struct Heap<'gc> {
     /// cannot hold, until `resume_activation` pushes it again. Empty
     /// outside a run.
     suspensions: Suspensions<'gc>,
+    /// See `may_hold_uncounted`.
+    uncounted: bool,
     /// The continuations of the running activations other than
     /// `Continuation::Deliver`, which their stack frames name by row.
     continuations: Continuations<'gc>,
@@ -3663,6 +3671,7 @@ impl<'gc> Heap<'gc> {
             next_class_stamp: 1,
             stack: ActivationStack::new(layout, &machine_words),
             suspensions: Suspensions::default(),
+            uncounted: false,
             continuations: Continuations::default(),
             space: Space::new(layout, space::DEFAULT_RESERVATION)
                 .unwrap_or_else(|_| out_of_memory(space::DEFAULT_RESERVATION)),
@@ -10565,6 +10574,13 @@ impl<'gc> Heap<'gc> {
         self.stack.keeps_every_variable
     }
 
+    /// Whether a collection drops no variable of a frame, as it stands
+    /// (`ActivationStack::asks`): for frames that stand in machine code too.
+    #[cfg(ns_jit)]
+    pub(crate) fn drops_no_variable(&self) -> bool {
+        self.stack.drops_no_variable()
+    }
+
     /// Says whether an evaluation runs from here on
     /// (`debugger::evaluation`).
     pub(crate) fn set_evaluation_runs(&mut self, runs: bool) {
@@ -11192,7 +11208,7 @@ impl<'gc> Heap<'gc> {
         // the header may be the last send's.
         let kept_every_variable;
         let mut needed_no_more = None;
-        let dead = if stack.keeps_every_variable || stack.evaluation_runs {
+        let dead = if stack.drops_no_variable() {
             let scratch = entry.code.local_count..u16::MAX;
             let inlined = entry.code.inlined_lifetimes.iter();
             kept_every_variable = std::iter::once(scratch)
@@ -11319,6 +11335,18 @@ impl<'gc> Heap<'gc> {
     )]
     pub fn counted_depth(&self) -> usize {
         self.stack.machine_words.get(MachineWord::DepthCount) as usize
+    }
+
+    /// An activation is about to be pushed that the depth limit does not count.
+    pub(crate) fn note_uncounted(&mut self) {
+        self.uncounted = true;
+    }
+
+    /// Whether one of the activations may be one the depth limit does not count,
+    /// so that `counted_depth` is not their number: never under the optimized
+    /// lowering, which inlines the blocks the limit exempts.
+    pub(crate) fn may_hold_uncounted(&self) -> bool {
+        self.uncounted
     }
 
     // ---------- Suspended activations ----------

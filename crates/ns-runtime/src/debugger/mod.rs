@@ -41,6 +41,7 @@ pub use remote::{
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use self::stack::{RunFrames, StackFrame, StoppedAt};
 use crate::heap::walk::StackPosition;
 use crate::heap::{DEBUGGER_BITS, DEBUGGER_COMMANDS, DEBUGGER_PAUSE, DEBUGGER_STEP, DEBUGGER_STOP};
 use crate::interpreter::{Interpreter, Mutator, Signal};
@@ -166,7 +167,7 @@ impl Debugger {
 /// (`Interpreter::serve_queued_commands`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServedAt {
-    /// The run loop's safepoint, at which every frame may be made the
+    /// The run loop's safepoint, at which the topmost frame is the
     /// interpreter's.
     Safepoint,
     /// That safepoint while an expression the debugger evaluates runs.
@@ -189,15 +190,15 @@ pub(crate) struct Stop {
     caught: bool,
     /// See `Standing::at_header`.
     at_header: bool,
-    /// The run's base (`stack.rs`).
-    floor: StackPosition,
     source: CommandSource,
     values: StopValues,
-    /// The run's frames, walked at the first command that reads them --
-    /// nothing pushes or pops while the program is stopped -- and walked
-    /// again after an evaluation, which may have moved them (the stress mode
-    /// `SUSPEND_FRAMES` suspends every activation at a safepoint).
-    frames: Option<Vec<stack::StackFrame>>,
+    /// The run's frames, as far down as a command read them, walked again
+    /// after an evaluation that moved them (`Stop::evaluation_ran`).
+    frames: RunFrames,
+    /// The run's base (`stack.rs`).
+    floor: StackPosition,
+    /// Where the program stood when the evaluation that runs was begun.
+    stood: Option<StoppedAt>,
     /// What the stop owes once the program goes on.
     after: AfterStop,
     /// Whether an evaluation ran at the stop.
@@ -217,10 +218,28 @@ pub(crate) struct Stop {
 }
 
 impl Stop {
-    /// The run's frames, walked now if no command read them yet.
-    pub(crate) fn frames(&mut self, mutator: &Mutator<'_>) -> &[stack::StackFrame] {
-        self.frames
-            .get_or_insert_with(|| stack::frames(mutator, self.floor))
+    /// The run's frame at `index`, read where it stands; `None` past the last.
+    pub(crate) fn frame(&mut self, mutator: &mut Mutator<'_>, index: usize) -> Option<&StackFrame> {
+        self.frames.get(mutator, index)
+    }
+
+    /// An evaluation begun at the stop runs: one is about to, which may move the
+    /// frames and may install, changing the layouts and names.
+    fn evaluation_begun(&mut self, mutator: &Mutator<'_>) {
+        self.stood = Some(StoppedAt::now(mutator));
+        self.values.forget_cached();
+    }
+
+    /// The evaluation ran, and whatever it installed shows from here on. The
+    /// frames known keep their names unless it moved one, so that one deep in the
+    /// stack is not walked to at each evaluation in it.
+    fn evaluation_ran(&mut self, mutator: &Mutator<'_>) {
+        self.values.forget_cached();
+        if let Some(stood) = self.stood.take()
+            && !self.frames.stand_as(mutator, stood)
+        {
+            self.frames = RunFrames::above(self.floor);
+        }
     }
 
     /// The index among the run's frames of the frame a step from this
@@ -229,12 +248,9 @@ impl Stop {
     /// user sees it, never the machinery above it the debugger chose to
     /// stop in; a caught one's steps in the handler it stands in, which
     /// it shows first.
-    fn shown_below(&mut self, mutator: &Mutator<'_>) -> Option<usize> {
+    fn shown_below(&mut self, mutator: &mut Mutator<'_>) -> Option<usize> {
         let shows_below = self.exceptional && !self.caught;
-        shows_below.then(|| {
-            let frames = self.frames(mutator);
-            exceptions::first_shown(mutator, frames)
-        })
+        shows_below.then(|| exceptions::first_shown(mutator, &mut self.frames))
     }
 
     /// The targets of a smart step into from the frame a step from this
@@ -247,7 +263,7 @@ impl Stop {
                 Vec::new()
             } else {
                 let index = self.shown_below(mutator).unwrap_or(0);
-                match self.frames(mutator).get(index) {
+                match self.frame(mutator, index) {
                     Some(frame) => stepping::targets(mutator, frame, index > 0),
                     None => Vec::new(),
                 }
@@ -455,7 +471,7 @@ impl StressReader {
             self.pending.pop_front().unwrap_or(Command::Continue)
         } else {
             self.started = true;
-            Command::StackTrace
+            Command::WHOLE_STACK
         };
         self.reading_children = matches!(command, Command::Children { .. });
         command
@@ -464,7 +480,7 @@ impl StressReader {
     /// Takes the stop's answer to the command last issued.
     fn take(&mut self, event: Event) {
         match event {
-            Event::StackTrace(frames) => {
+            Event::StackTrace { frames, .. } => {
                 // The targets of a smart step into too, which read the
                 // top frame's metadata at every stop the mode makes.
                 self.pending.push_back(Command::StepInTargets);
@@ -911,12 +927,6 @@ impl Interpreter {
             if self.serve_queued_commands(ServedAt::Safepoint) == Served::Terminate {
                 return self.terminate();
             }
-            // A method breakpoint set now follows each frame as it is popped.
-            self.enter(|mutator| {
-                if crate::interpreter::breakpoint::follows_unwinds(mutator) {
-                    crate::jit::held::settle(mutator);
-                }
-            });
             // A `SetBreakpoints` just served may have removed a breakpoint
             // the arm's stop is for, whose id the client no longer knows.
             breakpoint = breakpoint.and_then(|stop| {
@@ -1168,15 +1178,9 @@ impl Interpreter {
     /// it not begin, the stop answers the reason and serves on.
     fn evaluate_again(&mut self, mut stop: Stop, command: &Command) -> Served {
         self.enter(|mutator| drop(evaluation::take_outcome(mutator)));
-        // The first run may have moved the frames its begin walked: walked
-        // again for the second.
-        stop.frames = None;
-        stop.values.forget_cached();
+        self.enter(|mutator| stop.evaluation_ran(mutator));
         match self.begin_evaluation(&mut stop, command) {
             Ok(()) => {
-                // As after the first begin: the second run may move them too.
-                stop.frames = None;
-                stop.values.forget_cached();
                 if let Some(debugger) = &mut self.debugger {
                     debugger.stop = Some(stop);
                 }
@@ -1192,9 +1196,7 @@ impl Interpreter {
     /// What `stop`, kept for an evaluation that ended, answers its agent:
     /// the evaluation's answer, or the variable it set as it now stands.
     fn evaluation_answer(&mut self, stop: &mut Stop) -> Event {
-        // The evaluation ran: whatever it installed shows from its answer
-        // on.
-        stop.values.forget_cached();
+        self.enter(|mutator| stop.evaluation_ran(mutator));
         let setting = stop.setting.take();
         self.enter(|mutator| {
             let outcome = evaluation::take_outcome(mutator)
@@ -1239,14 +1241,10 @@ impl Interpreter {
     /// Goes on deciding the conditions of a breakpoint's slot
     /// (`conditions::Deciding`): the next condition or log expression's
     /// evaluation begun, the decision kept for the safepoint its end asks
-    /// for (`Served::Evaluate`) -- every frame the interpreter's first, as
-    /// before a stop -- or, all of them decided, the stop made or the slot
-    /// gone past (`decided`).
+    /// for (`Served::Evaluate`), or, all of them decided, the stop made or the
+    /// slot gone past (`decided`).
     fn decide(&mut self, mut deciding: conditions::Deciding) -> Served {
-        let begun = self.enter(|mutator| {
-            crate::jit::held::settle(mutator);
-            deciding.advance(mutator)
-        });
+        let begun = self.enter(|mutator| deciding.advance(mutator));
         if begun {
             if let Some(debugger) = &mut self.debugger {
                 debugger.deciding = Some(deciding);
@@ -1630,7 +1628,7 @@ impl Interpreter {
                 | Command::StepInto
                 | Command::StepOut
                 | Command::RunToPosition { .. }
-                | Command::StackTrace
+                | Command::StackTrace { .. }
                 | Command::ModuleText { .. }
                 | Command::Variables { .. }
                 | Command::FrameCode { .. }
@@ -1655,16 +1653,13 @@ impl Interpreter {
     /// they stand through: one that stops nothing changes what they or later
     /// frames meet, never a frame, and what it gives up a frame leaves as any
     /// code given up (`breakpoints::settle`, `jit::standing::leave`). The
-    /// frames leave their code for a method breakpoint, the first that is set,
-    /// which follows each frame as it is popped, and for a `Terminate`, whose
-    /// unwind starts at the interpreter's topmost: it is put back, first in
-    /// the queue, for the safepoint they then take. Never while an expression
+    /// topmost leaves its code for a `Terminate`, whose unwind starts at the
+    /// interpreter's frame: it is put back, first in the queue, for the
+    /// safepoint that frame then takes. Never while an expression
     /// is evaluated, whose requests all wait for that safepoint
     /// (`serve_evaluation`).
     #[cfg(ns_jit)]
     pub(crate) fn serve_commands_under_standing_frames(&mut self) {
-        use crate::interpreter::breakpoint;
-
         debug_assert!(
             !self.enter(|mutator| mutator.breakpoints.evaluating()),
             "internal: an evaluation's requests wait for the interpreter's frames"
@@ -1674,16 +1669,12 @@ impl Interpreter {
             self.clear_debugger_bits(DEBUGGER_COMMANDS);
             return;
         }
-        let followed = self.enter(|mutator| breakpoint::follows_unwinds(mutator));
-        let ends = self.serve_queued_commands(ServedAt::StandingFrames) == Served::Terminate;
-        self.enter(|mutator| {
-            if ends {
+        if self.serve_queued_commands(ServedAt::StandingFrames) == Served::Terminate {
+            self.enter(|mutator| {
                 mutator.heap.request_debugger_commands();
-            }
-            if ends || !followed && breakpoint::follows_unwinds(mutator) {
-                crate::jit::standing::have_them_leave(mutator);
-            }
-        });
+                crate::jit::standing::have_the_topmost_leave(mutator);
+            });
+        }
     }
 
     /// Serves a configuration command, which changes what stops the
@@ -1754,7 +1745,7 @@ impl Interpreter {
             | Command::StepOut
             | Command::RunToPosition { .. }
             | Command::Terminate
-            | Command::StackTrace
+            | Command::StackTrace { .. }
             | Command::ModuleText { .. }
             | Command::Variables { .. }
             | Command::FrameCode { .. }
@@ -1777,12 +1768,11 @@ impl Interpreter {
 
     /// Stops the program for `reason`: tells the agent, then serves the
     /// commands `source` gives until it continues or terminates the
-    /// program, answering to `source`. A frame of
-    /// optimized code that its poll left goes on in baseline code first,
-    /// its eliminated blocks made, so that every frame the agent reads is
-    /// the interpreter's word for word (`docs/design/debugger.md`,
-    /// "The stop"). The values the stop hands out are
-    /// held in its table, `floor` the run's base (`stack.rs`), and go
+    /// program, answering to `source`. The topmost frame is the interpreter's;
+    /// the compiled ones below it stand, and each is read where it stands once a
+    /// command asks for it (`docs/design/debugger.md`, "The stop"), `floor` the
+    /// run's base (`stack.rs`). The values the stop hands out are held in its
+    /// table and go
     /// with it when the program goes on; `returned`, the value of the
     /// last call a step recorded, is the first of them. A step command
     /// begins its step (`stepping::begin`), and a run to cursor sets its
@@ -1843,9 +1833,6 @@ impl Interpreter {
         } else {
             reason
         };
-        // The pause this stop is for may have come once the safepoint had
-        // begun.
-        self.enter(crate::jit::held::settle);
         let first_value_id = self
             .debugger
             .as_ref()
@@ -1885,10 +1872,11 @@ impl Interpreter {
             exceptional,
             caught,
             at_header,
-            floor,
             source,
             values,
-            frames: None,
+            frames: RunFrames::above(floor),
+            floor,
+            stood: None,
             after,
             evaluated: false,
             setting: None,
@@ -1951,7 +1939,7 @@ impl Interpreter {
                     let at_header = stop.at_header;
                     self.enter(|mutator| {
                         let shown = match stop.shown_below(mutator) {
-                            Some(index) => stop.frames(mutator).get(index),
+                            Some(index) => stop.frame(mutator, index),
                             None => None,
                         };
                         if at_header {
@@ -1990,7 +1978,7 @@ impl Interpreter {
                             return false;
                         };
                         let shown = match stop.shown_below(mutator) {
-                            Some(index) => stop.frames(mutator).get(index),
+                            Some(index) => stop.frame(mutator, index),
                             None => None,
                         };
                         stepping::begin_smart(mutator, aim, &statement, shown);
@@ -2017,25 +2005,28 @@ impl Interpreter {
                     }
                 }
                 Command::Terminate => break self.terminate(),
-                Command::StackTrace => {
+                Command::StackTrace { start, count } => {
                     let (exceptional, caught, at_header) =
                         (stop.exceptional, stop.caught, stop.at_header);
-                    let descriptions = self.enter(|mutator| {
-                        let Stop {
-                            frames,
-                            values,
-                            floor,
-                            ..
-                        } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
+                    let event = self.enter(|mutator| {
+                        let Stop { frames, values, .. } = &mut stop;
                         let hidden = if exceptional {
                             exceptions::hidden(mutator, frames, caught)
                         } else {
                             0..0
                         };
-                        stack::stack_trace(mutator, frames, hidden, at_header, values)
+                        let shown = if hidden.contains(&0) { hidden.end } else { 0 };
+                        let page = (start, count);
+                        let described =
+                            stack::stack_trace(mutator, frames, page, hidden, at_header, values);
+                        Event::StackTrace {
+                            frames: described,
+                            start,
+                            total: frames.count(mutator),
+                            shown,
+                        }
                     });
-                    self.answer(&mut stop.source, Event::StackTrace(descriptions));
+                    self.answer(&mut stop.source, event);
                 }
                 Command::ModuleText {
                     module,
@@ -2059,14 +2050,9 @@ impl Interpreter {
                 }
                 Command::Variables { frame } => {
                     match self.enter(|mutator| {
-                        let Stop {
-                            frames,
-                            values,
-                            floor,
-                            ..
-                        } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
-                        stack::variables(mutator, frames, frame, values)
+                        let Stop { frames, values, .. } = &mut stop;
+                        let stack_frame = frames.get(mutator, frame)?;
+                        Some(stack::variables(mutator, stack_frame, values))
                     }) {
                         Some(variables) => {
                             self.answer(&mut stop.source, Event::Variables(variables));
@@ -2076,9 +2062,8 @@ impl Interpreter {
                 }
                 Command::FrameCode { frame } => {
                     match self.enter(|mutator| {
-                        let Stop { frames, floor, .. } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
-                        stack::frame_code(mutator, frames, frame)
+                        let stack_frame = stop.frame(mutator, frame)?;
+                        Some(stack::frame_code(mutator, stack_frame))
                     }) {
                         Some(event) => self.answer(&mut stop.source, event),
                         None => self.refuse(&mut stop.source, &command, NO_SUCH_FRAME),
@@ -2129,13 +2114,7 @@ impl Interpreter {
                     count,
                 } => match self.enter(|mutator| {
                     let target = stop.values.root(value)?;
-                    let Stop {
-                        frames,
-                        values,
-                        floor,
-                        ..
-                    } = &mut stop;
-                    let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
+                    let Stop { frames, values, .. } = &mut stop;
                     Some(memory::referrers(
                         mutator, frames, values, &target, start, count,
                     ))
@@ -2146,12 +2125,7 @@ impl Interpreter {
                 command @ (Command::Evaluate { .. } | Command::SetVariable { .. }) => {
                     match self.begin_evaluation(&mut stop, &command) {
                         Ok(()) => {
-                            // Kept for the evaluation, whose run may move
-                            // the frames before the stop serves again, and
-                            // may install, changing the layouts and names.
                             stop.evaluated = true;
-                            stop.frames = None;
-                            stop.values.forget_cached();
                             stop.again = matches!(command, Command::Evaluate { checked: true, .. })
                                 .then(|| command.clone());
                             stop.setting = match command {
@@ -2292,6 +2266,7 @@ impl Interpreter {
                 .map(|root| mutator.heap.fetch(root))
                 .collect();
             evaluation::begin(mutator, stop, frame, compiled.code, &marked, checked)
+                .map(|()| stop.evaluation_begun(mutator))
         })
         .map_err(String::from)
     }
@@ -2514,7 +2489,7 @@ impl Interpreter {
                     | Command::StepOut
                     | Command::RunToPosition { .. }
                     | Command::Terminate
-                    | Command::StackTrace
+                    | Command::StackTrace { .. }
                     | Command::ModuleText { .. }
                     | Command::Variables { .. }
                     | Command::FrameCode { .. }

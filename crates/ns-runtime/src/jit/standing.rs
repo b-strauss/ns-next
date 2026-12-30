@@ -82,8 +82,8 @@ pub(crate) struct Standing {
     resume: u32,
     /// Set once the entry it left is back in Rust; none before.
     entered: Option<EnteredBy>,
-    /// Whether what the safepoint served has the frames leave their code
-    /// before they go on (`have_them_leave`).
+    /// Whether what the safepoint served has the topmost frame leave its code
+    /// before it goes on (`have_the_topmost_leave`).
     leaves: bool,
     /// What the frames name by number, which a full collection keeps:
     /// gathered with their words (`describe`).
@@ -101,16 +101,16 @@ pub(crate) struct NamedByFrames {
     levels: Vec<crate::heap::ApplicationIndex>,
 }
 
-/// Whether what is asked of the safepoint, or a mode the run is in, needs
-/// every frame to be the interpreter's. These do:
+/// Whether what is asked of the safepoint, or a mode the run is in, needs the
+/// topmost frame to be the interpreter's, those below it left standing
+/// (`held`). These do:
 ///
-/// - a debugger's stop, which reads and writes the variables of every frame,
-///   runs evaluations above them and restarts them -- a pause, a step's held
-///   request, an exception's stop --, and whatever it asks for while an
-///   expression is evaluated, which that may abort;
-/// - a stress mode that suspends, which takes every frame apart into its
-///   object, or patches there, and the stress mode `FORCE_DEOPTS` where it
-///   forced this exit, whose purpose that is.
+/// - a debugger's stop, which writes the topmost frame, runs evaluations above
+///   it and restarts it -- a pause, a step's held request, an exception's stop
+///   --, and whatever it asks for while an expression is evaluated, which that
+///   may abort;
+/// - a stress mode that suspends, patches or stops there, and the stress mode
+///   `FORCE_DEOPTS` where it forced this exit, whose purpose that is.
 ///
 /// These do not, whether a debugger is attached or not: a scavenge and a full
 /// collection, with the slide of the feedback sites; an optimizing compile,
@@ -126,7 +126,7 @@ fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
         || mutator.stress.force_deopts.is_on() && countdown_is_spent(jit)
 }
 
-/// Whether what a debugger asked for needs every frame to be the
+/// Whether what a debugger asked for needs the topmost frame to be the
 /// interpreter's: any of its request bits but the commands' -- a pause, a
 /// step's held request, an exception's or a breakpoint's stop --, and the
 /// commands' too while an expression is evaluated. Asked at a safepoint, and
@@ -137,10 +137,10 @@ pub(super) fn debugger_needs_the_interpreters_frames(mutator: &Mutator<'_>) -> b
     debugger & !DEBUGGER_COMMANDS != 0 || debugger != 0 && mutator.breakpoints.evaluating()
 }
 
-/// Has the frames that stand leave their code before they go on, as what the
-/// safepoint served asks: a method breakpoint, which from now on follows each
-/// frame as it is popped, or a run that ends.
-pub(crate) fn have_them_leave(mutator: &mut Mutator<'_>) {
+/// Has the topmost of the frames that stand leave its code before it goes on, as
+/// what the safepoint served asks: a run that ends, whose unwind starts at the
+/// interpreter's frame.
+pub(crate) fn have_the_topmost_leave(mutator: &mut Mutator<'_>) {
     if let Some(standing) = &mut mutator.jit.standing {
         standing.leaves = true;
     }
@@ -562,7 +562,7 @@ impl Description {
                 // past it.
                 let asked = match map.waits {
                     // As the interpreter's frames are asked for a debugger.
-                    _ if mutator.heap.keeps_every_variable() => Asked::Tainted,
+                    _ if mutator.heap.drops_no_variable() => Asked::Tainted,
                     Awaits::Value => Asked::InSend { retaining },
                     Awaits::Nothing | Awaits::RefusedCallee => Asked::Before { retaining },
                 };
@@ -579,7 +579,8 @@ impl Description {
 
     /// The words the maps of optimized code list, and the frame's own
     /// arguments, which are its sender's slots, as those it has no use for:
-    /// what neither lists goes. No other word of it does, since whoever
+    /// what neither lists goes, an argument not while a debugger's evaluation
+    /// runs, which may name one it was shown. No other word of it does, since whoever
     /// writes the interpreter's frame from it writes every register
     /// (`materialize::rebuild`); a debug build drops those too
     /// (`undescribed`).
@@ -589,14 +590,29 @@ impl Description {
         let Some(tagged) = copy.descriptions.tagged_slots(offset) else {
             unreachable!("internal: every address optimized code is left at is described");
         };
-        map.needed = add_map_words(&mut self.words, tagged.always.words(), map.callee_from);
+        let keeps_arguments = mutator.heap.drops_no_variable();
+        map.needed = if keeps_arguments {
+            let mut needed = Vec::new();
+            add_map_of(&mut needed, 0..u32::from(map.argument_count));
+            needed.resize(needed.len().max(tagged.always.words().len()), 0);
+            for (word, listed) in needed.iter_mut().zip(tagged.always.words()) {
+                *word |= listed;
+            }
+            add_map_words(&mut self.words, &needed, map.callee_from)
+        } else {
+            add_map_words(&mut self.words, tagged.always.words(), map.callee_from)
+        };
         let first = self.noted.len();
         for (noted, slots) in tagged.retained() {
             let words = add_map_words(&mut self.words, slots.words(), map.callee_from);
             self.noted.push((noted, words));
         }
         map.noted = first..self.noted.len();
-        let arguments = 0..u32::from(map.argument_count);
+        let arguments = 0..if keeps_arguments {
+            0
+        } else {
+            u32::from(map.argument_count)
+        };
         #[cfg(not(debug_assertions))]
         let unneeded = arguments;
         #[cfg(debug_assertions)]
@@ -1637,12 +1653,7 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     );
     super::forget_last_exit(mutator);
     let kind = super::enter_block(mutator, &code, resume_stub, &block);
-    let resumption = left_again(mutator, entered, &block, kind);
-    if standing.leaves {
-        // Those that stood below the interpreter's before as well.
-        super::held::settle(mutator);
-    }
-    resumption
+    left_again(mutator, entered, &block, kind)
 }
 
 /// What the run loop goes on with once a stretch it came back into, first

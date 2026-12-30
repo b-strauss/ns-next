@@ -2572,10 +2572,9 @@ collection, move of the objects, compaction or change of a word a frame returns
 by, before each of which it is forgotten. An observer that needs a frame in the
 interpreter's layout has it, and each above it in its stretch, written so,
 stopped at its call: a switch into optimized code that takes the frame in, and a
-suspension, a debugger's stop and a breakpoint's decision, which have every one
-written. An install and a bulk forward leave them standing. An
-exit writes every frame of its stretch while a step is in progress, an
-expression is evaluated or a method breakpoint is set. An exit makes each block
+suspension, which has every one written. A debugger's stop, a step, a
+breakpoint's decision, an evaluation, an install and a bulk forward leave them
+standing. An exit makes each block
 its frame's code never made and that is live there, at a poll as anywhere else,
 before anything reads or rebuilds the stack, and an image carries no machine
 state.
@@ -3257,8 +3256,7 @@ where the call returns to, with the value where a compiled callee's return
 leaves it. The depth counts the caller's scopes and the callee as it would
 interpreted, the limit is asked before the push, and a call refused there, or
 for want of room, changes nothing and is run by the interpreter from its start,
-as one is that pushes no activation or not one alone, or that is made while a
-step is in progress, an expression is evaluated or a method breakpoint is set.
+as one is that pushes no activation or not one alone.
 The return address the call wrote lies in no register afterwards. Whatever keeps
 the callee from machine code, the call counts against no exit budget of its
 caller's. A callee that gets machine code while it runs returns the same way,
@@ -3618,10 +3616,10 @@ of it is materialized while the safepoint runs, no exit is counted, and it goes
 on where it stopped in the same machine code, wherever that lies then, but for a
 frame whose code was given up
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). It takes the exit
-instead, its frames materialized before anything reads them, where a debugger's
-stop or a run's end is asked for or anything of a debugger's while an expression
-is evaluated, once a method breakpoint is set, under a stress mode that suspends
-or patches or, `DISCARD_OPTIMIZED`'s apart, that forced the stop, where a stub
+instead, its topmost frame materialized before anything reads it, where a
+debugger's stop or a run's end is asked for or anything of a debugger's while an
+expression is evaluated, under a stress mode that suspends or patches or,
+`DISCARD_OPTIMIZED`'s apart, that forced the stop, where a stub
 refused the push or the prologue of the body the run loop called, and where eden
 is empty and still too small. Whether it stands is decided once before anything
 is changed, and asked again before it goes on: a request of the other kind made

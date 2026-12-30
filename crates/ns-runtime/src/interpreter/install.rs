@@ -968,7 +968,7 @@ impl<'gc> Mutator<'gc> {
     /// under construction where the commit makes their class a value
     /// (decided with the user on 2026-11-29). An instance whose class is
     /// a value already carries the mark its factory's allocation set.
-    fn constructions_becoming_values(&self) -> IdentityMap<usize, ()> {
+    fn constructions_becoming_values(&mut self) -> IdentityMap<usize, ()> {
         crate::debugger::stack::constructions_running(self)
             .into_iter()
             .filter(|instance| {

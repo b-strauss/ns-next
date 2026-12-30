@@ -1702,8 +1702,16 @@ fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
     use crate::debugger::{evaluation, stack, values::StopValues};
     use crate::heap::read_scopes::ReadRegister;
     use crate::heap::walk::StackPosition;
+    let every_frame = |mutator: &mut crate::interpreter::Mutator<'_>| {
+        let mut walked = stack::RunFrames::above(StackPosition::OUTERMOST);
+        let mut frames = Vec::new();
+        while let Some(frame) = walked.get(mutator, frames.len()) {
+            frames.push(frame.clone());
+        }
+        frames
+    };
     super::held::read_all(mutator);
-    let frames = stack::frames(mutator, StackPosition::OUTERMOST);
+    let frames = every_frame(mutator);
     let [mut shown, mut unmade, mut refused] = SHOWN.get();
     // Those whose receiver is a block no one made, which a debugger hands out.
     let mut on_blocks = 0;
@@ -1732,10 +1740,18 @@ fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
     let show = |mutator: &mut crate::interpreter::Mutator<'_>, frames: &[stack::StackFrame]| {
         let mut values = StopValues::starting_at(0, Vec::new());
         let apart = mutator.jit.statistics.frames_set_apart;
-        let trace = stack::stack_trace(mutator, frames, 0..0, false, &mut values);
+        let trace = stack::stack_trace(
+            mutator,
+            &mut stack::RunFrames::above(StackPosition::OUTERMOST),
+            (0, usize::MAX),
+            0..0,
+            false,
+            &mut values,
+        );
         let apart = mutator.jit.statistics.frames_set_apart - apart;
-        let variables: Vec<_> = (0..frames.len())
-            .map(|frame| stack::variables(mutator, frames, frame, &mut values))
+        let variables: Vec<_> = frames
+            .iter()
+            .map(|frame| stack::variables(mutator, frame, &mut values))
             .collect();
         (trace, variables, apart)
     };
@@ -1745,7 +1761,7 @@ fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
         "a list of frames sets none apart: {apart}"
     );
     super::held::settle(mutator);
-    let frames = stack::frames(mutator, StackPosition::OUTERMOST);
+    let frames = every_frame(mutator);
     let (rebuilt, rebuilt_variables, _) = show(mutator, &frames);
     assert_eq!(trace, rebuilt);
     for ((frame, shown), rebuilt) in trace.iter().zip(&variables).zip(&rebuilt_variables) {

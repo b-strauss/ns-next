@@ -172,8 +172,7 @@ pub(crate) fn compile(
     text: &str,
 ) -> Result<Compiled, String> {
     let marks = stop.values.marks().to_vec();
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     compile_with(mutator, stack_frame, text, &marks, |_, dialect| {
         parsed(text, dialect)
     })
@@ -220,8 +219,7 @@ pub(crate) fn compile_for_stress(
     if !stop.values.marks().is_empty() {
         return compile(mutator, stop, frame, text);
     }
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     let body = stack::code(&mutator.heap, stack_frame);
     // The entries of bodies freed since go, so that the table holds no
     // more than the bodies alive and their names, and a body allocated at
@@ -291,8 +289,7 @@ pub(crate) fn compile_assignment(
     expression: &str,
 ) -> Result<Compiled, String> {
     let marks = stop.values.marks().to_vec();
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     compile_with(
         mutator,
         stack_frame,
@@ -575,8 +572,7 @@ pub(crate) fn begin<'gc>(
     arguments: &[Value<'gc>],
     checked: bool,
 ) -> Result<(), &'static str> {
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     begin_in(
         mutator,
         stack_frame,

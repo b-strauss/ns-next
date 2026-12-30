@@ -52,7 +52,7 @@ pub(super) struct InterpretedCallee {
 /// - the call pushes no activation, or not that alone: a mirror's row machine
 ///   code does not run, a handler that is a slot, a send nothing answers, an
 ///   arity that is refused;
-/// - a debugger follows every frame as it is popped (`held::may_stand`).
+/// - the stretch is too long to be named (`held::may_stand`).
 ///
 /// Costs the decision of one send and the push of one frame, however many
 /// frames stand.
@@ -106,7 +106,7 @@ pub(super) fn call(mutator: &mut Mutator<'_>, frame_address: u64) -> bool {
     }
     if mutator.heap.counted_depth() >= MAX_ACTIVATION_DEPTH
         || !mutator.heap.has_ordinary_room_at(registers, &callee.code)
-        || !held::may_stand(mutator, entry, registers)
+        || !held::may_stand(entry, registers)
     {
         return false;
     }

@@ -23,10 +23,11 @@
 //!
 //! A frame is made the interpreter's once it is on top (`uncover`,
 //! `returned_into`), and under others where a switch into optimized code takes
-//! it in (`make_all_interpreted_down_to`), or a stop is to read, write and
-//! restart any of them (`settle`): one physical frame at a time from the
-//! topmost down (`peel`), which then is the frame the others stand below, a
-//! step whose cost is that frame's own.
+//! it in (`make_all_interpreted_down_to`), or the stress mode `SUSPEND_FRAMES`
+//! takes every frame into its object (`settle`): one physical frame at a time
+//! from the topmost down (`peel`), which then is the frame the others stand
+//! below, a step whose cost is that frame's own. A debugger's stop leaves them
+//! standing.
 //!
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
@@ -330,19 +331,14 @@ pub(crate) struct ToHold {
 }
 
 /// Whether an exit that left the frame register at `innermost` may leave the
-/// frames below the topmost standing. While a debugger is attached too: the
-/// code was compiled to keep every variable then, a collection asks no less of
-/// the frames of baseline code (`standing::Description::fill_maps`), and each
-/// stop has every frame made the interpreter's (`settle`). Not while a step is
-/// in progress, an expression is evaluated or a method breakpoint is set: each
-/// follows every frame as it is popped, and who called it.
-pub(super) fn may_stand(
-    mutator: &Mutator<'_>,
-    entry: StackPosition,
-    innermost: StackPosition,
-) -> bool {
-    !crate::interpreter::breakpoint::follows_unwinds(mutator)
-        && (entry.register_at(innermost)).is_some_and(|words| words < LONGEST_STRETCH)
+/// frames below the topmost standing: whenever a record can say how far down they
+/// reach. While a debugger is attached and stops too: the code was compiled to
+/// keep every variable then, a collection asks no less of the frames of baseline
+/// code (`standing::Description::fill_maps`), whoever follows the frames an unwind
+/// pops has the unwinder pop them (`jit::cut`), and a stop reads each where it
+/// stands.
+pub(super) fn may_stand(entry: StackPosition, innermost: StackPosition) -> bool {
+    (entry.register_at(innermost)).is_some_and(|words| words < LONGEST_STRETCH)
 }
 
 /// Notes that the exit under way makes `callee` alone the interpreter's, and
@@ -632,6 +628,24 @@ pub(crate) fn make_sender_readable<'gc>(mutator: &mut Mutator<'gc>, scope: Scope
     }
 }
 
+/// The scope that `scope`, one that was read, returns to, read where it stands
+/// (`ScopeCursor::sender`).
+#[inline]
+pub(crate) fn sender<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    make_sender_readable(mutator, scope);
+    scope.sender(&mutator.heap)
+}
+
+/// The scope `running` names, read again where it stands: a collection, or a
+/// slot patched meanwhile, forgot what was read of it.
+pub(crate) fn running<'gc>(mutator: &mut Mutator<'gc>, running: RunningScope) -> ScopeCursor<'gc> {
+    make_readable(mutator, running.frame(), false);
+    ScopeCursor::running(&mutator.heap, running)
+}
+
 #[cold]
 #[inline(never)]
 fn make_held_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sender: bool) {
@@ -703,6 +717,12 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     }
     read_step(mutator, index, step, described);
     true
+}
+
+/// How many stretches are held, and the interpreter's frame above the innermost.
+pub(crate) fn innermost_held(mutator: &Mutator<'_>) -> Option<(usize, PhysicalFrame)> {
+    let held = &mutator.jit.held;
+    Some((held.len(), held.last()?.callee.header))
 }
 
 /// Reads every held frame where it stands, for whoever walks the whole stack.
@@ -966,30 +986,43 @@ pub(crate) fn opened<'gc>(
 }
 
 /// The scopes the block of `scope`, one that was read, was made in: that one, the
-/// one whose block it runs was made in, and so on, each read where it stands. A
-/// block the code never made was made in a scope of the same frame, which the code
-/// says, so that nothing is made for it. At most as many as blocks nest.
+/// one whose block it runs was made in, and so on (`maker`). At most as many as
+/// blocks nest.
 pub(crate) fn makers<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Vec<MadeIn<'gc>> {
     let mut makers = Vec::new();
     let mut inner = MadeIn::Running(scope);
-    loop {
-        let unmade = (inner.running().and_then(ScopeCursor::compiled))
-            .and_then(|running| mutator.heap.read_scope(running).maker_of_unmade());
-        let maker = match (unmade, inner) {
-            (Some(maker), _) => Some(MadeIn::Running(ScopeCursor::running(&mutator.heap, maker))),
-            (None, MadeIn::Running(scope)) => {
-                (scope.captured(&mutator.heap)).map(|frame| made_in(mutator, frame))
-            }
-            (None, MadeIn::Returned(frame)) => {
-                (mutator.heap.frame_captured(frame)).map(|frame| made_in(mutator, frame))
-            }
-        };
-        let Some(maker) = maker else {
-            return makers;
-        };
+    while let Some(maker) = maker(mutator, inner) {
         makers.push(maker);
         inner = maker;
     }
+    makers
+}
+
+/// The scope the block that `inner` runs was made in, read where it stands;
+/// `None` of one that runs no block. A block the code never made was made in a
+/// scope of the same frame, which the code says, so that nothing is made for it.
+pub(crate) fn maker<'gc>(mutator: &mut Mutator<'gc>, inner: MadeIn<'gc>) -> Option<MadeIn<'gc>> {
+    let unmade = inner
+        .running()
+        .and_then(|scope| maker_of_unmade(mutator, scope));
+    if let Some(maker) = unmade {
+        return Some(MadeIn::Running(maker));
+    }
+    let captured = match inner {
+        MadeIn::Running(scope) => scope.captured(&mutator.heap),
+        MadeIn::Returned(frame) => mutator.heap.frame_captured(frame),
+    };
+    captured.map(|frame| made_in(mutator, frame))
+}
+
+/// The scope the block that `scope`, one that was read, runs was made in, where
+/// its code never made the block: one of the same frame.
+pub(crate) fn maker_of_unmade<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    let maker = (mutator.heap.read_scope(scope.compiled()?)).maker_of_unmade()?;
+    Some(ScopeCursor::running(&mutator.heap, maker))
 }
 
 fn made_in<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> MadeIn<'gc> {
@@ -1032,14 +1065,33 @@ pub(crate) fn retain_registers<'gc>(mutator: &mut Mutator<'gc>, frame: FrameRefe
     kept.borrow_mut().retain.insert(number_in_copy(scope));
 }
 
-/// The scope `frame` runs as, read where it stands in a held stretch; `None` of
-/// one that is suspended or has returned.
+/// The body the frame `frame` of optimized code, one that was read, stands in and
+/// goes on in once its callee returned, and how far from the body's start; `None`
+/// where it is to leave the code then.
+pub(super) fn stays_in(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(BodyIndex, u32)> {
+    let (index, frame) = read_frame_of(mutator, frame)?;
+    let held = &mutator.jit.held[index];
+    let read = held.read.read_at(frame);
+    let address = return_address_of(read.return_address);
+    let body = mutator.jit.return_call(address)?.body;
+    let installed = &mutator.jit.bodies[body as usize];
+    if held.leaving.get(read.itself.registers).is_some() || installed.given_up {
+        return None;
+    }
+    let offset = u32::try_from(read.return_address - mutator.jit.zone_address()).ok()?;
+    Some((body, offset - installed.start))
+}
+
+/// The scope `frame` runs as, read where it stands in a held stretch, or in its
+/// object while it is suspended; `None` of one that has returned.
 fn scope_of<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: FrameReference<'gc>,
 ) -> Option<ScopeCursor<'gc>> {
-    let physical = mutator.heap.physical_frame_of_frame(frame)?;
-    make_readable(mutator, physical, false);
+    // One that is suspended stands nowhere, and is read in its object.
+    if let Some(physical) = mutator.heap.physical_frame_of_frame(frame) {
+        make_readable(mutator, physical, false);
+    }
     ScopeCursor::of_running_frame(&mutator.heap, frame)
 }
 

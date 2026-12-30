@@ -42,6 +42,7 @@ use std::rc::Rc;
 use crate::Value;
 
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
+use crate::debugger::stepping::{self, Holder};
 use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{PhysicalFrame, RunningScope, StackPosition};
 use crate::heap::{
@@ -268,7 +269,7 @@ fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawW
         return false;
     }
     let entry = entry_registers(mutator);
-    if innermost == entry || !super::held::may_stand(mutator, entry, innermost) {
+    if innermost == entry || !super::held::may_stand(entry, innermost) {
         return false;
     }
     let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
@@ -1365,6 +1366,14 @@ fn write_headers(
             caller,
         );
         let activation = write_and_adopt(mutator, &header);
+        if mutator.stepping.is_some() {
+            let stood = RunningScope::inlined(left.frame, scope.number);
+            let onto = (
+                Holder::running(activation),
+                Some(mutator.heap.position_of(activation)),
+            );
+            stepping::rename(mutator, Holder::Running(stood), onto);
+        }
         // One made while the frame was set apart; any other is made once every
         // frame is the stack's.
         if let Some(Found::Word(closure)) = scope.runs.map(&found) {

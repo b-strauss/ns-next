@@ -923,8 +923,8 @@ crate::for_each_lowering! {
                 let remote = attached.recv_timeout(TIMEOUT).expect("the scavenge attaches");
                 let stopped = remote.next_event(TIMEOUT);
                 assert!(matches!(stopped, Some(Event::Stopped { .. })), "{stopped:?}");
-                remote.send(Command::StackTrace);
-                let Some(Event::StackTrace(frames)) = remote.next_event(TIMEOUT) else {
+                remote.send(Command::WHOLE_STACK);
+                let Some(Event::StackTrace { frames, .. }) = remote.next_event(TIMEOUT) else {
                     panic!("a stack was expected");
                 };
                 let frame = frames

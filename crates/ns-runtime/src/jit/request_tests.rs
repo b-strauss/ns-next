@@ -184,9 +184,9 @@ fn heard(source: &str, lowering: Lowering, count: i64, hook: AtSafepoint) -> (He
                 Event::Breakpoints { .. } | Event::StepFiltersSet => set += 1,
                 Event::Stopped { reason, .. } => {
                     stops.push((reason, Vec::new(), Vec::new()));
-                    control.send(Command::StackTrace);
+                    control.send(Command::WHOLE_STACK);
                 }
-                Event::StackTrace(trace) => {
+                Event::StackTrace { frames: trace, .. } => {
                     let (_, names, _) = stops.last_mut().expect("a stop");
                     *names = trace.iter().map(|frame| frame.name.clone()).collect();
                     let inner = names.iter().position(|name| name.contains("inner:"));

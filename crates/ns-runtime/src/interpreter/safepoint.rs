@@ -27,7 +27,6 @@
 //! `heap/world.rs`; a collection's is `World::collect`, in the same file.
 
 use super::Interpreter;
-use crate::heap::DEBUGGER_COMMANDS;
 use crate::heap::walk::StackPosition;
 #[cfg(debug_assertions)]
 use crate::stress::schedule::{HeapAction, PAUSE_STACK_WEIGHT, code_zone_size, size_with_stack};
@@ -171,23 +170,6 @@ impl Interpreter {
         // last flush, before the collection could let one die
         // (`trace_events::profile::at_flush`).
         self.flush_trace();
-        // A debugger's stop reads and writes every variable of every frame,
-        // which it finds in the interpreter's layout, and has the frames go on
-        // interpreted; the stress modes' stops and patches too. It is made
-        // once however many commands it serves, and a frame is rebuilt at most
-        // once each time it was compiled code's. A collection, a compile, a
-        // compaction of the code zone and a command that stops nothing find
-        // the compiled frames below standing.
-        #[cfg(debug_assertions)]
-        let stops_for_stress = self.world.stress().stop_or_patch();
-        #[cfg(not(debug_assertions))]
-        let stops_for_stress = false;
-        self.enter(|mutator| {
-            let heap = &mutator.heap;
-            if stops_for_stress || heap.debugger_bits() & !DEBUGGER_COMMANDS != 0 {
-                crate::jit::held::settle(mutator);
-            }
-        });
         let outcome = self.serve_safepoint(floor);
         self.flush_trace();
         outcome

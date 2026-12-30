@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use super::metadata::again::declaration_path;
 use super::remote::{ClassName, InstanceCount, ModuleName, Referrer, Variable, VariableValue};
-use super::stack::{self, StackFrame, is_named_register};
+use super::stack::{self, RunFrames, StackFrame, is_named_register};
 use super::values::StopValues;
 use crate::heap::walk::{RunningScope, ScopeCursor};
 use crate::heap::{ClassReference, ObjectReference};
@@ -201,7 +201,7 @@ pub(crate) fn instances<'gc>(
 /// value, which no word names.
 pub(crate) fn referrers(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
+    frames: &mut RunFrames,
     values: &mut StopValues,
     target: &Root,
     start: usize,
@@ -221,7 +221,8 @@ pub(crate) fn referrers(
     // stack was suspended is the implementation's, and the answer is the
     // same either way.
     let mut suspended: Vec<Root> = Vec::new();
-    for (index, frame) in frames.iter().enumerate() {
+    let mut index = 0;
+    while let Some(frame) = frames.get(mutator, index) {
         match frame {
             StackFrame::Running(scope) => {
                 let read = frame.read(&mutator.heap);
@@ -237,9 +238,7 @@ pub(crate) fn referrers(
         }
         // Read afresh for each frame: reading one may compile its body's
         // metadata, across which no handle is held.
-        let Some((_, read)) = stack::frame_values(mutator, frames, index) else {
-            continue;
-        };
+        let (frame_name, read) = stack::frame_values(mutator, frame, values);
         let Some(object) = mutator.heap.fetch(target).as_object() else {
             return Vec::new();
         };
@@ -255,8 +254,13 @@ pub(crate) fn referrers(
             value?
                 .as_object()
                 .is_some_and(|held| held.same(object))
-                .then_some(Referrer::Stack { frame: index, name })
+                .then(|| Referrer::Stack {
+                    frame: index,
+                    frame_name: frame_name.clone(),
+                    name,
+                })
         }));
+        index += 1;
     }
     let mutator = &*mutator;
     let heap = &mutator.heap;

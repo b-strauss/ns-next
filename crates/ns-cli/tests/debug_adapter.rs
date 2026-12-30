@@ -1070,10 +1070,12 @@ fn frame_code_marks_where_a_compiled_caller_returns() {
     let caller = client.succeed("nsNext/frameCode", json!({ "frameId": 2 }));
     assert_eq!(caller["body"], "Hot>>outer:", "{caller}");
     // `outer:` runs its machine code from its second entry on, where a
-    // JIT compiles it; without one it goes on interpreted.
+    // JIT compiles it; without one it goes on interpreted. Under the stress mode
+    // `OPTIMIZE_EARLY` it stands in the copy of the block that inlined it.
     if let Some(machine_code) = caller["machineCode"].as_str() {
+        let inlined = machine_code.starts_with("--- code {[] in Hot>>main:args:} optimized ");
         assert!(
-            machine_code.starts_with("--- code {Hot>>outer:} baseline "),
+            inlined || machine_code.starts_with("--- code {Hot>>outer:} baseline "),
             "{machine_code}"
         );
         assert!(machine_code.ends_with("--- end\n"), "{machine_code}");

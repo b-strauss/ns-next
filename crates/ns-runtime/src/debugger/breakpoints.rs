@@ -26,6 +26,7 @@ use super::remote::{
     BreakpointId, BreakpointState, Event, HitCondition, LineBreakpoint, LogPart, MethodBreakpoint,
     MethodBreakpointState, ModuleName, StopReason,
 };
+use super::stack::StackFrame;
 use super::stepping::{FilterDecisions, Holder, StepFilters, inlined_blocks};
 use crate::Root;
 use crate::bytecode::{CompiledCode, Instruction};
@@ -35,6 +36,7 @@ use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, FrameReference, Heap, MixinId};
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::{shipped_module_named_by_id, shipped_module_text};
+use crate::jit::held;
 use crate::mixin::{Mixin, MixinMethod};
 
 /// The size of `PATCH_STATEMENTS`'s table of resolved bodies from
@@ -54,6 +56,9 @@ const NO_STATEMENT: &str = "no statement starts at or after that position";
 pub(crate) struct Breakpoints {
     /// The number the next breakpoint takes.
     next_id: u32,
+    /// The depth count of the depth limit below the base of the run the loop
+    /// runs now (`replace_depth_below_run`).
+    depth_below_run: usize,
     /// The count of installs, raised after each (`text_revision`).
     text_revision: u64,
     /// Each module's line breakpoints, by the module's name.
@@ -644,6 +649,18 @@ impl Breakpoints {
     /// to another declaration's version.
     pub(crate) fn forget_filter_decisions(&mut self) {
         self.filter_decisions.forget();
+    }
+
+    /// The depth count below the base of the run the loop runs now, by which a
+    /// stop knows how many frames the run has without reading them.
+    pub(crate) fn depth_below_run(&self) -> usize {
+        self.depth_below_run
+    }
+
+    /// Sets `depth_below_run` for the run the loop runs now, answering the one
+    /// it replaces, which the run's end sets again.
+    pub(crate) fn replace_depth_below_run(&mut self, below: usize) -> usize {
+        std::mem::replace(&mut self.depth_below_run, below)
     }
 
     /// How many installs have replaced a module's text: what a reader of
@@ -2034,13 +2051,16 @@ impl Mutator<'_> {
 /// -- is resolved to no slot.
 #[cfg(debug_assertions)]
 pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
-    let mut next = mutator.heap.top_activation();
-    while let Some(activation) = next {
-        let code = mutator.heap.activation_code(activation);
+    let mut next = ScopeCursor::innermost(&mutator.heap);
+    while let Some(scope) = next
+        && scope.name().is_some()
+    {
+        let code = scope.code(&mutator.heap);
         if mutator.breakpoints.stressed.contains_key(&address(&code)) {
             break;
         }
-        let (code, _, metadata) = super::stack::running_body(mutator, activation);
+        let frame = StackFrame::of_scope(&mutator.heap, scope);
+        let (code, _, metadata) = super::stack::body(mutator, &frame);
         let starts: Vec<usize> = metadata
             .iter()
             .flat_map(|metadata| metadata.statements.iter())
@@ -2069,9 +2089,7 @@ pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
         stressed.insert(address(&code), Rc::downgrade(&code));
         // A sender suspended into its frame object is resolved once it is
         // resumed, at the safepoint its frame next reaches on top.
-        next = ScopeCursor::standing(activation)
-            .sender(&mutator.heap)
-            .and_then(ScopeCursor::activation);
+        next = held::sender(mutator, scope);
     }
     settle(mutator);
 }

@@ -22,7 +22,9 @@ use super::values::StopValues;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{ActivatedFor, MadeIn, RunningScope, Scope, ScopeCursor, StackPosition};
+use crate::heap::walk::{
+    ActivatedFor, MadeIn, PhysicalFrame, RunningScope, Scope, ScopeCursor, StackPosition,
+};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
@@ -32,6 +34,7 @@ use crate::{Root, Symbol, Value};
 use ns_syntax::Span;
 
 /// One frame of the stopped run, as the stop keeps it between commands.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum StackFrame {
     /// A scope on the activation stack, which nothing pushes or pops while
     /// the program is stopped.
@@ -86,52 +89,170 @@ impl StackFrame {
     }
 }
 
-/// The run's frames, innermost first, down to its base. The activations
-/// on the activation stack are walked from the top down to the run's floor
-/// (`Heap::lies_above`): the activations below belong to the host's sends
-/// that started this run, which the stop does not show. An activation
-/// whose sender is suspended -- the stress mode `SUSPEND_FRAMES` suspends every
-/// activation of the run into its frame object and resumes the top one --
-/// returns to that frame rather than to the one below it, and the walk
-/// goes on through the senders the suspended frames name
+/// The frames of the run a stop stands in, innermost first, down to its base,
+/// each walked to when a command first asks for one as far down
+/// (`docs/design/debugger.md`, "Reading the stack at a stop"): a stop reads as
+/// many as it is asked for, however many stand.
+///
+/// The activations on the activation stack are walked from the top down to the
+/// run's floor (`ScopeCursor::lies_above`): the activations below belong to the
+/// host's sends that started this run, which the stop does not show. An
+/// activation whose sender is suspended -- the stress mode `SUSPEND_FRAMES`
+/// suspends every activation of the run into its frame object and resumes the
+/// top one -- returns to that frame rather than to the one below it, and the
+/// walk goes on through the senders the suspended frames name
 /// (`ScopeCursor::sender`) until one names none. That chain stays within
 /// the run: only the run's own safepoint suspends, only its activations
 /// at its floor or above, and the lowest of them names no sender, since it
-/// returns below the floor. Walked once per stop, which pushes and pops
-/// nothing, so that reading every frame's variables costs the stack's
-/// depth, not its square.
+/// returns below the floor.
 ///
 /// The outermost position as the floor walks every run's frames: an
 /// activation whose sender is suspended was resumed above the activations
 /// below the suspending run's floor, so the walk goes on from the one below
 /// it once the suspended chain ends -- below the floor of a stop, which
 /// ends the walk there.
-pub(crate) fn frames(mutator: &Mutator<'_>, floor: StackPosition) -> Vec<StackFrame> {
-    let heap = &mutator.heap;
-    let mut frames = Vec::new();
-    for scope in heap.standing_scopes() {
-        if !scope.lies_above(heap, floor) {
-            break;
-        }
-        frames.push(StackFrame::of_scope(heap, scope));
-        let mut sender = scope.sender(heap);
-        while let Some(cursor) = sender
-            && let Scope::Suspended(frame) = cursor.scope()
-        {
-            debug_assert!(
-                heap.frame_is_suspended(frame),
-                "internal: a suspended activation's sender is suspended until it returns to it"
-            );
-            frames.push(StackFrame::of_scope(heap, cursor));
-            sender = cursor.sender(heap);
+pub(crate) struct RunFrames {
+    floor: StackPosition,
+    /// Those walked to so far, whose names stay theirs while the program is
+    /// stopped, since nothing pushes or pops.
+    known: Vec<StackFrame>,
+    /// The index of the last of `known` that lies on the stack.
+    lowest: Option<usize>,
+    /// Whether `known` holds them all.
+    ended: bool,
+}
+
+impl RunFrames {
+    /// Those of the run whose base lies at `floor`.
+    pub(crate) fn above(floor: StackPosition) -> RunFrames {
+        RunFrames {
+            floor,
+            known: Vec::new(),
+            lowest: None,
+            ended: false,
         }
     }
-    frames
+
+    /// `frame` alone, for a test.
+    #[cfg(test)]
+    pub(crate) fn only(frame: StackFrame) -> RunFrames {
+        RunFrames {
+            floor: StackPosition::OUTERMOST,
+            known: vec![frame],
+            lowest: Some(0),
+            ended: true,
+        }
+    }
+
+    /// The frame at `index`, read where it stands; `None` past the last.
+    pub(crate) fn get(&mut self, mutator: &mut Mutator<'_>, index: usize) -> Option<&StackFrame> {
+        self.walk_to(mutator, index);
+        let frame = self.known.get(index)?;
+        frame.found(mutator);
+        Some(frame)
+    }
+
+    /// Walks on until the frame at `index` is known, or none is left.
+    fn walk_to(&mut self, mutator: &mut Mutator<'_>, index: usize) {
+        while self.known.len() <= index && !self.ended {
+            match self.next(mutator) {
+                Some(scope) => {
+                    if scope.name().is_some() {
+                        self.lowest = Some(self.known.len());
+                    }
+                    self.known.push(StackFrame::of_scope(&mutator.heap, scope));
+                }
+                None => self.ended = true,
+            }
+        }
+        #[cfg(debug_assertions)]
+        if self.ended && self.floor != StackPosition::OUTERMOST {
+            let counted = counted_frames(mutator);
+            assert!(
+                counted.is_none_or(|counted| counted == self.known.len()),
+                "internal: {counted:?} frames are counted of a run of {}",
+                self.known.len()
+            );
+        }
+    }
+
+    /// The frame below the last of `known`.
+    fn next<'gc>(&self, mutator: &mut Mutator<'gc>) -> Option<ScopeCursor<'gc>> {
+        let below = match (self.known.last(), self.lowest) {
+            (Some(last), Some(lowest)) => {
+                let last = last.found(mutator);
+                if let Some(sender) = held::sender(mutator, last)
+                    && let Scope::Suspended(frame) = sender.scope()
+                {
+                    debug_assert!(
+                        mutator.heap.frame_is_suspended(frame),
+                        "internal: a suspended activation's sender is suspended until it \
+                         returns to it"
+                    );
+                    return Some(sender);
+                }
+                let lowest = self.known[lowest].found(mutator);
+                held::make_sender_readable(mutator, lowest);
+                lowest.below(&mutator.heap)
+            }
+            _ => ScopeCursor::innermost(&mutator.heap),
+        };
+        below.filter(|scope| scope.lies_above(&mutator.heap, self.floor))
+    }
+
+    /// How many there are.
+    pub(crate) fn count(&mut self, mutator: &mut Mutator<'_>) -> usize {
+        if !self.ended {
+            if let Some(counted) = counted_frames(mutator) {
+                return counted;
+            }
+            self.walk_to(mutator, usize::MAX);
+        }
+        self.known.len()
+    }
+
+    /// Whether the frames known so far still have their names once an
+    /// evaluation ran, whose begin found the stop at `stood`: a frame that was
+    /// suspended or made the interpreter's meanwhile has another, and those
+    /// below it with it. Only the frames next to the interpreter's topmost are
+    /// ever made its own, so that the first stretch that stands says it of all.
+    pub(crate) fn stand_as(&self, mutator: &Mutator<'_>, stood: StoppedAt) -> bool {
+        mutator.heap.suspension_count() == 0 && StoppedAt::now(mutator) == stood
+    }
+}
+
+/// Where the program stands stopped: its topmost frame, and the compiled frames
+/// that stand below frames of the interpreter's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoppedAt {
+    top: Option<RunningScope>,
+    held: Option<(usize, PhysicalFrame)>,
+}
+
+impl StoppedAt {
+    pub(crate) fn now(mutator: &Mutator<'_>) -> StoppedAt {
+        StoppedAt {
+            top: ScopeCursor::innermost(&mutator.heap).and_then(ScopeCursor::name),
+            held: held::innermost_held(mutator),
+        }
+    }
+}
+
+/// How many frames the innermost run has, by the count of the depth limit, which
+/// each push raises and each return lowers wherever it is made: `None` where that
+/// is not their number, while an activation the limit does not count may run
+/// (`Heap::note_uncounted`), or one is suspended, which may be no frame of this
+/// run.
+fn counted_frames(mutator: &Mutator<'_>) -> Option<usize> {
+    let heap = &mutator.heap;
+    let below = mutator.breakpoints.depth_below_run();
+    (!heap.may_hold_uncounted() && heap.suspension_count() == 0)
+        .then(|| heap.counted_depth() - below)
 }
 
 /// The instance of every initializer activation of the stack, innermost
 /// first, an instance whose initializer runs at several levels once for
-/// each, read by the walk `frames` makes of every run: the
+/// each, read by the walk `RunFrames` makes of every run: the
 /// instances whose construction is still running. An initializer
 /// activation stays on the stack until its factory's `CompleteInstance`
 /// is the next instruction, so no factory runs for an instance without one
@@ -140,19 +261,20 @@ pub(crate) fn frames(mutator: &Mutator<'_>, floor: StackPosition) -> Vec<StackFr
 /// (`r[runtime.install]`); the handles are not kept past the commit that
 /// asks.
 pub(crate) fn constructions_running<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
 ) -> Vec<crate::heap::ObjectReference<'gc>> {
-    let heap = &mutator.heap;
-    frames(mutator, StackPosition::OUTERMOST)
-        .iter()
-        .filter_map(|frame| {
-            let frame = frame.read(heap);
-            match frame.activated_for(heap) {
-                ActivatedFor::Initializer(..) => frame.receiver(heap).as_object(),
-                _ => None,
-            }
-        })
-        .collect()
+    let mut frames = RunFrames::above(StackPosition::OUTERMOST);
+    let mut constructed = Vec::new();
+    let mut index = 0;
+    while let Some(frame) = frames.get(mutator, index) {
+        let heap = &mutator.heap;
+        let frame = frame.read(heap);
+        if let ActivatedFor::Initializer(..) = frame.activated_for(heap) {
+            constructed.extend(frame.receiver(heap).as_object());
+        }
+        index += 1;
+    }
+    constructed
 }
 
 /// `body_of` for a running activation: what a step floods
@@ -290,8 +412,9 @@ fn named_body(
 
 /// The frame object of `frame`: a running activation's, reified for it,
 /// or the one a suspended activation lives in.
-pub(crate) fn reified<'gc>(heap: &mut Heap<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
-    frame.read(heap).reified(heap)
+pub(crate) fn reified<'gc>(mutator: &mut Mutator<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
+    let scope = frame.found(mutator);
+    held::reified(mutator, scope)
 }
 
 /// Which declaration's member `frame` runs (`origin_of`), read without
@@ -631,19 +754,23 @@ pub(crate) fn outer_frame(
     })
 }
 
-/// The descriptions of the run's `frames`, innermost first, every frame
-/// whose index `hidden` holds hidden, the innermost placed at its
-/// declaration's header when the stop is its header stop, `at_header`
-/// (decision 12).
+/// The descriptions of `count` of the run's `frames`, innermost first, from the
+/// `start`th, every frame whose index `hidden` holds hidden, the innermost
+/// placed at its declaration's header when the stop is its header stop,
+/// `at_header` (decision 12).
 pub(crate) fn stack_trace(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
+    frames: &mut RunFrames,
+    (start, count): (usize, usize),
     hidden: Range<usize>,
     at_header: bool,
     values: &mut StopValues,
 ) -> Vec<FrameDescription> {
-    let mut descriptions = Vec::with_capacity(frames.len());
-    for (index, stack_frame) in frames.iter().enumerate() {
+    let mut descriptions = Vec::new();
+    for index in start..start.saturating_add(count) {
+        let Some(stack_frame) = frames.get(mutator, index) else {
+            break;
+        };
         let (code, named) = named_body(mutator, stack_frame, values);
         let heap = &mutator.heap;
         let frame = stack_frame.read(heap);
@@ -703,40 +830,34 @@ fn name_of<'gc>(
     )
 }
 
-/// The code of the frame at index `frame` of the stack trace
+/// The code of `stack_frame`, a frame of the stack trace
 /// (`Command::FrameCode`): its body named as the stack trace names the
-/// frame, its bytecode marked at the program counter the frame stores,
+/// frame, its bytecode marked at the program counter the frame stands at,
 /// and, for a running frame stopped in machine code, the listing of the
 /// code a return to it resumes (`jit::frame_code_listing`). A suspended
 /// frame goes on interpreted whenever it is resumed: its suspension keeps
-/// no compiled bit. `None` past the stack.
-pub(crate) fn frame_code(
-    mutator: &Mutator<'_>,
-    frames: &[StackFrame],
-    frame: usize,
-) -> Option<Event> {
-    let stack_frame = frames.get(frame)?;
-    let (body, bytecode, activation) = {
-        let heap = &mutator.heap;
-        let read = stack_frame.read(heap);
-        let code = read.code(heap);
-        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
-        let body = name_of(mutator, read, origin.as_ref());
-        let program_counter = program_counter(heap, stack_frame);
-        let bytecode = crate::bytecode::disassemble_marked(&code, &body, Some(program_counter));
-        let activation = read
-            .activation()
-            .filter(|activation| heap.activation_is_compiled(*activation));
-        (body, bytecode, activation)
+/// no compiled bit.
+pub(crate) fn frame_code<'gc>(mutator: &Mutator<'gc>, stack_frame: &StackFrame) -> Event {
+    let heap = &mutator.heap;
+    let read = stack_frame.read(heap);
+    let named = |scope: ScopeCursor<'gc>| {
+        let origin = origin_of(
+            heap,
+            &mutator.debug_metadata.members,
+            scope,
+            &scope.code(heap),
+        );
+        name_of(mutator, scope, origin.as_ref())
     };
-    let machine = activation
-        .and_then(|activation| crate::jit::frame_code_listing(mutator, activation, &body))
-        .map(Box::new);
-    Some(Event::FrameCode {
+    let body = named(read);
+    let program_counter = Some(program_counter(heap, stack_frame));
+    let bytecode = crate::bytecode::disassemble_marked(&read.code(heap), &body, program_counter);
+    let machine = crate::jit::frame_code_listing(mutator, read, &body, named).map(Box::new);
+    Event::FrameCode {
         body,
         bytecode,
         machine,
-    })
+    }
 }
 
 /// What a frame of `kind`, whose body belongs to `origin`, runs, a method by
@@ -1373,19 +1494,16 @@ fn one_line(text: &str) -> String {
     format!("{} … {}", head.trim_end(), tail.trim_start())
 }
 
-/// The variables of the frame at index `frame` of the stack trace, `None`
-/// past the stack: `self`, then, with the body's metadata, each named
-/// variable once, the innermost of a name, read where it lives
+/// The variables of `stack_frame`: `self`, then, with the body's metadata, each
+/// named variable once, the innermost of a name, read where it lives
 /// (`named_variables`); without it, each argument and each register below
 /// the first scratch register (`numbered_variables`). A shipped frame's
 /// are withheld, its outer variables too.
 pub(crate) fn variables(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
-    frame: usize,
+    stack_frame: &StackFrame,
     values: &mut StopValues,
-) -> Option<Vec<Variable>> {
-    let stack_frame = frames.get(frame)?;
+) -> Vec<Variable> {
     let (code, named) = named_body(mutator, stack_frame, values);
     let shipped = named.shipped;
     let shown = named
@@ -1393,41 +1511,36 @@ pub(crate) fn variables(
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
     let read = read_values(mutator, stack_frame, &code, shown.as_deref());
-    Some(
-        read.into_iter()
-            .map(|(name, value)| Variable {
-                name,
-                value: value.map_or(VariableValue::Unavailable, |value| {
-                    VariableValue::Shown(values.describe(mutator, value, shipped))
-                }),
-            })
-            .collect(),
-    )
+    read.into_iter()
+        .map(|(name, value)| Variable {
+            name,
+            value: value.map_or(VariableValue::Unavailable, |value| {
+                VariableValue::Shown(values.describe(mutator, value, shipped))
+            }),
+        })
+        .collect()
 }
 
 /// A variable of a frame, by name, and its value; `None` where it lives
 /// nowhere any more.
 pub(crate) type NamedValue<'gc> = (String, Option<Value<'gc>>);
 
-/// The variables of the frame at index `frame` of the stack trace, as
-/// `variables` shows them, each named and read where it lives -- `None`
-/// for one that lives nowhere any more -- and whether the frame runs a
-/// shipped body; `None` past the stack. What the memory view reads a
-/// frame by, so that a referrer on the stack is a variable this view
-/// shows (`memory::referrers`).
+/// The variables of `stack_frame`, as `variables` shows them, each named and
+/// read where it lives -- `None` for one that lives nowhere any more -- and the
+/// frame's name. What the memory view reads a frame by, so that a referrer on
+/// the stack is a variable this view shows (`memory::referrers`).
 pub(crate) fn frame_values<'gc>(
     mutator: &mut Mutator<'gc>,
-    frames: &[StackFrame],
-    frame: usize,
-) -> Option<(bool, Vec<NamedValue<'gc>>)> {
-    let stack_frame = frames.get(frame)?;
-    let (code, origin, metadata) = body_of(mutator, stack_frame);
-    let shipped = origin_is_shipped(mutator, origin.as_ref());
-    let shown = metadata
+    stack_frame: &StackFrame,
+    values: &mut StopValues,
+) -> (String, Vec<NamedValue<'gc>>) {
+    let (code, named) = named_body(mutator, stack_frame, values);
+    let shown = named
+        .metadata
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
     let read = read_values(mutator, stack_frame, &code, shown.as_deref());
-    Some((shipped, read))
+    (named.name.clone(), read)
 }
 
 /// The variables of `stack_frame`, which runs `code`, named by `shown`,
