@@ -774,6 +774,14 @@ what the host needs is `CLAUDE.md`'s, "Working in this
 repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
+A test that hangs is ended with every process it started, after half an hour, in
+every nextest profile, the generated ones included (`slow-timeout` in
+`.config/nextest.toml`): in the CI a job's timeout ends it, on a machine nothing
+else does, and a process ran for a day there once. The limit is three times the
+longest test of any profile on the slowest platform, so that it ends only what
+hangs; the editor's work sweep and the checks of generated programs, whose length
+is what they are asked for, have longer ones of their own.
+
 Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
 the stress gate's time on the development machine;
 [issue 373](../issues/0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md),

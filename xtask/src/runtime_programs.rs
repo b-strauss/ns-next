@@ -553,6 +553,15 @@ mod tests {
         for path in ["tests/generated_programs.rs", "src/jit/opening_tests.rs"] {
             assert!(text(path).contains("fn a_generated_program_"), "{path}");
         }
+        // A test that hangs is ended, these later than any other.
+        let config = crate::repository_root().join(".config/nextest.toml");
+        let config = crate::checkout::text(config);
+        let filter = CHECKS.rsplit(' ').next().expect("a filter");
+        let limit = format!(
+            "filter = \"{filter}\"\nslow-timeout = {{ period = \"60s\", terminate-after = {} }}",
+            3 * LONGEST_JOB_MINUTES
+        );
+        assert!(config.contains(&limit), "{limit}");
     }
 
     /// The line that repeats one program carries the runtime's variables,
