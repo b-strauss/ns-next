@@ -321,7 +321,8 @@ impl Runs {
     /// A scope's steps are counted from its makings on and the count stops at
     /// what is left, so that deciding looks at a step at most once a scope it
     /// lies in and a loop of that around it, and at no more than `limit` a
-    /// scope, whatever is refused.
+    /// scope, whatever is refused. Where a frame arrives, the body's own scope is
+    /// walked from its beginning, each step once more.
     pub(super) fn split(&self, limit: u64) -> Decided {
         let mut decided = Decided::default();
         let Some(loops) = Loops::find(&self.runs) else {
@@ -407,25 +408,35 @@ impl Runs {
         let mut counted = Counted::default();
         let mut steps = 0;
         let mut seen: HashSet<(usize, Sharing)> = HashSet::new();
-        let mut pending: Vec<(usize, Sharing)> = Vec::new();
-        for making in makings {
-            let past = self.past(loops, (scope, Sharing::default()), *making);
-            for successor in &self.runs[*making].successors {
-                let there = self.passes(loops, (scope, past), (*making, *successor));
-                pending.extend(there.map(|there| (*successor, there)));
+        let mut forked: HashSet<(usize, Sharing)> = HashSet::new();
+        // Each way by the run it comes from, the run it goes on at and what the
+        // scope is in there.
+        let mut pending: Vec<(Option<usize>, usize, Sharing)> = Vec::new();
+        let arrivals = self.arrivals_in(loops, scope);
+        if arrivals.is_empty() {
+            for making in makings {
+                let past = self.past(loops, (scope, Sharing::default()), *making);
+                for successor in &self.runs[*making].successors {
+                    let there = self.passes(loops, (scope, past), (*making, *successor));
+                    pending.extend(there.map(|there| (Some(*making), *successor, there)));
+                }
             }
+        } else {
+            // Which ways enter a head is known only from the body's beginning
+            // on; what is laid out there anyway counts nothing.
+            pending.push((None, 0, Sharing::default()));
         }
-        if scope == ScopeId::ROOT {
-            for (head, state) in self.arriving_at(loops) {
+        while let Some((from, run, sharing)) = pending.pop() {
+            if steps > left {
+                return counted;
+            }
+            if let Some(state) = Runs::forks(loops, &arrivals, (from, run), sharing.state)
+                && forked.insert((run, sharing))
+            {
                 // The choice before the head and the sharing on the way never
                 // taken.
                 steps += 2;
-                pending.push((head, Runs::arriving(loops, head, state)));
-            }
-        }
-        while let Some((run, sharing)) = pending.pop() {
-            if steps > left {
-                return counted;
+                pending.push((None, run, Runs::arriving(loops, run, state)));
             }
             if !seen.insert((run, sharing)) {
                 continue;
@@ -434,16 +445,43 @@ impl Runs {
             {
                 counted.looked_at += 1;
             }
-            steps += self.runs[run].steps as u64;
-            *counted.ways.entry(run).or_default() += 1;
+            if sharing.state != SharingState::Free {
+                steps += self.runs[run].steps as u64;
+                *counted.ways.entry(run).or_default() += 1;
+            }
             let past = self.past(loops, (scope, sharing), run);
             for successor in &self.runs[run].successors {
                 let there = self.passes(loops, (scope, past), (run, *successor));
-                pending.extend(there.map(|there| (*successor, there)));
+                pending.extend(there.map(|there| (Some(run), *successor, there)));
             }
         }
         counted.steps = (steps <= left).then_some(steps);
         counted
+    }
+
+    /// The state a frame arrives in at each head, where `scope` is the one it
+    /// arrives in: the body's own.
+    fn arrivals_in(&self, loops: &Loops, scope: ScopeId) -> HashMap<usize, SharingState> {
+        if scope == ScopeId::ROOT {
+            self.arriving_at(loops).collect()
+        } else {
+            HashMap::new()
+        }
+    }
+
+    /// The state in which a frame arrives beside the way from `from` into
+    /// `into`, on which the body's own scope is in `state`: where `into` is a
+    /// loop's head entered from before the loop, and the way is not in that
+    /// state already.
+    fn forks(
+        loops: &Loops,
+        arrivals: &HashMap<usize, SharingState>,
+        (from, into): (Option<usize>, usize),
+        state: SharingState,
+    ) -> Option<SharingState> {
+        let arriving = *arrivals.get(&into)?;
+        let outside = from.is_none_or(|from| loops.goes_back(from, into).is_none());
+        (outside && state < arriving).then_some(arriving)
     }
 
     /// The loop heads a frame arrives at, each once, with the state it needs.
@@ -484,10 +522,8 @@ impl Runs {
     /// ways are kept apart.
     fn lay_out(&self, loops: &Loops, splits: &dyn Fn(ScopeId) -> bool) -> Layout {
         let mut found = Found::default();
-        // A frame arrives beside the ways into its loop from before it, unless
-        // they already are in the state it needs.
-        let arrivals: HashMap<usize, SharingState> = if splits(ScopeId::ROOT) {
-            self.arriving_at(loops).collect()
+        let arrivals = if splits(ScopeId::ROOT) {
+            self.arrivals_in(loops, ScopeId::ROOT)
         } else {
             HashMap::new()
         };
@@ -495,15 +531,16 @@ impl Runs {
             path.first()
                 .map_or(SharingState::Free, |(_, sharing)| sharing.state)
         };
-        let way_in = |found: &mut Found, from: Option<usize>, into: usize, path: Path| {
-            let outside = from.is_none_or(|from| loops.goes_back(from, into).is_none());
-            match arrivals.get(&into) {
-                Some(state) if outside && state_of(&path) < *state => {
-                    found.number(Holds::Fork { head: into }, path)
-                }
-                _ => found.number(Holds::Run(into), path),
-            }
-        };
+        let way_in =
+            |found: &mut Found, from: Option<usize>, into: usize, path: Path| match Runs::forks(
+                loops,
+                &arrivals,
+                (from, into),
+                state_of(&path),
+            ) {
+                Some(_) => found.number(Holds::Fork { head: into }, path),
+                None => found.number(Holds::Run(into), path),
+            };
         let start = (splits(ScopeId::ROOT))
             .then(|| (ScopeId::ROOT, Sharing::default()))
             .into_iter()
@@ -1100,6 +1137,42 @@ mod tests {
         let refused = runs.split(added - 1);
         assert_eq!(refused.scopes, [(ScopeId::ROOT, Split::OverLimit)]);
         assert!(refused.layout.is_none());
+    }
+
+    /// A head a frame arrives at has a choice and a sharing laid out before it
+    /// for each way that enters its loop in a lower state, and each of them is
+    /// counted: here the way past no making, the turn of the outer loop a block
+    /// was made in and the turns after it.
+    // spec: vm.machine.shared-variable-in-its-slot
+    #[test]
+    fn every_way_into_a_head_a_frame_arrives_at_counts_against_the_limit() {
+        let code = Repeat(Box::new(Sequence(vec![
+            Choose(Box::new(Make(SharingState::Noted)), Box::new(Steps(1))),
+            Repeat(Box::new(Steps(20))),
+        ])));
+        let (mut runs, heads) = runs_of(&code);
+        runs.arrivals.push((heads[0], SharingState::Open));
+        let once: u64 = runs.runs.iter().map(|run| run.steps as u64).sum();
+        let layout = runs.split(u64::MAX).layout.expect("it splits");
+        let choices = (layout.placed.iter())
+            .filter(|placed| matches!(placed.holds, Holds::Fork { .. }))
+            .count();
+        assert_eq!(choices, 3, "{layout:?}");
+        let added = steps_of(&runs, &layout) - once;
+        assert_eq!(runs.split(added).scopes, [(ScopeId::ROOT, Split::Ways)]);
+        let refused = runs.split(added - 1);
+        assert_eq!(refused.scopes, [(ScopeId::ROOT, Split::OverLimit)]);
+        assert!(refused.layout.is_none());
+
+        // The body begins with the head.
+        let mut runs = runs_of(&Steps(20)).0;
+        runs.runs[1].successors.push(0);
+        runs.arrivals.push((0, SharingState::Open));
+        let added = 1 + 20 + 2;
+        let decided = runs.split(added);
+        let layout = decided.layout.expect("it splits");
+        assert_eq!(steps_of(&runs, &layout), 1 + 20 + added);
+        assert!(runs.split(added - 1).layout.is_none());
     }
 
     fn sizes(shape: &dyn Fn(usize) -> Code, limit: u64) -> Vec<(u64, usize)> {
