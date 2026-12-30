@@ -82,8 +82,9 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
   stress               the suite under the seven stress runs, each several stress modes at once, or the JIT off, without the tests a run need not run, then run-corpus plain and under each run's modes: thinly paced from the constant seed 7, or the one NS_NEXT_STRESS_SEED names. `--only \"stress <run>\"` runs one, `--only \"stress <MODE>[+<MODE>...]\"` any modes over the whole list of tests
   stress-nightly       the same densely paced from a fresh seed, which it prints first, or the one NS_NEXT_STRESS_SEED names, but for the reference half of moving-code, which stays thin
-  generated            fresh generated programs, each run by the interpreter alone and in machine code, under both lowerings, debugged and not, and compared: 300 a check from a fresh seed, which it prints first, or as many as NS_NEXT_GENERATED_PROGRAMS says from the one NS_NEXT_GENERATED_SEED names; each that fails goes into target/generated-programs with the line that repeats it
-  generated-release    the same without debug assertions (cargo profile release-checks)
+  generated            fresh generated programs, each run by the interpreter alone and in machine code, under both lowerings, debugged and not, and compared: 4000 programs, half of them in the debug build and half without debug assertions, within a quarter of an hour, from a fresh seed, which it prints first, or as many as NS_NEXT_GENERATED_PROGRAMS says from the one NS_NEXT_GENERATED_SEED names; each that fails goes into target/generated-programs with the line that repeats it
+  generated-debug      the half of the debug build alone, 2000 programs, from an archive too
+  generated-release    the half without debug assertions alone (cargo profile release-checks), 2000 programs
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   release-checks-syntax, release-checks-rest
                        the halves of release-checks, a job each in the CI: the tests of ns-syntax, the editor's work sweep among them, and everything else
@@ -437,7 +438,7 @@ enum Part {
     StressCorpus(Suite, Schedule),
     /// Many generated programs through `ns-runtime`'s checks of them
     /// (`runtime_programs.rs`).
-    GeneratedPrograms(runtime_programs::Build),
+    GeneratedPrograms(&'static [runtime_programs::Build]),
     /// `cargo xtask shipped-code`, unless the artifact is current
     /// (`run_shipped_code`). The shipped code's fingerprint covers Rust
     /// sources, so it runs after the one step that rewrites them,
@@ -812,8 +813,9 @@ fn group(name: &str) -> Option<Vec<Part>> {
         )]),
         "stress" => stress_parts(Schedule::PullRequest),
         "stress-nightly" => stress_parts(Schedule::Nightly),
-        "generated" => vec![Part::GeneratedPrograms(runtime_programs::Build::Debug)],
-        "generated-release" => vec![Part::GeneratedPrograms(runtime_programs::Build::Release)],
+        "generated" => vec![Part::GeneratedPrograms(runtime_programs::BOTH)],
+        "generated-debug" => vec![Part::GeneratedPrograms(&[runtime_programs::Build::Debug])],
+        "generated-release" => vec![Part::GeneratedPrograms(&[runtime_programs::Build::Release])],
         "release-checks" => steps(
             std::iter::once(release_suite(&["--workspace"]))
                 .chain(release_lints())
@@ -1168,8 +1170,8 @@ fn main() -> ExitCode {
             Part::StressCorpus(suite, schedule) => {
                 stress::run_corpus(suite, stress_settings(*schedule), &mut times)
             }
-            Part::GeneratedPrograms(build) => {
-                runtime_programs::run(&root, *build, archive_file.is_some(), &mut times)
+            Part::GeneratedPrograms(builds) => {
+                runtime_programs::run(&root, builds, archive_file.is_some(), &mut times)
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
@@ -2636,10 +2638,10 @@ mod tests {
         );
     }
 
-    /// The generated programs run on each platform of the nightly workflow from
-    /// its own archive, after the plan that names their seed, and without debug
-    /// assertions where that build is made anyway. A job the plan gives no
-    /// stress run is skipped, since GitHub refuses an empty matrix.
+    /// The generated programs run on each platform of the nightly workflow as
+    /// the plan shares them out, once its stress runs have ended, a failed one
+    /// too, and one job's failure stops no other. A job the plan gives nothing
+    /// is skipped, since GitHub refuses an empty matrix.
     #[test]
     fn the_nightly_workflow_runs_generated_programs_on_every_platform() {
         let nightly = workflow("stress.yml");
@@ -2651,29 +2653,36 @@ mod tests {
         ] {
             let job = job_of(&nightly, &format!("generated-{name}"));
             for line in [
-                format!("needs: [plan, archive-{name}]"),
-                "if: ${{ needs.plan.outputs.generated == 'true' }}".to_string(),
+                format!("needs: [plan, archive-{name}, stress-{name}]"),
+                format!(
+                    "if: ${{{{ !cancelled() && needs.archive-{name}.result == 'success' && needs.plan.outputs.generated-{name} != '[]' }}}}"
+                ),
+                "  fail-fast: false".to_string(),
+                format!("    include: ${{{{ fromJSON(needs.plan.outputs.generated-{name}) }}}}"),
                 "uses: ./.github/workflows/generated.yml".to_string(),
                 format!("  os: {runner}"),
-                "  seed: ${{ needs.plan.outputs.seed }}".to_string(),
+                "  group: ${{ matrix.group }}".to_string(),
+                "  programs: ${{ matrix.programs }}".to_string(),
+                "  seed: ${{ matrix.seed }}".to_string(),
+                "  timeout: ${{ matrix.timeout }}".to_string(),
             ] {
                 assert!(job.contains(&format!("    {line}\n")), "{name}: {line}");
             }
+            assert!(runtime_programs::PLATFORMS.contains(&name));
+            assert!(job_of(&nightly, "plan").contains(&format!(
+                "      generated-{name}: ${{{{ steps.plan.outputs.generated-{name} }}}}\n"
+            )));
             let job = job_of(&nightly, &format!("stress-{name}"));
             assert!(job.contains("    if: ${{ needs.plan.outputs.suites != '[]' }}\n"));
         }
         let called = workflow("generated.yml");
-        assert!(called.contains("run: tasks/xtask gates generated --archive suite.tar.zst\n"));
-        assert!(group("generated").is_some());
-        let step = "gates generated-release --only \"generated programs\"\n";
-        assert!(job_of(&nightly, "release-checks").contains(step));
-        assert!(
-            only(
-                group("generated-release").expect("a group"),
-                "generated programs"
-            )
-            .is_ok()
-        );
+        assert!(called.contains("run: tasks/xtask gates \"$GROUP\" --archive suite.tar.zst\n"));
+        assert!(called.contains("run: target/debug/xtask gates \"$GROUP\"\n"));
+        for name in ["generated", "generated-debug", "generated-release"] {
+            assert!(group(name).is_some(), "{name}");
+        }
+        assert!(called.contains("if: ${{ inputs.group == 'generated-debug' }}\n"));
+        assert!(called.contains("if: ${{ inputs.group == 'generated-release' }}\n"));
     }
 
     /// The lines of the workflow `text` whose value YAML reads otherwise than

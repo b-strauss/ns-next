@@ -16,7 +16,7 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
   interpreter and in both tiers' machine code under each lowering, every
   answer compared with the others, and debugged by the same commands under
   both, what the debugger said compared: a few fixed seeds in the suite and
-  fresh ones in the gate groups `generated` and `generated-release`
+  fresh ones in the gate group `generated`
   ([README.md](../design/README.md), "Generated programs").
 - [ ] Several `ns-runtime` integration test files (`tests/value_conditions.rs`,
   `tests/image.rs`, others) run under one lowering only.

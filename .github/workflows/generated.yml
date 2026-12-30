@@ -1,13 +1,16 @@
-# Runs fresh generated programs on one platform from the archive `archive.yml`
-# built for it (`cargo xtask gates generated`; `xtask/src/runtime_programs.rs`):
-# each by the interpreter alone and in machine code, under both lowerings,
-# debugged and not, and compared.
+# Runs fresh generated programs on one platform in one build
+# (`xtask/src/runtime_programs.rs`): each by the interpreter alone and in
+# machine code, under both lowerings, debugged and not, and compared. The
+# group `generated-debug` runs from the archive `archive.yml` built for the
+# platform; `generated-release`, without debug assertions, builds the
+# runtime's tests here, since no archive holds that build.
 #
-# The first seed stands in the log and in the run's summary; each program that
-# failed is an artifact of the run, with the command that repeats it alone, here
-# or in any checkout of the same commit.
+# The first seed stands in the log and in the run's summary, and there for each
+# program that failed the command that repeats it alone in any checkout of the
+# same commit; the programs themselves are an artifact of the run.
 #
-# Called by `stress.yml`, a platform a call.
+# Called by `stress.yml`, a job a call, as `cargo xtask stress-plan` shares
+# the programs out.
 
 name: Generated programs
 
@@ -18,14 +21,22 @@ on:
         description: The runner the programs run on, its archive built on the same.
         required: true
         type: string
+      group:
+        description: The group of the gates, generated-debug or generated-release.
+        required: true
+        type: string
       programs:
-        description: How many programs each check runs.
+        description: How many programs run, each through every check.
         required: true
         type: string
       seed:
         description: The first program's seed.
         required: true
         type: string
+      timeout:
+        description: The job's timeout in minutes, three times its estimated length.
+        required: true
+        type: number
 
 # The same as `archive.yml`'s, which says why.
 env:
@@ -38,12 +49,11 @@ permissions:
 jobs:
   generated:
     # GitHub shows a called workflow's job as "<caller's job> / <this name>".
-    name: ${{ inputs.os }}
+    name: ${{ inputs.group }} from ${{ inputs.seed }} (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
-    # A quarter of an hour is what the number of programs is chosen for; a
-    # program that does not end, or a form that asks for more, gets longer.
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.timeout }}
     env:
+      GROUP: ${{ inputs.group }}
       NS_NEXT_GENERATED_PROGRAMS: ${{ inputs.programs }}
       NS_NEXT_GENERATED_SEED: ${{ inputs.seed }}
     defaults:
@@ -75,12 +85,35 @@ jobs:
 
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
-      - name: Generated programs
-        run: tasks/xtask gates generated --archive suite.tar.zst
+        if: ${{ inputs.group == 'generated-debug' }}
+      - name: Programs in the debug build
+        if: ${{ inputs.group == 'generated-debug' }}
+        run: tasks/xtask gates "$GROUP" --archive suite.tar.zst
+
+      - name: Install the pinned toolchain
+        if: ${{ inputs.group == 'generated-release' }}
+        run: rustup show active-toolchain || rustup toolchain install
+      # The release checks' build, restored and never saved here.
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ inputs.group == 'generated-release' }}
+        with:
+          shared-key: release-checks
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        if: ${{ inputs.group == 'generated-release' }}
+        with:
+          tool: cargo-nextest
+      - name: Build the tasks
+        if: ${{ inputs.group == 'generated-release' }}
+        run: cargo build --package xtask
+      # By the tasks' binary, as `tests.yml`'s release checks say.
+      - name: Programs without debug assertions
+        if: ${{ inputs.group == 'generated-release' }}
+        run: target/debug/xtask gates "$GROUP"
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
-          name: generated-programs-${{ runner.os }}-${{ runner.arch }}
+          name: ${{ inputs.group }}-${{ inputs.seed }}-${{ runner.os }}-${{ runner.arch }}
           path: target/generated-programs/
           if-no-files-found: ignore
           retention-days: 90

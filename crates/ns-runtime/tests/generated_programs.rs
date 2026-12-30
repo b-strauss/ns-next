@@ -145,14 +145,35 @@ fn came_of(interpreter: &mut Interpreter, result: HostResult) -> String {
     }
 }
 
+/// What a variable that holds a future shows until a full collection puts the
+/// value it resolved to in its place, which one stress mode does where the
+/// interpreter's own run does not (`r[vm.heap.resolved-future-replaced-in-fields]`).
+const A_FUTURE: &str = r#""an instance of FutureImplementation""#;
+
+/// Whether the two lines say the same, a future in `expected` standing for the
+/// one value that `got` may show there.
+fn alike(got: &str, expected: &str) -> bool {
+    let mut pieces = expected.split(A_FUTURE);
+    let Some(mut got) = pieces.next().and_then(|first| got.strip_prefix(first)) else {
+        return false;
+    };
+    for piece in pieces {
+        let shown = (got.strip_prefix('"')).and_then(|shown| shown.split_once('"'));
+        match shown.and_then(|(_, after)| after.strip_prefix(piece)) {
+            Some(after) => got = after,
+            None => return false,
+        }
+    }
+    got.is_empty()
+}
+
 /// Where `got` first says something else than `expected`.
 fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), String> {
-    if got == expected {
+    let differs = (got.iter().zip(expected)).position(|(got, expected)| !alike(got, expected));
+    if differs.is_none() && got.len() == expected.len() {
         return Ok(());
     }
-    let place = (got.iter().zip(expected))
-        .position(|(got, expected)| got != expected)
-        .unwrap_or(got.len().min(expected.len()));
+    let place = differs.unwrap_or(got.len().min(expected.len()));
     // What led there, the last of it: a stop, its frames and the command given.
     let before = expected[place.saturating_sub(6)..place].join("\n           ");
     Err(format!(
@@ -160,6 +181,22 @@ fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), St
         got.get(place),
         expected.get(place)
     ))
+}
+
+/// A future matches the one value it resolved to, and nothing else differs.
+#[test]
+fn a_line_is_alike_but_for_a_resolved_future() {
+    let expected = format!("[(\"a\", {A_FUTURE}), (\"b\", \"2\")]");
+    for (got, is_alike) in [
+        (expected.as_str(), true),
+        (r#"[("a", "11"), ("b", "2")]"#, true),
+        (r#"[("a", "11"), ("b", "3")]"#, false),
+        (r#"[("a", "11"), ("b", "2")"#, false),
+        (r#"[("a", 11), ("b", "2")]"#, false),
+    ] {
+        assert_eq!(alike(got, &expected), is_alike, "{got}");
+    }
+    assert!(!alike(&expected, r#"[("a", "11"), ("b", "2")]"#));
 }
 
 /// What the program answers before it is warm, when it is, twice, and how
@@ -352,16 +389,38 @@ const KINDS: [(Kind, usize); 18] = [
 ];
 
 /// The kinds that mean the same whether or not a conditional's block has a
-/// frame of its own, as under the reference lowering it has.
-const KINDS_OF_EITHER_LOWERING: [(Kind, usize); 7] = [
+/// frame of its own, as under the reference lowering it has. A restart is none:
+/// a block made before it keeps the variables it copied, where the reference
+/// lowering's reads them reset (`docs/design/debugger.md`, "Restart frame and
+/// force return").
+const KINDS_OF_EITHER_LOWERING: [(Kind, usize); 6] = [
     (Kind::MakeBlock, 8),
     (Kind::Evaluate, 6),
     (Kind::Variables, 4),
     (Kind::Continue, 6),
-    (Kind::Restart, 1),
     (Kind::ForceNil, 1),
     (Kind::ForceValue, 2),
 ];
+
+/// Whether an `ensure:` block of `source` leaves its method by a `^`, and so
+/// overtakes a forced return that unwinds past it: the program goes on in the
+/// frame the block's method was sent from, which is that of a conditional's
+/// block or of its method by whether the block has one, and the debugger's step
+/// ends elsewhere. With no frame above it, none is unwound past.
+fn overtakes(source: &str) -> bool {
+    source.split("ensure: [").skip(1).any(|after| {
+        let mut depth = 1;
+        let mut block = after.chars().take_while(|letter| {
+            match letter {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            depth > 0
+        });
+        block.any(|letter| letter == '^')
+    })
+}
 
 /// A debugger that serves a program's stops by the dice, and what it was shown.
 struct Agent {
@@ -746,7 +805,12 @@ impl Agent {
             } else {
                 usize::MAX
             };
-            let position = (picked / 2) % generated.len().min(near);
+            let unwinds = matches!(kind, Kind::ForceNil | Kind::ForceValue);
+            let position = if unwinds && self.is_of_either_lowering && overtakes(&self.source) {
+                0
+            } else {
+                (picked / 2) % generated.len().min(near)
+            };
             let frame = generated[position];
             let method = method_of(&frames[frame].name)
                 .expect("it is one")

@@ -48,9 +48,17 @@ machine code, under both lowerings, debugged and not, and compares them
 fixed seeds; the many run by hand and every night.
 
 - **Whoever changes the JIT, the debugger, the collector or the compiler
-  runs a few hundred fresh programs before the review:**
-  `cargo xtask gates generated`, about 300 of each check from a fresh
-  seed. The report names the seed and the number.
+  runs fresh programs before the review:**
+  `cargo xtask gates generated`, 4,000 from a fresh seed, half in the
+  debug build and half without debug assertions, within a quarter of an
+  hour on the development machine, its builds included. The report names
+  the seed and the number.
+- **A large change to the JIT, the debugger or the collector also runs
+  once with a higher number**, on the CI by hand
+  (`gh workflow run stress.yml --ref <branch> -f os=all -f run=generated
+  -f programs=10000`) or locally (`NS_NEXT_GENERATED_PROGRAMS=20000`): a
+  defect that hits one program in a thousand is seldom seen by the run
+  above.
 - **A construct or a path no program reaches is added to the generator in
   the same change**: one row of `CONSTRUCTS`
   (`crates/ns-runtime/tests/support/generated_programs.rs`) with its

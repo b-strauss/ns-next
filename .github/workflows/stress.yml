@@ -13,11 +13,11 @@
 # Each platform builds the suites once into an archive (`archive.yml`) and
 # runs each run from it, a job each: the suite under it, then run-corpus
 # under its modes. The release checks run here on AArch64 too, where a size
-# a type takes under its JIT shows. And fresh generated programs run on each
-# platform from its archive (`generated.yml`), as many as the form's `programs`
-# says from the run's own seed, and on AArch64 without debug assertions too,
-# after the release checks, whose build they run. By hand `run` offers them
-# alone.
+# a type takes under its JIT shows. And once a platform's stress runs have
+# ended, 3,000 fresh generated programs run on it, half of them without debug
+# assertions (`generated.yml`; decided with the user on 2026-12-30), or as many
+# as the form's `programs` says, each platform its own from the run's seed. By
+# hand `run` offers them alone.
 
 name: Stress
 
@@ -51,7 +51,7 @@ on:
         type: string
         default: ""
       programs:
-        description: How many generated programs each check runs; empty for as many as a night does.
+        description: How many generated programs each platform runs, half without debug assertions; empty for a night's 3000.
         type: string
         default: ""
 
@@ -124,7 +124,10 @@ jobs:
       group: ${{ steps.plan.outputs.group }}
       seed: ${{ steps.plan.outputs.seed }}
       whole: ${{ steps.plan.outputs.whole }}
-      generated: ${{ steps.plan.outputs.generated }}
+      generated-linux: ${{ steps.plan.outputs.generated-linux }}
+      generated-linux-arm: ${{ steps.plan.outputs.generated-linux-arm }}
+      generated-windows: ${{ steps.plan.outputs.generated-windows }}
+      generated-macos: ${{ steps.plan.outputs.generated-macos }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -143,6 +146,7 @@ jobs:
           STRESS_MODES: ${{ inputs.modes }}
           STRESS_PACING: ${{ inputs.pacing }}
           STRESS_SEED: ${{ inputs.seed }}
+          STRESS_PROGRAMS: ${{ inputs.programs }}
         run: cargo xtask stress-plan
 
   # An archive per platform, each platform's runs needing only its own, so
@@ -332,46 +336,72 @@ jobs:
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
         run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
-  # Fresh generated programs, as many as take a quarter of an hour.
+  # Fresh generated programs, shared out by the plan. They wait for their
+  # platform's stress runs, whatever became of those, so that they take none of
+  # the twenty jobs an account runs at a time from them.
   generated-linux:
     name: generated programs
-    needs: [plan, archive-linux]
-    if: ${{ needs.plan.outputs.generated == 'true' }}
+    needs: [plan, archive-linux, stress-linux]
+    if: ${{ !cancelled() && needs.archive-linux.result == 'success' && needs.plan.outputs.generated-linux != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.generated-linux) }}
     uses: ./.github/workflows/generated.yml
     with:
       os: ubuntu-latest
-      programs: ${{ inputs.programs || '600' }}
-      seed: ${{ needs.plan.outputs.seed }}
+      group: ${{ matrix.group }}
+      programs: ${{ matrix.programs }}
+      seed: ${{ matrix.seed }}
+      timeout: ${{ matrix.timeout }}
 
   generated-linux-arm:
     name: generated programs
-    needs: [plan, archive-linux-arm]
-    if: ${{ needs.plan.outputs.generated == 'true' }}
+    needs: [plan, archive-linux-arm, stress-linux-arm]
+    if: ${{ !cancelled() && needs.archive-linux-arm.result == 'success' && needs.plan.outputs.generated-linux-arm != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.generated-linux-arm) }}
     uses: ./.github/workflows/generated.yml
     with:
       os: ubuntu-24.04-arm
-      programs: ${{ inputs.programs || '600' }}
-      seed: ${{ needs.plan.outputs.seed }}
+      group: ${{ matrix.group }}
+      programs: ${{ matrix.programs }}
+      seed: ${{ matrix.seed }}
+      timeout: ${{ matrix.timeout }}
 
   generated-macos:
     name: generated programs
-    needs: [plan, archive-macos]
-    if: ${{ needs.plan.outputs.generated == 'true' }}
+    needs: [plan, archive-macos, stress-macos]
+    if: ${{ !cancelled() && needs.archive-macos.result == 'success' && needs.plan.outputs.generated-macos != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.generated-macos) }}
     uses: ./.github/workflows/generated.yml
     with:
       os: macos-latest
-      programs: ${{ inputs.programs || '600' }}
-      seed: ${{ needs.plan.outputs.seed }}
+      group: ${{ matrix.group }}
+      programs: ${{ matrix.programs }}
+      seed: ${{ matrix.seed }}
+      timeout: ${{ matrix.timeout }}
 
   generated-windows:
     name: generated programs
-    needs: [plan, archive-windows]
-    if: ${{ needs.plan.outputs.generated == 'true' }}
+    needs: [plan, archive-windows, stress-windows]
+    if: ${{ !cancelled() && needs.archive-windows.result == 'success' && needs.plan.outputs.generated-windows != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.generated-windows) }}
     uses: ./.github/workflows/generated.yml
     with:
       os: windows-latest
-      programs: ${{ inputs.programs || '600' }}
-      seed: ${{ needs.plan.outputs.seed }}
+      group: ${{ matrix.group }}
+      programs: ${{ matrix.programs }}
+      seed: ${{ matrix.seed }}
+      timeout: ${{ matrix.timeout }}
 
   # The suite without debug assertions on AArch64, where the size tests
   # pin the types of its JIT; the pull request runs them on x64.
@@ -385,9 +415,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-24.04-arm"]' || inputs.os == 'all' && '["ubuntu-24.04-arm", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
     runs-on: ${{ matrix.os }}
-    # The release checks took 22 minutes on AArch64 on 2026-12-28; the
-    # generated programs are to take a quarter of an hour.
-    timeout-minutes: 110
+    # About three times their length on AArch64 on 2026-12-28, 22 minutes.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -427,16 +456,3 @@ jobs:
       - name: Lint for Apple's JIT
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
         run: target/debug/xtask gates release-checks --only "lint for Apple's JIT"
-      - name: Generated programs
-        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
-        env:
-          NS_NEXT_GENERATED_PROGRAMS: ${{ inputs.programs || '600' }}
-          NS_NEXT_GENERATED_SEED: ${{ needs.plan.outputs.seed }}
-        run: target/debug/xtask gates generated-release --only "generated programs"
-      - uses: actions/upload-artifact@v7
-        if: ${{ failure() }}
-        with:
-          name: generated-programs-release-${{ runner.os }}-${{ runner.arch }}
-          path: target/generated-programs/
-          if-no-files-found: ignore
-          retention-days: 90
