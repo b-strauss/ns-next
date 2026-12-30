@@ -17151,7 +17151,10 @@ program goes on in the code its frames stand in:
   of its own, and it is answered from the copy's description. Nothing is written
   into the frame for it. A page of the frame list reads that page, a selected
   frame that frame. Neither sets a frame apart, but for a value shown that is a
-  block the code never made.
+  block the code never made. The frames a block was made in are walked to once,
+  for its variables or an evaluation: each keeps a record from then on, by which
+  the next stop finds it, however many stand between
+  (`the_home_of_a_block_far_below_is_walked_to_once`).
 - **A frame that is written is set apart.** An evaluation in it, a variable set,
   a value that must be an object though the code never made it, and a store of
   an object: each takes the whole physical frame, never one scope, since two

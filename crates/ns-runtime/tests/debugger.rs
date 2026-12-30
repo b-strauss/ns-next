@@ -22980,6 +22980,137 @@ mod standing_frames {
         }
     }
 
+    /// `handing:` hands a block down a recursion, at whose foot it runs 25
+    /// times.
+    const HANDED: &str = indoc! {"
+        class Handed = Object new () (
+          foot: action = (
+            | sum index |
+            sum:: 0.
+            index:: 0.
+            [index < 25] whileTrue: [
+              sum:: sum + (action value: index).
+              index:: index + 1
+            ].
+            ^sum
+          )
+          down: depth with: action = (
+            | own = depth. |
+            depth = 0 ifTrue: [^self foot: action].
+            ^(self down: depth - 1 with: action) + own - depth + 1
+          )
+          handing: depth = (
+            | home answer |
+            home:: depth.
+            self down: 1 with: [:value | value].
+            answer:: self down: depth with: [:value |
+              value + home - depth
+            ].
+            ^answer
+          )
+          public run = (
+            30 timesRepeat: [self handing: 5].
+            ^self handing: 20
+          )
+          public far = (
+            30 timesRepeat: [self handing: 5].
+            ^self handing: 9000
+          )
+        ) : ()
+    "};
+
+    /// How many frames `turns` turns of `agent` read, each at a stop of the
+    /// block of `HANDED` in a run of `selector`, continued from one to the next,
+    /// the frames above the block's home standing in optimized code where the
+    /// code `optimizes`, and that home as well unless the program was
+    /// `stopped_in_home` before.
+    fn read_from_a_handed_block(
+        (lowering, optimizes, stopped_in_home): (Lowering, bool, bool),
+        selector: &'static str,
+        turns: usize,
+        agent: fn(&DebugRemote),
+    ) -> u64 {
+        let (mut interpreter, instance, _) = compiled(HANDED, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "warm",
+        );
+        let hit = |text: &str, count| LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(count)),
+            ..LineBreakpoint::at_offset(line_start(HANDED, text))
+        };
+        // The runs of `handing:` before the deep one, and its block's.
+        let in_home = hit("home:: depth", 31);
+        let in_block = hit("value + home - depth", 30 * 25 + 1);
+        let in_deep_block = hit("value + home - depth", 1);
+        let remote = interpreter.attach_debugger();
+        let first = if stopped_in_home { in_home } else { in_block };
+        set_line_breakpoints(&remote, "Handed", vec![first]);
+        let before = interpreter.jit_statistics();
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "Handed");
+                if stopped_in_home {
+                    set_line_breakpoints(remote, "Handed", vec![in_deep_block]);
+                    expect_breakpoints(remote, "Handed");
+                    continue_stopped(remote);
+                    expect_breakpoint_stop(remote);
+                }
+                for _ in 0..turns {
+                    agent(remote);
+                }
+                set_breakpoints(remote, "Handed", Vec::new());
+                expect_breakpoints(remote, "Handed");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let after = interpreter.jit_statistics();
+        let depth = if selector == "far" { 9_000 } else { 20 };
+        assert_eq!(answered(&mut interpreter, result), 300 + depth);
+        after.frames_read - before.frames_read
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The home of a block that runs far below it is walked to once: the
+        /// variables of every further stop read as many frames nine thousand deep
+        /// as twenty deep, whether the home stands in machine code or is the
+        /// interpreter's.
+        // spec: vm.machine.standing-frames
+        fn the_home_of_a_block_far_below_is_walked_to_once(lowering) {
+            let shows: fn(&DebugRemote) = |remote| {
+                let shown = variables(remote, Command::Variables { frame: 0 });
+                assert_eq!(value_of(&shown, "home").label, value_of(&shown, "depth").label);
+                continue_stopped(remote);
+                expect_breakpoint_stop(remote);
+            };
+            for optimizes in [true, false] {
+                for stopped_in_home in [false, true] {
+                    {
+                        let agent = shows;
+                        let mode = (lowering, optimizes, stopped_in_home);
+                        let read = |selector| {
+                            [1, 5, 20].map(|turns| {
+                                read_from_a_handed_block(mode, selector, turns, agent)
+                            })
+                        };
+                        let ([near, near_5, near_20], [far, far_5, far_20]) =
+                            (read("run"), read("far"));
+                        if runs_in_machine_code(lowering) {
+                            assert_eq!(
+                                (far_5 - far, far_20 - far),
+                                (near_5 - near, near_20 - near)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `shielded`'s sender goes on with what the block it hands to `ensure:`
     /// answers, once with a call of its own and once by an instruction that
     /// takes a number.

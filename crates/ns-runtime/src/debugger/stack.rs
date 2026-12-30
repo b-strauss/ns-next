@@ -706,12 +706,16 @@ impl<'frame> Makers<'frame> {
 /// closures; a stop knows which of them the frame's closure was made in, and
 /// so where a temporary of an inlined block is which the body was not handed
 /// (`VariablePlace::Maker`): one found nowhere is `Nowhere`, shown as not
-/// available, and claims its name.
+/// available, and claims its name. The scopes it was made in keep a record where
+/// they stand, so that the next stop's variables, and an evaluation's, find them
+/// without the frames between.
 pub(crate) fn shown_variables(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     metadata: &BodyMetadata,
 ) -> Vec<VariableEntry> {
+    let scope = stack_frame.found(mutator);
+    held::keep_makers_found(mutator, scope);
     let program_counter = program_counter(&mutator.heap, stack_frame);
     let mut makers = Makers::of_frame(mutator, stack_frame);
     metadata

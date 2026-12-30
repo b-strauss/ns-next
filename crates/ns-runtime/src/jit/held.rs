@@ -1064,8 +1064,8 @@ fn made_in<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> MadeI
 }
 
 /// Has each scope that the block of `scope` was made in (`makers`) keep a record
-/// where it stands, so that the next evaluation in `scope` finds it without the
-/// frames between, however many stand there.
+/// where it stands, so that the next who asks for it from a frame as deep finds
+/// it without the frames between, however many stand there.
 pub(crate) fn keep_makers_found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
     for maker in makers(mutator, scope) {
         if let Some(scope) = maker.running()
