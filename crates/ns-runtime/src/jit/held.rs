@@ -1291,6 +1291,22 @@ pub(crate) fn retain_registers<'gc>(mutator: &mut Mutator<'gc>, frame: FrameRefe
     kept.borrow_mut().retain.insert(number_in_copy(scope));
 }
 
+/// Whether the activation `activation` keeps its registers past its return: by
+/// its header, or, of a frame of baseline code that stands, by what is kept of it
+/// until it leaves its code (`retain_registers`), whose header does not say so.
+pub(super) fn keeps_registers(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
+    if mutator.heap.retains_registers(activation) {
+        return true;
+    }
+    let frame = Heap::physical_frame_of(activation);
+    let kept = index_holding(mutator, frame).and_then(|index| {
+        let held = &mutator.jit.held[index];
+        let read = held.read.get(frame)?;
+        held.leaving.get(read.itself.registers)?.kept.as_ref()
+    });
+    kept.is_some_and(|kept| kept.borrow().retain.contains(&RunningScope::OWN))
+}
+
 /// The body the frame `frame` of optimized code, one that was read, stands in and
 /// goes on in once its callee returned, and how far from the body's start; `None`
 /// where it is to leave the code then.

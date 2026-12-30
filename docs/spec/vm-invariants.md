@@ -4092,8 +4092,9 @@ expression is evaluated or a method breakpoint is set, each of which hears of
 every frame an unwind pops, and for a body that is no block's, a
 block that is the entry frame, a home not running, suspended or below
 the entry frame, an unwind marker's activation between, a return address into a
-stub before the home but the return stub, whose record names the caller, and a
-home that catches no return; found, it pops each frame as its return pops it, divorcing a reified one, taking its
+stub before the home but the return stub, whose record names the caller, a
+frame, the home included, whose record names an object made while it stood or
+registers kept past its return, and a home that catches no return; found, it pops each frame as its return pops it, divorcing a reified one, taking its
 count off and dropping its record where it was to leave its code, and runs no
 Newspeak code, never collects and never pushes.
 

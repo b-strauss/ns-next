@@ -276,10 +276,11 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
             mutator.jit.cut.reset();
             return u64::from(EXIT);
         }
-        // One that has an object made while it stood, which neither its code
-        // nor the cut ends, is the unwinder's to pop.
+        // One that has an object made while it stood, or whose registers a
+        // block of a debugger's reads past its return, is the unwinder's to pop.
         if let Some(outermost) = mutator.jit.cut.leaving
-            && (mutator.jit.leaving.from(outermost)).any(|record| record.has_object())
+            && (mutator.jit.leaving.from(outermost))
+                .any(|record| record.is_popped_by_the_unwinder())
         {
             mutator.jit.cut.reset();
             return u64::from(EXIT);

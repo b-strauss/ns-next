@@ -2795,6 +2795,200 @@ crate::for_each_lowering! {
     }
 }
 
+/// `under:` hands a block to `over:` that signals the first time it is run and
+/// returns from `under:` the second; it never names `other`.
+const A_HOME_LEFT_BY_ITS_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (| blocks |) (
+      over: block = (
+        block value: 1.
+        ^(block value: 2) + 1
+      )
+
+      under: depth = (
+        | other ::= depth + 40. |
+        self over: [:each | each = 1 ifTrue: [Exception new signal] ifFalse: [^each]].
+        ^other
+      )
+
+      public take: made = (blocks:: made. ^0)
+      public run: depth = (
+        ^[(self under: depth) + 0] on: Exception do: [:signalled | signalled resume: 0]
+      )
+      public after: ignored = (
+        ^[(blocks at: 1) value value] on: Error do: [:signalled | signalled return: 0]
+      )
+    ) : ()
+"};
+
+thread_local! {
+    static KEPT_BLOCK: std::cell::RefCell<Option<crate::Root>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps a block made in the innermost block of the program's, as an evaluation
+/// there makes one, over a variable of its home that no block of the program names.
+fn keep_a_block_over_the_home(mutator: &mut crate::interpreter::Mutator<'_>) {
+    keep_a_block_over(mutator, |mutator, scope| {
+        scope.runs_a_block(&mutator.heap) && scope.code(&mutator.heap).argument_count == 1
+    });
+}
+
+/// Keeps a block made in the innermost method of two arguments, as an evaluation
+/// there makes one.
+fn keep_a_block_over_the_caller(mutator: &mut crate::interpreter::Mutator<'_>) {
+    keep_a_block_over(mutator, |mutator, scope| {
+        !scope.runs_a_block(&mutator.heap) && scope.code(&mutator.heap).argument_count == 2
+    });
+}
+
+/// Puts a block that adds ten to `other` and answers it, made in the innermost
+/// scope that `is_meant`, into the array the test holds.
+fn keep_a_block_over(
+    mutator: &mut crate::interpreter::Mutator<'_>,
+    is_meant: impl for<'gc> Fn(
+        &crate::interpreter::Mutator<'gc>,
+        crate::heap::walk::ScopeCursor<'gc>,
+    ) -> bool,
+) {
+    use crate::debugger::{evaluation, stack::StackFrame};
+    use crate::heap::walk::ScopeCursor;
+    const TEXT: &str = "[other:: other + 10. other]";
+    let blocks = KEPT_BLOCK.take().expect("the test put it there");
+    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    while !is_meant(mutator, scope) {
+        super::held::make_sender_readable(mutator, scope);
+        scope = scope.below(&mutator.heap).expect("it lies below");
+    }
+    let frame = StackFrame::of_scope(&mutator.heap, scope);
+    let compiled = evaluation::compile_with(mutator, &frame, TEXT, &[], |_, dialect| {
+        evaluation::parsed(TEXT, dialect)
+    });
+    let code = compiled.unwrap_or_else(|refusal| panic!("{refusal}")).code;
+    let captured_frame = evaluation::opened_for(mutator, &frame, &code);
+    let closure = mutator.new_closure(crate::heap::NewClosure {
+        code,
+        captured_frame,
+        copied: Vec::new(),
+        feedback_base: crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+    });
+    let array = mutator.fetch(&blocks).as_object().expect("an array");
+    let closure = crate::Value::object(closure);
+    assert!(mutator.heap.array_set_element(array, 0, closure));
+    KEPT_BLOCK.set(Some(blocks));
+}
+
+crate::for_each_lowering! {
+    /// A block a debugger made has the variables of the home of the block it was
+    /// made in where a later run of that one leaves its home by a `^`, whose
+    /// frames machine code pops itself: the program kept none of the variables.
+    // spec: vm.activation.evaluation-retains-reached-frames
+    // spec: vm.machine.cut-pops-as-returns-pop
+    fn a_home_left_by_its_block_keeps_what_a_debugger_s_block_reaches(lowering) {
+        for (jit, optimizes) in [(false, false), (true, false), (true, true)] {
+            let mut subject = Subject::new(A_HOME_LEFT_BY_ITS_BLOCK, lowering, optimizes);
+            // The frames are looked for on the stack, which a suspension
+            // takes apart.
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            // Under one, every variable is kept.
+            let _debugger = subject.interpreter.attach_debugger();
+            subject.interpreter.set_jit_enabled(jit);
+            let blocks = subject.interpreter.enter(|mutator| {
+                let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
+                mutator.stash(crate::Value::object(made))
+            });
+            let taken = subject.interpreter.send(
+                &subject.instance,
+                Symbol::intern("take:"),
+                std::slice::from_ref(&blocks),
+            );
+            expect_ok(taken, "take:");
+            subject.warm("run:", 3, 2);
+            KEPT_BLOCK.set(Some(blocks));
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_home));
+            let ran = subject.send("run:", 3);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            KEPT_BLOCK.take();
+            assert_eq!(ran.answer, 2, "{jit}, {optimizes}");
+            assert_eq!(subject.send("after:", 0).answer, 53, "{jit}, {optimizes}");
+        }
+    }
+}
+
+/// `under:from:` has `turn:from:in:` turn a loop, whose first turn, where `first`
+/// is 0, signals and then runs `under:from:` until it has its copy.
+const A_CALLER_OF_A_LOOP: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (| blocks |) (
+      signal = (
+        | round ::= 0. |
+        Exception new signal.
+        [round < 9] whileTrue: [self under: 9 from: 1. round:: round + 1]
+      )
+
+      turn: limit from: first in: unused = (
+        | index ::= first. |
+        [index < limit] whileTrue: [
+          index = 0 ifTrue: [self signal].
+          index:: index + 1
+        ].
+        ^index
+      )
+
+      under: limit from: first = (
+        | other ::= limit + 40. turned |
+        turned:: self turn: limit from: first in: nil.
+        ^turned + other
+      )
+
+      public take: made = (blocks:: made. ^0)
+      public warm: limit = (^self under: limit from: 1)
+      public run: limit = (
+        ^[self under: limit from: 0] on: Exception do: [:signalled | signalled resume: 0]
+      )
+      public after: ignored = (
+        ^[(blocks at: 1) value value] on: Error do: [:signalled | signalled return: 0]
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A method that stands in baseline code while a debugger makes a block in it
+    /// keeps its variables for the block, though a loop of its callee's runs on
+    /// into the method's copy, which inlines the loop: the copy keeps nothing for
+    /// a block it does not make, and does not take the frame.
+    // spec: vm.activation.evaluation-retains-reached-frames
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_caller_a_debugger_made_a_block_in_enters_no_copy_that_keeps_nothing(lowering) {
+        let mut subject = Subject::new(A_CALLER_OF_A_LOOP, lowering, false);
+        // The frames are looked for on the stack, which a suspension takes
+        // apart.
+        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+        let _debugger = subject.interpreter.attach_debugger();
+        let blocks = subject.interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(crate::BuiltinClass::Array);
+            let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
+            mutator.stash(crate::Value::object(made))
+        });
+        let taken = subject.interpreter.send(
+            &subject.instance,
+            Symbol::intern("take:"),
+            std::slice::from_ref(&blocks),
+        );
+        expect_ok(taken, "take:");
+        subject.warm("warm:", 9, 58);
+        subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
+        KEPT_BLOCK.set(Some(blocks));
+        (subject.interpreter)
+            .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_caller));
+        let ran = subject.send("run:", 50);
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        KEPT_BLOCK.take();
+        assert_eq!(ran.answer, 140);
+        assert_eq!(subject.send("after:", 0).answer, 100);
+    }
+}
+
 /// `many:` recurses as deep as its argument says and signals there a hundred
 /// times what a handler up there resumes, `far:` once what one at its foot
 /// does, and `past:` the same past a handler at every depth that takes none.

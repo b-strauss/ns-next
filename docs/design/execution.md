@@ -17225,6 +17225,11 @@ program goes on in the code its frames stand in:
   is in progress, an expression is evaluated or a method breakpoint is set, an
   unwind makes every frame it pops the interpreter's first, and the cut hands
   over to the unwinder.
+- **What a debugger's block keeps of a frame is said beside it.** That a frame
+  of baseline code keeps its registers past its return stands in its record and
+  not in its header, until it leaves its code. So the cut leaves such a frame to
+  the unwinder (`LeavingFrame::is_popped_by_the_unwinder`), and the switch into
+  a copy at a callee's loop asks the record as well (`held::keeps_registers`).
 - **A step names a scope where it runs.** Its frame and the frame it returns to
   are named by the physical frame and the scope's number (`stepping::Holder`),
   and the frames that were there when it began by the innermost one's place

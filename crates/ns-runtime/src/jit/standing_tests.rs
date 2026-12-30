@@ -142,8 +142,11 @@ impl Subject {
         );
         let answer = self
             .interpreter
-            .enter(|mutator| mutator.fetch(&answer).as_small_integer())
-            .expect("an integer");
+            .enter(|mutator| {
+                let answer = mutator.fetch(&answer);
+                (answer.as_small_integer()).ok_or_else(|| mutator.heap.describe(answer))
+            })
+            .unwrap_or_else(|answer| panic!("{selector} answers an integer, not {answer}"));
         Ran {
             answer,
             before,

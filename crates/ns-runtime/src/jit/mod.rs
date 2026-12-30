@@ -9900,7 +9900,7 @@ fn switch_refusal<'gc>(
     if inner
         .iter()
         .any(|activation| heap.activation_reified(*activation).is_some())
-        || (reified && !body.reifies && heap.retains_registers(physical))
+        || (reified && !body.reifies && held::keeps_registers(mutator, physical))
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
@@ -9914,11 +9914,9 @@ fn switch_refusal<'gc>(
     // a block no code of the copy's made, which reads and writes the
     // registers it names while the copy runs, and which only the copy's own
     // return can keep them for: past it nothing reads the frame.
-    if chain
-        .iter()
-        .zip(&facts.scopes)
-        .any(|(activation, scope)| heap.retains_registers(*activation) && !scope.decides_retention)
-        || (reified && !body.takes_reified(heap.retains_registers(physical)))
+    if chain.iter().zip(&facts.scopes).any(|(activation, scope)| {
+        held::keeps_registers(mutator, *activation) && !scope.decides_retention
+    }) || (reified && !body.takes_reified(held::keeps_registers(mutator, physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
     }
@@ -10025,7 +10023,7 @@ fn failed_words<'mutator>(
         let scope = usize::from(retained_by.scope);
         chain[scope..=scope + usize::from(retained_by.shared)]
             .iter()
-            .any(|activation| heap.retains_registers(*activation))
+            .any(|activation| held::keeps_registers(mutator, *activation))
     };
     failed_facts(
         &facts.words,

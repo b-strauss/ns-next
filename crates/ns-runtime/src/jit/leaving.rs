@@ -65,10 +65,14 @@ impl LeavingFrame {
         (self.kept.as_ref()).is_some_and(|kept| kept.borrow().is_apart)
     }
 
-    /// Whether a scope of it was given an object, which its code neither knows
-    /// nor ends at its return.
-    pub(super) fn has_object(&self) -> bool {
-        (self.kept.as_ref()).is_some_and(|kept| !kept.borrow().objects.is_empty())
+    /// Whether whoever pops it must know what is kept here: an object given to a
+    /// scope of it, which its code neither knows nor ends at its return, or that
+    /// a scope keeps its registers past it, which its header does not say.
+    pub(super) fn is_popped_by_the_unwinder(&self) -> bool {
+        self.kept.as_ref().is_some_and(|kept| {
+            let kept = kept.borrow();
+            !(kept.objects.is_empty() && kept.retain.is_empty())
+        })
     }
 }
 
