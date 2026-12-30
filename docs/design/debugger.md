@@ -4378,11 +4378,15 @@ stepping one: a step taken in an inlined block steps in the block's
 creator, and the frames between the two, the receiver's `ifTrue:` among
 them, and what they send to are not the step's. A frame that runs a
 flooded block stands for the stepping frame's inline code and is no push,
-nor is a frame that lay between the one the step was taken in and the
-stepping frame when the step began, which goes from that list once the top
-lies below it, so that a frame the stepping frame pushes later at its
-offset is a push. A flooded block, or the stepping frame itself, is known
-suspended as it is running
+nor is a frame that was on the stack when the step began. One frame says
+that of all of them, the innermost (`stepping::Innermost`), by its place on
+the stack or, suspended, by its frame object: every frame at or below it was
+there, and it is the top once the program returned below it, so that a frame
+the stepping frame pushes later at its place is a push. So a step begins,
+and knows a push, without walking the frames between, however many they are
+(`a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`).
+A flooded block, or the stepping frame itself, is known suspended as it is
+running
 (`a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation`).
 The push drops the bit and stops at the new body's first
 statement start: at once when its frame stands there, at index 0, and

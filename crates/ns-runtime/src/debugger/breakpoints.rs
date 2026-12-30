@@ -173,6 +173,11 @@ pub(crate) struct Breakpoints {
     /// alone does not tell that the step took that path.
     #[cfg(debug_assertions)]
     steps_from_suspended: usize,
+    /// How many times a walk over the frames asked one for its sender
+    /// (`held::sender`). For tests, which hold what a stop and a step do to
+    /// how deep they stand.
+    #[cfg(debug_assertions)]
+    senders_asked: u64,
 }
 
 /// A breakpoint's record as the reach's decision reads it.
@@ -2117,6 +2122,16 @@ impl Breakpoints {
     /// How many times a step went on from a suspended frame.
     pub(crate) fn steps_from_suspended(&self) -> usize {
         self.steps_from_suspended
+    }
+
+    /// A walk asked a frame for its sender.
+    pub(crate) fn count_sender_asked(&mut self) {
+        self.senders_asked += 1;
+    }
+
+    /// How many times a walk asked a frame for its sender.
+    pub(crate) fn senders_asked(&self) -> u64 {
+        self.senders_asked
     }
 }
 

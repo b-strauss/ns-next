@@ -17175,9 +17175,10 @@ program goes on in the code its frames stand in:
   is in progress, an expression is evaluated or a method breakpoint is set, an
   unwind makes every frame it pops the interpreter's first, and the cut hands
   over to the unwinder.
-- **A step names a scope where it runs.** Its frame, the frame it returns to and
-  those it passes are named by the physical frame and the scope's number
-  (`stepping::Holder`). When an exit gives an inlined scope a frame of its own,
+- **A step names a scope where it runs.** Its frame and the frame it returns to
+  are named by the physical frame and the scope's number (`stepping::Holder`),
+  and the frames that were there when it began by the innermost one's place
+  (`stepping::Innermost`), so that none of them is walked to for it. When an exit gives an inlined scope a frame of its own,
   the step's names change with it (`stepping::rename`). A one-shot patches
   the body it stands in, whose copies are given up for it, so that the frame
   leaves its code at its callee's return and meets the slot interpreted. No copy

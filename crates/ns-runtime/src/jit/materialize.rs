@@ -1344,11 +1344,7 @@ fn write_headers(
         let activation = write_and_adopt(mutator, &header);
         if mutator.stepping.is_some() {
             let stood = RunningScope::inlined(left.frame, scope.number);
-            let onto = (
-                Holder::running(activation),
-                Some(mutator.heap.position_of(activation)),
-            );
-            stepping::rename(mutator, Holder::Running(stood), onto);
+            stepping::rename(mutator, Holder::Running(stood), Holder::running(activation));
         }
         // One made while the frame was set apart; any other is made once every
         // frame is the stack's.

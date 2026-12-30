@@ -780,6 +780,12 @@ impl Interpreter {
         self.enter(|mutator| mutator.breakpoints.steps_from_suspended())
     }
 
+    /// How many times a walk over the frames asked one for its sender. For
+    /// tests.
+    pub fn senders_asked(&mut self) -> u64 {
+        self.enter(|mutator| mutator.breakpoints.senders_asked())
+    }
+
     /// How many times this interpreter's heap has moved everything -- a
     /// move, or a collection's compaction, both of which relocate every
     /// survivor and so advance the same epoch: a handle into the

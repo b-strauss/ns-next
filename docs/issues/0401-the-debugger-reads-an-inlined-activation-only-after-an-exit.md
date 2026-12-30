@@ -86,13 +86,16 @@ included. The last of 9,000 frames are walked to once a stop: 20 rounds of a
 page, variables and an evaluation there set one frame apart, as one round does.
 The home of a block that runs 9,000 frames below it is walked to once: each
 further stop's variables read one frame and each further step out two or three,
-as at 20 deep. No time was measured.
+as at 20 deep. A step into from a block that runs as its home's code asks three
+frames for their sender, at 20 deep and at 9,000, and reads the home once for
+all steps. No time was measured.
 
 Tests:
 
 - `a_stop_and_its_steps_read_no_more_frames_on_a_deep_stack`,
   `frames_far_below_are_walked_to_once_a_stop`,
   `the_home_of_a_block_far_below_is_walked_to_once`,
+  `a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`,
   `a_forced_return_goes_on_in_the_machine_code_below`,
   `steps_stop_where_the_interpreter_stops` and
   `a_generated_program_debugged_at_every_depth_is_as_interpreted`

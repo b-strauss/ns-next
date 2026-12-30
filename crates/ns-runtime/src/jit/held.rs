@@ -661,6 +661,8 @@ pub(crate) fn sender<'gc>(
     mutator: &mut Mutator<'gc>,
     scope: ScopeCursor<'gc>,
 ) -> Option<ScopeCursor<'gc>> {
+    #[cfg(debug_assertions)]
+    mutator.breakpoints.count_sender_asked();
     make_sender_readable(mutator, scope);
     scope.sender(&mutator.heap)
 }
@@ -1130,11 +1132,16 @@ fn made_in<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> MadeI
 /// it without the frames between, however many stand there.
 pub(crate) fn keep_makers_found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
     for maker in makers(mutator, scope) {
-        if let Some(scope) = maker.running()
-            && let Some((index, frame)) = standing_place(mutator, scope)
-        {
-            kept_of_read(mutator, index, frame);
+        if let Some(scope) = maker.running() {
+            keep_found(mutator, scope);
         }
+    }
+}
+
+/// `keep_makers_found` of one scope, `scope` itself.
+pub(crate) fn keep_found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) {
+    if let Some((index, frame)) = standing_place(mutator, scope) {
+        kept_of_read(mutator, index, frame);
     }
 }
 

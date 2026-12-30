@@ -72,6 +72,8 @@ pub(crate) mod held {
         mutator: &mut Mutator<'gc>,
         scope: ScopeCursor<'gc>,
     ) -> Option<ScopeCursor<'gc>> {
+        #[cfg(debug_assertions)]
+        mutator.breakpoints.count_sender_asked();
         scope.sender(&mutator.heap)
     }
 
@@ -148,6 +150,8 @@ pub(crate) mod held {
     }
 
     pub(crate) fn keep_makers_found<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {}
+
+    pub(crate) fn keep_found<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {}
 
     pub(crate) fn called_by<'gc>(
         mutator: &mut Mutator<'gc>,

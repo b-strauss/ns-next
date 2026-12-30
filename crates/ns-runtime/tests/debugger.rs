@@ -2789,25 +2789,36 @@ fn in_unplaced_loop(frames: &[FrameDescription]) -> bool {
         .any(|frame| frame.name == "Stacked>>loop:with:")
 }
 
+/// The image that carries `instance` of the module `class`, named `name`,
+/// without the module's source, loaded.
+fn without_source(
+    interpreter: &mut Interpreter,
+    class: &Root,
+    name: &str,
+    instance: &Root,
+) -> ns_runtime::image::LoadedImage {
+    let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", name);
+    let bytes = interpreter
+        .enter(|mutator| {
+            let class = mutator.fetch(class).as_object().expect("the module class");
+            let modules = [ns_runtime::image::ModuleSource {
+                class,
+                identity: &identity,
+                with_source: false,
+            }];
+            ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(instance)])
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"))
+}
+
 /// A frame of a module an image carries without its source has no
 /// metadata: no location, and its arguments by number.
 #[test]
 fn an_image_without_source_shows_unnamed_frames() {
     let (mut interpreter, class) = load(STACKED, Lowering::Optimized);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", "Stacked");
-    let bytes = interpreter
-        .enter(|mutator| {
-            let class = mutator.fetch(&class).as_object().expect("the module class");
-            let modules = [ns_runtime::image::ModuleSource {
-                class,
-                identity: &identity,
-                with_source: false,
-            }];
-            ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(&instance)])
-        })
-        .unwrap_or_else(|error| panic!("{error}"));
-    let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+    let mut image = without_source(&mut interpreter, &class, "Stacked", &instance);
     let instance = image.roots.remove(0);
     let ((frames, variables), _, _) =
         while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
@@ -19585,6 +19596,71 @@ mod restarting {
         }
     }
 
+    /// A method that goes on once an exception nobody handles was signalled,
+    /// whose default action answers.
+    const WARNING: &str = indoc! {"
+        class Warning = Object new () (
+          class Warned = Exception new () (
+            public defaultAction = (
+              ^3
+            )
+          )
+          note = (
+            ^4
+          )
+          warn = (
+            ^Warned new signal + self note
+          )
+          public run = (
+            30 timesRepeat: [self warn].
+            ^self warn
+          )
+        ) : ()
+    "};
+
+    #[test]
+    /// A step into from an exception's stop in a body without metadata -- an
+    /// image's without source -- stops in what the body sends once the signal
+    /// answered, though the machinery it was taken above lay where that is
+    /// pushed, and the body goes on in machine code.
+    fn a_step_into_a_body_without_metadata_stops_in_what_it_sends_next() {
+        let (mut interpreter, class) = load(WARNING, Lowering::Optimized);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let mut image = without_source(&mut interpreter, &class, "Warning", &instance);
+        let instance = image.roots.remove(0);
+        let mut interpreter = image.interpreter;
+        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        assert_eq!(answered(&mut interpreter, warm), 7);
+        let remote = interpreter.attach_debugger();
+        set_exception_breakpoints(&remote, true, false, false, Vec::new());
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_exception_breakpoints_set(remote);
+                match remote.next_event(EVENT_TIMEOUT) {
+                    Some(Event::Stopped {
+                        reason: StopReason::Exception { .. },
+                        ..
+                    }) => {}
+                    other => panic!("the exception's stop was expected, not {other:?}"),
+                }
+                set_exception_breakpoints(remote, false, false, false, Vec::new());
+                expect_exception_breakpoints_set(remote);
+                let shown = first_shown(&stack_trace(remote));
+                step(remote, Command::StepInto);
+                let stood = stack_trace(remote).remove(0).name;
+                continue_stopped(remote);
+                (shown, stood)
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        assert_eq!(answered(&mut interpreter, result), 7);
+        assert_eq!(
+            stood,
+            (String::from("Warning>>warn"), String::from("Warning>>note"))
+        );
+    }
+
     #[test]
     /// The restart of a frame whose body has no metadata -- an image's
     /// without source -- stops at its start all the same, as a step into
@@ -19592,19 +19668,7 @@ mod restarting {
     fn a_restarted_body_without_metadata_stops_at_its_start() {
         let (mut interpreter, class) = load(STACKED, Lowering::Optimized);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", "Stacked");
-        let bytes = interpreter
-            .enter(|mutator| {
-                let class = mutator.fetch(&class).as_object().expect("the module class");
-                let modules = [ns_runtime::image::ModuleSource {
-                    class,
-                    identity: &identity,
-                    with_source: false,
-                }];
-                ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(&instance)])
-            })
-            .unwrap_or_else(|error| panic!("{error}"));
-        let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        let mut image = without_source(&mut interpreter, &class, "Stacked", &instance);
         let instance = image.roots.remove(0);
         let (top, _, _) =
             while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
@@ -23159,6 +23223,130 @@ mod standing_frames {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// A block that runs as the code of `home:`, since it is what an `ifTrue:`
+    /// of the program's own takes, at the foot of that `ifTrue:`'s recursion.
+    const FALLING_BACK: &str = indoc! {"
+        class FallingBack = Object new () (
+          class Chooser depth: d = Object new (
+            | depth = d. |
+          ) (
+            public ifTrue: action = (
+              ^self down: depth do: action
+            )
+            down: left do: action = (
+              | sum ::= 0. index ::= 0. |
+              left = 0 ifTrue: [
+                [index < 45] whileTrue: [
+                  sum:: sum + action value.
+                  index:: index + 1].
+                ^sum].
+              ^(self down: left - 1 do: action) + 1
+            )
+          )
+          one = (
+            | answer ::= 1. |
+            answer:: answer + 1.
+            ^answer
+          )
+          home: depth = (
+            | total ::= 0. |
+            ^(Chooser depth: depth) ifTrue: [
+              total:: total + 1.
+              total:: total + self one.
+              total]
+          )
+          public run = (
+            ^self home: 20
+          )
+          public far = (
+            ^self home: 9000
+          )
+        ) : ()
+    "};
+
+    /// How many frames were asked for their sender, which only a debug build
+    /// counts.
+    fn senders_asked(interpreter: &mut Interpreter) -> u64 {
+        #[cfg(debug_assertions)]
+        return interpreter.senders_asked();
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = interpreter;
+            0
+        }
+    }
+
+    /// How many frames were read, and how many were asked for their sender,
+    /// by `turns` steps into, each taken where the block of `FALLING_BACK`
+    /// sends `one`, in a run of `selector`.
+    fn stepped_into_from_a_fallback_block(
+        (lowering, optimizes): (Lowering, bool),
+        selector: &'static str,
+        turns: usize,
+    ) -> (u64, u64) {
+        let (mut interpreter, instance, _) = compiled(FALLING_BACK, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        let warm = answered(&mut interpreter, warm);
+        let remote = interpreter.attach_debugger();
+        let sends_one = line_start(FALLING_BACK, "total:: total + self one");
+        set_breakpoints(&remote, "FallingBack", vec![sends_one]);
+        let read = interpreter.jit_statistics().frames_read;
+        let asked = senders_asked(&mut interpreter);
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "FallingBack");
+                for _ in 0..turns {
+                    step(remote, Command::StepInto);
+                    // No page of the frame list, which the reference lowering
+                    // counts the frames for by walking them.
+                    let shown = variables(remote, Command::Variables { frame: 0 });
+                    assert_eq!(names(&shown), ["self", "answer"], "it stands in `one`");
+                    continue_stopped(remote);
+                    expect_breakpoint_stop(remote);
+                }
+                set_breakpoints(remote, "FallingBack", Vec::new());
+                expect_breakpoints(remote, "FallingBack");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let read = interpreter.jit_statistics().frames_read - read;
+        let asked = senders_asked(&mut interpreter) - asked;
+        let deeper = if selector == "far" { 9_000 - 20 } else { 0 };
+        assert_eq!(answered(&mut interpreter, result), warm + deeper);
+        (read, asked)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step into from a block that runs as the code of a frame far below
+        /// it knows what was there before it by one frame: every step but the
+        /// first, which finds that frame, reads as many frames nine thousand
+        /// deep as twenty deep and walks as many, in machine code or not.
+        // spec: vm.machine.standing-frames
+        fn a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other(lowering) {
+            for optimizes in [true, false] {
+                let counts = |selector| {
+                    [1, 5, 20].map(|turns| {
+                        stepped_into_from_a_fallback_block((lowering, optimizes), selector, turns)
+                    })
+                };
+                let (near, far) = (counts("run"), counts("far"));
+                if counters_are_exact() {
+                    let deeper = [0, 1, 2].map(|turns| far[turns].0 - near[turns].0);
+                    assert_eq!(deeper, [deeper[0]; 3], "the home is walked to once");
+                    assert_eq!(
+                        far.map(|(_, asked)| asked),
+                        near.map(|(_, asked)| asked),
+                        "no step walks down to it"
+                    );
                 }
             }
         }

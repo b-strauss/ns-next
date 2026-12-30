@@ -537,7 +537,7 @@ pub(crate) fn unwind_stopped(mutator: &mut Mutator<'_>) {
 #[inline(never)]
 pub(crate) fn returning_to_suspended(mutator: &mut Mutator<'_>) {
     if mutator.stepping.is_some() {
-        stepping::popped(mutator);
+        stepping::popped(mutator, true);
     }
 }
 

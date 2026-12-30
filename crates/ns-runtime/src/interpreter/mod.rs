@@ -3386,7 +3386,8 @@ impl<'gc> Mutator<'gc> {
         // Until one of the frames that stand below is the interpreter's, the
         // top lies below them all, and a step would take each for gone.
         if stepping && !into_standing {
-            crate::debugger::stepping::popped(self);
+            let to_suspended = matches!(popped.then, Continuation::ReturnToSuspended(_));
+            crate::debugger::stepping::popped(self, to_suspended);
         }
         match popped.then {
             Continuation::ReturnToSuspended(suspended) => {
@@ -3399,7 +3400,7 @@ impl<'gc> Mutator<'gc> {
         if into_standing {
             crate::jit::held::uncover(self, passes);
             if stepping {
-                crate::debugger::stepping::popped(self);
+                crate::debugger::stepping::popped(self, false);
             }
         }
         self.release_depth_reserve_if_ended();
