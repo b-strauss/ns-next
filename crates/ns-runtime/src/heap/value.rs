@@ -126,7 +126,6 @@ impl Word {
     /// register with, so that a compiled read of a dead register is
     /// refused as the interpreter's is (`jit::macro_assembler`'s
     /// `load_frame_register`).
-    #[cfg(ns_jit)]
     pub(crate) const DEAD_REGISTER_BITS: u64 = Word::DEAD_REGISTER.0;
 
     /// Whether this is a dead register's word.
