@@ -4390,10 +4390,14 @@ numbers the frames whose pop an agent asked for (`JvmtiFramePop`,
 `jvmtiEnvThreadState.hpp`). It is the depth count, which every push raises and
 every return lowers wherever it is made, a suspended activation counted all
 along and an inlined scope wherever the stack is looked at; a block the depth
-limit exempts, which shares its maker's count, lies one deeper than that one.
+limit exempts, which shares its maker's count, lies one deeper than that one
+(`a_step_into_a_body_without_metadata_stops_in_a_block_it_evaluates`).
 What lies deeper is a push since, and once the stack fell below that depth the
 top's takes its place (`stepping::fell`), so that a frame the stepping frame
-pushes later is a push. A step never tells it by where a frame lies: a scope
+pushes later is a push. It is asked at each safepoint of a step into, where
+every return ends while its request is held, and where an unwind stops, which
+pushes an `ensure:` block above the frames it popped with no safepoint between
+(`a_step_into_an_ensure_an_unwind_arrives_at_stops_in_its_block`). A step never tells it by where a frame lies: a scope
 that optimized code inlined has no place until its frame is written out, and
 that may then reach past one popped before
 (`a_step_out_of_a_block_stops_in_the_handler_around_its_maker`,

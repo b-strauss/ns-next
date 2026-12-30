@@ -3397,9 +3397,6 @@ impl<'gc> Mutator<'gc> {
         if into_standing {
             crate::jit::held::uncover(self, passes);
         }
-        if stepping {
-            crate::debugger::stepping::fell(self);
-        }
         self.release_depth_reserve_if_ended();
     }
 

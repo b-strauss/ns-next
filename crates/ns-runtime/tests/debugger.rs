@@ -12656,6 +12656,59 @@ fn an_uncaught_stop_stands_in_a_callee_machine_code_hands_to_the_interpreter() {
     );
 }
 
+/// A frame that raised a resumed exception runs on where a frame that was
+/// there when the step began lay: what it sends next in the same statement,
+/// the method's last, is pushed at that frame's depth and is new all the same.
+/// The unwind's return ends at the safepoint the step's request asks for, also
+/// where the frame that raised it ran machine code, which the step's one-shots
+/// had freed.
+#[test]
+fn a_step_into_from_a_halt_stops_in_what_the_same_statement_sends_next() {
+    for in_machine_code in [false, true] {
+        let source = indoc! {"
+            class Halting = Object new () (
+              public run = (
+                | sum ::= 0. |
+                1 to: 6 do: [:each | sum:: sum + self middle].
+                ^sum
+              )
+              middle = (^self take: self halt and: self note)
+              note = (^4)
+              take: any and: value = (^value)
+            ) : ()
+        "};
+        let (mut interpreter, instance) = instance_of(source, Lowering::Optimized);
+        #[cfg(debug_assertions)]
+        for mode in [StressMode::CompileEarly, StressMode::OptimizeEarly] {
+            interpreter.set_stress(mode, in_machine_code);
+        }
+        // A build without the modes compiles a body at its second entry.
+        #[cfg(not(debug_assertions))]
+        interpreter.set_jit_enabled(in_machine_code);
+        let remote = interpreter.attach_debugger();
+        set_exception_breakpoints(&remote, false, false, true, Vec::new());
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_exception_breakpoints_set(remote);
+                let mut stood = Vec::new();
+                for _ in 0..6 {
+                    let StopReason::Halt { .. } = expect_stop(remote) else {
+                        panic!("the halt's stop was expected");
+                    };
+                    step(remote, Command::StepInto);
+                    stood.push(stack_trace(remote).remove(0).name);
+                    continue_stopped(remote);
+                }
+                stood
+            },
+            || run(&mut interpreter, &instance),
+        );
+        assert_eq!(answered(&mut interpreter, result), 24);
+        assert_eq!(stood, vec![String::from("Halting>>note"); 6]);
+    }
+}
+
 /// Takes the step `command` at the `Halt` stop of `HALTING_BETWEEN` and
 /// answers the frame and statement it stops at, and the run's outcome.
 fn stepped_from_halt(
@@ -19903,6 +19956,114 @@ mod restarting {
             stood,
             (String::from("Warning>>warn"), String::from("Warning>>note"))
         );
+    }
+
+    #[test]
+    /// A step into stops in a block its frame runs as the control flow it
+    /// stands for, which lies no deeper by the depth limit's count than the
+    /// frame does, in a body without metadata too, where nothing names the
+    /// block as the frame's own code.
+    fn a_step_into_a_body_without_metadata_stops_in_a_block_it_evaluates() {
+        const EVALUATING: &str = indoc! {"
+            class Evaluating = Object new () (
+              note = (^3)
+              public run = (
+                | count ::= 0. |
+                [count < 1] whileTrue: [count:: count + self note].
+                ^count + 4
+              )
+            ) : ()
+        "};
+        // The one lowering that sends a loop's blocks `value`.
+        let (mut interpreter, class) = load(EVALUATING, Lowering::Reference);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let mut image = without_source(&mut interpreter, &class, "Evaluating", &instance);
+        let instance = image.roots.remove(0);
+        let mut interpreter = image.interpreter;
+        let remote = interpreter.attach_debugger();
+        remote.pause();
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_paused(remote);
+                let names = |remote| -> Vec<String> {
+                    (stack_trace(remote).into_iter())
+                        .map(|frame| frame.name)
+                        .collect()
+                };
+                // In the loop's condition, whose end leads back to the method.
+                let mut stood = vec![names(remote)];
+                for _ in 0..2 {
+                    step(remote, Command::StepInto);
+                    stood.push(names(remote));
+                }
+                continue_stopped(remote);
+                stood
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        assert_eq!(answered(&mut interpreter, result), 7);
+        let run = String::from("Evaluating>>run");
+        let in_block = vec![format!("[] in {run}"), run.clone()];
+        assert_eq!(stood, [in_block.clone(), vec![run], in_block]);
+    }
+
+    /// An `ensure:` whose own `value` errs, and a handler that is no block and
+    /// whose `cull:` pushes no frame.
+    const ERRING_ENSURE: &str = indoc! {"
+        class Erring = Object new (| noted ::= 0. |) (
+          class Answering = Object new (| public cull ::= nil. |) ()
+          note = (noted:: noted + 7)
+          public run = (
+            noted:: 0.
+            [[:each | each] ensure: [self note]] on: Error do: Answering new.
+            ^noted
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A step into from the frame of an `ensure:` an unwind arrives at stops
+        /// in the block the unwinder runs above it, which lies no deeper than
+        /// the frames that were there when the step began and were popped since.
+        fn a_step_into_an_ensure_an_unwind_arrives_at_stops_in_its_block(lowering) {
+            let (stood, answer) = stepped(
+                ERRING_ENSURE,
+                lowering,
+                "run",
+                |remote| {
+                    remote.send(Command::SetStepFilters {
+                        shipped: false,
+                        classes: Vec::new(),
+                    });
+                    set_exception_breakpoints(remote, true, true, false, Vec::new());
+                },
+                |remote| {
+                    expect_step_filters_set(remote);
+                    expect_exception_breakpoints_set(remote);
+                    match remote.next_event(EVENT_TIMEOUT) {
+                        Some(Event::Stopped {
+                            reason: StopReason::Exception { .. },
+                            ..
+                        }) => {}
+                        other => panic!("the exception's stop was expected, not {other:?}"),
+                    }
+                    let shown = first_shown(&stack_trace(remote));
+                    step(remote, Command::StepInto);
+                    let stood = stack_trace(remote).remove(0).name;
+                    continue_stopped(remote);
+                    (shown, stood)
+                },
+            );
+            assert_eq!(
+                stood,
+                (
+                    String::from("newspeak.core.Kernel/Closure>>ensure:"),
+                    String::from("[] in Erring>>run")
+                )
+            );
+            assert_eq!(answer, 7);
+        }
     }
 
     #[test]

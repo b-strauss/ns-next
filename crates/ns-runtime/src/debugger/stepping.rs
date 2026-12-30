@@ -46,9 +46,7 @@ use ns_syntax::Span;
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::walk::{
-    ActivatedFor, MadeIn, PhysicalFrame, RunningScope, ScopeCursor, StackPosition,
-};
+use crate::heap::walk::{ActivatedFor, MadeIn, PhysicalFrame, RunningScope, ScopeCursor};
 use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::FACTORY_INITIALIZE;
@@ -1373,38 +1371,21 @@ pub(crate) fn popped(mutator: &mut Mutator<'_>) {
 
 /// The program goes on with the innermost activation there is, and what is
 /// pushed from here on was not there when the step began: where the stack fell
-/// below the innermost that was, the one on top is that one now. Asked wherever
-/// a pop is told of, and at each safepoint a step into takes, which a return
-/// ends at while its request is held.
-pub(crate) fn fell(mutator: &mut Mutator<'_>) {
+/// below the innermost that was, the one on top is that one now. Asked at each
+/// safepoint a step into takes, which every return ends at while its request is
+/// held, an unwind's return from the frame it arrived at included, and where the
+/// program goes on otherwise (`went_on`): an unwind pushes an `ensure:` block
+/// above the frames it popped with no safepoint between.
+fn fell(mutator: &mut Mutator<'_>) {
     if mutator
         .stepping
         .as_ref()
         .is_some_and(|stepping| stepping.there.is_some())
     {
         let depth = Depth::of_the_top(mutator);
-        fell_to(mutator, depth);
-    }
-}
-
-/// `top`, which an unwind arrived at, is about to return to its sender, which
-/// may push again before a safepoint shows the step that the stack fell.
-pub(crate) fn returning(mutator: &mut Mutator<'_>, top: ActivationReference) {
-    if mutator
-        .stepping
-        .as_ref()
-        .is_some_and(|stepping| stepping.there.is_some())
-    {
-        let depth = Depth::of_the_top(mutator);
-        let below = depth.below(mutator, ScopeCursor::standing(top));
-        fell_to(mutator, below);
-    }
-}
-
-/// The stack was as low as `depth`.
-fn fell_to(mutator: &mut Mutator<'_>, depth: Depth) {
-    if let Some(stepping) = &mut mutator.stepping {
-        stepping.there = stepping.there.map(|there| there.min(depth));
+        if let Some(stepping) = &mut mutator.stepping {
+            stepping.there = stepping.there.map(|there| there.min(depth));
+        }
     }
 }
 
@@ -1456,7 +1437,6 @@ fn forget<'gc>(mutator: &mut Mutator<'gc>, gone: impl Fn(&Heap<'gc>, RunningScop
 /// `Holder::Left` until then.
 pub(crate) fn frame_left(mutator: &mut Mutator<'_>, now_on_top: Option<ActivationReference>) {
     popped(mutator);
-    fell(mutator);
     went_on(mutator, now_on_top);
 }
 
@@ -1475,6 +1455,7 @@ pub(crate) fn unwind_stopped(mutator: &mut Mutator<'_>, now_on_top: Option<Activ
 /// `frame_left` once the pop is forgotten: the step goes on as a step
 /// into from `now_on_top` if its frame or its return point's caller left.
 fn went_on(mutator: &mut Mutator<'_>, now_on_top: Option<ActivationReference>) {
+    fell(mutator);
     let Some(stepping) = &mutator.stepping else {
         return;
     };
@@ -2466,7 +2447,7 @@ pub(crate) struct RecordedCall {
 /// that frame from here on, which suspending it makes anyway, so that the
 /// step follows it to the activation it is resumed as (`resumed`).
 #[cfg(debug_assertions)]
-pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
+pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: crate::heap::walk::StackPosition) {
     let Some(stepping) = &mutator.stepping else {
         return;
     };
@@ -2497,14 +2478,12 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
 
 /// `frame`, suspended, was resumed as `activation`: if the step holds it,
 /// every name the step knew it by -- the stepping frame's, its return
-/// point's, its one-shots' -- is `activation` from here on. It was counted all
-/// along, and where the one that returned to it was popped it is on top now.
+/// point's, its one-shots' -- is `activation` from here on.
 pub(crate) fn resumed<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: FrameReference<'gc>,
     activation: ActivationReference,
 ) {
-    fell(mutator);
     let Some(key) = suspended_key(mutator, frame) else {
         return;
     };

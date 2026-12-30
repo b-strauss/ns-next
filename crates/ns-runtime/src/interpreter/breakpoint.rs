@@ -459,7 +459,6 @@ pub(crate) fn returned_by_unwind(
     if !ids.is_empty() {
         stepping::method_left(mutator, ids, Leaving::Returning(home));
     }
-    stepping::returning(mutator, home);
 }
 
 /// The breakpoints the debugger set that the top frame `activation`, a
