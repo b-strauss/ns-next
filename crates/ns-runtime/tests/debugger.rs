@@ -22490,6 +22490,7 @@ mod standing_frames {
         /// The commands a stop served leave no request in the program that goes
         /// on, which would refuse it its next push: as many are refused as where
         /// the same breakpoint stops nowhere.
+        // spec: vm.machine.safepoint-request-bits
         fn a_stop_leaves_no_request_behind(lowering) {
             assert_eq!(refused_pushes(lowering, HITS), refused_pushes(lowering, HITS + 1));
         }
