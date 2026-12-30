@@ -826,7 +826,7 @@ itself count too -- and answers one number that every value went into.
 
 A program is one seed, and every check of its build runs it. The suite runs them
 over a few fixed seeds, about 20 seconds of one processor. `generated` runs
-3,600 programs, 1,800 in each build, each half of seeds of its own, so that it
+3,000 programs, 1,500 in each build, each half of seeds of its own, so that it
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): 4,000 took
 764 seconds on that day, about three minutes of them the two builds, before the
@@ -950,9 +950,9 @@ once, and a broken build reached `master`.
   (`.github/workflows/stress.yml`): `stress-nightly` on Linux on x64 and
   AArch64 and on Windows, an archive each, each platform's runs waiting only for
   its own archive, a job a run; and `release-checks` on AArch64, where the size
-  tests pin the types of its JIT. Then 8,000 generated programs run on each of
+  tests pin the types of its JIT. Then 6,000 generated programs run on each of
   the platforms (`.github/workflows/generated.yml`; decided with the user on
-  2026-12-30), 4,000 in the debug build, from the platform's archive, and 4,000
+  2026-12-30), 3,000 in the debug build, from the platform's archive, and 3,000
   without debug assertions, a build of each job's own. Their jobs wait for the
   platform's stress runs, a failed one too, since an account runs 20 jobs at a
   time. `cargo xtask stress-plan` shares them out: no platform repeats another's
@@ -960,7 +960,7 @@ once, and a broken build reached `master`.
   evenly into as few jobs as that needs. By what 400 programs took on each on
   2026-12-30, a program takes 4.1 seconds in the debug build on Linux on x64, 1.6
   on AArch64 and 2.8 on Windows, and 0.7, 0.9 and 1.3 without debug assertions
-  (`estimate`), which makes six, four and six jobs of 34 to 57 minutes, their
+  (`estimate`), which makes five, three and five jobs of 43 to 54 minutes, their
   timeouts three times that.
   The command that repeats a failed program alone stands in the summary. One
   fresh seed serves the whole night. By hand the workflow's form, or `gh

@@ -32,11 +32,11 @@ const GATE_VARIABLE: &str = "NS_NEXT_GENERATED_GATE";
 /// What a program is made without, which a repeated failure sets.
 const LEFT_OUT_VARIABLE: &str = "NS_NEXT_GENERATED_LEFT_OUT";
 
-/// How many programs a build runs in a call that names no number: as many as
-/// both builds end within a quarter of an hour on the development machine,
-/// what they build after a change of the runtime included (decided with the
-/// user on 2026-12-30; `docs/design/README.md`, "Generated programs").
-const DEFAULT_COUNT: u64 = 1_800;
+/// How many programs a build runs in a call that names no number, decided with
+/// the user on 2026-12-30: both builds are to end within a quarter of an hour on
+/// the development machine, what they build after a change of the runtime
+/// included (`docs/design/README.md`, "Generated programs").
+const DEFAULT_COUNT: u64 = 1_500;
 
 /// Where the checks write what failed, below the repository's root.
 const DIRECTORY: &str = "target/generated-programs";
@@ -387,7 +387,7 @@ fn files_in(directory: &Path) -> Result<Vec<(String, String)>, String> {
 
 /// How many programs a night runs on a platform (decided with the user on
 /// 2026-12-30).
-const NIGHT_COUNT: u64 = 8_000;
+const NIGHT_COUNT: u64 = 6_000;
 
 /// The platforms' names in `stress.yml`'s jobs, in the order of their seeds. The
 /// last runs by hand only.
@@ -505,20 +505,19 @@ mod tests {
             platforms[1],
             (
                 "linux-arm",
-                "[{\"group\":\"generated-debug\",\"programs\":\"2000\",\"seed\":\"8005\",\"timeout\":171},\
-                 {\"group\":\"generated-debug\",\"programs\":\"2000\",\"seed\":\"10005\",\"timeout\":171},\
-                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"12005\",\"timeout\":102},\
-                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"14005\",\"timeout\":102}]"
+                "[{\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"6005\",\"timeout\":129},\
+                 {\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"7505\",\"timeout\":129},\
+                 {\"group\":\"generated-release\",\"programs\":\"3000\",\"seed\":\"9005\",\"timeout\":144}]"
                     .to_string()
             )
         );
-        assert!(platforms[2].1.contains("\"seed\":\"16005\""));
+        assert!(platforms[2].1.contains("\"seed\":\"12005\""));
         // No job is to run longer than an hour, whatever a program takes there.
         let count = |jobs: &String, build: Build| jobs.matches(build.group()).count();
         let jobs: Vec<_> = (platforms.iter())
             .map(|(_, jobs)| (count(jobs, Build::Debug), count(jobs, Build::Release)))
             .collect();
-        assert_eq!(jobs, [(5, 1), (2, 2), (4, 2), (5, 2)]);
+        assert_eq!(jobs, [(4, 1), (2, 1), (3, 2), (4, 2)]);
         // What an hour is enough for is one job's.
         let (_, jobs) = &night("1600", 0).expect("a night")[0];
         assert_eq!(jobs.matches("generated-debug").count(), 1);

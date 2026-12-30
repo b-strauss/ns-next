@@ -49,7 +49,7 @@ fixed seeds; the many run by hand and every night.
 
 - **Whoever changes the JIT, the debugger, the collector or the compiler
   runs fresh programs before the review:**
-  `cargo xtask gates generated`, 3,600 from a fresh seed, half in the
+  `cargo xtask gates generated`, 3,000 from a fresh seed, half in the
   debug build and half without debug assertions, within a quarter of an
   hour on the development machine, its builds included. The report names
   the seed and the number.
