@@ -84,12 +84,16 @@ compared exactly, in optimized and in baseline code:
 They are the counts of the whole run, the program's own signals and unwinds
 included. The last of 9,000 frames are walked to once a stop: 20 rounds of a
 page, variables and an evaluation there set one frame apart, as one round does.
-No time was measured.
+The home of a block that runs 9,000 frames below it is walked to once: each
+further stop's variables read one frame and each further step out two or three,
+as at 20 deep. No time was measured.
 
 Tests:
 
 - `a_stop_and_its_steps_read_no_more_frames_on_a_deep_stack`,
   `frames_far_below_are_walked_to_once_a_stop`,
+  `the_home_of_a_block_far_below_is_walked_to_once`,
+  `a_forced_return_goes_on_in_the_machine_code_below`,
   `steps_stop_where_the_interpreter_stops` and
   `a_generated_program_debugged_at_every_depth_is_as_interpreted`
   (`tests/debugger.rs`), the last over generated programs with random commands
@@ -100,13 +104,17 @@ Tests:
   `an_inlined_scope_keeps_the_guard_of_its_own_slots` (`jit/leaving_tests.rs`),
   and the generated programs of `jit/opening_tests.rs`.
 
-Built on the branch `feature/standing-frames`, pull request 31, the commits
-`0dc27d6e2` to `24d63f5cd`. The mechanism is described in
+Built on the branch `feature/standing-frames`, pull request 31, from the commit
+`0dc27d6e2` on. The mechanism is described in
 [execution.md](../design/execution.md), "A stop leaves the frames standing".
 
-Two paths no test holds: that a full collection is told the kept guards' ids,
-and that a step's name follows a frame that a loop's head takes into a copy. A
-mirror on an activation, which can read one the same way, is [issue
+Two things need no work of their own. The ids of a kept guard live as long as
+the copy the frame stands in, which relied on them. And no step's name changes
+where a loop's head takes frames into a copy: what a step waits for in a frame
+it waits for in a patched body, which no copy holds, as a debug build checks at
+each such switch.
+
+A mirror on an activation, which can read one the same way, is [issue
 188](0188-no-mirror-reaches-an-activation-or-a-thread.md).
 
 ### Rationale

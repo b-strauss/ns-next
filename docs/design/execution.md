@@ -17058,7 +17058,8 @@ it forgotten first (`held::forget_what_was_read`).
   by the collector's description of it. An inlined scope that addresses its own
   slots, which only an image holds, has the guard and the level its push would
   have recorded kept as well (`KeptOfScopes::guards`), and whoever writes the
-  frame writes those. A full collection follows both.
+  frame writes those. A full collection follows the classes, and the copy the
+  frame stands in names the application of a kept guard.
 
 **Rebuilt are** (`held::peel`, one physical frame, always the topmost of its
 stretch, the others standing below it):
@@ -17177,10 +17178,11 @@ program goes on in the code its frames stand in:
 - **A step names a scope where it runs.** Its frame, the frame it returns to and
   those it passes are named by the physical frame and the scope's number
   (`stepping::Holder`). When an exit gives an inlined scope a frame of its own,
-  or a loop's head takes the interpreter's frames into a copy, the step's names
-  change with it (`stepping::rename`). A one-shot patches
+  the step's names change with it (`stepping::rename`). A one-shot patches
   the body it stands in, whose copies are given up for it, so that the frame
-  leaves its code at its callee's return and meets the slot interpreted.
+  leaves its code at its callee's return and meets the slot interpreted. No copy
+  is made of a patched body, so that a loop's head takes no frame a one-shot
+  waits for into another's, and no name changes there.
 - **How many frames there are is counted, not walked** (`RunFrames::count`): the
   depth counter counts each activation the limit does, inlined ones too, and the
   run remembers what it was at its start. Where an activation the limit does not

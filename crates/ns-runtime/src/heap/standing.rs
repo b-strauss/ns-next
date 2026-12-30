@@ -78,6 +78,8 @@ pub(crate) struct KeptOfScopes {
     pub(crate) classes: Vec<(u16, u64)>,
     /// The guard and the entered level that the push of a scope it inlined would
     /// have recorded, kept as `classes` is, for one that addresses its own slots.
+    /// The copy the frame stands in relied on that application, whose ids a full
+    /// collection therefore keeps (`jit::copied_applications`).
     pub(crate) guards: BTreeMap<u16, (super::DispatchId, super::ApplicationIndex)>,
     /// The registers of the frame a reader wrote that its code keeps nowhere
     /// they could be written to, with what each holds now, which names no
@@ -220,7 +222,7 @@ impl StandingFrames {
                 objects,
                 classes,
                 written: _, // names no object
-                guards: _,  // ids, which the roots name (`jit::standing::roots_into`)
+                guards: _,  // ids, which the copy the frame stands in names
                 is_apart: _,
                 retain: _,
                 interpreted: _,

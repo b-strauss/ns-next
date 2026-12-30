@@ -653,8 +653,8 @@ impl Description {
     }
 
     /// Marks the words of each of `frames` by its map, but for those that
-    /// `leaving` says were set apart, and adds the ids its
-    /// header records to `names`, and those `leaving` keeps for its scopes.
+    /// `leaving` says were set apart, and adds the ids its header records to
+    /// `names`.
     fn apply(
         &self,
         mutator: &Mutator<'_>,
@@ -668,12 +668,6 @@ impl Description {
             .filter(|record| record.is_apart())
             .map(|record| record.registers.into())
             .collect();
-        for kept in kept_by(leaving) {
-            for (guard, level) in kept.borrow().guards.values() {
-                names.guards.push(*guard);
-                names.levels.push(*level);
-            }
-        }
         for Frame { registers, map } in frames {
             let map = &self.maps[*map as usize];
             if map.addresses_own_slots {

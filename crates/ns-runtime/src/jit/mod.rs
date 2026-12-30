@@ -9513,8 +9513,6 @@ struct OptimizedSwitch {
     physical: ActivationReference,
     entry: FrameEntry,
     inlined: u16,
-    /// The numbers the copy gives the scopes they run as, the innermost's first.
-    scopes: Vec<optimizing::plan::ScopeId>,
     reified: bool,
 }
 
@@ -9612,7 +9610,6 @@ fn switched_into_optimized(
         physical,
         entry,
         inlined,
-        scopes,
         reified,
     } = switch;
     // The copy's frame takes in callers that stood in baseline code, which
@@ -9655,9 +9652,8 @@ fn switched_into_optimized(
     if mutator.heap.activation_is_compiled(physical) {
         mutator.heap.clear_compiled(physical);
     }
-    if mutator.stepping.is_some() {
-        name_folded_frames(mutator, innermost, physical, &scopes);
-    }
+    #[cfg(debug_assertions)]
+    check_none_taken_in_is_waited_for(mutator, innermost, physical);
     mutator.heap.fold_inlined_scopes(physical, inlined);
     let statistics = &mut mutator.jit.statistics;
     statistics.optimized_switches += 1;
@@ -9678,29 +9674,30 @@ fn switched_into_optimized(
     Some(resumption)
 }
 
-/// A step in progress knows the activations from `innermost` down to
-/// `physical`, whose frame takes them in, by the `scopes` they are there from
-/// here on.
-#[cfg(ns_jit)]
-fn name_folded_frames(
-    mutator: &mut Mutator<'_>,
+/// What a debugger waits for in a frame it waits for by a slot it patched in the
+/// frame's body, and no copy holds a patched body. So the only one of the
+/// activations from `innermost` down that a frame of a copy takes in and that
+/// may be waited for is `physical`, whose name the frame keeps, and no name of
+/// a step's changes with the switch.
+#[cfg(all(ns_jit, debug_assertions))]
+fn check_none_taken_in_is_waited_for(
+    mutator: &Mutator<'_>,
     innermost: ActivationReference,
     physical: ActivationReference,
-    scopes: &[optimizing::plan::ScopeId],
 ) {
     use crate::debugger::stepping::Holder;
-    let frame = Heap::physical_frame_of(physical);
-    let mut above = Some(ScopeCursor::standing(innermost));
-    for scope in scopes {
-        let (Some(folded), Ok(number)) = (above, u16::try_from(scope.0)) else {
-            unreachable!("internal: each of a copy's scopes is numbered in 16 bits");
+    let holders = mutator.breakpoints.one_shot_holders();
+    let mut inlined = innermost;
+    while !inlined.names(physical) {
+        let named = Holder::running(inlined);
+        assert!(
+            !holders.iter().any(|holder| holder.same_frame(named)),
+            "internal: a copy takes in a frame a one-shot waits for"
+        );
+        let Some(below) = ScopeCursor::standing(inlined).below(&mutator.heap) else {
+            unreachable!("internal: the copy's frame is one of those on the stack");
         };
-        above = folded.below(&mutator.heap);
-        let folded = folded.standing_activation();
-        let stands = crate::heap::walk::RunningScope::inlined(frame, number);
-        let position = mutator.heap.position_of(folded);
-        let onto = (Holder::Running(stands), Some(position));
-        crate::debugger::stepping::rename(mutator, Holder::running(folded), onto);
+        inlined = below.standing_activation();
     }
 }
 
@@ -9778,10 +9775,6 @@ fn switch_into_optimized(
                         },
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
-                        scopes: (poll.facts.scopes.iter())
-                            .take(chain.len() - 1)
-                            .map(|scope| scope.scope)
-                            .collect(),
                         reified,
                     });
                 }

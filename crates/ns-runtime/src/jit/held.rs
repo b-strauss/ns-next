@@ -51,6 +51,7 @@ use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
 use super::{BodyIndex, Passes, Resumption};
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::rc::Rc;
@@ -834,8 +835,33 @@ fn keep_guards(mutator: &mut Mutator<'_>, index: usize) {
     for (frame, scope) in scopes {
         let guard = mutator.heap.read_guard(RunningScope::inlined(frame, scope));
         let kept = kept_of_read(mutator, index, frame);
-        kept.borrow_mut().guards.entry(scope).or_insert(guard);
+        if let Entry::Vacant(first) = kept.borrow_mut().guards.entry(scope) {
+            #[cfg(debug_assertions)]
+            assert!(
+                relies_on(mutator, index, frame, guard.0),
+                "internal: a copy relies on the application a scope it inlined runs on"
+            );
+            first.insert(guard);
+        }
     }
+}
+
+/// Whether the copy that the frame `frame`, one read of the stretch at `index`,
+/// stands in relied on the application that `guard` is of, so that a full
+/// collection keeps its ids (`super::copied_applications`).
+#[cfg(debug_assertions)]
+fn relies_on(
+    mutator: &Mutator<'_>,
+    index: usize,
+    frame: PhysicalFrame,
+    guard: crate::mixin::DispatchId,
+) -> bool {
+    let read = mutator.jit.held[index].read.read_at(frame);
+    let call = (mutator.jit).return_call(return_address_of(read.return_address));
+    call.is_some_and(|call| {
+        let body = &mutator.jit.bodies[call.body as usize];
+        body.depended_on_guards().contains(&guard)
+    })
 }
 
 /// Reads where it stands the frame of the stretch at `index` that the one read

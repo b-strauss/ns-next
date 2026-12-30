@@ -2450,9 +2450,8 @@ fn hold<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> u32 {
 /// Every name `from` of the step's is `onto` from here on, which runs at
 /// `position`, if it runs: the stepping frame's, its return point's, the frame it
 /// was begun in, its origin and its one-shots'. So where a frame is resumed as an
-/// activation, where a scope that optimized code inlined gets one of its own
-/// (`jit::materialize`), and where a loop's head takes the interpreter's frame
-/// into a copy (`jit::name_folded_frames`).
+/// activation, and where a scope that optimized code inlined gets one of its own
+/// (`jit::materialize`).
 pub(crate) fn rename(
     mutator: &mut Mutator<'_>,
     from: Holder,
