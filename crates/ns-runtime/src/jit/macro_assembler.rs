@@ -1808,10 +1808,11 @@ impl MacroAssembler {
     /// wrote -- and falls through for a call stub's callee, a frame its
     /// prologue pushed. It compares the address of the frame's register 0
     /// with the one every stub that makes an entry gave the frame register,
-    /// the block's `StackOrigin` less its `RegisterBase` in words: a frame
-    /// machine code pushed lies past its caller's header, so no other frame
-    /// of the stretch has the entry's (`materialize::entry_registers` reads
-    /// the same words). The one test of which frame began the stretch,
+    /// the block's `StackOrigin` less its `RegisterBase` in words: the
+    /// register 0 of a frame machine code pushed lies past its caller's
+    /// receiver (`FrameLayout::callee_register`), so no other frame of the
+    /// stretch has the entry's (`materialize::entry_registers` reads the
+    /// same words). The one test of which frame began the stretch,
     /// shared by the exit stub (`stubs::assemble_exit_stub`) and a lean
     /// body's transfer (`closures::transfer_to_twin`), so that the two
     /// cannot drift. Clobbers the flags and `scratch`.
@@ -6197,9 +6198,9 @@ impl MacroAssembler {
 
     /// A poll whose exit is the caller's: jumps to `requested` when the
     /// heap's safepoint request is set -- always under the stress mode
-    /// `EXIT_LOOPS`, as `poll` exits -- and falls through otherwise, so that
-    /// optimized code writes back the values it holds on that way alone
-    /// before its exit ("A poll writes nothing back", `execution.md`).
+    /// `EXIT_LOOPS`, as `poll` exits -- and falls through otherwise. The
+    /// way out stores no value either: the exit reads each where the poll
+    /// left it ("A poll writes nothing back", `execution.md`).
     /// Clobbers the flags and the idiom scratch register.
     pub(crate) fn poll_to(&mut self, requested: Label) {
         if self.exit_at_every_poll {

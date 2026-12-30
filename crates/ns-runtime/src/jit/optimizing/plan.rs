@@ -10,10 +10,10 @@
 //! is under its own limit and the compile under its own. What is observed
 //! (`on:do:`, `ensure:`, `ifCurtailed:`, every body with an unwind marker
 //! or reading an activation through a leaf) is never inlined; what is
-//! always inlined (`AlwaysInlined`) costs nothing. An inlined scope lies
-//! where the interpreter would push its activation: on its sender's
-//! argument slots, so that its register `r` is the physical frame's
-//! register `offset + r`.
+//! always inlined (`AlwaysInlined`) costs nothing. An inlined scope is
+//! numbered from where the interpreter would push its activation, its
+//! sender's argument slots: its register `r` is the physical frame's
+//! register `offset + r`, where an exit writes it.
 //!
 //! Blocks are decided last, over every scope the plan inlines: a block is
 //! eliminated -- never created -- only if every use of the register that

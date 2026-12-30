@@ -378,7 +378,7 @@ fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
 /// block be used only where the graph moves it, inlines its `value` or
 /// traps (`plan::Planner::escapes`), so a node or an end that reads it --
 /// a frame node, a return, an always-inlined callee's operand, a
-/// type-case's receiver -- would read the `nil` its frame words hold.
+/// type-case's receiver -- would read the `nil` it is emitted as.
 #[cfg(debug_assertions)]
 fn eliminated_block_read(graph: &Graph) -> Option<String> {
     let mut eliminated: std::collections::HashSet<ValueId> = graph

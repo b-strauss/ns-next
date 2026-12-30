@@ -11690,9 +11690,11 @@ for the entry at a loop's head to read (`metadata::kept_at`) leaves such a
 register out, and the replay of the entry takes its word as holding nothing, so
 a frame switched into the copy or gone back in after a collection reads none of
 them. A frame's program counter is the instruction it runs next, or the send or
-signal it stopped at, and a machine frame is the interpreter's word for word
-wherever the collector sees it, so one stretch rule serves the interpreter,
-baseline and optimized code alike. The stretches cost nothing at run time, where
+signal it stopped at, and a machine frame the pre-pass reads is the
+interpreter's word for word, one of baseline code always and one of optimized
+code once an exit has written it, while one that stands is traced by its
+description; so one stretch rule serves the interpreter, baseline and optimized
+code alike. The stretches cost nothing at run time, where
 a nil at each evaluation's end would be a store per register at every
 conditional's join and every turn of a loop, and the dead set is computed once
 per program counter and question (`RegisterSets`). The leftover analysis holds
@@ -13321,8 +13323,9 @@ of every frame an observer sees.
 
 ### Safepoints and the depth limit
 
-- **A poll writes nothing back.** Only the cold path of a poll that found
-  a request spills the registers its code caches and takes the exit;
+- **A poll writes nothing back.** Nor does the way out of one that found a
+  request: the exit stub saves the machine registers, and whoever serves
+  the request reads each value where the poll left it;
   receiver and arguments may travel into a callee in machine registers,
   as Cog passes up to two (`numRegArgs`, `cogitX64SysV.c:2819`), the
   callee storing them only where it needs them.
@@ -14566,15 +14569,16 @@ whose receivers the caches recorded is a type-case of inlined callees, an
 accessor, a quick method, `==`, `class`, a `SmallInteger` operation and an
 `Array`'s or a `ByteArray`'s indexed access are nodes, a block is compiled with
 its home and never created where nothing lets it escape, every inlined scope
-lies in the physical frame where the interpreter would push its activation, and
-an exit writes the scopes as activations and makes the blocks it finds live; the
-recompilee is found by walking up the stack, and a copy is freed when anything
-it inlined changes. Three decisions made with the user on 2026-11-07 are each
-stated where they apply: an inlined scope lies at the interpreter's position, a
-block nothing lets escape is eliminated, and the type-cases' arms and
-fall-through. Measured in "What inlining moved": -34.0% on the geometric mean of
-the twenty-seven sources against `master`, and the `do:` blocks' elimination
-with the walk's rule for homes -6.1% and -6.3% more in two sittings. **Code:**
+is numbered in the physical frame from where the interpreter would push its
+activation, and an exit writes the scopes there as activations and makes the
+blocks it finds live; the recompilee is found by walking up the stack, and a
+copy is freed when anything it inlined changes. Three decisions made with the
+user on 2026-11-07 are each stated where they apply: an inlined scope has the
+interpreter's position, a block nothing lets escape is eliminated, and the
+type-cases' arms and fall-through. Measured in "What inlining moved": -34.0% on
+the geometric mean of the twenty-seven sources against `master`, and the `do:`
+blocks' elimination with the walk's rule for homes -6.1% and -6.3% more in two
+sittings. **Code:**
 in `crates/ns-runtime/src/jit/optimizing/`, `tree.rs` (the snapshot tree),
 `plan.rs` (the plan, the cost model and limits, the escape analysis), `build.rs`
 (`build_inlined`, the scopes' layout, the always-inlined nodes,
@@ -16781,8 +16785,11 @@ optimized one; those no frame needs are overwritten with the dead word in every
 build, since an exit later takes both as they lie (`Heap::stand`). Any other
 unlisted word of an optimized frame is stale after the collection and read by
 nobody: `materialize::rebuild` writes every register the description names and
-drops every other. A debug build's maps name each of them among the words of no
-use, so that code which reads one all the same finds no handle.
+drops every other. A debug build's maps name the registers blocks share, which
+the code finds by their numbers, among the words of no use where no list names
+them (`standing::undescribed`), so that code which reads one all the same finds
+no handle; a value's slot they leave out, which the allocation's replay holds
+the code to.
 
 A register that stands for a block the code never made has no word: the
 description names the block there, and the exit writes the block it makes into

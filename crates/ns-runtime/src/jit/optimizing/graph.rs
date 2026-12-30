@@ -229,14 +229,16 @@ pub(crate) struct FloatClaim {
     pub(crate) float: ValueId,
 }
 
-/// One scope of a graph, where it lies in the physical frame
-/// (`docs/design/execution.md`, "Inlining"): its register `r` is the
-/// physical frame's register `offset + r`, so that every frame word is the
-/// one the interpreter's activation of it would hold, its header among
-/// them. An inlined scope's receiver and current class are bindings of
-/// their two header words (`HeaderBinding`), which every interrupt point
-/// inside it writes back like any register's; its other header words are
-/// the exit's to write, and no node reads or writes them.
+/// One scope of a graph, and how its registers are numbered in the physical
+/// frame (`docs/design/execution.md`, "Inlining"): its register `r` is the
+/// physical frame's register `offset + r`, the number the interpreter's
+/// activation of it would give the word, its header's among them. The
+/// numbers name values in the descriptions; the running code keeps no word
+/// for them, and only an exit writes the words they stand for. An inlined
+/// scope's receiver and current class are bindings of their two header
+/// words (`HeaderBinding`), which the interrupt points inside it describe
+/// like any register's; its other header words the exit computes, and no
+/// node reads or writes them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GraphScope {
     pub(crate) code_id: CodeId,
@@ -966,10 +968,9 @@ pub(crate) enum Node {
     FloatConstant { value: ValueId, bits: u64 },
     /// A block the compile never creates (`plan::BlockPlan::Eliminated`):
     /// a value no machine code reads -- every use of it is an inlined
-    /// `value` send of it or a move -- whose frame words hold `nil` until
-    /// an exit that finds it live makes the closure and writes it into
-    /// every register the interrupt point says holds it
-    /// (`jit::materialize`). Emitted as `nil`.
+    /// `value` send of it or a move. An exit that finds it live makes the
+    /// closure and writes it into every register the interrupt point says
+    /// holds it (`jit::materialize`). Emitted as `nil`.
     EliminatedBlock { value: ValueId, block: EliminatedId },
 }
 
