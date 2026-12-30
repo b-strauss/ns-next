@@ -93,6 +93,13 @@ below that applies:
     subagent does not know unless the brief says it. A reviewer's brief asks
     of every fix whether it fixes the cause or only the place, and calls a
     fix of the place alone Important.
+12. **No process outlives its work.** A test binary, a program or a loop
+    over seeds that a subagent starts itself, outside `cargo xtask gates`,
+    runs under a limit of its own, `timeout --kill-after=10 <seconds>`, about
+    ten times what it should take: when a command is moved to the background
+    or its shell ends, what it started runs on, and nothing else stops it.
+    Before the subagent reports, it lists the processes it started that still
+    run, those whose parent is gone too, and ends them, its own only.
 
 ## One committing agent at a time
 
@@ -118,6 +125,9 @@ Never wait on a notification alone. When a subagent reports that it stopped
 with background work running, or has been quiet for a while, check `git log`,
 its report file and `ListAgents`. If the work is committed and the report
 complete, stop the agent and continue. Wait only in bounded stretches.
+After an agent has finished or was stopped, look for processes of its work
+that still run, by path and start time, and end them: one ran for a day
+before the user noticed it (2026-12-30).
 
 ## When a fix is reported
 
