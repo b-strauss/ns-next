@@ -23076,8 +23076,9 @@ mod standing_frames {
 
     ns_runtime::for_each_lowering! {
         /// The home of a block that runs far below it is walked to once: the
-        /// variables of every further stop read as many frames nine thousand deep
-        /// as twenty deep, whether the home stands in machine code or is the
+        /// variables of every further stop, and every further step out, which the
+        /// block's next run stops, read as many frames nine thousand deep as
+        /// twenty deep, whether the home stands in machine code or is the
         /// interpreter's.
         // spec: vm.machine.standing-frames
         fn the_home_of_a_block_far_below_is_walked_to_once(lowering) {
@@ -23087,10 +23088,14 @@ mod standing_frames {
                 continue_stopped(remote);
                 expect_breakpoint_stop(remote);
             };
+            let steps_out: fn(&DebugRemote) = |remote| {
+                remote.send(Command::StepOut);
+                assert!(matches!(remote.next_event(EVENT_TIMEOUT), Some(Event::Continued)));
+                expect_breakpoint_stop(remote);
+            };
             for optimizes in [true, false] {
                 for stopped_in_home in [false, true] {
-                    {
-                        let agent = shows;
+                    for agent in [shows, steps_out] {
                         let mode = (lowering, optimizes, stopped_in_home);
                         let read = |selector| {
                             [1, 5, 20].map(|turns| {

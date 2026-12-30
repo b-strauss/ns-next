@@ -166,7 +166,8 @@ pub(crate) struct Stepping {
     /// frame, its creator, when the step was taken in a block the
     /// compiler lowered inline: the receiver's `ifTrue:` that runs a
     /// fallback block, with their positions while they run. They are on
-    /// the stack already, so none of them is a push of the step's; each
+    /// the stack already, so none of them is a push of a step into's, the
+    /// only one they are noted for; each
     /// goes from the list once the top lies below it, so that a frame the
     /// stepping frame pushes later at its offset is one.
     between: Vec<(Holder, Option<StackPosition>)>,
@@ -823,7 +824,10 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: ScopeCursor<'gc>) -> Opt
         });
     }
     let creator = creator_of(mutator, taken_in)?;
-    let callee = callee_of(mutator, taken_in, creator)?;
+    // The block may run again before the step has stopped anywhere else, and
+    // stop there.
+    held::keep_makers_found(mutator, taken_in);
+    let callee = held::called_by(mutator, creator, taken_in)?;
     let (creator_code, _, creator_metadata) = body_of(mutator, creator);
     let waiting_at = index_of(mutator, creator);
     if !took_closure(
@@ -994,25 +998,6 @@ fn made_by(code: &CompiledCode, index: u32) -> Option<Rc<CompiledCode>> {
         Instruction::MakeClosure { code: made, .. } => Some(made),
         _ => None,
     }
-}
-
-/// The frame directly above `creator` walking down the senders of
-/// `frame`, through the suspended ones -- `frame` itself when `creator` is
-/// its sender: the callee of the send `creator` stands at, within which
-/// `frame` runs. `None` when `creator` is not met.
-fn callee_of<'gc>(
-    mutator: &mut Mutator<'gc>,
-    frame: ScopeCursor<'gc>,
-    creator: ScopeCursor<'gc>,
-) -> Option<ScopeCursor<'gc>> {
-    let mut above = frame;
-    while let Some(sender) = held::sender(mutator, above) {
-        if sender.is_at(creator) {
-            return Some(above);
-        }
-        above = sender;
-    }
-    None
 }
 
 /// Whether the send whose callee is `callee` took the closure `frame`
@@ -2514,8 +2499,8 @@ pub(crate) fn rename(
 /// `stepping_frame` finds, flooded unless the step goes out -- or for a
 /// step out that leaves an inlined form, `passed`, flooded but for the
 /// form's own blocks -- its return point set, and the request held for a
-/// step into; the frames from `top` down to it are there already, none of
-/// them a push of the step's. A smart step into's flood leaves out the
+/// step into, for which the frames from `top` down to it are there already,
+/// none of them a push of the step's. A smart step into's flood leaves out the
 /// statement starts of its `statement`. The caller settles the table.
 fn start<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -2530,7 +2515,11 @@ fn start<'gc>(
     // a suspended frame first.
     mutator.stepping = Some(Box::new(Stepping::new(action, returned)));
     let (frame, body) = stepping_frame(mutator, taken_in);
-    let between = frames_between(mutator, top, frame);
+    // Only a step into asks what is a push of its own.
+    let between = match action {
+        StepAction::Into => frames_between(mutator, top, frame),
+        StepAction::Over | StepAction::Out => Vec::new(),
+    };
     if let Some(stepping) = &mut mutator.stepping {
         stepping.frame = frame;
         stepping.between = between;

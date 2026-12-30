@@ -17153,7 +17153,9 @@ program goes on in the code its frames stand in:
   frame that frame. Neither sets a frame apart, but for a value shown that is a
   block the code never made. The frames a block was made in are walked to once,
   for its variables or an evaluation: each keeps a record from then on, by which
-  the next stop finds it, however many stand between
+  the next stop finds it, however many stand between. So does the frame the
+  home's call entered, which a step out asks for (`held::called_by`), and a
+  stretch the home does not stand in is passed at once
   (`the_home_of_a_block_far_below_is_walked_to_once`).
 - **A frame that is written is set apart.** An evaluation in it, a variable set,
   a value that must be an object though the code never made it, and a store of

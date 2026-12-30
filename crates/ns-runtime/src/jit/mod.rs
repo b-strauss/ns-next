@@ -149,6 +149,17 @@ pub(crate) mod held {
 
     pub(crate) fn keep_makers_found<'gc>(_mutator: &mut Mutator<'gc>, _scope: ScopeCursor<'gc>) {}
 
+    pub(crate) fn called_by<'gc>(
+        mutator: &mut Mutator<'gc>,
+        waiting: ScopeCursor<'gc>,
+        inner: ScopeCursor<'gc>,
+    ) -> Option<ScopeCursor<'gc>> {
+        let scopes = std::iter::successors(Some(inner), |scope| scope.sender(&mutator.heap));
+        scopes
+            .take_while(|scope| !scope.is_at(waiting))
+            .find(|scope| (scope.sender(&mutator.heap)).is_some_and(|sender| sender.is_at(waiting)))
+    }
+
     pub(crate) fn shown<'gc>(
         mutator: &mut Mutator<'gc>,
         scope: ScopeCursor<'gc>,

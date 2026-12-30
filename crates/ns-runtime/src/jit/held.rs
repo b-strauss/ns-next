@@ -730,11 +730,7 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
         return false;
     };
     let registers = record.registers;
-    let return_address = mutator.jit.zone_address() + u64::from(record.original.0);
-    let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
-        unreachable!("internal: a frame that stands is returned into in an installed body");
-    };
-    let step = step_of(mutator, registers, return_address, call, true);
+    let step = step_to_record(mutator, record);
     let described = described_at(mutator, index, &step.frame);
     // The frame may be another, above the one with the record.
     if !described.has_scope_at(registers, frame) {
@@ -742,6 +738,42 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     }
     read_step(mutator, index, step, described);
     true
+}
+
+/// The step that comes to the frame `record` is of.
+fn step_to_record(mutator: &Mutator<'_>, record: &LeavingFrame) -> Step {
+    let return_address = mutator.jit.zone_address() + u64::from(record.original.0);
+    let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
+        unreachable!("internal: a frame that stands is returned into in an installed body");
+    };
+    step_of(mutator, record.registers, return_address, call, true)
+}
+
+/// Reads the frame of the stretch at `index` that `step`, one to its record,
+/// comes to, unless it is read; answers where it lies.
+fn read_with_record(mutator: &mut Mutator<'_>, index: usize, step: Step) -> PhysicalFrame {
+    let header = step.next.header;
+    let read = &mutator.jit.held[index].read;
+    if !read.frames.contains_key(&header.into()) {
+        let described = described_at(mutator, index, &step.frame);
+        read_step(mutator, index, step, described);
+    }
+    header
+}
+
+/// Reads the outermost frame of the stretch at `index`, at its record where it
+/// has one; answers where it lies.
+fn read_outermost(mutator: &mut Mutator<'_>, index: usize) -> PhysicalFrame {
+    let held = &mutator.jit.held[index];
+    if let Some(record) = held.leaving.get(held.entry) {
+        let step = step_to_record(mutator, record);
+        return read_with_record(mutator, index, step);
+    }
+    read_all_down_to(mutator, index, None);
+    let Some((_, outermost)) = mutator.jit.held[index].read.frames.first_key_value() else {
+        unreachable!("internal: a stretch has a frame");
+    };
+    outermost.itself.header
 }
 
 /// How many stretches are held, and the interpreter's frame above the innermost.
@@ -1001,22 +1033,26 @@ pub(crate) fn opened<'gc>(
     let code = scope.code(&mutator.heap);
     let program_counter = scope.program_counter(&mutator.heap);
     // Where the scope it inlined begins, or the callee it waits for.
-    let further_in = {
-        let described = &mutator.jit.held[index].read.read_at(frame).described;
-        let mut above = None;
-        let mut found = None;
-        for each in described.scopes() {
-            if each.number() == own {
-                found = above.map(|above: u16| above - each.offset());
-            }
-            above = Some(each.offset());
-        }
-        found
-    };
-    let until = further_in
+    let described = &mutator.jit.held[index].read.read_at(frame).described;
+    let until = inlined_by(described, own)
+        .map(|(_, further_in)| further_in)
         .unwrap_or_else(|| super::materialize::callee_of_call(&code, program_counter, 0).start);
     (mutator.heap).nil_tainted_of_standing(object, &code, program_counter, until);
     object
+}
+
+/// The number of the scope the one numbered `own` inlined at the call where
+/// `described` has it stand, and how far its registers lie above that one's;
+/// `None` where that call entered a frame.
+fn inlined_by(described: &Described, own: u16) -> Option<(u16, u16)> {
+    let mut above = None;
+    for each in described.scopes() {
+        if each.number() == own {
+            return above.map(|(number, offset): (u16, u16)| (number, offset - each.offset()));
+        }
+        above = Some((each.number(), each.offset()));
+    }
+    None
 }
 
 /// The scopes the block of `scope`, one that was read, was made in: that one, the
@@ -1074,6 +1110,99 @@ pub(crate) fn keep_makers_found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCur
             kept_of_read(mutator, index, frame);
         }
     }
+}
+
+/// The scope that `waiting`, one that waits at a call, called, within which
+/// `inner` runs: `inner` itself, or the one of those it returns to in turn that
+/// returns to `waiting`. `None` where none does.
+///
+/// A stretch that `waiting` does not stand in is passed at once. The frame
+/// found keeps a record, as those a block was made in do (`keep_makers_found`),
+/// so that whoever asks again while `waiting` waits at that call walks nothing,
+/// however many frames stand between.
+pub(crate) fn called_by<'gc>(
+    mutator: &mut Mutator<'gc>,
+    waiting: ScopeCursor<'gc>,
+    inner: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    let place = standing_place(mutator, waiting);
+    let mut above = inner;
+    let mut stands_in = (above.name()).and_then(|name| index_holding(mutator, name.frame()));
+    // The stretch whose outermost frame, which the run loop pushed, `above` is:
+    // its header says what it returns to.
+    let mut pushed = None;
+    loop {
+        if let Some(index) = stands_in {
+            if let Some((_, frame)) = place.filter(|(holding, _)| *holding == index) {
+                if let Some(pushed) = pushed {
+                    above = keep_outermost(mutator, pushed);
+                }
+                return called_in_stretch(mutator, (index, frame), waiting, above);
+            }
+            let held = &mutator.jit.held[index];
+            above = ScopeCursor::standing(held.below());
+            pushed = matches!(held.entered, EnteredBy::APush(_)).then_some(index);
+            if pushed.is_none() && above.is_at(waiting) {
+                return Some(keep_outermost(mutator, index));
+            }
+        }
+        stands_in = (above.name()).and_then(|name| index_below(mutator, name.frame()));
+        if stands_in.is_none() {
+            let sender = above.sender(&mutator.heap)?;
+            if sender.is_at(waiting) {
+                return Some(pushed.map_or(above, |index| keep_outermost(mutator, index)));
+            }
+            above = sender;
+            pushed = None;
+        }
+    }
+}
+
+/// `called_by` for `waiting` in the frame at `frame` of the stretch at `index`,
+/// which `inner` stands in as well, or right above.
+fn called_in_stretch<'gc>(
+    mutator: &mut Mutator<'gc>,
+    (index, frame): (usize, PhysicalFrame),
+    waiting: ScopeCursor<'gc>,
+    inner: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    let read = mutator.jit.held[index].read.read_at(frame);
+    let registers = read.itself.registers;
+    if let Some((number, _)) = inlined_by(&read.described, number_in_copy(waiting)) {
+        let inlined = RunningScope::inlined(frame, number);
+        return Some(ScopeCursor::running(&mutator.heap, inlined));
+    }
+    // The next above with a record is the one called, if that one was asked for
+    // before.
+    let next = (mutator.jit.held[index].leaving.from(registers))
+        .find(|record| record.registers != registers)
+        .map(|record| step_to_record(mutator, record));
+    if let Some(step) = next {
+        let next = read_with_record(mutator, index, step);
+        if read_caller_of(mutator, index, Some(next)) == Some(frame) {
+            let next = RunningScope::own_of(next);
+            return Some(ScopeCursor::running(&mutator.heap, next));
+        }
+    }
+    let mut above = inner;
+    while let Some(sender) = sender(mutator, above) {
+        if sender.is_at(waiting) {
+            if let Some((index, frame)) = standing_place(mutator, above) {
+                kept_of_read(mutator, index, frame);
+            }
+            return Some(above);
+        }
+        above = sender;
+    }
+    None
+}
+
+/// The own scope of the outermost frame of the stretch at `index`, which keeps a
+/// record from here on.
+fn keep_outermost<'gc>(mutator: &mut Mutator<'gc>, index: usize) -> ScopeCursor<'gc> {
+    let outermost = read_outermost(mutator, index);
+    kept_of_read(mutator, index, outermost);
+    ScopeCursor::running(&mutator.heap, RunningScope::own_of(outermost))
 }
 
 /// Has the running scope of `frame`, where it stands in optimized code, set
@@ -1398,10 +1527,7 @@ pub(crate) fn scope_above<'gc>(
         below(held) == physical && matches!(held.entered, EnteredBy::ACall { .. })
     });
     if called {
-        read_all_down_to(mutator, index, None);
-        let (_, outermost) = mutator.jit.held[index].read.frames.first_key_value()?;
-        let outermost = outermost.itself.header;
-        let outermost = RunningScope::own_of(outermost);
+        let outermost = RunningScope::own_of(read_outermost(mutator, index));
         return Some(ScopeCursor::running(&mutator.heap, outermost));
     }
     ScopeCursor::of_running_frame(&mutator.heap, frame)?.interpreted_above(&mutator.heap)
