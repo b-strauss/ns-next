@@ -242,6 +242,9 @@ mod standing_tests;
 pub(crate) mod stubs;
 #[cfg(ns_jit)]
 pub(crate) mod targets;
+#[cfg(all(test, ns_jit, debug_assertions))]
+#[path = "../../tests/support/unattended.rs"]
+mod unattended;
 pub(crate) mod zone;
 
 use std::cell::{Cell, RefCell};

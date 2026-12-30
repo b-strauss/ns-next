@@ -17,6 +17,7 @@ use indoc::indoc;
 use super::Tier;
 use super::leaving::AtSafepoint;
 use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
+use super::unattended::leave_unattended;
 
 /// `outer:` calls `inner:`, too heavy to inline, whose loop inlines `twice:`
 /// and notes each turn it ends, and calls `twice:` itself afterwards.
@@ -438,6 +439,7 @@ fn evaluated(lowering: Lowering, hook: fn(&mut Mutator<'_>)) -> (Vec<Event>, i64
                 if answered {
                     control.send(Command::Continue);
                     while !matches!(events.next_event(PATIENCE), Some(Event::Continued) | None) {}
+                    leave_unattended(|command| control.send(command));
                     return heard;
                 }
             }

@@ -10,6 +10,9 @@
 #![cfg(ns_jit)]
 
 mod support;
+#[cfg(debug_assertions)]
+#[path = "support/unattended.rs"]
+mod unattended;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +24,8 @@ use ns_runtime::{
     StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter,
     TraceSettings, TraceSink, ValueKind,
 };
+#[cfg(debug_assertions)]
+use unattended::attach_unattended;
 
 /// How often each program is sent `run`: its bodies compiled at the second
 /// at the latest.
@@ -188,7 +193,8 @@ fn answers_noting(
         }
     }
     #[cfg(debug_assertions)]
-    let _attached = (setting == Some(Setting::Attached)).then(|| interpreter.attach_debugger());
+    let _attached =
+        (setting == Some(Setting::Attached)).then(|| attach_unattended(&mut interpreter));
     if let Some(refusals) = refusals {
         interpreter.set_trace(
             TraceSettings {

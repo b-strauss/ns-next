@@ -20,6 +20,7 @@ use ns_runtime::{
     Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
     TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
+use unattended::attach_unattended;
 
 /// A sink that keeps every event it receives where the test reads it.
 struct Collector(Rc<RefCell<Vec<TraceEvent>>>);
@@ -1128,7 +1129,7 @@ fn a_patched_body_is_traced_deferred() {
     let mut remote: Option<DebugRemote> = None;
     let events = traced_spending(HOT_LOOP, &[TraceCategory::Optimize], |interpreter| {
         hot_loop_stress_off(interpreter);
-        let attached = interpreter.attach_debugger();
+        let attached = attach_unattended(interpreter);
         let offset = HOT_LOOP
             .find("^0].")
             .expect("the statement no turn reaches");
@@ -1540,7 +1541,7 @@ fn a_breakpoint_on_a_compiled_body_is_traced_freeing_it() {
             interpreter.set_optimization_budget(i64::MAX);
         },
         |interpreter| {
-            let attached = interpreter.attach_debugger();
+            let attached = attach_unattended(interpreter);
             let offset = HOT_LOOP
                 .find("^0].")
                 .expect("the statement no turn reaches");
@@ -2252,7 +2253,7 @@ fn a_freed_copy_is_traced_with_its_key() {
             #[cfg(debug_assertions)]
             interpreter.set_stress(StressMode::CompactCode, false);
             // Before the run: attaching frees every copy there is.
-            remote.replace(Some(interpreter.attach_debugger()));
+            remote.replace(Some(attach_unattended(interpreter)));
         },
         |_| {
             let offset = HOT_LOOP
@@ -2309,7 +2310,7 @@ fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
             interpreter.set_stress(StressMode::CompactCode, false);
         },
         |interpreter| {
-            remote = Some(interpreter.attach_debugger());
+            remote = Some(attach_unattended(interpreter));
             false
         },
     );
@@ -3611,3 +3612,5 @@ fn every_factory_body_is_described() {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

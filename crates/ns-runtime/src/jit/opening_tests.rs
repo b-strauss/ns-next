@@ -6,6 +6,7 @@
 use super::leaving_tests::body;
 use super::optimizing::split::random_ways::RandomWays;
 use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
+use super::unattended::attach_unattended;
 use crate::debugger::{evaluation, stack::StackFrame};
 use crate::heap::walk::{RunningScope, ScopeCursor};
 use crate::interpreter::Mutator;
@@ -244,14 +245,7 @@ fn run_opened(
         .interpreter
         .set_stress(StressMode::SuspendFrames, false);
     // Under one, every variable is kept.
-    let debugger = subject.interpreter.attach_debugger();
-    // Nobody serves a stop, and an error no program handles would make one.
-    debugger.send(crate::debugger::Command::SetExceptionBreakpoints {
-        uncaught: false,
-        caught: false,
-        halt: false,
-        classes: Vec::new(),
-    });
+    let _debugger = attach_unattended(&mut subject.interpreter);
     subject
         .interpreter
         .set_jit_enabled(run_by != RunBy::Interpreter);
@@ -560,7 +554,7 @@ crate::for_each_lowering! {
             let expected = interpreted.send("run:", 5).answer;
             let mut subject = Subject::new(&source, lowering, true);
             subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-            let _debugger = subject.interpreter.attach_debugger();
+            let _debugger = attach_unattended(&mut subject.interpreter);
             subject.warm("run:", 5, expected);
             DOWN.set(Some(body(&mut subject, "down:")));
             (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(open_down));
@@ -641,14 +635,7 @@ crate::for_each_lowering! {
             let _limit = limit.map(crate::jit::optimizing::plan::SplitUpTo::new);
             let mut subject = Subject::new(LOOPS_WITHOUT_A_BLOCK, lowering, true);
             subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-            let debugger = subject.interpreter.attach_debugger();
-            // Nobody serves a stop, which an error no program handles makes.
-            debugger.send(crate::debugger::Command::SetExceptionBreakpoints {
-                uncaught: false,
-                caught: false,
-                halt: false,
-                classes: Vec::new(),
-            });
+            let _debugger = attach_unattended(&mut subject.interpreter);
             let blocks = subject.interpreter.enter(|mutator| {
                 let class = mutator.builtin_class(crate::BuiltinClass::Array);
                 let blocks = mutator.heap.allocate_array(class, &[Value::nil()]);

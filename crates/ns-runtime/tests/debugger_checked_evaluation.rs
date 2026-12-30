@@ -13,9 +13,12 @@ use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
     Root, StopReason, StressMode, Symbol, ValueKind,
 };
+use unattended::leave_unattended;
 
 /// The allocator every integration test binary declares.
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// How long the agent waits for an event before it fails the test: long
 /// enough for a debug build under a loaded machine.
@@ -183,6 +186,7 @@ fn served_at_a_stop_in<T: Send + 'static>(
         if continued {
             remote.send(Command::Continue);
             assert!(matches!(next(&remote), Event::Continued));
+            leave_unattended(|command| remote.send(command));
         } else {
             remote.send(Command::Terminate);
         }

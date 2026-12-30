@@ -5,6 +5,8 @@
 #![cfg(ns_jit)]
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,6 +20,7 @@ use ns_runtime::{
     HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, SourceOrigin, StressMode,
     Symbol, Value, ValueKind,
 };
+use unattended::attach_unattended;
 
 /// The budget every body is armed with, in instructions.
 const BUDGET: i64 = 5_000;
@@ -575,7 +578,7 @@ ns_runtime::for_each_lowering! {
         }
         // A debugger attached keeps every variable and is asked at each stop.
         let mut subject = Subject::new(A_RECURSION_WHOSE_INNERMOST_TURNS, lowering);
-        let _remote = subject.interpreter.attach_debugger();
+        let _remote = attach_unattended(&mut subject.interpreter);
         assert_eq!(subject.send("run", &[]), [expected.as_str()], "a debugger");
         #[cfg(debug_assertions)]
         for mode in [

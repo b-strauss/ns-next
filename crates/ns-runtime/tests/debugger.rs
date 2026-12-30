@@ -28,6 +28,7 @@ use ns_runtime::{
     MethodSide, ReturnedValue, Root, StopReason, StressMode, Symbol, ValueDescription, ValueKind,
     Variable, VariableValue,
 };
+use unattended::{attach_unattended, leave_unattended};
 
 /// How long the remote's thread waits for an event before it fails the
 /// test: long enough for a debug build under a loaded machine.
@@ -298,6 +299,7 @@ fn a_remote_split_in_two_serves_from_two_threads() {
             Ok(Event::Continued) => {}
             other => panic!("the confirmation of the continue was expected, not {other:?}"),
         }
+        leave_unattended(|command| continuing.send(command));
         // Held until the run ended, so that its end is not taken for the
         // control's departure.
         continuing
@@ -553,6 +555,7 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
         }
         expect_paused(&remote);
         continue_stopped(&remote);
+        leave_unattended(|command| remote.send(command));
         remote
     });
     let count = expect_ok(run(&mut interpreter, &instance), "the next run");
@@ -570,6 +573,7 @@ fn a_command_queued_between_runs_is_refused() {
     remote.send(Command::WHOLE_STACK);
     remote.send(Command::FrameCode { frame: 0 });
     remote.send(Command::Terminate);
+    leave_unattended(|command| remote.send(command));
     let count = expect_ok(run(&mut interpreter, &instance), "the run");
     assert_eq!(small_integer(&mut interpreter, &count), 100_000);
     for expected in ["StackTrace", "FrameCode", "Terminate"] {
@@ -24005,7 +24009,7 @@ mod standing_frames {
                     interpreter.set_stress(StressMode::CompileEarly, true);
                     interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
                 }
-                let _remote = interpreter.attach_debugger();
+                let _remote = attach_unattended(&mut interpreter);
                 for _ in 0..30 {
                     let warm = interpreter.send(&instance, Symbol::intern("runWarm"), &[]);
                     expect_ok(warm, "warm");
@@ -24021,3 +24025,5 @@ mod standing_frames {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

@@ -780,7 +780,12 @@ every nextest profile, the generated ones included (`slow-timeout` in
 else does, and a process ran for a day there once. The limit is three times the
 longest test of any profile on the slowest platform, so that it ends only what
 hangs; the editor's work sweep and the checks of generated programs, whose length
-is what they are asked for, have longer ones of their own.
+is what they are asked for, have longer ones of their own. It is nextest
+that ends the test, so a nextest killed alone leaves the test running. What makes a debugger
+test hang is that a debugger attached stops the program at every error it does
+not handle and waits there: a test whose agent does not answer every stop until
+the run ended leaves it through `crates/ns-runtime/tests/support/unattended.rs`,
+which asks for no such stop.
 
 Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
 the stress gate's time on the development machine;
@@ -844,8 +849,8 @@ the slowest runner, ends its process, written down first with the line that
 repeats it, since nothing else stops what runs it. After such an end, or a crash,
 the gate goes on with the programs after the ones begun, at most three times a
 build, and fails at its end. The checks look once a second whether the gate that
-started them still runs, by a lock it holds, and end with it. Every check draws its stress modes itself, so the groups run under
-none, and `stress` runs the fixed seeds as it runs every test. Whoever changes
+started them still runs, by a lock it holds, and end with it. Every check draws
+its stress modes itself, so the groups run under none, and `stress` runs the fixed seeds as it runs every test. Whoever changes
 the JIT, the debugger, the collector or the compiler runs the group before the
 review (the skill `generating-test-inputs`), a large change once with a higher
 number, and every night does on each platform (below); a pull request has no job

@@ -13,6 +13,7 @@ use super::optimizing::plan::{Limits, SplitUpTo, plan, plan_with};
 use super::optimizing::verify::{VerifyError, verify};
 use super::optimizing::{Speculation, compile_tree, tree_of_run, tree_of_run_within};
 use super::standing_tests::{Subject, a_stress_mode_is_on};
+use super::unattended::attach_unattended;
 use crate::bytecode::CompiledCode;
 use crate::{Lowering, StressMode};
 use indoc::indoc;
@@ -131,7 +132,7 @@ crate::for_each_lowering! {
         for (limit, warm) in [(2_000, true), (2_000, false), (0, true), (0, false)] {
             let _limit = SplitUpTo::new(limit);
             let mut subject = looping(NOTHING_MADE, lowering);
-            let _debugger = subject.interpreter.attach_debugger();
+            let _debugger = attach_unattended(&mut subject.interpreter);
             if warm {
                 subject.warm("run:", 3, expected);
             } else {

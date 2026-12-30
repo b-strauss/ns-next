@@ -14,6 +14,7 @@ use ns_runtime::{
     Command, Event, HostResult, HostSignal, Interpreter, Root, SourceOrigin, StopReason, Symbol,
     TraceCategories, TraceCategory, TraceEvent, TraceFilter, TraceSink,
 };
+use unattended::leave_unattended;
 
 /// A sink that keeps every listing it receives where the test reads it.
 struct Collector(Rc<RefCell<Vec<Listing>>>);
@@ -321,6 +322,7 @@ fn the_debuggers_metadata_compile_prints_nothing() {
             Some(Event::Continued) => {}
             other => panic!("the confirmation of the continue was expected, not {other:?}"),
         }
+        leave_unattended(|command| remote.send(command));
         remote
     });
     expect_ok(
@@ -1155,3 +1157,5 @@ mod code {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

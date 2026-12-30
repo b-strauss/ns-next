@@ -21,6 +21,7 @@ use ns_runtime::{
     Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
     TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
+use unattended::leave_unattended;
 
 /// A sink that keeps every event and listing it receives where the test
 /// reads them.
@@ -664,6 +665,8 @@ fn machine_code_is_alike_with_the_profile() {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// A polymorphic site whose miss entered a slot's getter for one receiver
 /// and, at the next send, refuses another's push at the refusing stub its
@@ -1059,6 +1062,7 @@ fn a_debugger_evaluation_counts_nothing() {
         let unchecked = evaluated(&remote, "self twice: 4", false);
         remote.send(Command::Continue);
         assert!(matches!(next(), Event::Continued));
+        leave_unattended(|command| remote.send(command));
         // Held until the run ended, so that the run does not take the
         // remote's departure for a detach.
         (remote, checked, unchecked)
@@ -1270,6 +1274,7 @@ fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
                 other => panic!("an event of the run was expected, not {other:?}"),
             }
         }
+        leave_unattended(|command| remote.send(command));
         // Held until the run ended, so that the run does not take the
         // remote's departure for a detach.
         (remote, logged, stops)

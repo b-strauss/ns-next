@@ -1366,6 +1366,8 @@ ns-runtime jit::inlining_tests::a_value_s_registers_are_held_to_its_first
 ns-runtime jit::integer_operations::tests::every_integer_row_has_its_operation_and_its_stub
 ns-runtime jit::macro_assembler::encoding_tests::an_abi_s_stack_slot_is_its_encoder_s
 ns-runtime jit::macro_assembler::encoding_tests::an_encoding_encodes_as_its_encoder
+ns-runtime jit::opening_tests::generated_runs::a_failure_is_told_from_another_but_for_its_numbers
+ns-runtime jit::opening_tests::generated_runs::a_repeating_line_names_every_variable_that_changes_a_run
 ns-runtime jit::optimizing::allocate::tests::a_back_edge_s_raw_copies_are_made_at_once
 ns-runtime jit::optimizing::allocate::tests::a_cycle_of_moves_goes_through_the_scratch_register
 ns-runtime jit::optimizing::allocate::tests::a_slot_is_shared_over_the_holes_of_a_value
@@ -1391,6 +1393,10 @@ ns-runtime jit::optimizing::represent::tests::a_type_case_on_a_float64_folds_to_
 ns-runtime jit::optimizing::represent::tests::a_type_case_whose_float_arm_lies_behind_it_is_kept
 ns-runtime jit::optimizing::represent::tests::a_way_into_a_loop_that_returns_elsewhere_converts_in_a_block_of_its_own
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_crosses_threads
+ns-runtime jit::optimizing::split::tests::a_layout_grows_with_its_makings
+ns-runtime jit::optimizing::split::tests::a_scope_splits_up_to_the_limit_and_no_further
+ns-runtime jit::optimizing::split::tests::a_way_that_shares_never_returns_to_the_one_that_does_not
+ns-runtime jit::optimizing::split::tests::only_what_follows_a_making_is_laid_out_again
 ns-runtime jit::optimizing::tests::a_frame_whose_calls_arguments_end_past_the_last_word_is_refused
 ns-runtime jit::optimizing::tries::tests::the_bindings_are_those_a_map_of_their_registers_holds
 ns-runtime jit::optimizing::tries::tests::the_sets_are_those_a_tree_of_their_values_holds
@@ -1569,7 +1575,8 @@ ns-runtime::debugger a_mark_past_index_99_is_read
 ns-runtime::element_access an_element_access_answers_what_it_was_made_of
 ns-runtime::frame_walk_split only_the_walk_compares_stack_offsets
 ns-runtime::frame_walk_split the_scan_finds_a_comparison_but_not_prose_or_an_equality
-ns-runtime::generated_programs a_line_is_alike_but_for_a_resolved_future
+ns-runtime::generated_programs generated_runs::a_failure_is_told_from_another_but_for_its_numbers
+ns-runtime::generated_programs generated_runs::a_repeating_line_names_every_variable_that_changes_a_run
 ns-runtime::image a_backwards_source_span_is_a_decode_error_not_a_panic
 ns-runtime::image a_bad_magic_is_rejected
 ns-runtime::image a_clause_body_count_past_the_rows_clauses_is_refused_as_it_is_read
@@ -2742,9 +2749,12 @@ xtask::bin/xtask runtime_paths::tests::every_crate_ns_next_is_built_from_is_list
 xtask::bin/xtask runtime_paths::tests::every_line_is_its_own_trimmed_form
 xtask::bin/xtask runtime_paths::tests::the_analyzer_and_the_plugin_are_not_listed
 xtask::bin/xtask runtime_paths::tests::what_the_gates_run_is_listed
+xtask::bin/xtask runtime_programs::tests::a_call_holds_its_lock_while_it_runs
 xtask::bin/xtask runtime_programs::tests::a_call_runs_what_its_variables_name_and_else_fresh_programs
+xtask::bin/xtask runtime_programs::tests::a_check_goes_on_alone
 xtask::bin/xtask runtime_programs::tests::a_nights_platforms_run_programs_of_their_own
 xtask::bin/xtask runtime_programs::tests::a_program_that_failed_or_whose_process_died_is_named
+xtask::bin/xtask runtime_programs::tests::a_run_is_changed_by_the_runtimes_variables_alone
 xtask::bin/xtask runtime_programs::tests::the_checks_read_these_variables_and_have_this_prefix
 xtask::bin/xtask runtime_programs::tests::the_line_a_call_prints_repeats_it
 xtask::bin/xtask runtime_programs::tests::two_builds_share_the_programs_and_repeat_none

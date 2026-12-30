@@ -9,6 +9,7 @@ use indoc::indoc;
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
 use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Ran, Subject, a_stress_mode_is_on, expect_ok};
+use super::unattended::attach_unattended;
 use super::{BodyState, Tier};
 use crate::bytecode::{CompiledCode, Instruction, Literal};
 use crate::heap::ClassReference;
@@ -2195,7 +2196,7 @@ crate::for_each_lowering! {
             let mut interpreted = Subject::new(source, lowering, false);
             interpreted.interpreter.set_stress(StressMode::SuspendFrames, false);
             interpreted.interpreter.set_jit_enabled(false);
-            let _debugger = attaches.then(|| interpreted.interpreter.attach_debugger());
+            let _debugger = attaches.then(|| attach_unattended(&mut interpreted.interpreter));
             (interpreted.interpreter)
                 .enter(|mutator| mutator.jit.before_search = Some(show_as_a_debugger));
             SAID.take();
@@ -2206,7 +2207,7 @@ crate::for_each_lowering! {
             {
                 let mut subject = Subject::new(source, lowering, true);
                 subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-                let _debugger = attaches.then(|| subject.interpreter.attach_debugger());
+                let _debugger = attaches.then(|| attach_unattended(&mut subject.interpreter));
                 if source == SIGNALS_IN_A_BLOCK {
                     body(&mut subject, "signalling:").jit.refuse();
                 }
@@ -2651,7 +2652,7 @@ crate::for_each_lowering! {
                 // takes apart.
                 subject.interpreter.set_stress(StressMode::SuspendFrames, false);
                 // Under one, every variable is kept.
-                let _debugger = subject.interpreter.attach_debugger();
+                let _debugger = attach_unattended(&mut subject.interpreter);
                 subject.interpreter.set_jit_enabled(jit);
                 let made = subject.interpreter.enter(|mutator| {
                     let class = mutator.builtin_class(crate::BuiltinClass::Array);
@@ -2774,7 +2775,7 @@ crate::for_each_lowering! {
     fn a_home_far_below_is_walked_to_once(lowering) {
         let mut subject = Subject::new(A_HOME_FAR_BELOW, lowering, true);
         subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        let _debugger = subject.interpreter.attach_debugger();
+        let _debugger = attach_unattended(&mut subject.interpreter);
         let answer = |depth: i64| (6 + depth) * 1000 + 6;
         subject.warm("run:", 50, answer(50));
         for depth in [50, 10_000] {
@@ -2890,7 +2891,7 @@ crate::for_each_lowering! {
             // takes apart.
             subject.interpreter.set_stress(StressMode::SuspendFrames, false);
             // Under one, every variable is kept.
-            let _debugger = subject.interpreter.attach_debugger();
+            let _debugger = attach_unattended(&mut subject.interpreter);
             subject.interpreter.set_jit_enabled(jit);
             let blocks = subject.interpreter.enter(|mutator| {
                 let class = mutator.builtin_class(crate::BuiltinClass::Array);
@@ -2964,7 +2965,7 @@ crate::for_each_lowering! {
         // The frames are looked for on the stack, which a suspension takes
         // apart.
         subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        let _debugger = subject.interpreter.attach_debugger();
+        let _debugger = attach_unattended(&mut subject.interpreter);
         let blocks = subject.interpreter.enter(|mutator| {
             let class = mutator.builtin_class(crate::BuiltinClass::Array);
             let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);

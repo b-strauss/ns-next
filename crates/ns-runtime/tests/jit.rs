@@ -14,6 +14,7 @@ use ns_runtime::{
     MethodSide, Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory,
     TraceEvent, TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
 };
+use unattended::attach_unattended;
 
 /// A trace sink that keeps every event it receives where the test reads
 /// it.
@@ -2746,7 +2747,7 @@ ns_runtime::for_each_lowering! {
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let _remote = interpreter.attach_debugger();
+        let _remote = attach_unattended(&mut interpreter);
         assert!(interpreter.keeps_every_variable());
         let before = interpreter.jit_statistics();
         for _ in 0..3 {
@@ -16875,6 +16876,8 @@ ns_runtime::for_each_lowering! {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// `nil`, `true` and `false` compared, by `=` and by `==`, with futures
 /// whose values are `nil`, `true` and `3`, and with instances of the
