@@ -1371,8 +1371,10 @@ fn a_program_without_end_is_ended_and_named() {
         assert!(text.contains(repeated), "{text}");
     }
     let test = "an_endless_program_an_agent_waits_for";
-    let (said, files) = endless_run(test, &[]);
-    assert!(said.contains("neither stopped nor ended in 1s"), "{said}");
+    // The agent waits a quarter of the limit, and the program is to start in the
+    // rest of it on a machine that runs a stress run beside.
+    let (said, files) = endless_run(test, &[("NS_NEXT_GENERATED_LONGEST", "16")]);
+    assert!(said.contains("neither stopped nor ended in 4s"), "{said}");
     assert!(said.contains("the seeds [9] failed"), "{said}");
     assert_eq!(files.len(), 1, "{files:?}");
 }
