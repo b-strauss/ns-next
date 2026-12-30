@@ -674,13 +674,13 @@ fn unwind_at_safepoint<'gc>(
         Transfer::Next => unreachable!("internal: an unwind switches frames or exits"),
     };
     let (activation, program_counter) = (handoff.activation, handoff.program_counter);
-    *frame = FrameRegisters::of_activation(mutator, activation, program_counter);
+    *frame = FrameRegisters::of_standing(mutator, activation, program_counter);
     match owes {
         Some(at_loop_head) => {
             // Where the safepoint finds it, as a stretch leaves it.
             mutator
                 .heap
-                .activation_set_program_counter(activation, program_counter);
+                .set_walked_program_counter(activation, program_counter);
             ServedOnce::Owes { at_loop_head }
         }
         None => ServedOnce::GoesOn(AfterSafepoint::Run(None)),

@@ -23118,7 +23118,8 @@ mod standing_frames {
 
     /// `shielded`'s sender goes on with what the block it hands to `ensure:`
     /// answers, once with a call of its own and once by an instruction that
-    /// takes a number.
+    /// takes a number, and `looped`'s hands its block's answers to a loop, whose
+    /// backward jump is the next thing its machine code comes to.
     const SHIELDED: &str = indoc! {"
         class Shielded = Object new (
           | ensured ::= 0. |
@@ -23139,21 +23140,38 @@ mod standing_frames {
             sum:: sum + ([self bottom] ensure: [ensured:: ensured + 1]).
             ^self kept: sum
           )
-          public warm = (
-            30 timesRepeat: [self shielded].
-            ^0
+          each: action = (
+            | sum ::= 0. index ::= 0. |
+            [index < 3] whileTrue: [
+              sum:: sum + (action value: index).
+              index:: index + 1
+            ].
+            ^sum
           )
-          public run = (
+          looped = (
+            ^self down: 20 each: [:value | value + self bottom]
+          )
+          down: depth each: action = (
+            depth = 0 ifTrue: [^self each: action].
+            ^self down: depth - 1 each: action
+          )
+          public runShielded = (
             ^self shielded
+          )
+          public runLooped = (
+            | index ::= 0. |
+            [index < 25] whileTrue: [index:: index + 1].
+            ^self looped
           )
         ) : ()
     "};
 
-    /// Where the program of `SHIELDED` stands after the block of `shielded`
-    /// was forced to answer an evaluation's 40, or `nil`, and after each of three
-    /// steps over from there, and what it comes to.
+    /// Where the program of `SHIELDED` stands after the block of the method the
+    /// run is of was forced to answer an evaluation's 40, or `nil`, and after
+    /// each of three steps over from there, and what it comes to.
     fn forced_past_an_ensure(
         (lowering, compiles, optimizes): (Lowering, bool, bool),
+        (selector, method, hits): (&str, &'static str, u32),
         answers_nil: bool,
     ) -> (Vec<String>, String) {
         let (mut interpreter, instance, _) = compiled(SHIELDED, lowering);
@@ -23162,22 +23180,23 @@ mod standing_frames {
             interpreter.set_stress(StressMode::CompileEarly, true);
             interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
         }
-        expect_ok(
-            interpreter.send(&instance, Symbol::intern("warm"), &[]),
-            "warm",
-        );
-        let offset = line_start(SHIELDED, "^1");
-        let (places, result) = debugged_in(
-            &mut interpreter,
-            &instance,
-            |remote| set_breakpoints(remote, "Shielded", vec![offset]),
+        // The debugger's own code, compiled once it is attached: the stop is
+        // the first of the run after thirty.
+        let remote = interpreter.attach_debugger();
+        let first = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(30 * hits + 1)),
+            ..LineBreakpoint::at_offset(line_start(SHIELDED, "^1"))
+        };
+        set_line_breakpoints(&remote, "Shielded", vec![first]);
+        let (places, result, _) = debugged_by(
+            remote,
             move |remote| {
                 expect_first_stop(remote, "Shielded");
                 set_breakpoints(remote, "Shielded", Vec::new());
                 expect_breakpoints(remote, "Shielded");
-                let (frames, _) = page(remote, 0, 4);
+                let (frames, _) = page(remote, 0, 40);
                 let frame = (frames.iter())
-                    .position(|frame| frame.name.ends_with("Shielded>>shielded"))
+                    .position(|frame| frame.name == format!("[] in Shielded>>{method}"))
                     .expect("the block's frame");
                 let value =
                     (!answers_nil).then(|| match evaluation::evaluate(remote, frame, "40") {
@@ -23211,6 +23230,13 @@ mod standing_frames {
                 continue_stopped(remote);
                 places
             },
+            || {
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern(selector), &[]);
+                    expect_ok(warm, "warm");
+                }
+                interpreter.send(&instance, Symbol::intern(selector), &[])
+            },
         );
         let answer = match result {
             Ok(root) => small_integer(&mut interpreter, &root).to_string(),
@@ -23227,15 +23253,34 @@ mod standing_frames {
         /// instruction takes and with one it refuses.
         // spec: vm.machine.standing-frames
         fn a_forced_return_goes_on_in_the_machine_code_below(lowering) {
+            let run = ("runShielded", "shielded", 1);
             for answers_nil in [false, true] {
-                let expected = forced_past_an_ensure((lowering, false, false), answers_nil);
+                let expected = forced_past_an_ensure((lowering, false, false), run, answers_nil);
                 if !answers_nil {
                     assert_eq!(expected.1, "41");
                 }
                 for optimizes in [false, true] {
                     let mode = (lowering, true, optimizes);
-                    assert_eq!(forced_past_an_ensure(mode, answers_nil), expected);
+                    assert_eq!(forced_past_an_ensure(mode, run, answers_nil), expected);
                 }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The same where the sender comes to its loop's backward jump first,
+        /// whose poll finds the safepoint the debugger's command asked for and
+        /// leaves the sender standing in its code: what the run loop reads and
+        /// writes of its header is where that waits beside the stack.
+        // spec: vm.machine.taken-over-header
+        // spec: vm.machine.standing-frames
+        fn a_forced_return_goes_on_to_a_poll_its_sender_stands_at(lowering) {
+            let run = ("runLooped", "looped", 3);
+            let expected = forced_past_an_ensure((lowering, false, false), run, false);
+            assert_eq!(expected.1, "47");
+            for optimizes in [false, true] {
+                let mode = (lowering, true, optimizes);
+                assert_eq!(forced_past_an_ensure(mode, run, false), expected);
             }
         }
     }
