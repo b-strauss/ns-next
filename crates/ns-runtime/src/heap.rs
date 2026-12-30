@@ -12840,6 +12840,16 @@ impl<'gc> Heap<'gc> {
             .map(|offset| self.activation_handle(offset))
     }
 
+    /// Whether `frame` is the object of `activation`, which runs.
+    pub(crate) fn is_married_to(
+        &self,
+        frame: FrameReference<'gc>,
+        activation: ActivationReference,
+    ) -> bool {
+        self.check_activation(activation);
+        self.married_offset(frame) == Some(activation.offset) && !self.is_inlined(frame)
+    }
+
     /// Whether the activation of `frame`, which is on the stack, is a scope that
     /// a compiled frame inlined and that stands.
     #[inline]

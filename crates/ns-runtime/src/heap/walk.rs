@@ -639,9 +639,9 @@ impl<'gc> ScopeCursor<'gc> {
     /// Whether this is the running scope of `frame`.
     pub(crate) fn is_scope_of(self, heap: &Heap<'gc>, frame: FrameReference<'gc>) -> bool {
         match self.scope {
-            Scope::Standing(activation) => heap
-                .frame_activation(frame)
-                .is_some_and(|married| married.same(activation)),
+            // `frame` may be one that stands in machine code, which has no
+            // activation to compare with.
+            Scope::Standing(activation) => heap.is_married_to(frame, activation),
             #[cfg(ns_jit)]
             Scope::Compiled(running) => heap.running_scope(frame) == Some(running),
             Scope::Suspended(suspended) => suspended.same(frame),
