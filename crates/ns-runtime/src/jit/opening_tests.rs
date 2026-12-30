@@ -367,11 +367,15 @@ crate::for_each_lowering! {
             }
             Ok(Passed { reached, ..Passed::default() })
         });
-        if seeds.is_asked_for {
+        let written = written.into_inner();
+        println!(
+            "{stood} frames stood in optimized code as they were opened, \
+             {written} programs answered otherwise for a block that wrote"
+        );
+        if !seeds.have_to_reach() {
             return;
         }
         // A block that writes makes the program answer something else.
-        let written = written.into_inner();
         assert!(written >= 3, "{written}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(stood > 0);

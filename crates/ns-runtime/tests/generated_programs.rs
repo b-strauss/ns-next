@@ -5,14 +5,21 @@
 //! fresh seed; every other run the few seeds held here.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ns_runtime::debugger::{
-    ClassName, Evaluation, FrameKind, LineBreakpoint, MethodBreakpoint, ModuleName,
+    ClassName, Evaluation, FrameKind, HitCondition, LineBreakpoint, LogPart, MethodBreakpoint,
+    ModuleName, ValueDescription,
+};
+use ns_runtime::trace_events::{
+    Printing, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter,
+    TraceSettings, TraceSink,
 };
 use ns_runtime::{
     Command, DebugRemote, Event, FrameDescription, HostResult, HostSignal, Interpreter, Lowering,
@@ -26,7 +33,7 @@ mod generated_runs;
 mod support;
 
 use generated_programs::{BLOCKS, CONSTRUCTS, Dice, KEPT, LeftOut, VALUES, program};
-use generated_runs::{Passed, Seeds, check_each};
+use generated_runs::{Passed, Seeds, check_each, longest};
 
 /// The seeds of the programs every run of the suite takes: which are run, and
 /// nothing else, decides what is covered.
@@ -35,6 +42,10 @@ const SEEDS: std::ops::Range<u64> = 9..13;
 /// How long an agent waits for an event before it fails: long enough for a
 /// debug build whose every thread runs a program.
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most events an answer is waited for past, each a report of what one
+/// command before it changed.
+const MOST_REPORTS: usize = 1_000;
 
 /// How a program is run.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -145,31 +156,14 @@ fn came_of(interpreter: &mut Interpreter, result: HostResult) -> String {
     }
 }
 
-/// What a variable that holds a future shows until a full collection puts the
-/// value it resolved to in its place, which one stress mode does where the
-/// interpreter's own run does not (`r[vm.heap.resolved-future-replaced-in-fields]`).
-const A_FUTURE: &str = r#""an instance of FutureImplementation""#;
-
-/// Whether the two lines say the same, a future in `expected` standing for the
-/// one value that `got` may show there.
-fn alike(got: &str, expected: &str) -> bool {
-    let mut pieces = expected.split(A_FUTURE);
-    let Some(mut got) = pieces.next().and_then(|first| got.strip_prefix(first)) else {
-        return false;
-    };
-    for piece in pieces {
-        let shown = (got.strip_prefix('"')).and_then(|shown| shown.split_once('"'));
-        match shown.and_then(|(_, after)| after.strip_prefix(piece)) {
-            Some(after) => got = after,
-            None => return false,
-        }
-    }
-    got.is_empty()
-}
+/// What a future shows until a full collection puts the value it resolved to in
+/// its place (`r[vm.heap.resolved-future-replaced-in-fields]`), which one stress
+/// mode does where the interpreter's own run does not.
+const A_FUTURE: &str = "an instance of FutureImplementation";
 
 /// Where `got` first says something else than `expected`.
 fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), String> {
-    let differs = (got.iter().zip(expected)).position(|(got, expected)| !alike(got, expected));
+    let differs = (got.iter().zip(expected)).position(|(got, expected)| got != expected);
     if differs.is_none() && got.len() == expected.len() {
         return Ok(());
     }
@@ -183,31 +177,68 @@ fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), St
     ))
 }
 
-/// A future matches the one value it resolved to, and nothing else differs.
-#[test]
-fn a_line_is_alike_but_for_a_resolved_future() {
-    let expected = format!("[(\"a\", {A_FUTURE}), (\"b\", \"2\")]");
-    for (got, is_alike) in [
-        (expected.as_str(), true),
-        (r#"[("a", "11"), ("b", "2")]"#, true),
-        (r#"[("a", "11"), ("b", "3")]"#, false),
-        (r#"[("a", "11"), ("b", "2")"#, false),
-        (r#"[("a", 11), ("b", "2")]"#, false),
-    ] {
-        assert_eq!(alike(got, &expected), is_alike, "{got}");
+/// The numbers of the generated methods that optimized code was compiled of, a
+/// body of their own or inlined into another.
+#[derive(Clone, Default)]
+struct Optimized(Rc<RefCell<BTreeSet<String>>>);
+
+impl TraceSink for Optimized {
+    fn event(&mut self, event: &TraceEvent) {
+        let body = match &event.kind {
+            TraceEventKind::Optimized { .. } => event.body.as_ref(),
+            TraceEventKind::Inlined { callee, .. } => Some(callee),
+            _ => None,
+        };
+        if let Some(method) = body.and_then(|body| method_of(&body.name)) {
+            self.0.borrow_mut().insert(method.to_owned());
+        }
     }
-    assert!(!alike(&expected, r#"[("a", "11"), ("b", "2")]"#));
+}
+
+impl Optimized {
+    /// Has `interpreter` tell which methods it optimizes from now on.
+    fn told_by(interpreter: &mut Interpreter) -> Optimized {
+        let optimized = Optimized::default();
+        let categories = TraceCategories::default()
+            .with(TraceCategory::Optimize)
+            .with(TraceCategory::Inlining);
+        interpreter.set_trace(
+            TraceSettings {
+                categories,
+                filter: TraceFilter::everything(),
+                printing: Printing::default(),
+                print_filter: TraceFilter::everything(),
+                describe_bodies: false,
+            },
+            Box::new(optimized.clone()),
+        );
+        optimized
+    }
+
+    /// How many of these methods of `source` hold each construct.
+    fn constructs(&self, source: &str) -> Vec<u64> {
+        let mut counts = vec![0; CONSTRUCTS.len()];
+        for method in self.0.borrow().iter() {
+            let text = (source.split_once(&format!("\n    m{method}:")))
+                .and_then(|(_, rest)| rest.split("\n    )").next())
+                .expect("the program has the method");
+            let held: BTreeSet<usize> = (text.split("self ran: ").skip(1))
+                .filter_map(|after| after.split(|end: char| !end.is_ascii_digit()).next())
+                .map(|number| number.parse().expect("a number"))
+                .collect();
+            for number in held {
+                counts[number - 1] += 1;
+            }
+        }
+        counts
+    }
 }
 
 /// What the program answers before it is warm, when it is, twice, and how
 /// often each construct was run.
-fn answers(
-    source: &str,
-    lowering: Lowering,
-    run_by: RunBy,
-    modes: &[StressMode],
-) -> (Vec<String>, Vec<u64>) {
+fn answers(source: &str, lowering: Lowering, run_by: RunBy, modes: &[StressMode]) -> Answers {
     let (mut interpreter, instance) = loaded(source, lowering, run_by);
+    let optimized = Optimized::told_by(&mut interpreter);
     for mode in modes {
         interpreter.set_stress(*mode, true);
     }
@@ -225,7 +256,20 @@ fn answers(
         counts.push(count.parse().unwrap_or(0));
         lines.push(count);
     }
-    (lines, counts)
+    Answers {
+        lines,
+        constructs: counts,
+        optimized: optimized.constructs(source),
+    }
+}
+
+/// What `answers` says of a program.
+struct Answers {
+    lines: Vec<String>,
+    /// How often each construct was run.
+    constructs: Vec<u64>,
+    /// How many methods with each had optimized code.
+    optimized: Vec<u64>,
 }
 
 /// Each program answers the same, and runs each construct as often, by the
@@ -240,8 +284,8 @@ fn a_generated_program_answers_alike_however_it_runs() {
         |seed, left_out| {
             let source = program(seed, left_out).source;
             let modes = drawn_modes(seed, &every_mode);
-            let (expected, constructs) =
-                answers(&source, Lowering::Optimized, RunBy::Interpreter, &[]);
+            let expected = answers(&source, Lowering::Optimized, RunBy::Interpreter, &[]);
+            let mut optimized = Vec::new();
             for (lowering, run_by, modes) in [
                 (Lowering::Optimized, RunBy::Baseline, &[][..]),
                 (Lowering::Optimized, RunBy::Optimized, &[]),
@@ -254,11 +298,16 @@ fn a_generated_program_answers_alike_however_it_runs() {
             ] {
                 let context = format!("{lowering:?}, {run_by:?}, {modes:?}");
                 let ran = AssertUnwindSafe(|| answers(&source, lowering, run_by, modes));
-                let (got, _) = panicking_in(&context, ran);
-                compared(&context, &got, &expected)?;
+                let got = panicking_in(&context, ran);
+                compared(&context, &got.lines, &expected.lines)?;
+                if (lowering, run_by) == (Lowering::Optimized, RunBy::Optimized) && modes.is_empty()
+                {
+                    optimized = got.optimized;
+                }
             }
             Ok(Passed {
-                constructs,
+                constructs: expected.constructs,
+                optimized,
                 ..Passed::default()
             })
         },
@@ -289,11 +338,11 @@ fn run_finished() -> bool {
 }
 
 /// Runs what `run` runs while `agent` serves `remote` from another thread. The
-/// agent's thread goes on continuing every stop once `agent` returned, and
-/// terminates the run if it panicked.
+/// agent's thread goes on continuing every stop once `agent` returned, unless
+/// that says that it leaves the program, and terminates the run if it panicked.
 fn debugged_by<T: Send + 'static>(
     remote: DebugRemote,
-    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+    agent: impl FnOnce(&DebugRemote) -> (T, bool) + Send + 'static,
     run: impl FnOnce() -> HostResult,
 ) -> (T, HostResult) {
     let finished = Arc::new(AtomicBool::new(false));
@@ -302,16 +351,23 @@ fn debugged_by<T: Send + 'static>(
         thread::spawn(move || {
             RUN_FINISHED.set(Some(Arc::clone(&finished)));
             let answer = panic::catch_unwind(AssertUnwindSafe(|| agent(&remote)));
-            if answer.is_err() {
-                remote.send(Command::Terminate);
+            let answer = answer.map(|(answer, stays)| (answer, stays.then_some(())));
+            match &answer {
+                Ok((_, None)) => {
+                    drop(remote);
+                    return (answer.map(|(answer, _)| answer), None);
+                }
+                Ok((_, Some(()))) => {}
+                Err(_) => remote.send(Command::Terminate),
             }
+            let answer = answer.map(|(answer, _)| answer);
             while !finished.load(Ordering::SeqCst) {
                 if let Some(Event::Stopped { .. }) = remote.next_event(Duration::from_millis(10)) {
                     remote.send(Command::Continue);
                 }
             }
             // Held until the run ended, which would take its end for a detach.
-            (answer, remote)
+            (answer, Some(remote))
         })
     };
     let result = panic::catch_unwind(AssertUnwindSafe(run));
@@ -356,10 +412,13 @@ enum Kind {
     Bytecode,
     Abort,
     Install,
+    LineBreakpoints,
     MethodBreakpoints,
     ExceptionBreakpoints,
     NoBreakpoints,
+    StepFilters,
     Step,
+    SmartStep,
     RunToPosition,
     Continue,
     Restart,
@@ -367,7 +426,7 @@ enum Kind {
     ForceValue,
 }
 
-const KINDS: [(Kind, usize); 18] = [
+const KINDS: [(Kind, usize); 21] = [
     (Kind::MakeBlock, 10),
     (Kind::Evaluate, 6),
     (Kind::EvaluateChecked, 2),
@@ -377,15 +436,18 @@ const KINDS: [(Kind, usize); 18] = [
     (Kind::Bytecode, 1),
     (Kind::Abort, 1),
     (Kind::Install, 1),
-    (Kind::MethodBreakpoints, 1),
+    (Kind::LineBreakpoints, 2),
+    (Kind::MethodBreakpoints, 2),
     (Kind::ExceptionBreakpoints, 1),
     (Kind::NoBreakpoints, 1),
+    (Kind::StepFilters, 1),
     (Kind::Step, 18),
+    (Kind::SmartStep, 3),
     (Kind::RunToPosition, 1),
     (Kind::Continue, 3),
     (Kind::Restart, 2),
-    (Kind::ForceNil, 1),
-    (Kind::ForceValue, 2),
+    (Kind::ForceNil, 2),
+    (Kind::ForceValue, 3),
 ];
 
 /// The kinds that mean the same whether or not a conditional's block has a
@@ -401,6 +463,29 @@ const KINDS_OF_EITHER_LOWERING: [(Kind, usize); 6] = [
     (Kind::ForceNil, 1),
     (Kind::ForceValue, 2),
 ];
+
+/// Whether `kind` is left out at a stop the frame `top` is on top at: one in
+/// the kernel, which a step reaches with the shipped modules unfiltered, may
+/// stand between the search that found an exception's handler and that handler.
+/// An evaluation there drops the stop a caught exception asked for, and an
+/// unwind from there leaves it for a place the exception never reached.
+fn is_left_out_in(top: &str, kind: Kind) -> bool {
+    use Kind::*;
+    top.contains("newspeak.core.Kernel/")
+        && matches!(
+            kind,
+            MakeBlock
+                | Evaluate
+                | EvaluateChecked
+                | WriteChecked
+                | SetVariable
+                | Abort
+                | Install
+                | Restart
+                | ForceNil
+                | ForceValue
+        )
+}
 
 /// Whether an `ensure:` block of `source` leaves its method by a `^`, and so
 /// overtakes a forced return that unwinds past it: the program goes on in the
@@ -429,10 +514,16 @@ struct Agent {
     /// The commands not to be given, by number, and the next one's.
     left_out: std::collections::BTreeSet<usize>,
     commands: usize,
+    /// Whether it left the program in the middle of its last run.
+    detached: bool,
     /// Whether it does and logs only what is alike under either lowering.
     is_of_either_lowering: bool,
     /// How likely it steps in, over and out, one of a few ways each program.
     steps: [usize; 3],
+    /// Whether it lets the program run on far more often than it steps: only
+    /// with no step in progress does machine code return past frames, or go on
+    /// in one, that a block of the debugger's reaches.
+    runs_on: bool,
     source: Arc<str>,
 }
 
@@ -450,13 +541,14 @@ fn request(remote: &DebugRemote, command: Command) -> Event {
 
 /// The next event but for a report of breakpoints that an install moved.
 fn next_answer(remote: &DebugRemote) -> Event {
-    loop {
+    for _ in 0..MOST_REPORTS {
         match remote.next_event(EVENT_TIMEOUT) {
             Some(Event::Breakpoints { .. } | Event::MethodBreakpoints(_)) => {}
             Some(event) => return event,
             None => panic!("the stopped program answers"),
         }
     }
+    panic!("the stopped program answers, and does not report without end")
 }
 
 fn set_breakpoints(remote: &DebugRemote, offsets: &[u32]) {
@@ -466,6 +558,21 @@ fn set_breakpoints(remote: &DebugRemote, offsets: &[u32]) {
             .map(LineBreakpoint::at_offset)
             .collect(),
     });
+}
+
+/// The selectors of the program's generated methods and of some of those that
+/// run their blocks.
+fn selectors_of(source: &str) -> Vec<String> {
+    let generated = (source.split("\n    m").skip(1)).filter_map(|text| {
+        let (pattern, _) = text.split_once(" = (")?;
+        let keywords = pattern.split(' ').filter(|word| word.ends_with(':'));
+        let selector: String = keywords.collect();
+        selector
+            .starts_with(|first: char| first.is_ascii_digit())
+            .then(|| format!("m{selector}"))
+    });
+    let others = ["bottom:", "once:", "each:", "down:do:"].map(str::to_owned);
+    generated.chain(others).collect()
 }
 
 /// The number of the generated method that the frame named `name` runs or was
@@ -515,12 +622,42 @@ impl Agent {
             })
             .map(|variable| {
                 let value = variable.value.shown();
-                let label = value
-                    .map_or("not available", |value| &value.label)
-                    .to_owned();
+                let label = value.map_or_else(
+                    || "not available".to_owned(),
+                    |value| Agent::resolved(remote, value),
+                );
                 (variable.name, label)
             })
             .collect()
+    }
+
+    /// What `value` shows, a future that is resolved what it resolved to: that
+    /// is what a run shows in which a collection took the future's place.
+    fn resolved(remote: &DebugRemote, value: &ValueDescription) -> String {
+        if value.label != A_FUTURE {
+            return value.label.clone();
+        }
+        let children = Command::Children {
+            value: value.id,
+            start: 0,
+            count: value.child_count,
+        };
+        let fields = match request(remote, children) {
+            Event::Variables(fields) => fields,
+            other => panic!("a future's fields were expected, not {other:?}"),
+        };
+        let field = |name: &str| {
+            let field = fields.iter().find(|field| field.name == name);
+            (field.and_then(|field| field.value.shown()))
+                .map(|value| value.label.clone())
+                .expect("a future has it")
+        };
+        // The state of one resolved (`Kernel.ns`, `FutureImplementation`).
+        if field("state") == "2" {
+            field("computation")
+        } else {
+            value.label.clone()
+        }
     }
 
     fn evaluated(remote: &DebugRemote, frame: usize, expression: &str, checked: bool) -> String {
@@ -533,7 +670,7 @@ impl Agent {
                 checked,
             },
         ) {
-            Event::Evaluated(Evaluation::Value(value)) => value.label,
+            Event::Evaluated(Evaluation::Value(value)) => Agent::resolved(remote, &value),
             Event::Evaluated(Evaluation::Error { description, .. }) => description,
             Event::Refused { reason, .. } => reason,
             other => panic!("an evaluation was expected, not {other:?}"),
@@ -553,9 +690,13 @@ impl Agent {
         format!("{answers:?}")
     }
 
-    /// Waits for a stop and logs it, or answers that the run ended.
+    /// Waits for a stop and logs it, or answers that the run ended. A program
+    /// that does neither runs without end: `debugged_by` terminates it, and it
+    /// fails as any other does, well before the whole process would be ended for
+    /// it (`generated_runs::longest`).
     fn stops(&mut self, remote: &DebugRemote) -> bool {
-        loop {
+        let sent_on = Instant::now();
+        while sent_on.elapsed() < longest() / 4 {
             match remote.next_event(Duration::from_millis(5)) {
                 Some(Event::Stopped {
                     reason,
@@ -581,11 +722,16 @@ impl Agent {
                     self.log.push(format!("refused: {reason}"));
                     return true;
                 }
+                Some(Event::Logged { text, .. }) => self.log.push(format!("logged {text}")),
                 Some(_) => {}
                 None if run_finished() => return false,
                 None => {}
             }
         }
+        panic!(
+            "the program neither stopped nor ended in {:?}",
+            longest() / 4
+        )
     }
 
     /// The frames of the stop, which it logs, and the indices of those of the
@@ -622,8 +768,9 @@ impl Agent {
                 .map(|frame| {
                     let statement = (frame.location.as_ref()).map(|location| location.statement);
                     let hidden = if frame.hidden { "~" } else { "" };
-                    let receiver = &frame.receiver.label;
-                    format!("{hidden}{} {statement:?} {receiver}", frame.name)
+                    let (name, receiver) = (&frame.name, &frame.receiver.label);
+                    let program_counter = frame.program_counter;
+                    format!("{hidden}{name} {program_counter} {statement:?} {receiver}")
                 })
                 .collect()
         };
@@ -644,6 +791,21 @@ impl Agent {
                 1 => Command::StepOver,
                 _ => Command::StepOut,
             },
+            Kind::SmartStep => {
+                let targets = match request(remote, Command::StepInTargets) {
+                    Event::StepInTargets(targets) => targets,
+                    other => panic!("a step's targets were expected, not {other:?}"),
+                };
+                let labels: Vec<String> = (targets.iter())
+                    .map(|target| format!("{:?} {}", target.kind, target.label))
+                    .collect();
+                self.log.push(labels.join(", "));
+                if targets.is_empty() {
+                    return None;
+                }
+                let target = targets[self.dice.roll(targets.len())].id;
+                Command::StepIntoTarget { target }
+            }
             Kind::RunToPosition => {
                 let places = ["^self note: a1", "answer:: answer", "j0:: j0 + 1"];
                 let place = places[self.dice.roll(places.len())];
@@ -678,6 +840,32 @@ impl Agent {
             }
             _ => return None,
         })
+    }
+
+    /// Which hits of a breakpoint stop, under what condition, and what it logs
+    /// in place of a stop: often every one, unconditionally.
+    fn when_it_stops(&mut self) -> (Option<HitCondition>, Option<String>, Option<Vec<LogPart>>) {
+        let count = 1 + u32::try_from(self.dice.roll(3)).expect("small");
+        let hits = match self.dice.roll(8) {
+            0 => Some(HitCondition::Equal(count)),
+            1 => Some(HitCondition::Greater(count)),
+            2 => Some(HitCondition::GreaterOrEqual(count)),
+            3 => Some(HitCondition::Multiple(count)),
+            _ => None,
+        };
+        let condition = match self.dice.roll(6) {
+            0 => Some("log >= 0"),
+            1 => Some("(self tick: log) > 2"),
+            2 => Some("log unheardOf"),
+            _ => None,
+        };
+        let log = (self.dice.roll(4) == 0).then(|| {
+            vec![
+                LogPart::Text("at ".to_owned()),
+                LogPart::Expression("self note: fuel".to_owned()),
+            ]
+        });
+        (hits, condition.map(str::to_owned), log)
     }
 
     /// Does what `kind` says in the frame at index `frame`, of the generated
@@ -741,23 +929,62 @@ impl Agent {
                 let change = ["self replace", "self relayout"][self.dice.roll(2)];
                 Agent::evaluated(remote, frame, change, false)
             }
+            Kind::LineBreakpoints => {
+                let source = Arc::clone(&self.source);
+                let places: Vec<usize> = (source.match_indices("self ran: "))
+                    .map(|(place, _)| place)
+                    .collect();
+                let breakpoints: Vec<LineBreakpoint> = (0..=self.dice.roll(3))
+                    .map(|_| {
+                        let place = places[self.dice.roll(places.len())];
+                        let (hit_condition, condition, log) = self.when_it_stops();
+                        LineBreakpoint {
+                            offset: u32::try_from(place).expect("small"),
+                            hit_condition,
+                            condition,
+                            log,
+                        }
+                    })
+                    .collect();
+                remote.send(Command::SetBreakpoints {
+                    module: module(),
+                    breakpoints,
+                });
+                String::new()
+            }
             Kind::MethodBreakpoints => {
-                let condition = (self.dice.roll(3) == 0).then(|| "log >= 0".to_owned());
-                let is_set = self.dice.roll(3) > 0;
-                let breakpoint = MethodBreakpoint {
-                    class: ClassName {
-                        module: module(),
-                        path: Vec::new(),
-                    },
-                    class_side: false,
-                    selector: "m0:".to_owned(),
-                    hit_condition: None,
-                    condition,
-                    log: None,
-                };
-                let breakpoints = if is_set { vec![breakpoint] } else { Vec::new() };
+                let selectors = selectors_of(&self.source);
+                let breakpoints: Vec<MethodBreakpoint> = (0..self.dice.roll(3))
+                    .map(|_| {
+                        let selector = selectors[self.dice.roll(selectors.len())].clone();
+                        let (hit_condition, condition, log) = self.when_it_stops();
+                        MethodBreakpoint {
+                            class: ClassName {
+                                module: module(),
+                                path: Vec::new(),
+                            },
+                            class_side: false,
+                            selector,
+                            hit_condition,
+                            condition,
+                            log,
+                        }
+                    })
+                    .collect();
                 remote.send(Command::SetMethodBreakpoints(breakpoints));
                 String::new()
+            }
+            Kind::StepFilters => {
+                let classes = ["Chooser", "Node", "Lazy", "Weighing"];
+                let classes = (self.dice.roll(2) == 0).then(|| ClassName {
+                    module: module(),
+                    path: vec![classes[self.dice.roll(classes.len())].to_owned()],
+                });
+                let command = Command::SetStepFilters {
+                    shipped: self.dice.roll(2) == 0,
+                    classes: classes.into_iter().collect(),
+                };
+                format!("{:?}", request(remote, command))
             }
             Kind::ExceptionBreakpoints => {
                 let command = Command::SetExceptionBreakpoints {
@@ -790,7 +1017,12 @@ impl Agent {
             } else {
                 &KINDS
             };
-            let (kind, _) = kinds[self.dice.weighed(kinds.iter().map(|(_, weight)| *weight))];
+            let weight = |(kind, weight): &(Kind, usize)| match kind {
+                Kind::Step if self.runs_on => 3,
+                Kind::Continue if self.runs_on => 18,
+                _ => *weight,
+            };
+            let (kind, _) = kinds[self.dice.weighed(kinds.iter().map(weight))];
             let picked = self.dice.roll(1 << 20);
             if self.left_out.contains(&number) {
                 continue;
@@ -798,6 +1030,9 @@ impl Agent {
             let (frames, generated) = self.frames(remote);
             if generated.is_empty() {
                 break;
+            }
+            if is_left_out_in(&frames[0].name, kind) {
+                continue;
             }
             // A stop is served near its top more often than at its foot.
             let near = if picked.is_multiple_of(2) {
@@ -825,14 +1060,22 @@ impl Agent {
                 if !self.stops(remote) {
                     return;
                 }
-            } else if kind != Kind::ForceValue {
+            } else if !matches!(kind, Kind::ForceValue | Kind::SmartStep) {
                 let line = self.does(remote, kind, frame, &method);
                 self.log.push(line);
             }
         }
-        if self.dice.roll(6) == 0 {
-            remote.send(Command::Terminate);
-            return;
+        match self.dice.roll(6) {
+            0 => {
+                remote.send(Command::Terminate);
+                return;
+            }
+            // It leaves with whatever it set and asked for still there.
+            1 | 2 if !self.is_of_either_lowering => {
+                self.detached = true;
+                return;
+            }
+            _ => {}
         }
         set_breakpoints(remote, &[]);
         remote.send(Command::SetMethodBreakpoints(Vec::new()));
@@ -852,17 +1095,31 @@ impl Agent {
 fn debugged(
     (seed, left_out): (u64, &LeftOut),
     is_of_either_lowering: bool,
+    run: (Lowering, RunBy, &[StressMode]),
+) -> (Vec<String>, u64) {
+    let source = program(seed, left_out).source;
+    debugged_in(&source, (seed, left_out), is_of_either_lowering, run)
+}
+
+/// `debugged` for the program `source`.
+fn debugged_in(
+    source: &str,
+    (seed, left_out): (u64, &LeftOut),
+    is_of_either_lowering: bool,
     (lowering, run_by, modes): (Lowering, RunBy, &[StressMode]),
 ) -> (Vec<String>, u64) {
-    let source: Arc<str> = program(seed, left_out).source.into();
+    let source: Arc<str> = source.into();
     let (mut interpreter, instance) = loaded(&source, lowering, run_by);
     let mut dice = Dice::new(seed ^ 991);
     let steps = [[14, 1, 5], [3, 4, 12], [3, 16, 1], [1, 1, 1]][dice.roll(4)];
+    let runs_on = dice.roll(3) == 0;
     let mut agent = Agent {
         dice,
+        runs_on,
         log: Vec::new(),
         left_out: left_out.commands.clone(),
         commands: 0,
+        detached: false,
         is_of_either_lowering,
         steps,
         source: Arc::clone(&source),
@@ -871,14 +1128,18 @@ fn debugged(
         let remote = interpreter.attach_debugger();
         // Nobody serves a stop while the program gets warm, and one of the
         // round before may have left it an object that fails.
-        remote.send(Command::SetExceptionBreakpoints {
-            uncaught: false,
-            caught: false,
-            halt: false,
+        let exceptions = |uncaught, caught| Command::SetExceptionBreakpoints {
+            uncaught,
+            caught,
+            halt: uncaught,
             classes: Vec::new(),
-        });
+        };
+        remote.send(exceptions(false, false));
         let result = sent(&mut interpreter, &instance, "warm");
         agent.log.push(came_of(&mut interpreter, result));
+        if !is_of_either_lowering && agent.dice.roll(3) == 0 {
+            remote.send(exceptions(true, true));
+        }
         let places = [
             " ^1)",
             " ^1)",
@@ -899,8 +1160,10 @@ fn debugged(
             interpreter.set_stress(*mode, true);
         }
         let serving = move |remote: &DebugRemote| {
+            agent.detached = false;
             agent.serve(remote);
-            agent
+            let stays = !agent.detached;
+            (agent, stays)
         };
         let (served, result) =
             debugged_by(remote, serving, || sent(&mut interpreter, &instance, "run"));
@@ -951,8 +1214,9 @@ ns_runtime::for_each_lowering! {
             Ok(Passed { reached, ..Passed::default() })
         });
         // Under a stress mode of the environment's the frames may be gone by then.
+        println!("{apart} frames of optimized code were set apart for the debugger");
         if lowering == Lowering::Optimized
-            && !seeds.is_asked_for
+            && seeds.have_to_reach()
             && cfg!(ns_jit)
             && !StressMode::any_is_on_in_environment()
         {
@@ -986,4 +1250,141 @@ fn a_generated_program_debugged_is_alike_under_both_lowerings() {
             Ok(Passed::default())
         },
     );
+}
+
+/// The program of `seed` whose method `selector` never ends.
+fn endless(seed: u64, selector: &str) -> String {
+    let own = format!("public {selector} = (");
+    let source = program(seed, &LeftOut::default()).source;
+    assert!(source.contains(&own));
+    source.replace(&own, &format!("{own}[true] whileTrue: [self yourself]. "))
+}
+
+/// Never ends: `a_program_without_end_is_ended_and_named` runs it.
+#[test]
+#[ignore = "never ends by itself"]
+fn an_endless_program_interpreted() {
+    let seeds = Seeds::chosen_or(SEEDS);
+    check_each("an_endless_program_interpreted", &seeds, |seed, _| {
+        let source = endless(seed, "run");
+        let (mut interpreter, instance) = loaded(&source, Lowering::Optimized, RunBy::Interpreter);
+        drop(sent(&mut interpreter, &instance, "run"));
+        Ok(Passed::default())
+    });
+}
+
+/// Never ends, in machine code, a debugger attached that nobody serves yet.
+#[test]
+#[ignore = "never ends by itself"]
+fn an_endless_program_under_a_debugger() {
+    let seeds = Seeds::chosen_or(SEEDS);
+    check_each(
+        "an_endless_program_under_a_debugger",
+        &seeds,
+        |seed, left_out| {
+            let run = (Lowering::Optimized, RunBy::Optimized, &[][..]);
+            debugged_in(&endless(seed, "warm"), (seed, left_out), false, run);
+            Ok(Passed::default())
+        },
+    );
+}
+
+/// Never ends by itself, in machine code, while a debugger's agent waits for a
+/// stop.
+#[test]
+#[ignore = "never ends by itself"]
+fn an_endless_program_an_agent_waits_for() {
+    let seeds = Seeds::chosen_or(SEEDS);
+    check_each(
+        "an_endless_program_an_agent_waits_for",
+        &seeds,
+        |seed, left_out| {
+            let run = (Lowering::Optimized, RunBy::Optimized, &[][..]);
+            let source = endless(seed, "run");
+            // The third run has no debugger that could end it.
+            debugged_in(&source, (seed, left_out), false, run);
+            Ok(Passed::default())
+        },
+    );
+}
+
+/// Runs the ignored `test` over one program in a process of its own, with
+/// `variables`, and answers what it said and the names and texts of the files it
+/// left. It ends: the test waits for it.
+fn endless_run(test: &str, variables: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
+    let root = std::env::temp_dir().join(format!("ns-next-{test}-{}", std::process::id()));
+    let own = std::env::current_exe().expect("a test has an executable");
+    let ran = std::process::Command::new(own)
+        .args([test, "--exact", "--ignored", "--nocapture"])
+        .env("CARGO_MANIFEST_DIR", root.join("crates/ns-runtime"))
+        .env("NS_NEXT_GENERATED_PROGRAMS", "1")
+        .env("NS_NEXT_GENERATED_SEED", "9")
+        // Something, so that the failure is not made smaller.
+        .env("NS_NEXT_GENERATED_LEFT_OUT", "c199")
+        .env_remove("NS_NEXT_GENERATED_GATE")
+        .env("NS_NEXT_GENERATED_LONGEST", "4")
+        .envs(variables.iter().copied())
+        .output()
+        .expect("the test starts itself");
+    assert!(!ran.status.success());
+    let said = [ran.stdout, ran.stderr].map(|text| String::from_utf8_lossy(&text).into_owned());
+    let mut files: Vec<_> = std::fs::read_dir(root.join("target/generated-programs"))
+        .expect("it wrote there")
+        .map(|entry| {
+            let entry = entry.expect("it is read");
+            let text = std::fs::read_to_string(entry.path()).expect("it is read");
+            (entry.file_name().to_string_lossy().into_owned(), text)
+        })
+        .collect();
+    files.sort();
+    std::fs::remove_dir_all(&root).expect("removed");
+    (said.concat(), files)
+}
+
+/// A program that never ends ends its process, whatever runs it, and stands in
+/// a file with the line that repeats it, from which the gate names it; the mark
+/// that it ran stays, after which the gate goes on. One an agent waits for is
+/// ended alone, and fails as any other does.
+#[test]
+fn a_program_without_end_is_ended_and_named() {
+    for test in [
+        "an_endless_program_interpreted",
+        "an_endless_program_under_a_debugger",
+    ] {
+        let (said, files) = endless_run(test, &[]);
+        assert!(said.contains("seed 9 runs for more than 4s"), "{said}");
+        let [(file, text), (mark, _)] = &files[..] else {
+            panic!("a failure and a mark were expected, not {files:?}");
+        };
+        assert_eq!(*file, format!("{test}-9.txt"));
+        assert!(mark.starts_with(&format!("running-{test}-9-")), "{mark}");
+        let repeated = "NS_NEXT_GENERATED_PROGRAMS=1 NS_NEXT_GENERATED_SEED=9";
+        assert!(text.contains(repeated), "{text}");
+    }
+    let test = "an_endless_program_an_agent_waits_for";
+    let (said, files) = endless_run(test, &[]);
+    assert!(said.contains("neither stopped nor ended in 1s"), "{said}");
+    assert!(said.contains("the seeds [9] failed"), "{said}");
+    assert_eq!(files.len(), 1, "{files:?}");
+}
+
+/// A process whose gate has ended ends too, long before its program is due.
+#[test]
+fn a_run_ends_with_the_gate_that_started_it() {
+    let name = format!("ns-next-gate-{}", std::process::id());
+    let gate = std::env::temp_dir().join(name);
+    // One whose lock nobody holds is a gate's that is gone.
+    std::fs::write(&gate, "").expect("written");
+    let path = gate.to_str().expect("a plain path");
+    let variables = [
+        ("NS_NEXT_GENERATED_GATE", path),
+        ("NS_NEXT_GENERATED_LONGEST", "600"),
+    ];
+    let (said, files) = endless_run("an_endless_program_interpreted", &variables);
+    std::fs::remove_file(&gate).expect("removed");
+    assert!(
+        said.contains("the gate that started this process has ended"),
+        "{said}"
+    );
+    assert_eq!(files.len(), 1, "{files:?}");
 }

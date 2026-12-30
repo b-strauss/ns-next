@@ -24,6 +24,11 @@ const COUNT_VARIABLE: &str = "NS_NEXT_GENERATED_PROGRAMS";
 /// The first program's seed.
 const SEED_VARIABLE: &str = "NS_NEXT_GENERATED_SEED";
 
+/// The file this call keeps locked while it runs. Stopping a gate stops it alone,
+/// and its checks would run on for nobody: each ends once it can lock the file
+/// itself (`crates/ns-runtime/tests/support/generated_runs.rs`).
+const GATE_VARIABLE: &str = "NS_NEXT_GENERATED_GATE";
+
 /// What a program is made without, which a repeated failure sets.
 const LEFT_OUT_VARIABLE: &str = "NS_NEXT_GENERATED_LEFT_OUT";
 
@@ -31,10 +36,17 @@ const LEFT_OUT_VARIABLE: &str = "NS_NEXT_GENERATED_LEFT_OUT";
 /// both builds end within a quarter of an hour on the development machine,
 /// what they build after a change of the runtime included (decided with the
 /// user on 2026-12-30; `docs/design/README.md`, "Generated programs").
-const DEFAULT_COUNT: u64 = 2_000;
+const DEFAULT_COUNT: u64 = 1_800;
 
 /// Where the checks write what failed, below the repository's root.
 const DIRECTORY: &str = "target/generated-programs";
+
+/// The file `GATE_VARIABLE` names, below the repository's root.
+const LOCK: &str = "target/generated-programs.lock";
+
+/// How often a build goes on after a program that ended its process, before the
+/// programs left are given up: a defect that ends one ends many.
+const MOST_RESUMED: usize = 3;
 
 /// The checks, by the prefix of their names.
 const CHECKS: &str = "package(ns-runtime) and test(/(^|::)a_generated_program_/)";
@@ -198,6 +210,7 @@ pub(crate) fn run(
         }
         calls.push((build, programs, step));
     }
+    let _lock = lock(&root.join(LOCK))?;
     let directory = root.join(DIRECTORY);
     // What an earlier call left would be read as this one's.
     if directory.exists() {
@@ -205,6 +218,7 @@ pub(crate) fn run(
             .map_err(|error| format!("{}: {error}", directory.display()))?;
     }
     let mut failures = Vec::new();
+    let mut died = Vec::new();
     for (build, programs, step) in &calls {
         let repeated = programs.repeated(*build);
         println!(
@@ -214,15 +228,36 @@ pub(crate) fn run(
             programs.first
         );
         stress::append_to("GITHUB_STEP_SUMMARY", &format!("- {LABEL}: `{repeated}`\n"))?;
-        if let Err(failure) = stress::run_cleared(step, root, times) {
-            failures.push(format!("{failure}, {}", build.describe()));
+        let step =
+            (step.clone()).with_environment(GATE_VARIABLE, &root.join(LOCK).to_string_lossy());
+        let mut calls = std::collections::VecDeque::from([(step.clone(), *programs)]);
+        let mut resumed = 0;
+        while let Some((call, programs)) = calls.pop_front() {
+            if let Err(failure) = stress::run_cleared(&call, root, times) {
+                failures.push(format!("{failure}, {}", build.describe()));
+            }
+            for (check, rest) in left_by_the_dead(&directory, programs, &mut died)? {
+                if resumed == MOST_RESUMED {
+                    println!(
+                        "\n{check} ended once more: its {} programs from the seed {} are not run",
+                        rest.count, rest.first
+                    );
+                    continue;
+                }
+                resumed += 1;
+                println!(
+                    "\n==> {check} ended with its process and goes on with {} programs from the seed {}",
+                    rest.count, rest.first
+                );
+                calls.push_back((only(&step, &check, rest), rest));
+            }
         }
     }
+    died.sort();
     let failed = failed(&directory)?;
     for line in &failed {
         stress::append_to("GITHUB_STEP_SUMMARY", &format!("  - failed: `{line}`\n"))?;
     }
-    let died = died(&directory)?;
     for line in &died {
         stress::append_to(
             "GITHUB_STEP_SUMMARY",
@@ -261,16 +296,73 @@ fn failed(directory: &Path) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// The commands that repeat the programs a process died in: each program's file
-/// `running-…` is taken away when it ends.
-fn died(directory: &Path) -> Result<Vec<String>, String> {
-    let mut lines: Vec<String> = files_in(directory)?
+/// The lock of a call, which goes with its process however it ends. The files of
+/// two calls at once would be read as either's, so the second is refused.
+fn lock(path: &Path) -> Result<std::fs::File, String> {
+    let refused = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    std::fs::create_dir_all(path.parent().expect("below the root"))
+        .map_err(|error| refused(&error))?;
+    let file = std::fs::File::create(path).map_err(|error| refused(&error))?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => refused(&"another call runs generated programs here"),
+        std::fs::TryLockError::Error(error) => refused(&error),
+    })?;
+    Ok(file)
+}
+
+/// Takes away the files `running-<check>-<seed>-<process>` that processes which
+/// died left -- a program's goes when it ends -- and adds the commands in them,
+/// which repeat the programs, to `died`. Answers each check that died with the
+/// ones of `programs` it had not begun: it takes the seeds in their order.
+fn left_by_the_dead(
+    directory: &Path,
+    programs: Programs,
+    died: &mut Vec<String>,
+) -> Result<Vec<(String, Programs)>, String> {
+    let mut begun = std::collections::BTreeMap::new();
+    for (name, line) in files_in(directory)? {
+        let Some(named) = name.strip_prefix(RUNNING) else {
+            continue;
+        };
+        let path = directory.join(&name);
+        std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        // One ended as it wrote the file says less.
+        let check = (line.split_once("-E 'test("))
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(check, _)| check.to_string());
+        let seed = (named.rsplit('-').nth(1)).and_then(|seed| seed.parse::<u64>().ok());
+        if let (Some(check), Some(seed)) = (check, seed) {
+            let last = begun.entry(check).or_insert(0);
+            *last = u64::max(*last, seed.wrapping_sub(programs.first) + 1);
+        }
+        died.push(if line.is_empty() { name } else { line });
+    }
+    Ok(begun
         .into_iter()
-        .filter(|(name, _)| name.starts_with(RUNNING))
-        .map(|(_, line)| line)
-        .collect();
-    lines.sort();
-    Ok(lines)
+        .filter_map(|(check, count)| {
+            let mut rest = programs;
+            rest.taken(count);
+            (rest.count > 0).then_some((check, rest))
+        })
+        .collect())
+}
+
+/// `step` for `check` alone, over `programs`. The check names itself without the
+/// module it stands in, as the line that repeats a program does.
+fn only(step: &Step, check: &str, programs: Programs) -> Step {
+    let mut step = step.clone();
+    let own = format!("package(ns-runtime) and test({check})");
+    for argument in &mut step.arguments {
+        *argument = argument.replace(CHECKS, &own);
+    }
+    for (name, value) in &mut step.environment {
+        match name.as_str() {
+            COUNT_VARIABLE => *value = programs.count.to_string(),
+            SEED_VARIABLE => *value = programs.first.to_string(),
+            _ => {}
+        }
+    }
+    step
 }
 
 /// What the name of a running program's file begins with.
@@ -301,13 +393,19 @@ const NIGHT_COUNT: u64 = 8_000;
 /// last runs by hand only.
 pub(crate) const PLATFORMS: [&str; 4] = ["linux", "linux-arm", "windows", "macos"];
 
-/// How long a program takes a runner of four processors in a build, in
-/// thousandths of a second, estimated from the development machine's 24
-/// threads, and how many minutes the build does before it.
-fn estimate(build: Build) -> (u64, u64) {
-    match build {
-        Build::Debug => (2_000, 0),
-        Build::Release => (750, 15),
+/// How long a program takes a platform's runner in a build, in thousandths of a
+/// second, and how many minutes the job takes before the first: measured with 400
+/// programs on each on 2026-12-30 -- 3,300, 1,300 and 2,200 in the debug build,
+/// 570, 700 and 1,060 in the other -- and a quarter more for what the checks do
+/// since. macOS, never measured, takes the longest of each.
+fn estimate(platform: &str, build: Build) -> (u64, u64) {
+    match (platform, build) {
+        ("linux-arm", Build::Debug) => (1_625, 2),
+        ("windows", Build::Debug) => (2_750, 2),
+        (_, Build::Debug) => (4_125, 2),
+        ("linux", Build::Release) => (715, 4),
+        ("linux-arm", Build::Release) => (875, 4),
+        (_, Build::Release) => (1_325, 11),
     }
 }
 
@@ -338,7 +436,7 @@ pub(crate) fn night(count: &str, seed: u64) -> Result<Vec<(&'static str, String)
         rest.count = each;
         let mut jobs = Vec::new();
         for (build, mut share) in rest.taken(each).shared(BOTH) {
-            let (milliseconds, building) = estimate(build);
+            let (milliseconds, building) = estimate(platform, build);
             let most = (LONGEST_JOB_MINUTES - building) * 60_000 / milliseconds;
             for jobs_left in (1..=share.count.div_ceil(most)).rev() {
                 let part = share.taken(share.count.div_ceil(jobs_left));
@@ -407,17 +505,22 @@ mod tests {
             platforms[1],
             (
                 "linux-arm",
-                "[{\"group\":\"generated-debug\",\"programs\":\"1334\",\"seed\":\"8005\",\"timeout\":135},\
-                 {\"group\":\"generated-debug\",\"programs\":\"1333\",\"seed\":\"9339\",\"timeout\":135},\
-                 {\"group\":\"generated-debug\",\"programs\":\"1333\",\"seed\":\"10672\",\"timeout\":135},\
-                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"12005\",\"timeout\":120},\
-                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"14005\",\"timeout\":120}]"
+                "[{\"group\":\"generated-debug\",\"programs\":\"2000\",\"seed\":\"8005\",\"timeout\":171},\
+                 {\"group\":\"generated-debug\",\"programs\":\"2000\",\"seed\":\"10005\",\"timeout\":171},\
+                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"12005\",\"timeout\":102},\
+                 {\"group\":\"generated-release\",\"programs\":\"2000\",\"seed\":\"14005\",\"timeout\":102}]"
                     .to_string()
             )
         );
         assert!(platforms[2].1.contains("\"seed\":\"16005\""));
+        // No job is to run longer than an hour, whatever a program takes there.
+        let count = |jobs: &String, build: Build| jobs.matches(build.group()).count();
+        let jobs: Vec<_> = (platforms.iter())
+            .map(|(_, jobs)| (count(jobs, Build::Debug), count(jobs, Build::Release)))
+            .collect();
+        assert_eq!(jobs, [(5, 1), (2, 2), (4, 2), (5, 2)]);
         // What an hour is enough for is one job's.
-        let (_, jobs) = &night("2000", 0).expect("a night")[0];
+        let (_, jobs) = &night("1600", 0).expect("a night")[0];
         assert_eq!(jobs.matches("generated-debug").count(), 1);
         assert_eq!(jobs.matches("generated-release").count(), 1);
         assert_eq!(
@@ -437,7 +540,13 @@ mod tests {
         let tests = crate::repository_root().join("crates/ns-runtime");
         let text = |path: &str| crate::checkout::text(tests.join(path));
         let runs = text("tests/support/generated_runs.rs");
-        for name in [COUNT_VARIABLE, SEED_VARIABLE, LEFT_OUT_VARIABLE] {
+        let names = [
+            COUNT_VARIABLE,
+            SEED_VARIABLE,
+            LEFT_OUT_VARIABLE,
+            GATE_VARIABLE,
+        ];
+        for name in names {
             assert!(runs.contains(&format!("\"{name}\"")), "{name}");
         }
         assert!(runs.contains(&format!("\"{DIRECTORY}\"")));
@@ -446,17 +555,110 @@ mod tests {
         }
     }
 
+    /// The line that repeats one program carries the runtime's variables,
+    /// whoever set them, and says of no other that it changes a run. So neither
+    /// the steps nor the workflow sets another, but for what a build is and how
+    /// its log looks.
+    #[test]
+    fn a_run_is_changed_by_the_runtimes_variables_alone() {
+        let carried = |name: &str| name.starts_with("NS_NEXT_");
+        let runs =
+            crate::repository_root().join("crates/ns-runtime/tests/support/generated_runs.rs");
+        assert!(crate::checkout::text(runs).contains("VARIABLES: &str = \"NS_NEXT_\";"));
+        let programs = Programs { count: 1, first: 3 };
+        for build in BOTH {
+            for (name, _) in &step(*build, programs).environment {
+                assert!(carried(name), "{name}");
+            }
+        }
+        let workflow = crate::repository_root().join(".github/workflows/generated.yml");
+        let workflow = crate::checkout::text(workflow);
+        let mut names = Vec::new();
+        // The entries of an `env:` lie below it, further in than it does.
+        let mut within = None;
+        for line in workflow.lines().filter(|line| !line.trim().is_empty()) {
+            let depth = line.len() - line.trim_start().len();
+            if within.is_some_and(|outer| depth > outer) {
+                names.extend(line.trim().split_once(": ").map(|(name, _)| name));
+            } else {
+                within = (line.trim() == "env:").then_some(depth);
+            }
+        }
+        names.retain(|name| !carried(name));
+        assert_eq!(
+            names,
+            ["CARGO_PROFILE_DEV_DEBUG", "CARGO_TERM_COLOR", "GROUP"]
+        );
+    }
+
     #[test]
     fn a_program_that_failed_or_whose_process_died_is_named() {
         let directory = tempfile_directory();
-        std::fs::write(directory.join("running-check-3-1"), "again 3").expect("written");
         let said = "seed 4: it\n  repeat: again 4\n  whole:  all 4\n";
         std::fs::write(directory.join("check-4.txt"), said).expect("written");
-        assert_eq!(died(&directory), Ok(vec!["again 3".to_string()]));
+        let running = |check: &str, seed: u64| {
+            let again = format!("again {seed} -E 'test(all::{check})'");
+            let name = format!("running-all-{check}-{seed}-77");
+            std::fs::write(directory.join(name), &again).expect("written");
+            again
+        };
+        let mut again = vec![running("one", 12), running("one", 14), running("two", 19)];
+        // Ended as it began the file.
+        std::fs::write(directory.join("running-all-two-18-77"), "").expect("written");
+        again.push("running-all-two-18-77".to_string());
+        let programs = |count, first| Programs { count, first };
+        let mut died = Vec::new();
+        // The second check had begun the last program.
+        assert_eq!(
+            left_by_the_dead(&directory, programs(10, 10), &mut died),
+            Ok(vec![("all::one".to_string(), programs(5, 15))])
+        );
+        died.sort();
+        assert_eq!(died, again);
+        // They are gone, so that what goes on reads its own.
+        let mut died = Vec::new();
+        assert_eq!(
+            left_by_the_dead(&directory, programs(5, 15), &mut died),
+            Ok(Vec::new())
+        );
+        assert_eq!(died, Vec::<String>::new());
         assert_eq!(failed(&directory), Ok(vec!["again 4".to_string()]));
         std::fs::remove_dir_all(&directory).expect("removed");
         assert_eq!(failed(&directory), Ok(Vec::new()));
-        assert_eq!(died(&directory), Ok(Vec::new()));
+    }
+
+    /// What goes on after a process that died is the one check over the programs
+    /// left, from an archive too.
+    #[test]
+    fn a_check_goes_on_alone() {
+        let programs = |count, first| Programs { count, first };
+        let whole = step(Build::Release, programs(10, 10));
+        let rest = only(&whole, "all::one", programs(5, 15));
+        assert_eq!(rest.arguments.len(), whole.arguments.len());
+        let filter = "package(ns-runtime) and test(all::one)".to_string();
+        assert!(rest.arguments.contains(&filter));
+        assert!(!rest.arguments.contains(&CHECKS.to_string()));
+        let set = |name: &str| {
+            let mut named = rest.environment.iter().filter(|(own, _)| own == name);
+            named.next().map(|(_, value)| value.as_str())
+        };
+        assert_eq!(set(COUNT_VARIABLE), Some("5"));
+        assert_eq!(set(SEED_VARIABLE), Some("15"));
+    }
+
+    /// A call that runs holds the lock its checks look at, against another call too.
+    #[test]
+    fn a_call_holds_its_lock_while_it_runs() {
+        let directory = tempfile_directory().join("lock");
+        let path = directory.join("call.lock");
+        let held = lock(&path).expect("free");
+        assert!(lock(&path).is_err());
+        let file = std::fs::File::open(&path).expect("there");
+        assert!(file.try_lock_shared().is_err());
+        drop(held);
+        assert!(file.try_lock_shared().is_ok());
+        drop(file);
+        std::fs::remove_dir_all(&directory).expect("removed");
     }
 
     fn tempfile_directory() -> std::path::PathBuf {

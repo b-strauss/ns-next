@@ -795,11 +795,13 @@ constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
 `CONSTRUCTS`): returns out of blocks past several methods, through `ensure:`,
 `ifCurtailed:`, handlers and loops, simultaneous temporaries and slots, lazy
 slots, blocks that answer, keep and are given blocks, handlers that resume,
-retry, pass and return, mixins and `super`, value classes, numbers of every
-kind, conditionals whose receiver is a Boolean many times and then none, in a
-loop an inlined arm leaves among them, and the program edited while it runs. It
-always ends, by a budget of calls, and answers one number that every value went
-into.
+retry, pass and return, handlers that are no block, errors nothing handles,
+returns out of a block's later runs, conditionals whose receiver is a Boolean
+many times and then none, mixins and `super`, value classes, numbers of every
+kind, and the program edited while it runs. It always ends -- every
+call takes one from a budget only the run itself fills, a loop counts by a
+variable no debugger's command writes, and a `retry` and a block that calls
+itself count too -- and answers one number that every value went into.
 
 | Check | Compares |
 |---|---|
@@ -810,20 +812,31 @@ into.
 | `a_generated_program_with_ways_parted_at_random_answers_as_interpreted`, in a debug build | the answers, and the frames opened, of optimized code whose ways are parted and brought together at random ([execution.md](execution.md), "The graph splits where a block shares its variables"), a lowering a test |
 
 A program is one seed, and every check of its build runs it. The suite runs them
-over a few fixed seeds, about 30 seconds of one processor. `generated` runs
-4,000 programs, 2,000 in each build, each half of seeds of its own, so that it
+over a few fixed seeds, about 20 seconds of one processor. `generated` runs
+3,600 programs, 1,800 in each build, each half of seeds of its own, so that it
 ends within a quarter of an hour on the development machine, its builds after a
-change of the runtime included (decided with the user on 2026-12-30): on that
-day the whole run took 764 seconds, about three minutes of them the two builds.
+change of the runtime included (decided with the user on 2026-12-30): 4,000 took
+764 seconds on that day, about three minutes of them the two builds, before the
+checks came to do a quarter more.
 The number is fixed and no clock ends a run, so that a seed and a number name
 the same programs everywhere; whoever makes a check slower measures again and
 changes `DEFAULT_COUNT`. `NS_NEXT_GENERATED_PROGRAMS` names another number. A
 run starts at a fresh seed, which it prints first and `NS_NEXT_GENERATED_SEED`
-repeats, prints how often each construct ran, and fails where one never did or
-where most programs ended early. A program that fails is made smaller, printed
-with the command that repeats it alone, and written into
-`target/generated-programs/`, never into the tree; a program the process died in
-is named too. Every check draws its stress modes itself, so the groups run under
+repeats, prints how often each construct ran and how many methods with it had
+optimized code, and fails where one never ran or where most programs ended
+early. A program that fails is made smaller, printed with the command that
+repeats it alone, which carries every variable of the runtime's that was set,
+and written into `target/generated-programs/`, as it failed first and made
+smaller, never into the tree; a program the process died in is named too.
+
+None hangs unnoticed. A debugger's agent waits 100 seconds for the program to
+stop or to end, and terminates it then, which is a failure like another. A
+program that takes 400 seconds in one check, ten times the longest there is on
+the slowest runner, ends its process, written down first with the line that
+repeats it, since nothing else stops what runs it. After such an end, or a crash,
+the gate goes on with the programs after the ones begun, at most three times a
+build, and fails at its end. The checks look once a second whether the gate that
+started them still runs, by a lock it holds, and end with it. Every check draws its stress modes itself, so the groups run under
 none, and `stress` runs the fixed seeds as it runs every test. Whoever changes
 the JIT, the debugger, the collector or the compiler runs the group before the
 review (the skill `generating-test-inputs`), a large change once with a higher
@@ -931,10 +944,11 @@ once, and a broken build reached `master`.
   platform's stress runs, a failed one too, since an account runs 20 jobs at a
   time. `cargo xtask stress-plan` shares them out: no platform repeats another's
   seeds, and a build's programs, more than one job runs in an hour, are split
-  evenly into as few jobs as that needs. Estimated from the development machine,
-  a program takes a runner two seconds in the debug build and three quarters of
-  one in the other, which makes five jobs a platform: three of the debug build,
-  of 45 minutes, and two of the other, of 40, their timeouts three times that.
+  evenly into as few jobs as that needs. By what 400 programs took on each on
+  2026-12-30, a program takes 4.1 seconds in the debug build on Linux on x64, 1.6
+  on AArch64 and 2.8 on Windows, and 0.7, 0.9 and 1.3 without debug assertions
+  (`estimate`), which makes six, four and six jobs of 34 to 57 minutes, their
+  timeouts three times that.
   The command that repeats a failed program alone stands in the summary. One
   fresh seed serves the whole night. By hand the workflow's form, or `gh
   workflow run stress.yml --ref <branch> -f …`, names what runs: `os`, the

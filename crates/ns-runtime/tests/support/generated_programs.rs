@@ -166,7 +166,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "a signal resumed",
         3,
-        "b#:: [| t# | t#:: NEXT. (Exception new signal) + t#] on: Exception do: [:e |
+        "b#:: [| t# | t#:: NEXT. (Exception new signal) + t#] on: everyException do: [:e |
         RAN. self note: 2. MORE e resume: 4].",
     ),
     construct(
@@ -180,6 +180,11 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         3,
         "b#:: [[NEXT. Error new signal] on: Error do: [:e | RAN. self note: 5. e pass]]
         on: Error do: [:e | e return: INT].",
+    ),
+    construct(
+        "an error handled by an object that is no block",
+        3,
+        "[MORE b#:: b# + NEXT. Error new signal] on: Error do: Answering new. RAN. b#:: b# + 1.",
     ),
     construct(
         "an error past another's handler",
@@ -371,6 +376,17 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         "b#:: self each: [:x# | a#:: a# + x#. (COND and: [x# > 1]) ifTrue: [RAN. ^a# + NEXT]. x#].",
     ),
     construct(
+        "a return from a block's later run",
+        4,
+        "b#:: self each: [:x# | b#:: b# + NEXT. COND ifTrue: [RAN. ^self note: a# + x#]. x#].",
+    ),
+    construct(
+        "a return from a later run of a block in a block",
+        4,
+        "b#:: self each: [:x# | self each: [:y# |
+        a#:: a# + NEXT. COND ifTrue: [RAN. ^self note: x# + y#]. x# + y#]].",
+    ),
+    construct(
         "a return from blocks in blocks",
         3,
         "b#:: self once: [:x# | self once: [:y# | self down: 1 do: [:w# |
@@ -380,6 +396,11 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         "a return past several methods",
         3,
         "b#:: self down: 4 do: [:x# | COND ifTrue: [RAN. ^self note: a# + x#]. NEXT].",
+    ),
+    construct(
+        "a return past methods that signalled what nothing handles",
+        4,
+        "b#:: self telling: [:x# | a#:: a# + NEXT. COND ifTrue: [RAN. ^self note: a# + x#]. x#].",
     ),
     construct(
         "a return through an ensured block",
@@ -424,7 +445,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "a return to a method that is gone",
         2,
-        "k#:: self returning. b#:: [k# value: INT] on: Exception do: [:e | RAN. e return: 3].
+        "k#:: self returning. b#:: [k# value: INT] on: Error do: [:e | RAN. e return: 3].
       b#:: b# + NEXT.",
     ),
     // Simultaneous temporaries.
@@ -820,17 +841,19 @@ impl Generator<'_> {
     }
 
     fn condition(&mut self, depth: usize) -> String {
-        match self.dice.roll(if depth > 2 { 4 } else { 7 }) {
+        match self.dice.roll(if depth > 2 { 6 } else { 9 }) {
             0 => "stops".to_owned(),
             1 => "(d > 0)".to_owned(),
             2 => "(fuel \\\\ 2 = 0)".to_owned(),
             3 => "(a# \\\\ 3 = 1)".to_owned(),
-            4 => format!(
+            // One that the same block answers otherwise at its next run.
+            4 | 5 => format!("(self turned: {})", 2 + self.dice.roll(2)),
+            6 => format!(
                 "({} < {})",
                 self.integer(depth + 1),
                 self.integer(depth + 1)
             ),
-            5 => format!("({} < {})", self.float(depth + 1), self.float(depth + 1)),
+            7 => format!("({} < {})", self.float(depth + 1), self.float(depth + 1)),
             _ => format!(
                 "({} = {})",
                 self.integer(depth + 1),
@@ -970,6 +993,7 @@ pub(crate) fn program(seed: u64, left_out: &LeftOut) -> Program {
         .replace("COUNTED", &CONSTRUCTS.len().to_string())
         .replace("FOOT", &(FOOT + 1).to_string())
         .replace("ENDED", &(ENDED + 1).to_string())
+        .replace("PUSHED", &"self yourself. ".repeat(40))
         .replace("METHODS", &text);
     Program {
         source,
@@ -987,14 +1011,23 @@ pub(crate) const VALUES: &str = "class Values = Value () (
   )
 )";
 
+/// The program every one of them is, around its methods. Its `Exception` is a
+/// class of its own, which `run:` handles, and `Told` is none of it: no handler
+/// is found, so that a step out of a method that signals one goes on in it,
+/// in the machine code it stands in. Its `defaultAction` is too heavy to inline:
+/// the exception's stop comes at the first push after the search, which optimized
+/// code that inlined it leaves out (issue 147).
 const FRAME: &str = "
   class Subject usingPlatform: p = Object new (
     | made ::= Array new: 6. kept = Array new: 6. log ::= 0. stops ::= false. fuel ::= 0.
       platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      stored ::= nil. blocks = Array new: 4. taken ::= 0. chooser = Chooser new. keeper = Keeper new.
       passing = Passing new. leaver = Leaver new. stayer = Stayer new.
-      public values ::= nil. |
+      everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. taken ::= 0.
+      chooser = Chooser new. keeper = Keeper new. public values ::= nil. turns ::= 0. |
   ) (
+    class Answering = Object new (| public cull ::= nil. |) ()
+    class Exception = everyException new () ()
+    class Told = everyException new () (public defaultAction = (PUSHED^3))
     class Unmatched = Error new () ()
     class Chooser = Object new (| held ::= 0. |) (
       public ifTrue: action = (held:: held + 1. ^(self again: action) + 1)
@@ -1071,6 +1104,7 @@ const FRAME: &str = "
       ^self note: ((value * 1024.0) max: -1.0e6) asInteger
     )
     public tick: value = (^value \\\\ 7)
+    turned: times = (turns:: turns + 1. ^turns \\\\ times = 0)
     same: value = (^value)
     public once: block = (^(block value: 1) + 1)
     public each: action = (
@@ -1101,6 +1135,12 @@ const FRAME: &str = "
         i:: i + 1. halved:: halved * 0.5 + 0.25.
         (self mostly: i of: turn) ifTrue: [halved:: halved + 1.0]].
       ^halved
+    )
+    telling: action = (^(self tell: action) + 1)
+    tell: action = (
+      | sum ::= Told new signal. |
+      sum:: sum + (action value: 1).
+      ^(sum + (action value: 2)) \\\\ 1000
     )
     down: k do: action = (
       k = 0 ifTrue: [
@@ -1174,9 +1214,9 @@ METHODS
         'class Subject usingPlatform: p = Object new (
     | log ::= 0. made ::= Array new: 6. kept = Array new: 6. stops ::= false. fuel ::= 0.
       taken ::= 0. platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      stored ::= nil. blocks = Array new: 4. chooser = Chooser new. keeper = Keeper new.
       passing = Passing new. leaver = Leaver new. stayer = Stayer new.
-      public values ::= nil. |
+      everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. chooser = Chooser new.
+      keeper = Keeper new. public values ::= nil. turns ::= 0. |
   )'.
       builder install.
       ^0
@@ -1189,13 +1229,14 @@ METHODS
     public count: index = (^counts at: index)
     public run: value = (
       | answer |
-      log:: 0. fuel:: FUEL. taken:: 0.
+      log:: 0. fuel:: FUEL. taken:: 0. turns:: 0.
       (counts at: 1) isNil ifTrue: [self forget].
       1 to: 4 do: [:index | blocks at: index put: nil].
       answer:: [[(self m0: value) + 0] on: Error do: [:signalled |
         self ran: ENDED. self note: 29. signalled return: 5]]
         on: Exception do: [:signalled | signalled resume: 7].
-      [self runKept. answer:: (self note: answer) asInteger] on: Exception do: [:signalled |
+      [[self runKept. answer:: (self note: answer) asInteger] on: Error do: [:signalled |
+        answer:: 5. signalled return: 5]] on: Exception do: [:signalled |
         answer:: 5. signalled return: 5].
       ^answer * 1000003 + log
     )
