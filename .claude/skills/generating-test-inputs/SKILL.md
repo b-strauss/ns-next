@@ -1,6 +1,6 @@
 ---
 name: generating-test-inputs
-description: Use when ns-next work produces many test inputs — fuzzing, generated or random texts, exhaustive enumerations, differential runs, property tests, near misses, a corpus written by a program — or when a diff, a plan or a subagent's report is about to commit more than a handful of generated files, or a test reads its inputs from a checked-in directory a generator wrote.
+description: Use when ns-next work produces many test inputs — fuzzing, generated or random texts, exhaustive enumerations, differential runs, property tests, near misses, a corpus written by a program — when a change to the JIT, the debugger, the collector or the compiler is about to go to review — or when a diff, a plan or a subagent's report is about to commit more than a handful of generated files, or a test reads its inputs from a checked-in directory a generator wrote.
 ---
 
 # Generating test inputs in ns-next
@@ -39,6 +39,28 @@ generated texts for the plugin and they were removed from the history).
 - **Never** commit a generator's output to save a test from needing the
   generator's toolchain. Run the comparison in the gate that has the
   toolchain instead.
+
+## Generated Newspeak programs
+
+`ns-runtime` runs programs made from a seed by the interpreter and in
+machine code, under both lowerings, debugged and not, and compares them
+(`docs/design/README.md`, "Generated programs"). The suite holds a few
+fixed seeds; the many run by hand and every night.
+
+- **Whoever changes the JIT, the debugger, the collector or the compiler
+  runs a few hundred fresh programs before the review:**
+  `cargo xtask gates generated`, about 300 of each check from a fresh
+  seed. The report names the seed and the number.
+- **A construct or a path no program reaches is added to the generator in
+  the same change**: one row of `CONSTRUCTS`
+  (`crates/ns-runtime/tests/support/generated_programs.rs`) with its
+  weight, or one command of the debugger's in
+  `crates/ns-runtime/tests/generated_programs.rs`. The table a run prints
+  says how often each construct ran; one that never ran fails the run.
+- **Each failure becomes one small test of its own**, written by hand for
+  the cause; the seed is never pinned in its place, since the next change
+  to the generator makes another program of it. The run prints the
+  command that repeats a failure alone, made smaller.
 
 ## Catching it
 

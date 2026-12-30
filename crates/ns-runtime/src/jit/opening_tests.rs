@@ -12,9 +12,15 @@ use crate::{Lowering, Root, StressMode, Symbol, Value};
 use indoc::indoc;
 use std::fmt::Write;
 
-#[path = "../../tests/support/opened_programs.rs"]
-mod programs;
-use programs::{BLOCKS, Dice, KEPT, MOST_METHODS, SEEDS, depth, program};
+#[path = "../../tests/support/generated_programs.rs"]
+mod generated_programs;
+#[path = "../../tests/support/generated_runs.rs"]
+mod generated_runs;
+use generated_programs::{BLOCKS, Dice, KEPT, LeftOut, MOST_METHODS, VALUES, depth, program};
+use generated_runs::{Passed, Seeds, check_each};
+
+/// The seeds of the programs every run of the suite opens.
+const SEEDS: std::ops::Range<u64> = 7..13;
 
 /// What a debugger does at each search for a handler.
 struct Opening {
@@ -24,11 +30,17 @@ struct Opening {
     /// Where each frame stood and what was shown of it.
     log: Vec<String>,
     returns: usize,
+    /// How many more searches of this run it opens frames at.
+    openings: usize,
     /// Whether every third search has the frames rebuilt that stand.
     rebuilds: bool,
     /// How many of the frames opened stood in optimized code.
     stood: usize,
 }
+
+/// How many searches of a run frames are opened at: a program may signal a
+/// hundred times, and finding a block a scope has the variables of compiles some.
+const OPENINGS: usize = 12;
 
 thread_local! {
     static OPENING: std::cell::RefCell<Option<Opening>> = const { std::cell::RefCell::new(None) };
@@ -65,7 +77,10 @@ fn shown(mutator: &mut Mutator<'_>, name: RunningScope) -> String {
 }
 
 /// The first of `BLOCKS`, tried from the `start`th on, whose variables the scope
-/// `name` has, compiled there: every name the program declares with a digit.
+/// `name` has, compiled there: every name the program declares with a digit. Not
+/// the one that copies an inlined block's temporary as it is evaluated, since
+/// it is the program that runs what is made here, once that block ended
+/// (issue 447).
 fn block_over(
     mutator: &mut Mutator<'_>,
     frame: &StackFrame,
@@ -75,6 +90,9 @@ fn block_over(
     (0..every).find_map(|tried| {
         let tried = (start + tried) % every;
         let (method, block) = (tried / BLOCKS.len(), BLOCKS[tried % BLOCKS.len()]);
+        if block.contains("z#") {
+            return None;
+        }
         let text = block.replace('#', &method.to_string());
         let compiled = evaluation::compile_with(mutator, frame, &text, &[], |entries, dialect| {
             let has_all = (text.split(|each: char| !each.is_ascii_alphanumeric()))
@@ -96,6 +114,9 @@ fn block_over(
 /// forgotten, as a collection between two commands of a debugger has it.
 fn read_and_open(mutator: &mut Mutator<'_>) {
     let mut opening = OPENING.take().expect("a run opens");
+    // The first ones, and some further on.
+    let opens =
+        opening.openings > OPENINGS / 2 || (opening.openings > 0 && opening.dice.roll(4) == 0);
     let scopes = all_scopes(mutator);
     let mut line = String::from("stack");
     for scope in &scopes {
@@ -108,6 +129,11 @@ fn read_and_open(mutator: &mut Mutator<'_>) {
         write!(line, " {block}{program_counter}").expect("a string takes it");
     }
     opening.log.push(line);
+    if !opens {
+        OPENING.set(Some(opening));
+        return;
+    }
+    opening.openings -= 1;
     for _ in 0..3 {
         let scopes = all_scopes(mutator);
         let picked = scopes[opening.dice.roll(scopes.len())];
@@ -190,18 +216,41 @@ struct Opened {
 }
 
 fn run_opened(
-    seed: u64,
+    (seed, left_out): (u64, &LeftOut),
     lowering: Lowering,
     (run_by, mode, rebuilds): (RunBy, Option<StressMode>, bool),
 ) -> Opened {
     let depth = i64::try_from(depth(seed)).expect("it is small");
-    let mut subject = Subject::new(&program(seed), lowering, run_by == RunBy::Optimized);
+    let mut subject = Subject::new(
+        &program(seed, left_out).source,
+        lowering,
+        run_by == RunBy::Optimized,
+    );
+    let values = (subject.interpreter).load_module(
+        &crate::resolve(
+            ns_syntax::parse(VALUES).expect("it parses"),
+            VALUES.into(),
+            crate::SourceOrigin::File("values.ns".into()),
+        )
+        .unwrap_or_else(|_| panic!("the module resolves")),
+    );
+    let values = expect_ok(subject.interpreter.instantiate(&values, &[]), "Values");
+    let handed =
+        (subject.interpreter).send(&subject.instance, Symbol::intern("values:"), &[values]);
+    expect_ok(handed, "values:");
     // The frames are looked for on the stack, which a suspension takes apart.
     subject
         .interpreter
         .set_stress(StressMode::SuspendFrames, false);
     // Under one, every variable is kept.
-    let _debugger = subject.interpreter.attach_debugger();
+    let debugger = subject.interpreter.attach_debugger();
+    // Nobody serves a stop, and an error no program handles would make one.
+    debugger.send(crate::debugger::Command::SetExceptionBreakpoints {
+        uncaught: false,
+        caught: false,
+        halt: false,
+        classes: Vec::new(),
+    });
     subject
         .interpreter
         .set_jit_enabled(run_by != RunBy::Interpreter);
@@ -213,8 +262,8 @@ fn run_opened(
     let handed = std::slice::from_ref(&blocks);
     let taken = (subject.interpreter).send(&subject.instance, Symbol::intern("take:"), handed);
     expect_ok(taken, "take:");
-    let plain = subject.send("run:", depth).answer;
-    subject.warm("run:", depth, plain);
+    let plain = subject.send("runAfresh:", depth).answer;
+    subject.warm("runAfresh:", depth, plain);
     if let Some(mode) = mode {
         subject.interpreter.set_stress(mode, true);
     }
@@ -223,6 +272,7 @@ fn run_opened(
         blocks,
         log: Vec::new(),
         returns: 0,
+        openings: 0,
         rebuilds,
         stood: 0,
     }));
@@ -232,14 +282,17 @@ fn run_opened(
     });
     let mut answers = vec![plain];
     for _ in 0..4 {
-        answers.push(subject.send("run:", depth).answer);
+        OPENING.with_borrow_mut(|opening| {
+            opening.as_mut().expect("it is there").openings = OPENINGS;
+        });
+        answers.push(subject.send("runAfresh:", depth).answer);
     }
     subject.interpreter.enter(|mutator| {
         mutator.jit.before_search = None;
         mutator.jit.rebuild_at_return = None;
         assert!(super::held::holds_nothing(mutator));
     });
-    answers.push(subject.send("run:", depth).answer);
+    answers.push(subject.send("runAfresh:", depth).answer);
     let opening = OPENING.take().expect("it is there");
     Opened {
         answers,
@@ -266,29 +319,59 @@ crate::for_each_lowering! {
             StressMode::LeaveCallers,
             StressMode::CompactCode,
         ];
-        let (mut stood, mut written) = (0, 0);
-        for seed in SEEDS {
-            let expected = run_opened(seed, lowering, (RunBy::Interpreter, None, false));
-            written += usize::from(expected.answers[0] != expected.answers[1]);
-            let mode = MODES[usize::try_from(seed).expect("small") % MODES.len()];
+        let test: &'static str = match lowering {
+            Lowering::Optimized => {
+                "a_generated_program_opened_at_every_depth_answers_as_interpreted::optimized"
+            }
+            Lowering::Reference => {
+                "a_generated_program_opened_at_every_depth_answers_as_interpreted::reference"
+            }
+        };
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let seeds = Seeds::chosen_or(SEEDS);
+        let stood = check_each(test, &seeds, |seed, left_out| {
+            let program = (seed, left_out);
+            let expected = run_opened(program, lowering, (RunBy::Interpreter, None, false));
+            if expected.answers[0] != expected.answers[1] {
+                written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // The modes are a debug build's.
+            let mode = MODES[usize::try_from(seed % 5).expect("small")];
+            let mode = cfg!(debug_assertions).then_some(mode);
+            let mut reached = 0;
             for ran in [
                 (RunBy::Optimized, None, false),
                 (RunBy::Optimized, None, true),
-                (RunBy::Optimized, Some(mode), false),
-                (RunBy::Optimized, Some(mode), true),
+                (RunBy::Optimized, mode, false),
+                (RunBy::Optimized, mode, true),
                 (RunBy::Baseline, None, false),
             ] {
-                let opened = run_opened(seed, lowering, ran);
-                let context = format!("seed {seed}, {ran:?}");
-                for (shown, expected) in opened.log.iter().zip(&expected.log) {
-                    assert_eq!(shown, expected, "{context}");
+                let opened = run_opened(program, lowering, ran);
+                let mut logs = opened.log.iter().zip(&expected.log);
+                if let Some(line) = logs.position(|(shown, expected)| shown != expected) {
+                    return Err(format!(
+                        "{ran:?}: line {line} shown {}, expected {}, after\n{}",
+                        opened.log[line],
+                        expected.log[line],
+                        opened.log[line.saturating_sub(6)..line].join("\n")
+                    ));
                 }
-                assert_eq!(opened.answers, expected.answers, "{context}");
-                stood += opened.stood;
+                if opened.answers != expected.answers {
+                    return Err(format!(
+                        "{ran:?}: answered {:?}, expected {:?}",
+                        opened.answers, expected.answers
+                    ));
+                }
+                reached += u64::try_from(opened.stood).expect("few");
             }
+            Ok(Passed { reached, ..Passed::default() })
+        });
+        if seeds.is_asked_for {
+            return;
         }
         // A block that writes makes the program answer something else.
-        assert!(written >= 8, "{written}");
+        let written = written.into_inner();
+        assert!(written >= 3, "{written}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(stood > 0);
         }

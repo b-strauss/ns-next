@@ -831,10 +831,16 @@ struct Plan {
     seed: Seed,
     /// Whether it is every run, as a night's, and so what else a night checks.
     is_whole: bool,
+    /// Whether the generated programs run (`runtime_programs.rs`): a night's
+    /// after the stress runs, or by hand with none of those.
+    generates: bool,
 }
 
 /// The value of the form's field `run` that means every run.
 const EVERY_RUN: &str = "all";
+
+/// The value of the form's field `run` that means the generated programs alone.
+const GENERATED: &str = "generated";
 
 /// The fields of the form as `stress-plan` reads them from its environment,
 /// each empty where it is not filled in.
@@ -881,7 +887,10 @@ impl Form {
             }
         };
         let is_whole = self.modes.is_empty() && (self.run.is_empty() || self.run == EVERY_RUN);
-        let suites = if !self.modes.is_empty() {
+        let is_generated = self.modes.is_empty() && self.run == GENERATED;
+        let suites = if is_generated {
+            Vec::new()
+        } else if !self.modes.is_empty() {
             vec![Suite::Modes(modes_named(&self.modes)?)]
         } else if is_whole {
             Suite::all()
@@ -889,7 +898,7 @@ impl Form {
             let run = STRESS_RUNS.iter().find(|run| run.name == self.run);
             vec![Suite::Run(run.ok_or_else(|| {
                 format!(
-                    "no stress run `{}`: {EVERY_RUN}, {}",
+                    "no stress run `{}`: {EVERY_RUN}, {GENERATED}, {}",
                     self.run,
                     STRESS_RUNS.map(|run| run.name).join(", ")
                 )
@@ -900,6 +909,7 @@ impl Form {
             schedule,
             seed,
             is_whole,
+            generates: is_whole || is_generated,
         })
     }
 }
@@ -914,11 +924,12 @@ impl Plan {
             .map(|name| format!("\"{name}\""))
             .collect();
         format!(
-            "suites=[{}]\ngroup={}\nseed={}\nwhole={}\n",
+            "suites=[{}]\ngroup={}\nseed={}\nwhole={}\ngenerated={}\n",
             suites.join(","),
             self.schedule.group(),
             self.seed.value,
-            self.is_whole
+            self.is_whole,
+            self.generates
         )
     }
 }
@@ -934,7 +945,7 @@ pub(crate) fn write_plan() -> Result<(), String> {
 
 /// Appends `text` to the file the variable `name` names, one of those GitHub
 /// gives a step; nothing where it is not set.
-fn append_to(name: &str, text: &str) -> Result<(), String> {
+pub(crate) fn append_to(name: &str, text: &str) -> Result<(), String> {
     use std::io::Write;
     let Some(path) = std::env::var_os(name).filter(|path| !path.is_empty()) else {
         return Ok(());
@@ -1157,7 +1168,7 @@ pub(crate) fn run_corpus(
 }
 
 /// `run` a step whose environment is its own.
-fn run_cleared(
+pub(crate) fn run_cleared(
     step: &Step,
     root: &Path,
     times: &mut Vec<(String, Duration)>,
@@ -1898,7 +1909,7 @@ mod tests {
             assert_eq!(plan.suites, every);
             assert_eq!(plan.schedule, Schedule::Nightly);
             assert_eq!((plan.seed.value, plan.seed.origin), (42, SeedOrigin::Fresh));
-            assert!(plan.is_whole);
+            assert!(plan.is_whole && plan.generates);
         }
     }
 
@@ -1907,19 +1918,24 @@ mod tests {
         let outputs = |form: Form| form.plan(|| 42).expect("a plan").outputs();
         assert_eq!(
             outputs(form("tier-changes", "", "thin", "7")),
-            "suites=[\"tier-changes\"]\ngroup=stress\nseed=7\nwhole=false\n"
+            "suites=[\"tier-changes\"]\ngroup=stress\nseed=7\nwhole=false\ngenerated=false\n"
         );
         // Modes stand in place of the run, and a thin run by hand is given a
         // fresh seed too, not the group's constant one.
         assert_eq!(
             outputs(form("all", "COMPACT_CODE+DISCARD_OPTIMIZED", "thin", "")),
-            "suites=[\"COMPACT_CODE+DISCARD_OPTIMIZED\"]\ngroup=stress\nseed=42\nwhole=false\n"
+            "suites=[\"COMPACT_CODE+DISCARD_OPTIMIZED\"]\ngroup=stress\nseed=42\nwhole=false\ngenerated=false\n"
+        );
+        // The generated programs alone, whose seed is the run's.
+        assert_eq!(
+            outputs(form("generated", "", "dense", "7")),
+            "suites=[]\ngroup=stress-nightly\nseed=7\nwhole=false\ngenerated=true\n"
         );
         // Each name is one the group takes.
         for run in STRESS_RUNS.map(|run| run.name) {
             let plan = form(run, "", "dense", "").plan(|| 42).expect("a plan");
             assert_eq!(plan.suites, [run]);
-            assert!(!plan.is_whole);
+            assert!(!plan.is_whole && !plan.generates);
         }
     }
 
@@ -1928,7 +1944,7 @@ mod tests {
         for (form, says) in [
             (
                 form("moving", "", "dense", ""),
-                "no stress run `moving`: all, moving-code",
+                "no stress run `moving`: all, generated, moving-code",
             ),
             (
                 form("all", "ZONE", "dense", ""),

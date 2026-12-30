@@ -175,7 +175,7 @@ copy.
 | [351](0351-pointer-ranges-test-has-no-short-block-and.md) | `pointer_ranges`' test has no short block and no `IndexablePointers` case | missing-test | memory | P2 |
 | [357](0357-no-test-overruns-depth-limit-reserve-with-doesnotunderstand.md) | No test overruns the depth limit's reserve with a `doesNotUnderstand:` | missing-test | interpreter | P2 |
 | [359](0359-no-fixture-lands-wrong-inlined-depth-correction-on.md) | No fixture lands a wrong inlined-depth correction on a frame with a same-index local | missing-test | compiler | P2 |
-| [361](0361-no-generated-or-fuzzed-programs-are-compared-under.md) | No generated or fuzzed programs are compared under both lowerings | missing-test | compiler | P2 |
+| [361](0361-several-runtime-test-files-run-under-one-lowering.md) | Several runtime test files run under one lowering only | missing-test | compiler | P2 |
 | [364](0364-road-step-4-unit-tests-leave-out-several.md) | Road step 4's unit tests leave out several collector paths | missing-test | memory | P2 |
 | [366](0366-nested-class-reshape-test-never-runs-hit-on.md) | The nested-class reshape test never runs a hit on a stale guard | missing-test | interpreter | P2 |
 | [371](0371-codegen-gate-does-not-see-what-fat-lto.md) | The codegen gate does not see what fat LTO inlines | bug | tooling | P2 |

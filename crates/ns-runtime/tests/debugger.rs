@@ -22844,315 +22844,6 @@ mod standing_frames {
         }
     }
 
-    /// Debuggers of another thread at stops in programs made from a seed.
-    mod generated {
-        use super::*;
-        use crate::opened_programs::{BLOCKS, Dice, KEPT, SEEDS, program};
-
-        /// What a debugger does in a frame beside making the program one of
-        /// `BLOCKS`, `#` the frame's method: a write, an error, one the
-        /// evaluation handles, a program's method run above the stop, a name
-        /// that is not there, and a block's non-local return.
-        const EXPRESSIONS: [&str; 7] = [
-            "a#:: a# + 10. a# + b#",
-            "a# unheardOf",
-            "[self once: [:q | Error new signal. q]] on: Error do: [:e | e return: a#]",
-            "[self m0: 0] on: Exception do: [:e | e resume: a#]",
-            "nowhere:: a#",
-            "[:q | ^q + a#] value: 3",
-            "f#:: f# + 0.5. f#",
-        ];
-
-        /// The number of the generated method the frame named `name` runs or
-        /// was made in.
-        fn method_of(name: &str) -> Option<&str> {
-            let selector = name.rsplit(">>").next()?;
-            (selector.strip_prefix('m')?).strip_suffix(':')
-        }
-
-        /// `text`, which answers a block, with one that answers it put into the
-        /// program's `slot`th place.
-        fn stored(text: &str, slot: usize) -> String {
-            let start = text.find('[').expect("it answers a block");
-            format!(
-                "{}made at: {} put: [{}]. 0",
-                &text[..start],
-                slot + 1,
-                &text[start..]
-            )
-        }
-
-        /// Whether the frame at index `frame` holds each variable of the program's
-        /// that `text` names, which end in `method`.
-        fn holds_every_name(remote: &DebugRemote, frame: usize, text: &str, method: &str) -> bool {
-            let shown = variables(remote, Command::Variables { frame });
-            text.split(|character: char| !character.is_ascii_alphanumeric())
-                .filter(|word| {
-                    let letter = word.strip_suffix(method);
-                    letter.is_some_and(|letter| {
-                        letter.len() == 1
-                            && letter.chars().all(|letter| letter.is_ascii_lowercase())
-                    })
-                })
-                .all(|word| shown.iter().any(|variable| variable.name == word))
-        }
-
-        /// Evaluates `expression`, and answers what came of it.
-        fn evaluated(
-            remote: &DebugRemote,
-            frame: usize,
-            expression: &str,
-            checked: bool,
-        ) -> String {
-            remote.send(Command::Evaluate {
-                frame,
-                expression: expression.to_owned(),
-                checked,
-            });
-            loop {
-                match remote.next_event(EVENT_TIMEOUT) {
-                    Some(Event::Evaluated(Evaluation::Value(value))) => return value.label,
-                    Some(Event::Evaluated(Evaluation::Error { description, .. })) => {
-                        return description;
-                    }
-                    Some(Event::Refused { reason, .. }) => return reason,
-                    // An install moves them.
-                    Some(Event::Breakpoints { .. }) => {}
-                    other => panic!("{expression} was expected to be answered, not {other:?}"),
-                }
-            }
-        }
-
-        /// Runs a loop without end in the frame at index `frame` and aborts it.
-        fn aborted(remote: &DebugRemote, frame: usize) -> String {
-            remote.send(Command::Evaluate {
-                frame,
-                expression: "[true] whileTrue: [self yourself]".to_owned(),
-                checked: false,
-            });
-            thread::sleep(Duration::from_millis(1));
-            remote.send(Command::AbortEvaluation);
-            let answers = [
-                remote.next_event(EVENT_TIMEOUT),
-                remote.next_event(EVENT_TIMEOUT),
-            ];
-            format!("{answers:?}")
-        }
-
-        /// The topmost frames' names and statements, and how many there are.
-        fn place(remote: &DebugRemote) -> String {
-            let (frames, total) = page(remote, 0, 3);
-            let mut line = format!("{total}");
-            for frame in frames {
-                let statement =
-                    (frame.location.filter(|_| !frame.shipped)).map(|place| place.statement);
-                line += &format!(" | {} {statement:?}", frame.name);
-            }
-            line
-        }
-
-        /// Serves the stop: twelve commands of `dice`'s, each on a frame of its
-        /// choice, and logs what each showed. Answers whether the program ended.
-        fn serve(remote: &DebugRemote, dice: &mut Dice, log: &mut Vec<String>) -> bool {
-            for _ in 0..12 {
-                let (names, total) = page(remote, 0, usize::MAX);
-                assert_eq!(names.len(), total);
-                let program: Vec<usize> = (0..total)
-                    .filter(|&index| method_of(&names[index].name).is_some())
-                    .collect();
-                if program.is_empty() {
-                    return false;
-                }
-                let frame = program[dice.roll(program.len())];
-                let method = method_of(&names[frame].name).expect("it is one of them");
-                let kind = dice.roll(16);
-                let line = match kind {
-                    0..=4 => {
-                        let block = BLOCKS[dice.roll(BLOCKS.len())].replace('#', method);
-                        let slot = dice.roll(KEPT);
-                        if holds_every_name(remote, frame, &block, method) {
-                            evaluated(remote, frame, &stored(&block, slot), false)
-                        } else {
-                            String::from("not made")
-                        }
-                    }
-                    5..=7 => {
-                        let expression = EXPRESSIONS[dice.roll(EXPRESSIONS.len())];
-                        evaluated(remote, frame, &expression.replace('#', method), false)
-                    }
-                    8 => evaluated(remote, frame, &format!("a{method} + b{method}"), true),
-                    9 => evaluated(remote, frame, "made at: 1 put: nil", true),
-                    10 | 11 => {
-                        let shown = variables(remote, Command::Variables { frame });
-                        (shown.iter())
-                            .map(|variable| {
-                                let value = variable.value.shown();
-                                let label = value.map_or("not available", |value| &value.label);
-                                format!("{} {label}, ", variable.name)
-                            })
-                            .collect()
-                    }
-                    12 => aborted(remote, frame),
-                    13 => {
-                        let change = ["self replace", "self relayout"][dice.roll(2)];
-                        evaluated(remote, frame, change, false)
-                    }
-                    _ => {
-                        let steps = [Command::StepOver, Command::StepOut, Command::StepInto];
-                        remote.send(steps[dice.roll(3)].clone());
-                        loop {
-                            match remote.next_event(Duration::from_millis(10)) {
-                                Some(Event::Stopped { .. }) => break,
-                                None if run_finished() => return true,
-                                Some(Event::Continued) | None => {}
-                                other => panic!("a stop was expected, not {other:?}"),
-                            }
-                        }
-                        "stepped".to_owned()
-                    }
-                };
-                log.push(format!(
-                    "{kind} in {} at {frame}: {line}",
-                    names[frame].name
-                ));
-                log.push(place(remote));
-            }
-            false
-        }
-
-        /// What a run came to, an error among them.
-        fn came_of(interpreter: &mut Interpreter, result: HostResult) -> String {
-            match result {
-                Err(HostSignal::Error(error)) => error.message.clone(),
-                other => answered(interpreter, other).to_string(),
-            }
-        }
-
-        /// How a program is run.
-        #[derive(Clone, Copy, PartialEq, Debug)]
-        enum RunBy {
-            Interpreter,
-            Baseline,
-            Optimized,
-        }
-
-        /// What two runs of the program of `seed` showed a debugger that opens its
-        /// frames, what each answered, and a third without one, and the machine
-        /// code's counters.
-        fn debugged_program(
-            seed: u64,
-            lowering: Lowering,
-            (run_by, mode): (RunBy, Option<StressMode>),
-        ) -> (Vec<String>, JitStatistics) {
-            let source = program(seed);
-            let (mut interpreter, class) = load(&source, lowering);
-            interpreter.set_optimization_budget(i64::MAX);
-            interpreter.set_jit_enabled(run_by != RunBy::Interpreter);
-            if run_by != RunBy::Interpreter {
-                interpreter.set_stress(StressMode::CompileEarly, true);
-                interpreter.set_stress(StressMode::OptimizeEarly, run_by == RunBy::Optimized);
-            }
-            let platform = interpreter.platform();
-            let made = interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]);
-            let instance = expect_ok(made, "usingPlatform:");
-            let send = |interpreter: &mut Interpreter, selector: &str| {
-                interpreter.send(&instance, Symbol::intern(selector), &[])
-            };
-            let mut dice = Dice(seed ^ 991);
-            let mut log = Vec::new();
-            for _ in 0..2 {
-                let remote = interpreter.attach_debugger();
-                // The space before `^1`, or `^` once an install took a line's end from
-                // the header.
-                let start = source.find(" ^1)").expect("it is there");
-                let start = u32::try_from(start).expect("small");
-                expect_ok(send(&mut interpreter, "warm"), "warm");
-                set_breakpoints(&remote, "Subject", vec![start]);
-                if let Some(mode) = mode {
-                    interpreter.set_stress(mode, true);
-                }
-                let agent = move |remote: &DebugRemote| {
-                    expect_breakpoints(remote, "Subject");
-                    let mut ended = false;
-                    for _ in 0..3 {
-                        loop {
-                            match remote.next_event(Duration::from_millis(10)) {
-                                Some(Event::Stopped { .. }) => break,
-                                None if run_finished() => {
-                                    ended = true;
-                                    break;
-                                }
-                                None | Some(Event::Breakpoints { .. } | Event::Continued) => {}
-                                other => panic!("a stop was expected, not {other:?}"),
-                            }
-                        }
-                        if ended || serve(remote, &mut dice, &mut log) {
-                            break;
-                        }
-                        remote.send(Command::Continue);
-                    }
-                    (dice, log)
-                };
-                let (left, result, remote) =
-                    debugged_by(remote, agent, || send(&mut interpreter, "run"));
-                (dice, log) = left;
-                let answer = came_of(&mut interpreter, result);
-                log.push(format!("answered {answer}"));
-                drop(remote);
-                if let Some(mode) = mode {
-                    interpreter.set_stress(mode, false);
-                }
-            }
-            let last = send(&mut interpreter, "run");
-            let answer = came_of(&mut interpreter, last);
-            log.push(format!("answered {answer}"));
-            (log, interpreter.jit_statistics())
-        }
-
-        ns_runtime::for_each_lowering! {
-            /// Programs whose frames stand in every kind of call are stopped,
-            /// and a debugger reads their frames, evaluates in them -- what
-            /// writes, fails, is refused, is checked, is aborted or changes the
-            /// program's own class and layout -- and steps, at random depths:
-            /// each shows and answers what it does interpreted, in either tier and
-            /// under collections, moves and callers that leave their code.
-            // spec: vm.activation.registers-apart
-            // spec: vm.machine.standing-frames
-            // spec: vm.machine.written-frame-goes-on-interpreted
-            fn a_generated_program_debugged_at_every_depth_is_as_interpreted(lowering) {
-                const MODES: [StressMode; 5] = [
-                    StressMode::MoveObjects,
-                    StressMode::CollectHeap,
-                    StressMode::CollectNursery,
-                    StressMode::LeaveCallers,
-                    StressMode::CompactCode,
-                ];
-                let mut apart = 0;
-                for seed in SEEDS {
-                    let (expected, _) = debugged_program(seed, lowering, (RunBy::Interpreter, None));
-                    let mode = MODES[usize::try_from(seed).expect("small") % MODES.len()];
-                    // The modes are a debug build's.
-                    let mode = cfg!(debug_assertions).then_some(mode);
-                    for ran in [
-                        (RunBy::Optimized, None),
-                        (RunBy::Optimized, mode),
-                        (RunBy::Baseline, None),
-                    ] {
-                        let (log, statistics) = debugged_program(seed, lowering, ran);
-                        for (shown, expected) in log.iter().zip(&expected) {
-                            assert_eq!(shown, expected, "seed {seed}, {ran:?}");
-                        }
-                        assert_eq!(log.len(), expected.len(), "seed {seed}, {ran:?}");
-                        apart += statistics.frames_set_apart;
-                    }
-                }
-                if runs_in_machine_code(lowering) {
-                    assert!(apart > 0);
-                }
-            }
-        }
-    }
-
     /// `handing:` hands a block down a recursion, at whose foot it runs 25
     /// times.
     const HANDED: &str = indoc! {"
@@ -23502,6 +23193,74 @@ mod standing_frames {
         }
     }
 
+    /// `guarded:`'s inner block signals, its inner handler passes the exception
+    /// and its outer one, in whose reach the block that called the inner
+    /// `on:do:` stands, takes it.
+    const PASSED: &str = indoc! {"
+        class Passed = Object new () (
+          same: value = (
+            ^value
+          )
+          guarded: value = (
+            | answer |
+            answer:: [[
+              self same: value.
+              Error new signal] on: Error do: [:error | error pass]]
+              on: Error do: [:error | error return: value].
+            ^answer + 1
+          )
+          public run = (
+            | index ::= 0. sum ::= 0. |
+            [index < 50] whileTrue: [
+              sum:: sum + (self guarded: index).
+              index:: index + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a block goes out into the block that called it, and
+        /// so stops in the handler that takes an exception from there, as it
+        /// does interpreted: that block's frame is found among those the
+        /// signal was sent above.
+        // spec: vm.machine.standing-frames
+        fn a_step_out_of_a_block_stops_in_the_handler_around_its_maker(lowering) {
+            let [interpreted, compiled] = [false, true].map(|jit| {
+                let (mut interpreter, instance, _) = compiled(PASSED, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_stress(StressMode::CompileEarly, jit);
+                interpreter.set_stress(StressMode::OptimizeEarly, jit);
+                let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                let warm = answered(&mut interpreter, warm);
+                let remote = interpreter.attach_debugger();
+                let place = line_start(PASSED, "Error new signal]");
+                set_breakpoints(&remote, "Passed", vec![place]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    move |remote| {
+                        expect_first_stop(remote, "Passed");
+                        for _ in 0..20 {
+                            continue_stopped(remote);
+                            expect_breakpoint_stop(remote);
+                        }
+                        step(remote, Command::StepOut);
+                        let stood = standing(remote, PASSED);
+                        set_breakpoints(remote, "Passed", Vec::new());
+                        expect_breakpoints(remote, "Passed");
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern("run"), &[]),
+                );
+                assert_eq!(answered(&mut interpreter, result), warm);
+                stood
+            });
+            assert_eq!(compiled, interpreted);
+            assert_eq!(compiled.1, "error return: value");
+        }
+    }
+
     /// `shielded`'s sender goes on with what the block it hands to `ensure:`
     /// answers, once with a call of its own and once by an instruction that
     /// takes a number, and `looped`'s hands its block's answers to a loop, whose
@@ -23733,6 +23492,4 @@ mod standing_frames {
     }
 }
 
-#[path = "support/opened_programs.rs"]
-mod opened_programs;
 mod support;

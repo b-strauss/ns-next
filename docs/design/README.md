@@ -782,6 +782,42 @@ narrowings;
 [issue 377](../issues/0377-which-gates-change-needs-is-read-off-table.md),
 which gates a change needs is read off the table by hand.
 
+### Generated programs
+
+The groups `generated` and `generated-release` run programs made from a seed
+through `ns-runtime`'s checks of them (`xtask/src/runtime_programs.rs`), the
+second in the build without debug assertions, whose code a debug build does
+not have. A program is a class of a few methods that call each other down to a
+depth, each holding an integer, a `Float` no one made an object of, an array
+and a block across its calls, and its body drawn by weight from the table of
+constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
+`CONSTRUCTS`): returns out of blocks past several methods, through `ensure:`,
+`ifCurtailed:`, handlers and loops, simultaneous temporaries and slots, lazy
+slots, blocks that answer, keep and are given blocks, handlers that resume,
+retry, pass and return, mixins and `super`, value classes, numbers of every
+kind, and the program edited while it runs. It always ends, by a budget of
+calls, and answers one number that every value went into.
+
+| Check | Compares |
+|---|---|
+| `a_generated_program_answers_alike_however_it_runs` | the answers interpreted, in baseline and in optimized code, under both lowerings, and in a debug build under two draws of the stress modes, all with one another |
+| `a_generated_program_debugged_is_as_interpreted` | what a debugger was told at each stop, in machine code against interpreted, a lowering a test: steps, breakpoints, evaluations, blocks made over frames, variables set, frames restarted and returned from, installs and aborts |
+| `a_generated_program_debugged_is_alike_under_both_lowerings` | the same between the lowerings, by commands that both answer alike |
+| `a_generated_program_opened_at_every_depth_answers_as_interpreted` | the frames read, and blocks made over them, at each signal and any depth, a lowering a test |
+
+The suite runs them over a few fixed seeds, about 20 seconds of one processor.
+A group runs 300 programs a check, or as many as `NS_NEXT_GENERATED_PROGRAMS`
+says, from a fresh seed, which it prints first and `NS_NEXT_GENERATED_SEED`
+repeats, prints how often each construct ran, and fails where one never did or
+where most programs ended early. A program that fails is made smaller, printed
+with the command that repeats it alone, and written into
+`target/generated-programs/`, never into the tree; a program the process died
+in is named too. Every check draws its stress modes itself, so the groups run
+under none, and `stress` runs the fixed seeds as it runs every test. Whoever
+changes the JIT, the debugger, the collector or the compiler runs the group
+before the review (the skill `generating-test-inputs`), and every night does on
+each platform (below); a pull request has no job of its own for it.
+
 ### The gates in the CI
 
 The development machine ran the end of every batch until 2026-11-30;
@@ -876,10 +912,14 @@ once, and a broken build reached `master`.
   (`.github/workflows/stress.yml`): `stress-nightly` on Linux on x64 and
   AArch64 and on Windows, an archive each, each platform's runs waiting only
   for its own archive, a job a run; and `release-checks` on AArch64, where
-  the size tests pin the types of its JIT. One fresh seed serves the whole
-  night. By hand the workflow's form, or `gh workflow run stress.yml --ref
+  the size tests pin the types of its JIT. The group `generated` runs on each of
+  the platforms from the same archive (`.github/workflows/generated.yml`), as
+  many programs as take about a quarter of an hour, and `generated-release` on
+  AArch64 after the release checks, the one night's job that makes that build.
+  One fresh seed serves the whole night. By hand the workflow's form, or `gh workflow run stress.yml --ref
   <branch> -f …`, names what runs: `os`, the platform, or all with macOS among
-  them; `run`, one of the seven or all; `modes`, any modes in the run's place,
+  them; `run`, one of the seven, all, or the generated programs alone, whose number
+  `programs` says; `modes`, any modes in the run's place,
   `COMPACT_CODE+DISCARD_OPTIMIZED`; `pacing`, dense or thin; and `seed`, a fresh
   one where it is empty. A first job, `plan`, checks what was written into it
   before anything else is built (`cargo xtask stress-plan`), and only the

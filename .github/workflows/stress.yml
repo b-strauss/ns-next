@@ -13,7 +13,11 @@
 # Each platform builds the suites once into an archive (`archive.yml`) and
 # runs each run from it, a job each: the suite under it, then run-corpus
 # under its modes. The release checks run here on AArch64 too, where a size
-# a type takes under its JIT shows.
+# a type takes under its JIT shows. And fresh generated programs run on each
+# platform from its archive (`generated.yml`), as many as the form's `programs`
+# says from the run's own seed, and on AArch64 without debug assertions too,
+# after the release checks, whose build they run. By hand `run` offers them
+# alone.
 
 name: Stress
 
@@ -31,8 +35,8 @@ on:
         description: The stress run, unless modes are named below.
         type: choice
         default: all
-        # `xtask/src/stress.rs`'s STRESS_RUNS.
-        options: [all, moving-code, suspended-frames, debugger-pauses, debugger-steps, patched-code, tier-changes, interpreter-only]
+        # `xtask/src/stress.rs`'s STRESS_RUNS, or the generated programs alone.
+        options: [all, moving-code, suspended-frames, debugger-pauses, debugger-steps, patched-code, tier-changes, interpreter-only, generated]
       modes:
         description: Stress modes to run at once in place of a run, as COMPACT_CODE+DISCARD_OPTIMIZED.
         type: string
@@ -44,6 +48,10 @@ on:
         options: [dense, thin]
       seed:
         description: The seed of every draw, a whole number; empty for a fresh one.
+        type: string
+        default: ""
+      programs:
+        description: How many generated programs each check runs; empty for as many as a night does.
         type: string
         default: ""
 
@@ -67,7 +75,7 @@ permissions:
 # A newer run of the same branch cancels the one before it, but by hand only
 # one the form was filled in alike for: two failures are repeated side by side.
 concurrency:
-  group: stress-${{ github.ref }}-${{ github.event_name }}-${{ inputs.os }}-${{ inputs.run }}-${{ inputs.modes }}-${{ inputs.pacing }}-${{ inputs.seed }}
+  group: stress-${{ github.ref }}-${{ github.event_name }}-${{ inputs.os }}-${{ inputs.run }}-${{ inputs.modes }}-${{ inputs.pacing }}-${{ inputs.seed }}-${{ inputs.programs }}
   cancel-in-progress: true
 
 jobs:
@@ -116,6 +124,7 @@ jobs:
       group: ${{ steps.plan.outputs.group }}
       seed: ${{ steps.plan.outputs.seed }}
       whole: ${{ steps.plan.outputs.whole }}
+      generated: ${{ steps.plan.outputs.generated }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -176,6 +185,7 @@ jobs:
   stress-linux:
     name: ${{ matrix.run }} (ubuntu-latest)
     needs: [plan, archive-linux]
+    if: ${{ needs.plan.outputs.suites != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -207,6 +217,7 @@ jobs:
   stress-linux-arm:
     name: ${{ matrix.run }} (ubuntu-24.04-arm)
     needs: [plan, archive-linux-arm]
+    if: ${{ needs.plan.outputs.suites != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -238,6 +249,7 @@ jobs:
   stress-macos:
     name: ${{ matrix.run }} (macos-latest)
     needs: [plan, archive-macos]
+    if: ${{ needs.plan.outputs.suites != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -268,6 +280,7 @@ jobs:
   stress-windows:
     name: ${{ matrix.run }} (windows-latest)
     needs: [plan, archive-windows]
+    if: ${{ needs.plan.outputs.suites != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -319,6 +332,47 @@ jobs:
         if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
         run: tasks/xtask gates "$GROUP" --archive suite.tar.zst --only run-corpus
 
+  # Fresh generated programs, as many as take a quarter of an hour.
+  generated-linux:
+    name: generated programs
+    needs: [plan, archive-linux]
+    if: ${{ needs.plan.outputs.generated == 'true' }}
+    uses: ./.github/workflows/generated.yml
+    with:
+      os: ubuntu-latest
+      programs: ${{ inputs.programs || '600' }}
+      seed: ${{ needs.plan.outputs.seed }}
+
+  generated-linux-arm:
+    name: generated programs
+    needs: [plan, archive-linux-arm]
+    if: ${{ needs.plan.outputs.generated == 'true' }}
+    uses: ./.github/workflows/generated.yml
+    with:
+      os: ubuntu-24.04-arm
+      programs: ${{ inputs.programs || '600' }}
+      seed: ${{ needs.plan.outputs.seed }}
+
+  generated-macos:
+    name: generated programs
+    needs: [plan, archive-macos]
+    if: ${{ needs.plan.outputs.generated == 'true' }}
+    uses: ./.github/workflows/generated.yml
+    with:
+      os: macos-latest
+      programs: ${{ inputs.programs || '600' }}
+      seed: ${{ needs.plan.outputs.seed }}
+
+  generated-windows:
+    name: generated programs
+    needs: [plan, archive-windows]
+    if: ${{ needs.plan.outputs.generated == 'true' }}
+    uses: ./.github/workflows/generated.yml
+    with:
+      os: windows-latest
+      programs: ${{ inputs.programs || '600' }}
+      seed: ${{ needs.plan.outputs.seed }}
+
   # The suite without debug assertions on AArch64, where the size tests
   # pin the types of its JIT; the pull request runs them on x64.
   release-checks:
@@ -331,8 +385,9 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-24.04-arm"]' || inputs.os == 'all' && '["ubuntu-24.04-arm", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
     runs-on: ${{ matrix.os }}
-    # 22 minutes on AArch64 on 2026-12-28.
-    timeout-minutes: 65
+    # The release checks took 22 minutes on AArch64 on 2026-12-28; the
+    # generated programs are to take a quarter of an hour.
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -372,3 +427,16 @@ jobs:
       - name: Lint for Apple's JIT
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
         run: target/debug/xtask gates release-checks --only "lint for Apple's JIT"
+      - name: Generated programs
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
+        env:
+          NS_NEXT_GENERATED_PROGRAMS: ${{ inputs.programs || '600' }}
+          NS_NEXT_GENERATED_SEED: ${{ needs.plan.outputs.seed }}
+        run: target/debug/xtask gates generated-release --only "generated programs"
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: generated-programs-release-${{ runner.os }}-${{ runner.arch }}
+          path: target/generated-programs/
+          if-no-files-found: ignore
+          retention-days: 90

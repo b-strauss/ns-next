@@ -1,0 +1,86 @@
+# Runs fresh generated programs on one platform from the archive `archive.yml`
+# built for it (`cargo xtask gates generated`; `xtask/src/runtime_programs.rs`):
+# each by the interpreter alone and in machine code, under both lowerings,
+# debugged and not, and compared.
+#
+# The first seed stands in the log and in the run's summary; each program that
+# failed is an artifact of the run, with the command that repeats it alone, here
+# or in any checkout of the same commit.
+#
+# Called by `stress.yml`, a platform a call.
+
+name: Generated programs
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner the programs run on, its archive built on the same.
+        required: true
+        type: string
+      programs:
+        description: How many programs each check runs.
+        required: true
+        type: string
+      seed:
+        description: The first program's seed.
+        required: true
+        type: string
+
+# The same as `archive.yml`'s, which says why.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    # GitHub shows a called workflow's job as "<caller's job> / <this name>".
+    name: ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    # A quarter of an hour is what the number of programs is chosen for; a
+    # program that does not end, or a form that asks for more, gets longer.
+    timeout-minutes: 120
+    env:
+      NS_NEXT_GENERATED_PROGRAMS: ${{ inputs.programs }}
+      NS_NEXT_GENERATED_SEED: ${{ inputs.seed }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Windows Update and Defender's own update run at a job's start and take
+      # the processor and the disk from the build (actions/runner-images issue
+      # 15542, whose maintainer's workaround this is, a partial one in their
+      # words). TEMP lies on C:, the slower disk, and the runner's own temporary
+      # directory on D: beside the checkout. Each line runs whatever became of the
+      # one before it, and none can fail the job, a service that never stops
+      # included: a step past its time limit has failed, which this one may.
+      - name: Quiet the Windows runner
+        if: ${{ runner.os == 'Windows' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $temporary = Join-Path $env:RUNNER_TEMP 'tests'
+          New-Item -ItemType Directory -Force $temporary | Out-Null
+          "TEMP=$temporary", "TMP=$temporary" >> $env:GITHUB_ENV
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
+
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/from-archive
+      - name: Generated programs
+        run: tasks/xtask gates generated --archive suite.tar.zst
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: generated-programs-${{ runner.os }}-${{ runner.arch }}
+          path: target/generated-programs/
+          if-no-files-found: ignore
+          retention-days: 90

@@ -1720,8 +1720,8 @@ not move.
 Open: [issue 229](../issues/0229-the-reference-lowering-is-still-the-oracle.md),
 the reference lowering is still the oracle the user wants removed
 eventually;
-[issue 361](../issues/0361-no-generated-or-fuzzed-programs-are-compared-under.md),
-no generated or fuzzed programs are compared under both lowerings.
+[issue 361](../issues/0361-several-runtime-test-files-run-under-one-lowering.md),
+several of the runtime's test files run under one lowering only.
 
 ### What it checks, and what it cannot
 
