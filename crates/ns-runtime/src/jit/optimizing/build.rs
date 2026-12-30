@@ -70,7 +70,7 @@ use crate::builtins::primitive::{
 };
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{HEADER_REGISTERS, IntegerOperation};
-use crate::heap::{ApplicationIndex, Immediate};
+use crate::heap::{ApplicationIndex, Heap, Immediate};
 use crate::jit::Refusal;
 use crate::jit::arrivals::{Arrived, LoopArrivals};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
@@ -3201,9 +3201,10 @@ impl<'flat> Builder<'flat> {
     }
 
     /// The state the body is entered with: each argument its caller's word,
-    /// each value a block copied the word its call wrote it into past the
-    /// header, and each other register named there the `nil` a push fills it
-    /// with.
+    /// each value a block copied the closure's field, which nothing writes
+    /// once the closure is made -- but in a register blocks share the word its
+    /// call wrote it into past the header --, and each other register named
+    /// there the `nil` a push fills it with.
     fn entry(&mut self) -> State {
         let mut state = State::unbound(self.register_count);
         let receiver = self.new_value();
@@ -3224,6 +3225,30 @@ impl<'flat> Builder<'flat> {
         };
         let class = (flat.graph_scopes.iter().any(from_own_class))
             .then(|| usize::from(own.header_register(HeaderBinding::CurrentClass)));
+        let shared = |register: usize| flat.shared.contains(register_number(register));
+        let (copied, written): (Vec<usize>, Vec<usize>) = (written.into_iter())
+            .partition(|register| own.copied_field(*register).is_some() && !shared(*register));
+        if !copied.is_empty() {
+            let closure = self.new_value();
+            self.blocks[0].nodes.push(Node::FrameRead {
+                register: Heap::operand_register(own.argument_count),
+                value: closure,
+            });
+            for register in copied {
+                let field = own.copied_field(register);
+                let value = self.new_value();
+                self.blocks[0].nodes.push(Node::FieldLoad {
+                    value,
+                    object: closure,
+                    field: field.expect("internal: a copied value's register"),
+                });
+                self.blocks[0].nodes.push(Node::Copy {
+                    destination_register: register_number(register),
+                    source: value,
+                });
+                state[register] = Some(value);
+            }
+        }
         for register in written.into_iter().chain(class) {
             let value = self.new_value();
             self.blocks[0].nodes.push(Node::FrameRead {

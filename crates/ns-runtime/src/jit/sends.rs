@@ -81,8 +81,9 @@ const _: () = assert!(
 /// adds the tag the initializer leaf handed over to the flags word
 /// (`MacroAssembler::record_frame_kind`); and for a block's what
 /// `Step::Block`'s push writes besides (`block_frame_words`): its closure, its
-/// copied values and whether it counts, the named locals past the copied values
-/// nil; last, the spend of the body's length from its optimization budget
+/// copied values -- in optimized code, which loads them from the closure, only
+/// those in registers blocks share -- and whether it counts, the named locals
+/// past the copied values nil; last, the spend of the body's length from its optimization budget
 /// (`BodyAssembler::spend_budget`), which the run loop's push, entering past
 /// the prologue, does not make. A factory's current class is the class object
 /// it runs on, its receiver. The run loop's push writes all of it itself and
@@ -221,7 +222,10 @@ pub(super) fn prologue(
         BodyRole::Initializer => body
             .macro_assembler
             .record_frame_kind(facts.argument_count, scratch),
-        BodyRole::Block => block_frame_words(&mut body.macro_assembler, facts),
+        BodyRole::Block => {
+            let copied = body.copied_into_the_frame.clone();
+            block_frame_words(&mut body.macro_assembler, facts, &copied);
+        }
         BodyRole::Method | BodyRole::Factory | BodyRole::EnteredOnly => {}
     }
     // After every word of the frame is written, where the call holds
@@ -287,7 +291,7 @@ fn reifying_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
 /// every push writes (`Mutator::push_step`), from what the call handed
 /// over: the closure as the frame's operand (`Roles::callee_closure`),
 /// read before anything else uses its register; the closure's copied values
-/// into the registers after the header, in order, as
+/// at the positions `copied` into their registers after the header, as
 /// `Heap::fill_copied_values` copies them -- after a debug build's dead
 /// register's word, which a copied value past the named locals overwrites as
 /// the push's does; and what the call adds to the flags word (`Roles::callee_counted`): the
@@ -295,7 +299,7 @@ fn reifying_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
 /// keeps (`Heap::write_machine_frame`), and the slots it shifted the frame
 /// by, which the block's return reads (`unshift_block_frame`). Clobbers
 /// the flags, `frame_extent`, `stack_end` and the idiom scratch register.
-fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts) {
+fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts, copied: &[u16]) {
     let roles = macro_assembler.roles();
     let layout = Heap::machine_layout();
     let (closure, address, value) = (roles.callee_closure(), roles.frame_extent, roles.stack_end);
@@ -306,7 +310,7 @@ fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts) {
         frame_slot(roles.frame, Heap::operand_register(argument_count)),
         closure,
     );
-    if facts.copied_count > 0 {
+    if !copied.is_empty() {
         assembler.move_register(address, closure);
         assembler.add(address, roles.object_space);
         let first = i32::try_from(layout.closure_fixed_fields)
@@ -315,7 +319,7 @@ fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts) {
             .and_then(|bytes| bytes.checked_add(layout.fields_displacement))
             .expect("internal: a closure's fixed fields are few");
         let header_end = argument_count + HEADER_REGISTERS;
-        for position in 0..facts.copied_count {
+        for position in copied.iter().copied() {
             let displacement = i32::from(position)
                 .checked_mul(REGISTER_BYTES)
                 .and_then(|bytes| bytes.checked_add(first))

@@ -11872,7 +11872,12 @@ into a vector. `self`, `current_class` and `^` go through `captured_frame` as
 before. The fill allocates nothing — the values go straight from the object
 arena into the register window — and it stops at the end of the activation's
 own window, so a crafted image whose `copied` list is longer than the register
-file writes nothing above it.
+file writes nothing above it. Optimized code copies none of them into its frame:
+its first block loads each the body reads from the closure, which nothing writes
+once it is made, as a value like any other, so that one read before the first
+call costs no store. Only one in a register blocks share is copied, since the
+code reads that register's word. An exit at the code's entry fills the registers
+as a push does (`Heap::fill_registers_as_pushed`).
 
 **A closure object is three fixed fields and its copied values**: its code
 id, its captured frame and its feedback base, then the copied values inline

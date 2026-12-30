@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::bytecode::leftovers::{self, SortedRanges};
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
+use crate::heap::record_size::CLOSURE_FIXED_FIELDS;
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
 use crate::jit::arrivals::{Arrived, LoopArrivals};
 use crate::jit::float_operations::FloatOperation;
@@ -305,6 +306,17 @@ impl GraphScope {
             HeaderBinding::CurrentClass => Heap::current_class_register(self.argument_count),
         };
         self.offset.checked_add(register).expect(FRAME_BOUND)
+    }
+
+    /// The field of the closure a frame of the body runs that holds the value
+    /// `register` is entered with, for one its closure copied.
+    pub(crate) fn copied_field(&self, register: usize) -> Option<u32> {
+        let first = usize::from(self.argument_count) + usize::from(HEADER_REGISTERS);
+        let position = register.checked_sub(first)?;
+        (position < usize::from(self.copied_count)).then(|| {
+            u32::try_from(CLOSURE_FIXED_FIELDS + position)
+                .expect("internal: a body's registers are numbered in 16 bits")
+        })
     }
 
     /// Whether a frame of the body holds a value in `register`, not its

@@ -235,6 +235,11 @@ pub(super) struct BodyAssembler {
     /// of a fallback closure's body (`Heap::closure_variables_frame`);
     /// `None` for every other body.
     pub(super) variables_frame: Option<i32>,
+    /// Which of the values a block's closure copied its prologue brings into
+    /// the frame's registers, by their positions: every one for baseline code,
+    /// whose frame is the interpreter's, and for optimized code those in
+    /// registers blocks share, whose words the code reads.
+    pub(super) copied_into_the_frame: Vec<u16>,
     /// Whether the body is a block of an evaluated expression
     /// (`EvaluationPart::Block`), whose outer locals the interpreter finds.
     pub(super) evaluated_block: bool,
@@ -422,6 +427,7 @@ impl BodyAssembler {
             twin_transfers: Vec::new(),
             frame_register_count: facts.frame_register_count,
             variables_frame: facts.variables_frame(),
+            copied_into_the_frame: Vec::new(),
             evaluated_block: facts.evaluated_block,
             futures_exit,
             budget_word: None,
@@ -1446,6 +1452,7 @@ pub(crate) fn compile(
         twin_transfers: Vec::new(),
         frame_register_count: code.frame_register_count(),
         variables_frame: facts.variables_frame(),
+        copied_into_the_frame: (0..facts.copied_count).collect(),
         evaluated_block: facts.evaluated_block,
         futures_exit,
         budget_word: None,
@@ -2328,6 +2335,7 @@ mod tests {
             twin_transfers: Vec::new(),
             frame_register_count: 0,
             variables_frame: None,
+            copied_into_the_frame: Vec::new(),
             evaluated_block: false,
             futures_exit: false,
             budget_word: None,

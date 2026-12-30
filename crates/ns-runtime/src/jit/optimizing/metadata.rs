@@ -480,18 +480,23 @@ pub(crate) fn unlisted_header_words(
 }
 
 /// The point the code's entry stands at: the body's own scope before its
-/// first instruction, every register in its own frame word.
+/// first instruction, its arguments and its header's words where its caller
+/// and its prologue put them, and no register past the header, which the exit
+/// fills as a push does (`ResultKind::Entered`).
 fn entry_point(graph: &Graph) -> InterruptPoint {
     let program_counter = graph.block(BlockId(0)).program_counter;
     let unnamed = graph.unnamed_at(ScopeId::ROOT, program_counter, Standing::Before);
-    InterruptPoint {
-        scopes: chain_at(
-            graph,
-            (ScopeId::ROOT, program_counter, Resumes::Reexecute),
-            &unnamed,
-            |register| Location::Slot(FrameSlot(register)),
-        ),
+    let mut scopes = chain_at(
+        graph,
+        (ScopeId::ROOT, program_counter, Resumes::Reexecute),
+        &unnamed,
+        |register| Location::Slot(FrameSlot(register)),
+    );
+    let first_filled = graph.scope(ScopeId::ROOT).argument_count + HEADER_REGISTERS;
+    for scope in &mut scopes {
+        (scope.locations).retain(|(register, _)| *register < first_filled);
     }
+    InterruptPoint { scopes }
 }
 
 /// The descriptions of `points`, the interrupt points of `allocation`, and
@@ -515,7 +520,10 @@ fn descriptions(
         );
     }
     writer.add(
-        &described_point(graph, &entry_point(graph), None),
+        &Point {
+            result: ResultKind::Entered,
+            ..described_point(graph, &entry_point(graph), None)
+        },
         None,
         &header,
     );
@@ -2228,11 +2236,21 @@ fn description(
     let Some(evidence) = evidence else {
         return Ok(());
     };
+    let entered_or_none = if stopped.at_entry {
+        ResultKind::Entered
+    } else {
+        ResultKind::None
+    };
+    // At the entry an exit fills the registers past the header.
+    let is_named = |register: &u16| {
+        !stopped.at_entry
+            || *register < graph.scope(ScopeId::ROOT).argument_count + HEADER_REGISTERS
+    };
     // Which instructions call is `SnapshotInstruction::callee`'s to say,
     // held to the calls the code makes (`Descriptions::of_code`).
     let result = result.map(|_| evidence[0].written(program_counter).map(ResultKind::Tagged));
     for (way, result) in [
-        (Way::Again, Some(Some(ResultKind::None))),
+        (Way::Again, Some(Some(entered_or_none))),
         (Way::Delivered, result),
     ] {
         let point = descriptions.point(number, way);
@@ -2259,7 +2277,8 @@ fn description(
         let mut end_with_arguments = end;
         for (depth, (scope, here)) in point.scopes.iter().zip(&described.scopes).enumerate() {
             let owner = graph.scope(here.scope);
-            let kept = base.kept(depth, end);
+            let mut kept = base.kept(depth, end);
+            kept.retain(is_named);
             let guard = owner
                 .addresses_own_slots
                 .then(|| owner.offset + Heap::own_slot_registers(owner.argument_count).0);
@@ -2308,6 +2327,7 @@ fn description(
                 let kept: Vec<u16> = needs(Some(depth))
                     .kept(depth, end_with_arguments)
                     .into_iter()
+                    .filter(is_named)
                     .filter(|register| {
                         let callee = depth
                             .checked_sub(1)

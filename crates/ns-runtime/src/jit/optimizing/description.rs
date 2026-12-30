@@ -77,6 +77,11 @@ pub(crate) enum DescribedPlace {
 pub(crate) enum ResultKind {
     /// Nothing: the point is no call's return.
     None,
+    /// Nothing: the point is the code's entry, where the frame holds what its
+    /// call handed over and no register past its header. What the
+    /// interpreter's push fills those with fills them there
+    /// (`Heap::fill_registers_as_pushed`).
+    Entered,
     /// The tagged value of this register of the innermost scope.
     Tagged(u16),
 }
@@ -787,6 +792,7 @@ impl DescriptionWriter {
                 match point.result {
                     ResultKind::None => 0,
                     ResultKind::Tagged(register) => u64::from(register) + 1,
+                    ResultKind::Entered => ENTERED,
                 },
             );
             write_number(into, sender);
@@ -1108,6 +1114,9 @@ impl Reader<'_> {
     }
 }
 
+/// How a point's record says `ResultKind::Entered`: past every register's.
+const ENTERED: u64 = 1 << 17;
+
 /// The point whose record begins at `start`.
 fn read_point(stream: &[u8], start: u32) -> Point {
     let reader_at = |start: u64| Reader {
@@ -1117,6 +1126,7 @@ fn read_point(stream: &[u8], start: u32) -> Point {
     let mut reader = reader_at(u64::from(start));
     let result = match reader.number() {
         0 => ResultKind::None,
+        ENTERED => ResultKind::Entered,
         register => ResultKind::Tagged(u16::try_from(register - 1).expect(AS_WRITTEN)),
     };
     let mut next = reader.number();

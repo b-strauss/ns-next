@@ -2629,15 +2629,16 @@ description does not name is one the frame needs no more, in which the code may
 have stored nothing: whatever writes a frame at a point it describes drops every
 such register of the frame and its inlined scopes, but the arguments the body's
 own sender stored, so that no reader of a frame meets a word that is no value of
-it. Where the frame waits for a callee that lies on its registers, the
-description names none from the callee's header on, not even while a debugger
-keeps every variable, and whatever writes the frame writes none of them: they
-are the callee's. It names an argument the frame reads again once the callee has
-returned, whose value is the word the callee has as that argument. A frame is
-marked to retain its registers exactly where the interpreter would have marked
-it, by a store in the code where the block that names them was eliminated, and
-whatever writes its header, an exit or the divorce of a frame machine code pops,
-keeps the mark.
+it. At the code's entry the description names no register past the header, and
+an exit there fills them as a push does. Where the frame waits for a callee that
+lies on its registers, the description names none from the callee's header on,
+not even while a debugger keeps every variable, and whatever writes the frame
+writes none of them: they are the callee's. It names an argument the frame reads
+again once the callee has returned, whose value is the word the callee has as
+that argument. A frame is marked to retain its registers exactly where the
+interpreter would have marked it, by a store in the code where the block that
+names them was eliminated, and whatever writes its header, an exit or the
+divorce of a frame machine code pops, keeps the mark.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),

@@ -6562,6 +6562,24 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// Fills the registers of `activation`, whose header is written, as a push
+    /// leaves them: each value its closure copied, and `nil` in the other named
+    /// locals. For the exit at the entry of optimized code, whose frame holds
+    /// none of them.
+    #[cfg(ns_jit)]
+    pub(crate) fn fill_registers_as_pushed(&mut self, activation: ActivationReference) {
+        let code = self.activation_code(activation);
+        let first = activation.offset as usize + frame_header::COUNT;
+        let named = usize::from(code.local_count)
+            .saturating_sub(usize::from(code.argument_count) + frame_header::COUNT);
+        for slot in first..first + named.min(code.registers_above_header()) {
+            (self.stack.frames).set_committed_word(slot, Word::NIL.bits());
+        }
+        if let Some(closure) = self.activation_closure(activation) {
+            self.fill_copied_values(activation, closure, code.copied_count);
+        }
+    }
+
     /// Gives a decoded closure -- the only one still carrying
     /// `FeedbackBase::NOT_ASSIGNED` once it has been activated -- the fresh
     /// range `Mutator::push_step` minted for it, so every later activation of
@@ -13256,7 +13274,6 @@ impl<'gc> Heap<'gc> {
     /// The register number machine code reads the closure of a block's
     /// frame at: the header word `OPERAND`, placed as `receiver_register`
     /// places the receiver.
-    #[cfg(ns_jit)]
     pub(crate) fn operand_register(argument_count: u16) -> u16 {
         let Ok(operand) = u16::try_from(frame_header::OPERAND) else {
             unreachable!("internal: the header's words are numbered from 0 to 13");

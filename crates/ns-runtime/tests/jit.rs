@@ -5883,6 +5883,59 @@ fn the_forced_exits_of_force_deopts_abandon_nothing() {
     }
 }
 
+/// `block` copies two values and keeps a temporary of its own that it reads
+/// before it assigns it: `run` calls it over and over, so that its optimized
+/// code is entered at its first instruction each time.
+const BLOCK_OVER_COPIED_VALUES: &str = indoc! {"
+    class Subject = Object new () (
+      blockOver: first with: second = (
+        ^[:value |
+          | seen |
+          (seen isNil) ifTrue: [seen:: first].
+          seen:: seen + (self scaled: value).
+          seen - second
+        ]
+      )
+      scaled: value = (
+        ^value * 3
+      )
+      public run = (
+        |
+          block = blockOver: 1000 with: 7.
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (block value: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code of a block holds none of the registers a push fills --
+    /// the values its closure copied and its temporaries' `nil` --, so that an
+    /// exit at its entry, which `FORCE_DEOPTS` forces, fills them.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn an_exit_at_the_entry_of_a_block_fills_its_registers_as_a_push(lowering) {
+        let (mut interpreter, class) = load_spending_with(BLOCK_OVER_COPIED_VALUES, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
+        let sum = (0..3000_i64).map(|index| 1000 + 3 * index - 7).sum::<i64>();
+        assert_eq!(run(&mut interpreter, &class), sum);
+        let statistics = interpreter.jit_statistics();
+        // `COMPACT_CODE` compiles the reference lowering's bodies afresh at
+        // every push (`under_force_deopts_every_point_leaves_and_the_answer_holds`).
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
+            return;
+        }
+        assert!(statistics.forced_exits > 10, "{} forced exits", statistics.forced_exits);
+    }
+}
+
 /// `sweep:` runs a loop of `turns` turns whose every turn sends `step:`
 /// three times -- three interrupt points of its optimized code, and its
 /// back edge's poll a fourth -- while `step:`, which only answers its

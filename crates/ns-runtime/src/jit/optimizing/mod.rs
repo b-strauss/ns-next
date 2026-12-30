@@ -286,6 +286,10 @@ fn compile_planned(
     body.deepest_chain = plan.deepest_chain;
     let mut graph = build::build_inlined_copy(tree, plan, speculation)?;
     body.reifies = graph.reifying;
+    let first_copied = snapshot.facts.argument_count + crate::bytecode::HEADER_REGISTERS;
+    body.copied_into_the_frame = (0..snapshot.facts.copied_count)
+        .filter(|position| graph.shared.contains(first_copied + position))
+        .collect();
     represent::choose_representations(&mut graph, speculation);
     #[cfg(all(test, debug_assertions))]
     if graph.reifying && !graph.makes_own_block().0 {

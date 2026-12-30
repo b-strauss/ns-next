@@ -909,7 +909,7 @@ pub(crate) fn rebuild<'gc>(
         }
     };
     let innermost_scope = &scopes[0];
-    let waits = point.result != ResultKind::None && result.is_none();
+    let waits = matches!(point.result, ResultKind::Tagged(_)) && result.is_none();
     // Past a raw area lies the callee, and nothing but the frame's own words
     // before it: the arguments' slots hold copies the send needs no more.
     let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
@@ -970,6 +970,9 @@ pub(crate) fn rebuild<'gc>(
         home_frame,
     );
     make_blocks(mutator, &blocks, waits);
+    if point.result == ResultKind::Entered {
+        mutator.heap.fill_registers_as_pushed(innermost);
+    }
     let mut program_counter = innermost_scope.program_counter;
     if let (Some(result), ResultKind::Tagged(register)) = (result, point.result) {
         let slot = register_base.register(u32::from(innermost_scope.offset + register));
@@ -2242,7 +2245,7 @@ fn rebuild_walked(
     }
     // A refused push counts against the copy, as any exit inside one of its
     // scopes does.
-    let innermost = refused || point.result == ResultKind::None;
+    let innermost = refused || !matches!(point.result, ResultKind::Tagged(_));
     if innermost && inlined > 0 {
         mutator.jit.exited_physical = Some(mutator.heap.machine_activation_at(frame));
     }

@@ -450,7 +450,9 @@ fn every_address_is_described(optimized: &OptimizedBody, met: &mut Met) {
             continue;
         }
         met.exits += 1;
-        assert_eq!(point.result, ResultKind::None);
+        let at_entry = points.get(number).is_none();
+        assert_eq!(point.result == ResultKind::Entered, at_entry);
+        assert!(at_entry || point.result == ResultKind::None);
         if let Some(stopped) = points.get(number) {
             assert_eq!(point.scopes.len(), stopped.scopes.len());
             for (scope, stopped) in point.scopes.iter().zip(&stopped.scopes) {
@@ -577,12 +579,17 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
                     panic!("a body alone is one scope");
                 };
                 assert!(point.objects.is_empty());
-                let without = kept(scope.program_counter, asked(false));
+                // At its entry the exit fills the registers past the header.
+                let is_named = |register: &u16| {
+                    point.result != ResultKind::Entered || *register < header.start
+                };
+                let mut without = kept(scope.program_counter, asked(false));
+                without.retain(is_named);
                 assert_eq!(numbers(&scope.registers), without);
                 assert_eq!(scope.retained.is_some(), decides);
                 if let Some(retained) = &scope.retained {
                     let mut only = kept(scope.program_counter, asked(true));
-                    only.retain(|register| !without.contains(register));
+                    only.retain(|register| is_named(register) && !without.contains(register));
                     assert_eq!(numbers(&retained.registers), only);
                     kept_for_a_block += only.len();
                 }
