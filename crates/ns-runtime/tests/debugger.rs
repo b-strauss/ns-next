@@ -4494,18 +4494,12 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
         interpreter.set_stress(StressMode::SuspendFrames, false);
         interpreter.set_stress(StressMode::ForceDeopts, false);
         // These have a copy of the caller's, or its leaving, take the place of
-        // the baseline code asked for.
+        // the baseline code asked for; `DISCARD_OPTIMIZED` optimizes early too.
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
         interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_stress(StressMode::LeaveCallers, false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
-    // The stress mode `DISCARD_OPTIMIZED` forces an exit at every tenth point,
-    // which leaves the caller interpreted where it is the caller's own: counted
-    // from the run's start, whatever the warming passed, none is.
-    #[cfg(debug_assertions)]
-    if StressMode::DiscardOptimized.is_on_in_environment() {
-        interpreter.set_stress(StressMode::DiscardOptimized, true);
-    }
     let offset = line_start(FRAME_CODE, "^total + 0");
     let remote = interpreter.attach_debugger();
     let breakpoint = LineBreakpoint {
