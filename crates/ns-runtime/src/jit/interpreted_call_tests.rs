@@ -8,7 +8,7 @@ use std::rc::Rc;
 use indoc::indoc;
 
 use super::Tier;
-use super::inlining_tests::EveryFrameRebuilt;
+use super::inlining_tests::UncompiledCalleesLeave;
 #[cfg(debug_assertions)]
 use super::leaving_tests::SEARCHES_AT_THE_TOP;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on, expect_ok};
@@ -357,7 +357,7 @@ fn an_exit_for_want_of_the_callee_s_code_is_charged_to_no_caller() {
     if a_stress_mode_is_on() {
         return;
     }
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     for optimizes in [false, true] {
         for caller in KINDS {
             let mut subject = Subject::new(CALLERS, Lowering::Optimized, optimizes);

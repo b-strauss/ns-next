@@ -13186,46 +13186,44 @@ section are to the generated C under
   the return stack buffer. The word is raw, and every reader of the stack's
   tagged words passes it over by its place. A call into Rust runs on the
   thread's own stack ("The return addresses lie in the frames"). An optimized
-  frame that keeps a value across a call has the area of its slots past its
-  registers (below).
+  frame keeps a value across a call in a slot (below).
 - **Machine code holds no handle** (`r[vm.machine.code-holds-no-handle]`),
   as compiled code holds none today
   ([compiler.md](compiler.md), "Readers of compiled code take the
   mixin"): a literal object is loaded through the heap's tables, so the
   collector never patches code, where Cog's has to (`cogitX64SysV.c:9971-10310`).
-- **An inlined scope lies at the interpreter's position**
-  (`r[vm.machine.optimized-frame-is-interpreters]`; decided with the user on
-  2026-11-07): where the interpreter would push its activation, on its sender's
+- **The interpreter's frames are an exit's to write, not the code's**
+  (`r[vm.machine.optimized-frame-is-interpreters]`). An exit lays an inlined
+  scope where the interpreter would push its activation, on its sender's
   argument slots, its fourteen header places between its arguments and its other
   registers, so that its register `r` is the physical frame's register `offset +
-  r`, `offset` its sender's plus the send's `argument_base`. At every interrupt
-  point the description says where each value of the scope's registers and its
-  receiver lies, and the exit writes them and the scope's header to that
-  position before anything reads the frame, so that nothing is copied from one
-  place of the stack to another later ("Inlining", "Inlined scopes in the
-  frame").
-- **Optimized code may have an area of slots** in its frame, for tagged words
-  and raw ones, the latter its raw area, past every register of the frame and of
-  its inlined scopes, a number of words fixed per code -- not per program
-  counter (decided with the user on 2026-12-07, built with stage 5 on
-  2026-12-08; `r[vm.machine.raw-area]`). An unboxed float then lives across a
-  send without being tagged or boxed; with only tagged spills, a float outside
-  the `SmallFloat64` range kept across a call in a hot loop would allocate a box
-  on every iteration. Past the area an optimized frame ends with room for the
-  arguments of any call its code makes: a call stores each argument once, into
-  the frame's last words, where its callee reads it
+  r`, `offset` its sender's plus the send's `argument_base`. The descriptions
+  name registers by those numbers; while the code runs, no word is kept for
+  them. At every interrupt point the description says where each value of the
+  scope's registers and its receiver lies, and the exit writes them and every
+  scope's header before anything reads the frame as the interpreter's ("The
+  allocation and the slots", "The exit that writes the scopes").
+- **Optimized code has slots** in its frame, for tagged words and raw ones, the
+  latter its raw area, in every word past the receiver that is not one of the
+  few the code finds by the interpreter's number, a number of words fixed per
+  code -- not per program counter (decided with the user on 2026-12-07, built
+  with stage 5 on 2026-12-08; `r[vm.machine.raw-area]`). An unboxed float then
+  lives across a send without being tagged or boxed; with only tagged spills, a
+  float outside the `SmallFloat64` range kept across a call in a hot loop would
+  allocate a box on every iteration. Past them an optimized frame ends with room
+  for the arguments of any call its code makes: a call stores each argument
+  once, into the frame's last words, where its callee reads it
   (`FrameLayout::callee_register`), and no callee's words lie over the frame's,
   as HotSpot's compiled frames end with their outgoing arguments
   (`opto/matcher.cpp:329`, `_out_arg_limit`) and V8's push theirs past the spill
   slots. The callee's caller word then names a top before the callee's start, a
   negative distance (`frames::caller_link_word`), and the collector, which finds
   a frame's end by its body and its start by its header, passes the words
-  between over (`Heap::trace_stack`); the exit's walk reads the area and writes
-  its values into their frame words ("Numbers", under "The optimizing JIT").
-  Maglev spills its untagged values to the machine stack beside its tagged ones
-  (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its oop
-  maps. Baseline code has none, and optimized code one only where a value needs
-  a slot.
+  between over (`Heap::trace_stack`); the exit's walk reads the slots and writes
+  their values where the interpreter has them ("Numbers", under "The optimizing
+  JIT"). Maglev spills its untagged values to the machine stack beside its
+  tagged ones (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones
+  through its oop maps. Baseline code has none.
 
 ### The exit materializes
 
@@ -13263,29 +13261,27 @@ register 0 in every scope, and which a refused call leaves where the callee
 would lie; it ends at the frame whose register 0 the entry gave the frame
 register (the block's `RegisterBase`; `materialize::entry_registers`). Each
 frame's return address it reads from the frame's own header, whose place its
-register 0 and its body's argument count give, and a frame's raw area where its
-code's layout says it lies. Each baseline frame's registers hold by then every
-value an observer can need, spilled at its send, and an optimized frame's
-description says where it keeps each. In an optimized frame the walk writes,
-beside, those registers, the whole header of every inlined scope the interrupt
-point's metadata names, and makes the blocks the compile eliminated that the
-point finds live ("Inlining", "The exit that writes the scopes"). The exit then
-writes 0 over the return address of every frame it leaves to the interpreter,
-and the exit stub gives the thread's stack back as the entry found it.
+register 0 and its body's argument count give. Each baseline frame's registers
+hold by then every value an observer can need, spilled at its send, and an
+optimized frame's description says where it keeps each. In an optimized frame
+the walk writes, beside, those registers, the whole header of its body and of
+every inlined scope the interrupt point's metadata names, and makes the blocks
+the compile eliminated that the point finds live ("Inlining", "The exit that
+writes the scopes"). The exit then writes 0 over the return address of every
+frame it leaves to the interpreter, and the exit stub gives the thread's stack
+back as the entry found it.
 
-From the exit on, **a frame it wrote reads as an
-interpreted frame**, word for word: a baseline frame as it lies, an
-optimized frame as the activations it stands for, one per scope, each
-at the interpreter's position ("Optimized frames" below). The
-collector walks it as any of the interpreter's, `Heap::trace_stack` skipping
-only a raw area; a suspension, the unwinder and the activation leaves read it
-so, and have a frame that stands written first. So the stored program counter is written by no instruction of
-compiled code -- Strongtalk maps a return address to its scope and
-bytecode index the same way (`code/nmethod.cpp:508-531`,
-`runtime/vframe.cpp:52-61`), Cog lazily
-(`mustMapMachineCodePC:context:`, `cointerp.c:28716`) -- and "Where
-`program_counter` is stored" above stays true of every frame an observer
-sees.
+From the exit on, **a frame it wrote reads as an interpreted frame**, word for
+word: a baseline frame as it lies, an optimized frame as the activations it
+stands for, one per scope, each at the interpreter's position ("Optimized
+frames" below). The collector walks it as any of the interpreter's; a
+suspension, the unwinder and the activation leaves read it so, and have a frame
+that stands written first. So the stored program counter is written by no
+instruction of compiled code -- Strongtalk maps a return address to its scope
+and bytecode index the same way (`code/nmethod.cpp:508-531`,
+`runtime/vframe.cpp:52-61`), Cog lazily (`mustMapMachineCodePC:context:`,
+`cointerp.c:28716`) -- and "Where `program_counter` is stored" above stays true
+of every frame an observer sees.
 
 ### Returns
 
@@ -13777,19 +13773,39 @@ float scratch register (`allocate::parallel`). A value is in one of
 (`survive_leaf_calls`: five under Windows x64, three under System V, seven under
 AAPCS64) --, in its slot, or in both.
 
-**Where a value lies is a property of the value**
-(`r[vm.machine.raw-area]`). A value that lives past a frame node has one slot
-for its whole life, whatever runs meanwhile and whichever registers are bound
-to it. It is stored there once, before the first frame node it meets -- a value
-made before a loop that calls, before the loop -- and every later node finds it.
-Two kinds need none: the arguments, the receiver and the current class of the
-body's own scope stay in the words their caller put them in, which nothing
+**Where a value lies is a property of the value** (`r[vm.machine.raw-area]`). A
+value that lives past a frame node has one slot for its whole life, whatever
+runs meanwhile and whichever registers are bound to it. It is stored there once,
+before the first frame node it meets -- a value made before a loop that calls,
+before the loop -- and every later node finds it. Two kinds need none: the
+arguments and the receiver of the body's own scope, and its current class where
+the frame holds it, stay in the words their caller put them in, which nothing
 writes while the frame lives, and a constant is made again where it is read.
 Where no register is free, the value whose next use in one is farthest goes to
 its slot as well.
 
-The slots lie past every register of the frame, in an area the prologue's check
-counts, and one pool for tagged words and one for doubles give them out
+A frame holds what its code uses
+(`r[vm.machine.optimized-frame-is-interpreters]`). Some words are found by the
+interpreter's number, word `n` lying `n` words from register 0, in the copies
+alone whose code, a leaf or a block's code finds them so, and every other word
+past the receiver is the allocator's:
+
+| Word | In which copy | Who finds it by its number |
+|---|---|---|
+| arguments, return address, receiver | every one | the caller, the return, every walk of the stack |
+| current class | whose own scope reads it, or that makes its frame's object | a lexical, an outer and a `super` send, an initializer invocation, `LoadEnclosingObject` |
+| closure | a block's | the loads of copied values, an outer local, `^` |
+| frame object, program counter | that makes its frame's object | the divorce at the return, the stores before each send |
+| flags | a block's, an initializer's, that notes or makes a block | the return of a block a stub shifted, `Node::NoteRetained` |
+| guard, entered level | that addresses its own slots | the own-slot templates |
+| a register blocks share | that makes a block naming it | the block's code |
+
+`Graph::lay_out` decides them once the scopes and the shared registers are known
+(`FixedWords`, `HeaderWords::of_optimized`), and `SlotNumbers` numbers the slots
+round them, the holes between them first. An inlined scope has words of its own
+only for the flags it notes what it made in, or, from an image alone, for the
+guard and the level of its own slots; scopes that never stand at once share
+those. One pool for tagged words and one for doubles give the slots out
 (`allocate::SlotPool`), so that no slot holds both. A slot is free to another
 value over every stretch its own does not live in. A phi takes the slot of what
 a way brings it, and that value the slot of the phi, where it is free: the phis
@@ -13798,15 +13814,34 @@ hands its values on without a move on the way back.
 
 ```text
       +--------------------------------------------+
-      | arguments, header, registers of the scopes |  the interpreter's window:
-      |                                            |  written by the caller, for
-      |                                            |  shared registers, by the exit
+      | arguments                                  |  stored by the caller
+      +--------------------------------------------+
+      | return address, receiver                   |  every frame
       +--------------------------------------------+  Graph::raw_start
-      | slots: tagged words and doubles            |  one a value
+      | slots: tagged words and doubles            |  one a value, round the
+      | words found by their number                |  words found by number
       +--------------------------------------------+
       | the arguments of a call                    |  stored there once by each
-      +--------------------------------------------+
+      +--------------------------------------------+  FrameLayout::extent
 ```
+
+**A class no word holds is derived** (`graph::OwnClass`). Most methods never
+read the class they run for, but whoever writes the frame as the interpreter's,
+or reads it where it stands, needs it: a factory's is its receiver, a block's
+that of the frame its closure captured, and a method's so many superclasses
+above its receiver's class as lie between the application its copy was compiled
+for and the one it was entered at, which the entry verified. An install and a
+bulk forward change what it is derived from, and have it kept in the frame's
+record first (`held::keep_classes`), as an inlined scope's.
+
+**The frame may be smaller than what an exit writes in its place**, the
+interpreter's frames of every scope that stands (`FrameLayout::rebuilt`, the
+furthest any chain of scopes reaches). The prologue compares the larger of the
+two with the stack's end (`FrameLayout::room`), and so does each entry of the
+run loop's, so that an exit always finds the room and nothing can refuse it. A
+frame is written only as the topmost, so that no callee's words lie where it
+grows; a suspension that has suspended the ones above it knows where that ends
+(`Suspended::above_a_rebuilt_frame`).
 
 **An interrupt point stores nothing.** Its description names each value the
 frame needs where it is (`PointPlaces`): in its slot, as a constant, or in a
@@ -14750,46 +14785,47 @@ checked arm are sent, not expressed.
 
 ### Inlined scopes in the frame
 
-**An inlined scope lies at the interpreter's position**
+**An inlined scope is numbered as the interpreter would lay it**
 (`r[vm.machine.optimized-frame-is-interpreters]`; decided with the user on
-2026-11-07): its register `r` is the physical register `offset + r`, its offset
-its sender's plus the send's `argument_base`, the header's fourteen words part
-of the numbering as they are of every frame. `build_inlined` lays the plan's
-scopes out as one flat body: at an inlined send the type-case, each arm's entry
-and body, the send itself where the type-case falls through to it, and every
-arm's return to the instruction after the send, where the returns meet in a phi.
-The entry binds the parameters to the send's arguments, the named temporaries to
-`nil` and the scope's receiver, a header binding (`HeaderBinding`) -- its
-current class, the other, is bound only where a frame node reads it (below) --,
-and with it end the sender's bindings of the registers the callee is laid over
+2026-11-07), though the frame has no words for it: its register `r` is the
+physical register `offset + r`, its offset its sender's plus the send's
+`argument_base`, the header's fourteen words part of the numbering as they are
+of every frame. `build_inlined` lays the plan's scopes out as one flat body: at
+an inlined send the type-case, each arm's entry and body, the send itself where
+the type-case falls through to it, and every arm's return to the instruction
+after the send, where the returns meet in a phi. The entry binds the parameters
+to the send's arguments, the named temporaries to `nil` and the scope's
+receiver, a header binding (`HeaderBinding`) -- its current class, the other, is
+bound only where a frame node reads it (below) --, and with it end the sender's
+bindings of the registers the callee is laid over
 (`r[vm.machine.inlined-callee-ends-sender-bindings]`): no description names them
-there. None of it stores anything: the scope's words of the window are written
-by an exit alone, but for the two an own slot's access reads (below). Around a
-scope's frame nodes the macro assembler numbers a template's registers from the
-scope's register 0 (`MacroAssembler::set_scope_offset`), which emits nothing, so
-every baseline template runs unchanged there; the frame register stays where it
-is.
+there. None of it stores anything: the scope's registers and header are written
+by an exit alone, but for the words a scope notes what it made in and those an
+own slot's access reads (below), which lie among the slots. Around a scope's
+frame nodes the macro assembler numbers a template's registers from the scope's
+register 0 (`MacroAssembler::set_scope_offset`), which emits nothing, so every
+baseline template runs unchanged there; the frame register stays where it is.
 
 **The current class is computed only before a frame node** of the scope
 (`r[vm.machine.inlined-scope-current-class]`; `Node::CurrentClass`, from the
-scope's recipe, `graph::ClassRecipe`), as a compiled call computes its
-callee's from the chain's start and the target's level, and an exit's walk
-computes it for every scope it writes (`materialize::scope_class`) before the
-scope's header, whose write records the guard and entered level of that class
-(`materialize::write_headers`). A scope whose code
-addresses its own slots, which no prologue ran for, has the two words its
-own-slot templates read written at its entry (`Node::EnterOwnSlotLevel`): the
-guard, none, as a push records none, and the entered level. The level is a
-constant of the compile, the application the plan enters the scope at
-(`ScopePlan::entered`), on which the copy depends, so that it is freed before
-the application is; a block inlined in a body whose receiver the compile does
-not know takes the application of its current class, computed there. Left
-unwritten, the word would hold what the last frame laid there left, and an
-image's method would store into another level's slot. The prologue of a copy
-that inlines checks its deepest chain against the depth limit and its deepest
-extent against the stack's end, and a call d scopes deep counts d more for its
-length ("Safepoints and the depth limit" above); the run loop's push enters
-such a copy only where both fit (`Heap::machine_frame_fits`).
+scope's recipe, `graph::ClassRecipe`), as a compiled call computes its callee's
+from the chain's start and the target's level, and an exit's walk computes it
+for every scope it writes (`materialize::scope_class`) before the scope's
+header, whose write records the guard and entered level of that class
+(`materialize::write_headers`). A scope whose code addresses its own slots,
+which no prologue ran for, has the two words its own-slot templates read among
+the slots, written at its entry (`Node::EnterOwnSlotLevel`): the guard, none, as
+a push records none, and the entered level. The level is a constant of the
+compile, the application the plan enters the scope at (`ScopePlan::entered`), on
+which the copy depends, so that it is freed before the application is; a block
+inlined in a body whose receiver the compile does not know takes the application
+of its current class, computed there. Left unwritten, the word would hold what
+the last value laid there left, and an image's method would store into another
+level's slot. The prologue of a copy that inlines checks its deepest chain
+against the depth limit and the furthest its frames reach against the stack's
+end, and a call d scopes deep counts d more for its length ("Safepoints and the
+depth limit" above); the run loop's push enters such a copy only where both fit
+(`Heap::machine_frame_fits`).
 
 **An exit inside an inlined scope** counts against the physical
 copy's exit budget, and a trap there against the copy, setting the
@@ -14870,35 +14906,33 @@ retires the copy (`a_block_made_on_a_way_not_run_traps`).
 ### The exit that writes the scopes
 
 A frame of optimized code is rebuilt, by an exit or by whoever reads one that
-stands ("The interpreter runs above standing frames"), from the
-description of the address the frame stopped at ("The descriptions"
-below), and from nothing else (`materialize::rebuild`): the point says
-what the frame stands for, a machine frame of one scope or of many, and
-what stands beside the description per scope is what the scope is
-whatever the point -- its code, its method, its feedback base and where
-its register 0 lies (`jit::InlinedScope`). The exit's walk hands it the
-frames of its stretch outermost first
-(`r[vm.machine.exit-writes-every-scope]`), each with its raw area, copied
-before any word of the stack is written; the innermost is the one frame whose
-values may lie in machine registers, which the exit stub saved into the
-entry block.
+stands ("The interpreter runs above standing frames"), from the description of
+the address the frame stopped at ("The descriptions" below), and from nothing
+else (`materialize::rebuild`): the point says what the frame stands for, a
+machine frame of one scope or of many, and what stands beside the description
+per scope is what the scope is whatever the point -- its code, its method, its
+feedback base and where the interpreter would have its register 0
+(`jit::InlinedScope`). The exit's walk hands it the frames of its stretch
+outermost first (`r[vm.machine.exit-writes-every-scope]`), each with its raw
+area, copied before any word of the stack is written; the innermost is the one
+frame whose values may lie in machine registers, which the exit stub saved into
+the entry block.
 
-**Every place is read before any word is written**
-(`materialize::Places`), since a value may lie in the very word another
-is written to. Then come, in this order:
+**Every place is read before any word is written** (`materialize::Places`),
+since the slots lie over the interpreter's words, and a value may lie in the
+very word another is written to. Then come, in this order:
 
 1. The doubles, each boxed once however many registers name its place,
    where no `SmallFloat64` holds it.
-2. The headers, outermost first (`write_headers`): the physical frame
-   stops at the send its outermost inlined scope is inlined at, and
-   every other scope's header is written in place -- its code, its
-   program counter, its caller and top, its flags -- counted, its kind,
-   its argument count, the retention the description's noted word says
-   -- its feedback base, `Deliver`, its guard and entered level as the
-   push records them, its register count and a `nil` reified word. The
-   innermost goes on at the point's program counter, every other at its
-   send, and the depth count holds every scope, the call's adjustment
-   having counted those below a call and the walk adding the
+2. The headers, outermost first (`write_headers`): the physical frame stops at
+   the send its outermost inlined scope is inlined at, and its own header and
+   every other scope's are written in place -- its code, its program counter,
+   its caller and top, its flags -- counted, its kind, its argument count, the
+   retention the description's noted word says -- its feedback base, `Deliver`,
+   its guard and entered level as the push records them, its register count and
+   a `nil` reified word. The innermost goes on at the point's program counter,
+   every other at its send, and the depth count holds every scope, the call's
+   adjustment having counted those below a call and the walk adding the
    innermost's.
 3. Every register the point names. One it does not name is dropped
    (`drop_unwritten_registers`), as the collector's pre-pass drops one:
@@ -14976,26 +15010,26 @@ wrote.
 `Descriptions::tagged_slots` answers which words of the frame are tagged there,
 a bit a word from register 0: every tagged word a place names, and of the header
 of the body's own scope the two more its code reads after a call -- its current
-class, and in a copy that makes blocks over its frame the frame object, which
-its returns divorce and its prologue clears. In any other copy that word holds
-whatever the stack did, so it is never named. Beside that map, for each scope
-whose run decides, stands a second with the word and the bit, of what the frame
-holds then and not otherwise, left out where that is nothing. The header's other
-words hold nothing anyone reads as a pointer: numbers, `nil`, and the operand of
-an initializer's, a factory's or a superclass clause's frame, which is its
-current class once more (`kind_tag::runs_for_its_current_class`). Whoever asks
-such a frame what it runs reads the current class -- its kind
-(`Heap::activation_kind`), the frame object machine code makes of it -- and an
-exit writes the operand from it, in a header it writes whole; the one the run
-loop's push wrote waits beside the stack ("The return addresses lie in the
-frames", "The run loop's frame") and is given back with the operand it had,
-which the collector rewrote meanwhile. A debug build holds the two equal at each
-push and each trace. An inlined scope's current class is computed before each
-instruction that reads it, and handed to its template. A test fills every such
-word the description leaves out as each call returns, in copies of every kind of
-body, ones that make blocks over their frame among them, and the program answers
-what the interpreter does
-(`a_header_word_no_description_lists_is_read_by_no_one`).
+class, where the frame holds it, and in a copy that makes blocks over its frame
+the frame object, which its returns divorce and its prologue clears. In any
+other copy those words are slots or hold whatever the stack did, so they are
+never named for it. Beside that map, for each scope whose run decides, stands a
+second with the word and the bit, of what the frame holds then and not
+otherwise, left out where that is nothing. The header's other words hold nothing
+anyone reads as a pointer: numbers, `nil`, and the operand of an initializer's,
+a factory's or a superclass clause's frame, which is its current class once more
+(`kind_tag::runs_for_its_current_class`). Whoever asks such a frame what it runs
+reads the current class -- its kind (`Heap::activation_kind`), the frame object
+machine code makes of it -- and an exit writes the operand from it, in a header
+it writes whole; the one the run loop's push wrote waits beside the stack ("The
+return addresses lie in the frames", "The run loop's frame") and is given back
+with the operand it had, which the collector rewrote meanwhile. A debug build
+holds the two equal at each push and each trace. An inlined scope's current
+class is computed before each instruction that reads it, and handed to its
+template. A test fills every word of the frame the description leaves out as
+each call returns, in copies of every kind of body, ones that make blocks over
+their frame among them, and the program answers what the interpreter does
+(`a_word_no_description_lists_is_read_by_no_one`).
 
 One address can be met in two ways. A call returns to it, and the value is
 delivered: the callee has its arguments, and the caller needs them no
@@ -15186,10 +15220,18 @@ register, the value's slot, or both; a `Float64` decoded into its slot
 ("Numbers", decision 5), its cached word the `Float` as it is (decision 8); and
 an argument that stays in its own word, only where the pre-pass may have dropped
 that. Then it jumps to the head, past the moves of every back edge. The words it
-reads are those the frame keeps where it stands, which the pre-pass leaves and
-the collector keeps current, and the receiver and current class of each scope. A
-value bound but dead at the head asks for nothing. One read on that no such word
-and no constant gives leaves the head without an entry ([issue
+reads are those the frame kept where it stood, which the pre-pass leaves and the
+collector keeps current, and the receiver and current class of each scope. The
+slots lie over those words, so the run loop copies them first, as HotSpot's
+`OSR_migration_begin` does
+(`prior-art/jdk/src/hotspot/share/runtime/sharedRuntime.cpp:3847`): the frame
+and those above it that the copy inlines go past the room the copy's frame needs
+(`Heap::copy_frames_beyond`), which the check before the entry counted, and the
+entry loads every place from there (`MacroAssembler::load_entering_register`),
+so that no place it writes is one it still reads. Rejected: one parallel move
+over the frame's words, planned for every head of every copy, whose cycles need
+saving. A value bound but dead at the head asks for nothing. One read on that no
+such word and no constant gives leaves the head without an entry ([issue
 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)).
 
 **The trigger is the budget.** An install arms the body's row to run out at once
@@ -15520,10 +15562,10 @@ scope is lowered as the baseline twin's is (`ScopeFacts::reifies`):
   stub (`jit::call_through`), every prologue writing the reified word nil there;
 - the `^` of a block the compile eliminated whose home is its own scope is the
   graph's end `End::Return` and divorces the frame before it returns (`emit`'s
-  `return_divorced`), the value kept meanwhile in a word of the block's own
-  scope -- or, where blocks share registers with the code (below), a frame node
-  of its own (`return_from_block`), which finds every register such a block
-  names in its frame word;
+  `divorce_holding`), the value kept meanwhile in the frame's first slot, since
+  every other value is dead -- or, where blocks share registers with the code
+  (below), a frame node of its own (`return_from_block`), which finds every
+  register such a block names in its frame word;
 - every instruction of its own at which the interpreter stores its
   program counter on every path (`Instruction::stores_program_counter`:
   each send and initializer invocation, `MakeClosure` and
@@ -16119,18 +16161,18 @@ solves for every node after such a merge (below, and
    every later choice, though a fold that drops a way back takes what grounded
    it, and a conversion whose input became one is removed
    (`r[vm.machine.relied-on-float-stays]`).
-6. **The area of the slots lies in the frame, past every register of it.** Its
-   room is part of the frame's extent, which the prologue compares with the
-   activation stack's ordinary end in the one check every push makes
-   (`FrameLayout`), and a return gives it back with the frame. It holds the
-   tagged words that live across a call beside the doubles. The arguments of a
-   call are stored past the area, at the frame's end, since a callee on its
-   sender's slots would cover every word above them; the walk of the collector
-   passes the area over ("Where a compiled frame lives", under "The
-   deoptimization contract"). An entry at a push or a loop's head puts the stack
-   pointer at the frame's extent and asks whether the frame fits
-   (`Heap::machine_frame_fits_without`). Rejected: a cap on the area's size,
-   which would tag every float past it.
+6. **The slots lie in the frame, round the words its code finds by number.**
+   Their room is part of the frame's extent, which the prologue compares, or
+   what an exit writes in its place where that is more, with the activation
+   stack's ordinary end in the one check every push makes (`FrameLayout`), and a
+   return gives it back with the frame. They hold the tagged words that live
+   across a call beside the doubles. The arguments of a call are stored past
+   them, at the frame's end, since a callee on its sender's slots would cover
+   every word above them; the walk of the collector passes the area over ("Where
+   a compiled frame lives", under "The deoptimization contract"). An entry at a
+   push or a loop's head puts the stack pointer at the frame's extent and asks
+   whether the frame fits (`Heap::machine_frame_fits_without`). Rejected: a cap
+   on the area's size, which would tag every float past it.
 7. **Every NaN a `Float` object holds is the canonical one.** The three
    places that make a `Float` object -- `Mutator::new_float`, machine
    code's `box_float` and the exit's boxing -- write the quiet positive
@@ -16410,9 +16452,8 @@ by which an exit rebuilds the frames, code that is unlinked before it is
 reclaimed ("The code zone"), frames that stand through a collection and a
 compaction ("Frames stand through a collection"), frames that leave invalid code
 at a return ("Code is left at the return"), frames that stand below the
-interpreter ("The interpreter runs above standing frames") and the values' slots
-("The allocation and the slots"), the interpreter's window still laid out beside
-them ([issue
+interpreter ("The interpreter runs above standing frames") and the slots in
+place of the interpreter's window ("The allocation and the slots") ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by eight more
 that day while its plan was prepared; every other section of this document
@@ -16427,15 +16468,15 @@ Eastasia to `prior-art/eastasia/crates/eastasia-core/src/`.
 
 ### Why the frames change
 
-Whoever but the collector reads a frame of optimized code has it rebuilt as the
-interpreter's first (`r[vm.machine.optimized-frame-is-interpreters]`), and the
-frame still lays out the interpreter's registers and headers for that, scope for
-scope, below the slots its values lie in. That keeps every observer simple, and
-it costs:
+Before the frames stood, whoever read a frame of optimized code had it rebuilt
+as the interpreter's first, and the frame laid out the interpreter's registers
+and headers for that, scope for scope. That kept every observer simple, and it
+cost:
 
-- a safepoint that needs the interpreter's frames rebuilds every one, after
-  which they go on in slower code until they find a way back;
-- a frame has room for the window and for the slots.
+- every frame rebuilt at a safepoint, after which it went on in slower code
+  until it found a way back;
+- room in each frame for the window, and stores into it for a reader that seldom
+  came.
 
 ### The ten decisions
 
@@ -16903,9 +16944,7 @@ frame costs, however deep the program stands: at the top of a recursion the same
 program takes the same steps at five thousand frames as at twenty
 (`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). At a poll the
 same holds, and the one safepoint that needs every frame, the stress mode
-`SUSPEND_FRAMES`'s, takes them one by one (`held::suspend`). The full exit,
-which writes every frame of the stretch, is taken where a stretch is longer than
-a frame's caller word can say, 2^28 words (`held::may_stand`).
+`SUSPEND_FRAMES`'s, takes them one by one (`held::suspend`).
 
 **The rebuilt frame returns into the stretch.** Its caller word names the last
 frame below that the interpreter knows, and its continuation is
@@ -17178,12 +17217,13 @@ program goes on in the code its frames stand in:
 - **A step names a scope where it runs.** Its frame and the frame it returns to
   are named by the physical frame and the scope's number (`stepping::Holder`),
   and the frames that were there when it began by the innermost one's place
-  (`stepping::Innermost`), so that none of them is walked to for it. When an exit gives an inlined scope a frame of its own,
-  the step's names change with it (`stepping::rename`). A one-shot patches
-  the body it stands in, whose copies are given up for it, so that the frame
-  leaves its code at its callee's return and meets the slot interpreted. No copy
-  is made of a patched body, so that a loop's head takes no frame a one-shot
-  waits for into another's, and no name changes there.
+  (`stepping::Innermost`), so that none of them is walked to for it. When an
+  exit gives an inlined scope a frame of its own, the step's names change with
+  it (`stepping::rename`). A one-shot patches the body it stands in, whose
+  copies are given up for it, so that the frame leaves its code at its callee's
+  return and meets the slot interpreted. No copy is made of a patched body, so
+  that a loop's head takes no frame a one-shot waits for into another's, and no
+  name changes there.
 - **How many frames there are is counted, not walked** (`RunFrames::count`): the
   depth counter counts each activation the limit does, inlined ones too, and the
   run remembers what it was at its start. Where an activation the limit does not
@@ -17774,17 +17814,18 @@ step is measured before the next.
    a description lists.
 5. Descriptions, free slots, frames that survive a collection, the exit at the
    return, the compaction under standing frames, and decision 7's object for the
-   blocks of the compiled method itself. The slots are built, beside the
-   interpreter's window ("The allocation and the slots"). The descriptions are
-   built and measured ("The descriptions"): an exit rebuilds the interpreter's
-   frames from them, and frames survive a collection by them ("Frames stand
-   through a collection") and stand below the interpreter, read where they
-   stand. So are what the frames of steps 3 and 5 are read and written by: one
-   walk every reader of frames takes (`heap/walk.rs`), and templates and leaves
-   that take operands, wherever a value lies. And machine code is freed in two
-   steps, unlinked at once and reclaimed once no frame stands in it ("The code
-   zone"). And a frame object holds no registers, and every reader of one takes
-   a register that lies apart ("Suspending and resuming").
+   blocks of the compiled method itself. The slots are built, and a frame holds
+   only what its code uses ("The allocation and the slots"). The descriptions
+   are built and measured ("The descriptions"): an exit rebuilds the
+   interpreter's frames from them, and frames survive a collection by them
+   ("Frames stand through a collection") and stand below the interpreter, read
+   where they stand. So are what the frames of steps 3 and 5 are read and
+   written by: one walk every reader of frames takes (`heap/walk.rs`), and
+   templates and leaves that take operands, wherever a value lies. And machine
+   code is freed in two steps, unlinked at once and reclaimed once no frame
+   stands in it ("The code zone"). And a frame object holds no registers, and
+   every reader of one takes a register that lies apart ("Suspending and
+   resuming").
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.
@@ -18144,52 +18185,48 @@ the baseline JIT's foundation moved" that of the first two.
   has changed anything (`r[vm.machine.leaf-contract]`), so the interpreter
   raises the error, or forces a future, itself. A `MakeFuture` it runs in the
   frame, whose registers it reads and writes.
-  - **Own slots in machine code** (`r[vm.machine.own-slot-access-guarded]`).
-    An own-slot template first makes
-    `check_own_slots`' hot path inline
-    (`MacroAssembler::check_own_slot_guard`): the receiver an object
-    whose header's guard is the one its frame recorded, and not `NONE`.
-    On anything else it calls `Leaf::OwnSlots` out of line with the
-    receiver and the level the frame was entered at, which runs the cold
-    check (`interpreter::locals::guard_at_entered_level`) and answers the
-    receiver's guard; the template records it in the frame, after which
-    the compare is made again and holds. For a receiver without the level,
-    an immediate and an object whose guard is `NONE` it refuses
-    and the template exits to re-execute, so the interpreter raises the
-    error or answers as it does. The field's address comes from the
-    slot base in the entered level's row of the application id table
-    (memory.md, "The application id table";
-    `MacroAssembler::load_own_slot_address`), as
-    `Heap::activation_slot_base` reads it, and the field must be one of
-    the receiver's, an instance's, counted by its header or its
-    overflow word -- a crafted image's index past them exits. A
-    compiled call's prologue writes the frame's entered level, the
-    current class's application, and the receiver's guard when the
-    receiver's chain holds that level -- its own class's application,
-    the push's first compare, or the ancestor its application's display
-    names at the level's depth (`MacroAssembler::jump_unless_display_holds`;
-    object-model.md, "The display") -- and `NONE` otherwise, a
-    successor's level included, which the cold check then records
-    (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
-    its own class calls no leaf. An inlined scope has no prologue: its
-    entry writes both words, the level from the plan and the guard
-    `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's walk, and the
-    divorce of a frame machine code pops, write the header of a frame that
-    was called or pushed but leave both words alone for such code, so that
-    a recorded guard is kept (`Heap::write_machine_frame`); an inlined
-    scope's, which only the walk writes, it writes afresh, from the
-    scope's current class (`Heap::write_inlined_scope_frame`).
-    `InitializeSlot` and `InitializeSlotProvisionally` store through the write
-    barrier; `InitializeSlot` with an object value first reads the flags of
-    its receiver's class's application -- not the entered level's, since a
-    `<:` clause can apply `Value` below the level -- and, for one whose slots
-    take §3.1.1's check, or a class with no row, runs the store through
-    `Leaf::Step`, which keeps the interpreter's error and future paths
+  - **Own slots in machine code** (`r[vm.machine.own-slot-access-guarded]`). An
+    own-slot template first makes `check_own_slots`' hot path inline
+    (`MacroAssembler::check_own_slot_guard`): the receiver an object whose
+    header's guard is the one its frame recorded, and not `NONE`. On anything
+    else it calls `Leaf::OwnSlots` out of line with the receiver and the level
+    the frame was entered at, which runs the cold check
+    (`interpreter::locals::guard_at_entered_level`) and answers the receiver's
+    guard; the template records it in the frame, after which the compare is made
+    again and holds. For a receiver without the level, an immediate and an
+    object whose guard is `NONE` it refuses and the template exits to
+    re-execute, so the interpreter raises the error or answers as it does. The
+    field's address comes from the slot base in the entered level's row of the
+    application id table (memory.md, "The application id table";
+    `MacroAssembler::load_own_slot_address`), as `Heap::activation_slot_base`
+    reads it, and the field must be one of the receiver's, an instance's,
+    counted by its header or its overflow word -- a crafted image's index past
+    them exits. A compiled call's prologue writes the frame's entered level, the
+    current class's application, and the receiver's guard when the receiver's
+    chain holds that level -- its own class's application, the push's first
+    compare, or the ancestor its application's display names at the level's
+    depth (`MacroAssembler::jump_unless_display_holds`; object-model.md, "The
+    display") -- and `NONE` otherwise, a successor's level included, which the
+    cold check then records (`jit::sends`' `own_slot_words`), so that a lazy
+    getter called on an instance of its own class calls no leaf. An inlined
+    scope has no prologue: its entry writes both words, the level from the plan
+    and the guard `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's
+    walk writes the header of a frame that was called or pushed but leaves both
+    words alone for such code, so that a recorded guard is kept
+    (`Heap::write_machine_frame`); an inlined scope's, which only the walk
+    writes, it writes afresh, from the scope's current class
+    (`Heap::write_inlined_scope_frame`). `InitializeSlot` and
+    `InitializeSlotProvisionally` store through the write barrier;
+    `InitializeSlot` with an object value first reads the flags of its
+    receiver's class's application -- not the entered level's, since a `<:`
+    clause can apply `Value` below the level -- and, for one whose slots take
+    §3.1.1's check, or a class with no row, runs the store through `Leaf::Step`,
+    which keeps the interpreter's error and future paths
     (`vm::initialize_slot_refused`). `ReturnSlotIfFilled` returns a field that
     is not `nil` as `Return` returns, and goes on otherwise. Every other
-    instruction exits
-  and the interpreter runs it. `JitStatistics::leaf_calls` counts every
-  leaf call machine code makes, once, in the leaf table's wrapper.
+    instruction exits and the interpreter runs it. `JitStatistics::leaf_calls`
+    counts every leaf call machine code makes, once, in the leaf table's
+    wrapper.
 - **The trigger and the entry** (`jit/mod.rs`): every `CompiledCode` carries a
   `JitSlot`, never encoded, which a clone answers fresh, counting its entries;
   at the second, `note_entry` compiles the body into the zone of the running
@@ -18894,29 +18931,32 @@ sends and the inline caches in machine code.
   once it never will -- refused, or exiting at once -- so that they name the
   refusing stub and the next send goes to the interpreter at once rather than
   calling the miss leaf again.
-- **The exit materializes** (`jit/materialize.rs`): an exit at any depth
-  of compiled frames jumps to the exit stub, which for a stop at a safepoint
-  first asks whether the frames stand ("Frames stand through a collection").
-  Where they leave, or the exit is of another kind, which writes the topmost
-  frame alone ("The interpreter runs above standing frames"), unless the exiting
-  frame is the one the stretch began at and has no raw area -- the frame's register 0 compared with the one the entry gave
-  the frame register (`MacroAssembler::branch_on_stretch_entry`) --, the stub
-  has the frames found from the innermost down (`Leaf::WalkExit`), then goes
-  over them, outermost first, calling `Leaf::MaterializeFrame` for each -- the
-  frame's header written as the interpreter's push writes it, its program
-  counter at its send, its compiled bit set -- and then
-  `Leaf::MaterializeInnermost`, which writes the innermost frame and makes the
-  walked frames the stack's. The interpreter runs the innermost from the exit's
-  instruction, or for a refused call re-executes the caller's send; a frame
-  below it that was written too, returned to with its compiled bit set, resumes in machine code at
-  the instruction after its send (`jit::resumed`) when its body is entered
-  there, or goes on interpreted. Only one leaf and the cut read a frame machine
-  code pushed and has not materialized as an activation: the divorce of a
-  reified frame that retains its registers, or that a non-local return passes,
-  writes the frame's header and views it as the innermost while it copies the
-  registers out (`materialize::divorce_machine_frame`).
-  `Interpreter::stack_trace` after an error in a compiled callee answers the
-  interpreter's own trace.
+- **The exit materializes** (`jit/materialize.rs`): an exit at any depth of
+  compiled frames jumps to the exit stub, which for a stop at a safepoint first
+  asks whether the frames stand ("Frames stand through a collection"). Where
+  they leave, or the exit is of another kind, which writes the topmost frame
+  alone ("The interpreter runs above standing frames"), unless the exiting frame
+  is the one the stretch began at and has no raw area -- the frame's register 0
+  compared with the one the entry gave the frame register
+  (`MacroAssembler::branch_on_stretch_entry`) --, the stub has the frames found
+  from the innermost down (`Leaf::WalkExit`), then goes over them, outermost
+  first, calling `Leaf::MaterializeFrame` for each -- the frame's header written
+  as the interpreter's push writes it, its program counter at its send, its
+  compiled bit set -- and then `Leaf::MaterializeInnermost`, which writes the
+  innermost frame and makes the walked frames the stack's. The interpreter runs
+  the innermost from the exit's instruction, or for a refused call re-executes
+  the caller's send; a frame below it that was written too, returned to with its
+  compiled bit set, resumes in machine code at the instruction after its send
+  (`jit::resumed`) when its body is entered there, or goes on interpreted. Only
+  one leaf and the cut read a frame machine code pushed and has not materialized
+  as an activation: the divorce of a reified frame that retains its registers,
+  or that a non-local return passes, copies the registers out by what the code
+  says of the frame and writes no word of it but the frame object's
+  (`materialize::divorce_machine_frame`, `Heap::divorce_compiled`). Of a frame
+  of optimized code it keeps the registers blocks share, the only ones that are
+  there, and every variable where the copy was compiled while a debugger had
+  them kept (`FrameLayout::holds_every_variable`). `Interpreter::stack_trace`
+  after an error in a compiled callee answers the interpreter's own trace.
 - **A switch is a safepoint** (`r[vm.machine.switch-is-safepoint]`): a
   push or a return the run loop switches to machine code at first takes a
   real safepoint request made meanwhile -- the collection `garbageCollect`
@@ -20662,37 +20702,37 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   - The closure stubs (`jit/targets.rs`'s `ClosureStub`) serve every method
     whose fast path activates a block: `Closure`'s `value` to
     `value:value:value:`, whose rows activate the receiver, and the quick
-    methods `^<parameter> value` -- `ifTrue:`, `and:` and their relatives --
-    and `^<parameter> cull: self` -- `ifNotNil:` and its relatives -- of up to
-    three arguments. No send writes its slots: a setter send's one slot is the
+    methods `^<parameter> value` -- `ifTrue:`, `and:` and their relatives -- and
+    `^<parameter> cull: self` -- `ifNotNil:` and its relatives -- of up to three
+    arguments. No send writes its slots: a setter send's one slot is the
     assignment's value, read after the send (`compiler::lower`'s
-    `lower_setter_assign`), and the interpreter lays a block that takes
-    anything but the send's own arguments -- `cull:`'s, the receiver -- above
-    its sender's window. So a closure stub lays the block past the send's
-    slots: it shifts the frame register on by the slots before it jumps into
-    the block, the prologue records the shift in two bits of the flags word
-    past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), the
-    divorce of a frame that retains its registers keeps them as it writes
-    the header, and the block's return shifts the frame register back
-    before its `ret`. The block's arguments lie right past the slots: `cull:`'s
-    one, the receiver, or a block row's, the send's own, copied there from the
-    slots. The stub writes them before the prologue's check of the frame's room,
-    and so only where they end within the ordinary end
-    (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that the
-    interpreter's push grows the stack otherwise. What a call the prologue
-    refuses leaves of them lies past the slots, in registers whose words the
-    callee's window covers and the leftover analysis counts dead after any send
-    (`compiler.md`, "What a callee leaves"), and the interpreter's push of the
-    block, re-executing the send, overwrites them. A block frame a stub lays
-    reaches up to three words higher (`r[vm.machine.block-frame-room]`) than the
-    interpreter's push of the same block on the slots -- the arguments it takes,
-    copied or placed past them -- so no argument about the stack's room may
-    assume the interpreter's layout for a frame machine code called. The walk
-    places a block a compiled send called past the slots and its arguments, and
-    one an interpreter's send called (`jit::called_closure`), whose arguments
-    are the slots, on them (`materialize`'s `Callee`). The stub moves the return
-    address, which the send's `call` wrote right past the slots, to the block's
-    own word, and the stack pointer with it.
+    `lower_setter_assign`), and the interpreter lays a block that takes anything
+    but the send's own arguments -- `cull:`'s, the receiver -- above its
+    sender's window. So a closure stub lays the block past the send's slots: it
+    shifts the frame register on by the slots before it jumps into the block,
+    the prologue records the shift in two bits of the flags word past every
+    field the interpreter reads (`frames::CALL_SHIFT_BITS`), the divorce of a
+    frame that retains its registers reads its body's and leaves them, and the
+    block's return shifts the frame register back before its `ret`. The block's
+    arguments lie right past the slots: `cull:`'s one, the receiver, or a block
+    row's, the send's own, copied there from the slots. The stub writes them
+    before the prologue's check of the frame's room, and so only where they end
+    within the ordinary end (`MachineWord::OrdinaryStackEnd`, never past the
+    committed end), so that the interpreter's push grows the stack otherwise.
+    What a call the prologue refuses leaves of them lies past the slots, in
+    registers whose words the callee's window covers and the leftover analysis
+    counts dead after any send (`compiler.md`, "What a callee leaves"), and the
+    interpreter's push of the block, re-executing the send, overwrites them. A
+    block frame a stub lays reaches up to three words higher
+    (`r[vm.machine.block-frame-room]`) than the interpreter's push of the same
+    block on the slots -- the arguments it takes, copied or placed past them --
+    so no argument about the stack's room may assume the interpreter's layout
+    for a frame machine code called. The walk places a block a compiled send
+    called past the slots and its arguments, and one an interpreter's send
+    called (`jit::called_closure`), whose arguments are the slots, on them
+    (`materialize`'s `Callee`). The stub moves the return address, which the
+    send's `call` wrote right past the slots, to the block's own word, and the
+    stack pointer with it.
   - A stub finds the block's machine entry by the closure's code id in a table
     of the heap's (`heap/machine_entries.rs`, the entry block's
     `MachineEntries`; `r[vm.machine.machine-entry-rows]`): each row the

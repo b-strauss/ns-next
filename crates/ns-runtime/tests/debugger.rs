@@ -23352,6 +23352,95 @@ mod standing_frames {
         }
     }
 
+    /// A block that runs as the code of `home:`, called from two methods the
+    /// copy of `ifTrue:` inlines, which go on once it returned.
+    const CALLED_FROM_AN_INLINED_METHOD: &str = indoc! {"
+        class Called = Object new () (
+          class Chooser = Object new () (
+            public ifTrue: action = (
+              ^(self first: action) + 1
+            )
+            first: action = (
+              | one two three four |
+              one:: self same: 1.
+              two:: self same: 2.
+              three:: self same: 3.
+              four:: self second: action.
+              ^one + two + three + four
+            )
+            second: action = (
+              | five six seven eight |
+              five:: 5.
+              six:: action value.
+              seven:: self same: 7.
+              eight:: self same: 8.
+              ^five + six + seven + eight
+            )
+            same: value = (
+              ^value
+            )
+          )
+          home: chooser = (
+            | total ::= 0. answer |
+            answer:: chooser ifTrue: [
+              total:: total + 1.
+              total].
+            ^answer + total
+          )
+          public run = (
+            | chooser = Chooser new. index ::= 0. sum ::= 0. |
+            [index < 50] whileTrue: [
+              sum:: sum + (self home: chooser).
+              index:: index + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The frame a step into returns to was there when the step began,
+        /// the methods its code inlined with it: they begin, as the
+        /// interpreter's, past where the frame that returned began, and are no
+        /// push for it.
+        // spec: vm.machine.standing-frames
+        fn a_step_into_returns_through_the_methods_its_sender_inlined(lowering) {
+            let [interpreted, compiled] = [false, true].map(|jit| {
+                let source = CALLED_FROM_AN_INLINED_METHOD;
+                let (mut interpreter, instance, _) = compiled(source, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_stress(StressMode::CompileEarly, jit);
+                interpreter.set_stress(StressMode::OptimizeEarly, jit);
+                let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                let warm = answered(&mut interpreter, warm);
+                let remote = interpreter.attach_debugger();
+                set_breakpoints(&remote, "Called", vec![line_start(source, "total].")]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    move |remote| {
+                        expect_first_stop(remote, "Called");
+                        // The methods are compiled again, the patched block
+                        // called and no longer inlined.
+                        for _ in 0..20 {
+                            continue_stopped(remote);
+                            expect_breakpoint_stop(remote);
+                        }
+                        step(remote, Command::StepInto);
+                        let stood = standing(remote, source);
+                        set_breakpoints(remote, "Called", Vec::new());
+                        expect_breakpoints(remote, "Called");
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern("run"), &[]),
+                );
+                assert_eq!(answered(&mut interpreter, result), warm);
+                stood
+            });
+            assert_eq!(compiled, interpreted);
+            assert_eq!(compiled.0, "Called>>home:");
+        }
+    }
+
     /// `shielded`'s sender goes on with what the block it hands to `ensure:`
     /// answers, once with a call of its own and once by an instruction that
     /// takes a number, and `looped`'s hands its block's answers to a loop, whose

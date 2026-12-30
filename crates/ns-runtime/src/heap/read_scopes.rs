@@ -248,6 +248,13 @@ impl<'gc> Heap<'gc> {
         (self.read_frame(frame)).map_or_else(Vec::new, |read| read.classes.clone())
     }
 
+    /// Whether `frame`, one that was read, holds the current class of its own
+    /// body.
+    pub(crate) fn holds_its_class(&self, frame: PhysicalFrame) -> bool {
+        (self.read_frame(frame))
+            .is_none_or(|read| read.described.installed.layout.kept.hold_the_class())
+    }
+
     /// The guard and the entered level the interpreter's push of `running`, one
     /// that was read, would record (`pushed_header`).
     pub(crate) fn read_guard(&self, running: RunningScope) -> (DispatchId, ApplicationIndex) {
@@ -303,8 +310,13 @@ impl<'gc> Heap<'gc> {
             kind: self.frame_kind_of_activation(kind, code),
             uncontinuable: false,
         };
-        let distance = u32::from(scope.offset());
         let start = read.position();
+        let distance = if running.is_own() {
+            0
+        } else {
+            let past = running.frame().header().register_at(start);
+            past.expect("internal: an inlined scope's registers begin past the own body's")
+        };
         let object = self.allocate_frame(fields, &[], register_count);
         self.marry(object, start, distance);
         object
@@ -365,8 +377,9 @@ impl<'gc> Heap<'gc> {
         taken
     }
 
-    /// Marries `frame` to the scope whose register 0 lies at `start`, `distance`
-    /// past its physical frame's.
+    /// Marries `frame` to the scope whose register 0 lies at `start`: to the
+    /// own body of a frame, or to one inlined, `distance` past the header of
+    /// the frame that stands for it (`Married::Standing`).
     pub(crate) fn marry(
         &mut self,
         frame: FrameReference<'gc>,
@@ -381,15 +394,12 @@ impl<'gc> Heap<'gc> {
     /// frame of optimized code that stands, one that was read. One the code
     /// inlined is known by its object, which is kept with the frame.
     pub(crate) fn running_scope(&self, frame: FrameReference<'gc>) -> Option<RunningScope> {
-        let header = self.married_physical_frame(frame)?;
-        let from = FromOutermost::from(header);
-        let read =
-            (self.read_stretch_of(from)).and_then(|read| read.optimized.range(..=from).next_back());
-        let inlined = read.and_then(|(_, read)| {
+        let header = self.physical_frame_of_frame(frame)?;
+        let inlined = self.read_frame(header).and_then(|read| {
             let kept = read.kept.as_ref()?.borrow();
             let object = self.frame_word(frame);
             let (number, _) = kept.objects.iter().find(|(_, each)| *each == object)?;
-            Some(RunningScope::inlined(read.header(), *number))
+            Some(RunningScope::inlined(header, *number))
         });
         debug_assert!(
             inlined.is_some() || !self.is_inlined(frame),
@@ -403,7 +413,12 @@ impl<'gc> Heap<'gc> {
     #[cold]
     #[inline(never)]
     pub(super) fn innermost_standing_below(&self, activation: ActivationReference) -> Scope<'gc> {
-        let above = Heap::physical_frame_of(activation);
+        self.innermost_read_below(Heap::physical_frame_of(activation))
+    }
+
+    /// What a cursor stands at that came from the frame `above` to the compiled
+    /// one that called it.
+    pub(super) fn innermost_read_below(&self, above: PhysicalFrame) -> Scope<'gc> {
         let read = self.stack.read_stretches.get(&above.into());
         let Some(topmost) = read.and_then(|read| read.topmost) else {
             unreachable!(
@@ -438,13 +453,6 @@ pub(crate) struct TakenScope {
     pub(crate) registers: Vec<(u16, u64)>,
 }
 
-impl ReadFrame {
-    fn header(&self) -> PhysicalFrame {
-        let own = self.described.installed.code.argument_count;
-        self.registers.header(own)
-    }
-}
-
 /// A scope of a frame of optimized code that stands, as the code's description
 /// and what is kept of the frame say it is: what a cursor at it answers.
 #[derive(Clone, Copy)]
@@ -459,6 +467,11 @@ impl<'gc> ReadScope<'_, 'gc> {
     /// Where its register 0 would lie of the interpreter's frame of it.
     pub(crate) fn position(self) -> StackPosition {
         (self.frame.registers).register(u32::from(self.scope.offset()))
+    }
+
+    /// Where the frame it runs in begins.
+    pub(crate) fn frame_position(self) -> StackPosition {
+        self.frame.registers
     }
 
     /// Its activation where the run loop pushed its frame and it is the frame's

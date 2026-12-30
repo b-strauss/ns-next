@@ -28,10 +28,6 @@ pub(crate) mod tries;
 pub(crate) mod verify;
 
 #[cfg(ns_jit)]
-use crate::bytecode::CodeKind;
-#[cfg(ns_jit)]
-use crate::heap::header_words::{HeaderUse, HeaderWords};
-#[cfg(ns_jit)]
 use crate::jit::FrameLayout;
 
 /// How far a compile speculates (`docs/design/execution.md`, "Speculation",
@@ -290,6 +286,9 @@ fn compile_planned(
     body.copied_into_the_frame = (0..snapshot.facts.copied_count)
         .filter(|position| graph.shared.contains(first_copied + position))
         .collect();
+    body.entered_nil = (first_copied + snapshot.facts.copied_count..snapshot.facts.local_count)
+        .filter(|register| graph.shared.contains(*register))
+        .collect();
     represent::choose_representations(&mut graph, speculation);
     #[cfg(all(test, debug_assertions))]
     if graph.reifying && !graph.makes_own_block().0 {
@@ -320,17 +319,9 @@ fn compile_planned(
     let Some((allocation, mut metadata)) = metadata::allocate_and_describe(&graph, &roles) else {
         return Err(Refusal::TooManyRegisters);
     };
-    let kept = HeaderWords::of_optimized(HeaderUse {
-        runs_a_block: snapshot.facts.kind == CodeKind::Block,
-        initializes: snapshot.facts.kind == CodeKind::Initializer,
-        reifies: graph.reifying,
-        notes_retained: graph.scope(plan::ScopeId::ROOT).notes_retained(),
-        addresses_own_slots: snapshot.facts.addresses_own_slots,
-    });
     let layout = frame_layout(
-        graph.raw_start,
+        &graph,
         allocation.slots,
-        kept,
         most_arguments_of_a_call(&graph, snapshot, tree),
     )
     .ok_or(Refusal::TooManyRegisters)?;
@@ -367,10 +358,12 @@ fn compile_planned(
                 depth,
             );
             facts.reifies = index == 0 && graph.reifying;
+            let number = graph::ScopeId(u32::try_from(index).expect("internal: scopes are few"));
             emit::EmittedScope {
                 snapshot: scope_snapshot,
                 facts,
                 offset: scope.offset,
+                words: graph.words_of(number),
             }
         })
         .collect();
@@ -500,6 +493,8 @@ fn compile_planned(
             .collect(),
         deepest_chain: plan.deepest_chain,
         layout,
+        #[cfg(debug_assertions)]
+        shared: graph.shared.clone(),
         relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated),
         eliminated,
         push_entry,
@@ -514,25 +509,29 @@ fn compile_planned(
     })
 }
 
-/// How the frame of a copy is laid out whose scopes' registers end before
-/// `registers` and whose raw area takes `raw_words`: past the area lie the
+/// How the frame of the copy of `graph` is laid out whose values' slots, and
+/// the words among them that are no value's, take `slots`: past them lie the
 /// arguments of its calls, as many as `most_arguments`, which any call has at
 /// most, and the callees' frames go on from them (`r[vm.machine.raw-area]`).
 /// `None` for a frame wider than a `FrameSlot` names a word of.
 #[cfg(ns_jit)]
-fn frame_layout(
-    registers: u32,
-    raw_words: u16,
-    kept: HeaderWords,
-    most_arguments: u16,
-) -> Option<FrameLayout> {
-    let extent = registers + u32::from(raw_words) + u32::from(most_arguments);
+fn frame_layout(graph: &graph::Graph, slots: u16, most_arguments: u16) -> Option<FrameLayout> {
+    let mut extent = graph.raw_start + u32::from(slots) + u32::from(most_arguments);
+    if graph.returns_past_a_divorce() {
+        // The value waits in that word, over whatever a value or a call had
+        // there (`emit::Emitter::divorce_holding`).
+        extent = extent.max(graph.first_free_word() + 1);
+    }
     (extent <= u32::from(u16::MAX)).then_some(FrameLayout {
-        kept,
+        kept: graph.kept_header(),
+        own_class: graph.own_class,
         extent,
-        raw_start: registers,
-        raw_words,
+        rebuilt: graph.rebuilt,
+        raw_start: graph.raw_start,
+        raw_words: slots,
         passes_at_the_end: true,
+        // The compile's caller says otherwise, which knows the heap.
+        holds_every_variable: false,
     })
 }
 
@@ -829,6 +828,8 @@ pub(crate) fn test_snapshot_of(code: &crate::bytecode::CompiledCode) -> snapshot
         fallback_taken: vec![false; code.instructions().len()],
         sites: vec![None; code.instructions().len()],
         customization: None,
+        #[cfg(ns_jit)]
+        own_class: graph::OwnClass::Held,
         literal_rows: Vec::new(),
     }
 }
@@ -1482,14 +1483,16 @@ mod tests {
     // spec: vm.machine.raw-area
     #[test]
     fn a_frame_whose_calls_arguments_end_past_the_last_word_is_refused() {
-        let kept = super::HeaderWords::ALL;
         let widest = u32::from(u16::MAX);
-        let fits = super::frame_layout(widest - 5, 3, kept, 2).expect("it fits");
+        let scope = super::graph::GraphScope::alone(0);
+        let mut graph = super::graph::Graph::with_scopes(Vec::new(), vec![scope]);
+        graph.raw_start = widest - 5;
+        let fits = super::frame_layout(&graph, 3, 2).expect("it fits");
         assert_eq!(
             (fits.extent, fits.callee_register(2)),
             (widest, Some(widest - 2))
         );
-        assert_eq!(super::frame_layout(widest - 5, 3, kept, 3), None);
+        assert_eq!(super::frame_layout(&graph, 3, 3), None);
     }
 
     /// Mandelbrot's escape loop: every operation but the counter's is on

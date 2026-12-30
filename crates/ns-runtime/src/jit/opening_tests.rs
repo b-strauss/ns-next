@@ -23,7 +23,7 @@ struct Opening {
     blocks: Root,
     /// Where each frame stood and what was shown of it.
     log: Vec<String>,
-    searches: usize,
+    returns: usize,
     /// Whether every third search has the frames rebuilt that stand.
     rebuilds: bool,
     /// How many of the frames opened stood in optimized code.
@@ -96,7 +96,6 @@ fn block_over(
 /// forgotten, as a collection between two commands of a debugger has it.
 fn read_and_open(mutator: &mut Mutator<'_>) {
     let mut opening = OPENING.take().expect("a run opens");
-    opening.searches += 1;
     let scopes = all_scopes(mutator);
     let mut line = String::from("stack");
     for scope in &scopes {
@@ -158,10 +157,19 @@ fn read_and_open(mutator: &mut Mutator<'_>) {
                 .array_set_element(blocks, slot, Value::object(closure))
         );
     }
-    if opening.rebuilds && opening.searches.is_multiple_of(3) {
-        super::held::settle(mutator);
-    }
     OPENING.set(Some(opening));
+}
+
+/// Has every third frame control comes back to rebuilt.
+fn rebuild_a_third(_: &mut Mutator<'_>, moment: super::held::AtReturn) -> bool {
+    if moment == super::held::AtReturn::Rebuilt {
+        return true;
+    }
+    OPENING.with_borrow_mut(|opening| {
+        let opening = opening.as_mut().expect("a run opens");
+        opening.returns += 1;
+        opening.rebuilds && opening.returns.is_multiple_of(3)
+    })
 }
 
 /// How a program is run: by the interpreter alone, in baseline code or in
@@ -214,17 +222,21 @@ fn run_opened(
         dice: Dice(seed ^ 991),
         blocks,
         log: Vec::new(),
-        searches: 0,
+        returns: 0,
         rebuilds,
         stood: 0,
     }));
-    (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(read_and_open));
+    subject.interpreter.enter(|mutator| {
+        mutator.jit.before_search = Some(read_and_open);
+        mutator.jit.rebuild_at_return = Some(rebuild_a_third);
+    });
     let mut answers = vec![plain];
     for _ in 0..4 {
         answers.push(subject.send("run:", depth).answer);
     }
     subject.interpreter.enter(|mutator| {
         mutator.jit.before_search = None;
+        mutator.jit.rebuild_at_return = None;
         assert!(super::held::holds_nothing(mutator));
     });
     answers.push(subject.send("run:", depth).answer);

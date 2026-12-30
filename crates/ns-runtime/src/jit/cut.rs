@@ -367,8 +367,7 @@ fn pop_to_the_home(
                 &mut mutator.heap,
                 frame.header,
                 &frame.installed,
-                frame.program_counter,
-                true,
+                Some(frame.program_counter),
             );
         }
     }

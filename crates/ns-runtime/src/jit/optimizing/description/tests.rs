@@ -17,7 +17,7 @@ use crate::jit::macro_assembler::{Abi, MacroAssembler, Roles};
 use crate::jit::optimizing::Speculation;
 use crate::jit::optimizing::allocate::{Allocation, Location, allocate};
 use crate::jit::optimizing::emit::OptimizedBody;
-use crate::jit::optimizing::graph::{Graph, Node, ScopeId};
+use crate::jit::optimizing::graph::{Graph, Node, OwnClass, ScopeId};
 use crate::jit::optimizing::liveness::{Intervals, block_order, intervals};
 use crate::jit::optimizing::metadata::{Metadata, metadata, verify_allocation};
 use crate::jit::optimizing::plan::EliminatedId;
@@ -807,7 +807,10 @@ impl Replayed {
         let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::host()));
         let right = metadata(&graph, &allocation);
         let argument_count = tree.root.facts.argument_count;
-        let mut header = vec![FrameSlot(Heap::current_class_register(argument_count))];
+        let mut header = Vec::new();
+        if graph.own_class == OwnClass::Held {
+            header.push(FrameSlot(Heap::current_class_register(argument_count)));
+        }
         if graph.reifying {
             let reified = Heap::machine_divorce(argument_count).reified_register;
             header.push(FrameSlot(reified));

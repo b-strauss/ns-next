@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::{Location, Move, PointKind, SlotPool, SlotSpot, Spot, allocate, parallel};
+use super::{Location, Move, PointKind, SlotNumbers, SlotPool, SlotSpot, Spot, allocate, parallel};
 use crate::bytecode::{Instruction, IntegerOperation, Literal};
 use crate::jit::macro_assembler::{Abi, Roles};
 use crate::jit::optimizing::build::build_speculating as build;
@@ -939,6 +939,7 @@ fn every_customized_graph_allocates_and_verifies_on_both_abis() {
             entered: id,
         },
         own_slot_base: 3,
+        levels_above: 0,
         entered_level: crate::jit::optimizing::snapshot::KnownLevel {
             word: 0x39,
             length: 3,
@@ -1927,7 +1928,7 @@ fn a_raw_slot_is_found_without_a_look_at_every_live_value() {
 // spec: vm.machine.raw-area
 #[test]
 fn a_slot_is_shared_over_the_holes_of_a_value() {
-    let (mut slots, mut count) = (SlotPool::default(), 0);
+    let (mut slots, mut count) = (SlotPool::default(), SlotNumbers::of_area(0, &[]));
     let mut take = |position, ranges: &[(u32, u32)], wanted: &[u16]| {
         slots.take(position, ranges, wanted, &mut count)
     };
@@ -1937,9 +1938,9 @@ fn a_slot_is_shared_over_the_holes_of_a_value() {
     assert_eq!(take(20, &[(20, 35)], &[]), 1);
     assert_eq!(take(40, &[(40, 50)], &[1]), 1, "the one asked for");
     assert_eq!(take(40, &[(40, 50)], &[1]), 0, "taken a moment ago");
-    assert_eq!(count, 2);
+    assert_eq!(count.next, 2);
 
-    let (mut slots, mut count) = (SlotPool::default(), 0);
+    let (mut slots, mut count) = (SlotPool::default(), SlotNumbers::of_area(0, &[]));
     slots.take(0, &[(0, 10), (20, 40)], &[], &mut count);
     let reaching = slots.take(10, &[(10, 21)], &[], &mut count);
     assert_eq!(reaching, 1, "its range reaches into the first value's next");
@@ -1952,7 +1953,7 @@ fn a_slot_is_shared_over_the_holes_of_a_value() {
 #[test]
 fn a_value_tries_so_many_slots_and_no_more() {
     let taken = |blocked: u32| {
-        let (mut slots, mut count) = (SlotPool::default(), 0);
+        let (mut slots, mut count) = (SlotPool::default(), SlotNumbers::of_area(0, &[]));
         for _ in 0..blocked {
             slots.take(0, &[(0, 10), (30, 40)], &[], &mut count);
         }
@@ -1963,7 +1964,7 @@ fn a_value_tries_so_many_slots_and_no_more() {
         assert_eq!(passing, 0);
         STEPS.set(0);
         let slot = slots.take(12, &[(12, 35)], &[], &mut count);
-        (slot, free, count, STEPS.get())
+        (slot, free, count.next, STEPS.get())
     };
     let tried = u32::try_from(super::SLOTS_TRIED).expect("a small limit");
     let (slot, free, _, _) = taken(tried - 1);
@@ -2142,6 +2143,64 @@ fn the_replay_refuses_a_shared_variable_kept_across_a_call() {
     );
     let verdict = verified(&unstored, &allocation);
     assert!(verdict.is_err(), "{verdict:?}");
+}
+
+/// A value has no slot in a word the code finds by the interpreter's number, a
+/// header's that a leaf reads or a register blocks share: the replay refuses a
+/// store there.
+// spec: vm.machine.raw-area
+#[test]
+fn the_replay_refuses_a_slot_in_a_word_found_by_its_number() {
+    let graph = graph_of_run(A_VARIABLE_A_BLOCK_WRITES, "run:turns:");
+    let roles = Roles::of_abi(Abi::Windows64);
+    let (allocation, _) = allocate_and_describe(&graph, &roles).expect("a small frame");
+    assert_eq!(verified(&graph, &allocation), Ok(()));
+    let header = (graph.fixed.words().iter().copied()).find(|word| !graph.shared.contains(*word));
+    for number in [header.expect("the frame's object has a word"), SHARED] {
+        let mut moved = allocation.clone();
+        let stored = (moved.moves.values_mut().flatten()).find_map(|each| match each {
+            Move::StoreWord { slot, .. } => Some(slot),
+            _ => None,
+        });
+        *stored.expect("a value lives past a call") = FrameSlot(number);
+        let verdict = verified(&graph, &moved);
+        assert!(verdict.is_err(), "{number}: {verdict:?}");
+    }
+}
+
+/// `run:` sends to its lexical receiver from the class it runs for, with an
+/// answer no compile knows a way for.
+const A_LEXICAL_SEND: &str = indoc::indoc! {"
+    class Lexical = Object new () (
+      class Inner = Object new () (
+        public run: value = (^outer Lexical answer: value)
+      )
+      answer: value = (0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. ^value)
+      run: value = (^answer: value)
+      public run = (^run: 1)
+    )
+"};
+
+/// A frame holds its current class where an instruction of its own reads it: a
+/// graph that says it is found otherwise and reads it is refused.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn a_node_that_reads_a_class_no_word_holds_is_refused() {
+    use crate::jit::optimizing::graph::OwnClass;
+    use crate::jit::optimizing::verify::{Stage, verify_at};
+
+    let graph = graph_of_run(A_LEXICAL_SEND, "run:");
+    assert_eq!(graph.own_class, OwnClass::Held, "`run:` sends lexically");
+    assert_eq!(verify_at(&graph, Stage::Chosen), Ok(()));
+    for elsewhere in [OwnClass::Receiver, OwnClass::Above(1), OwnClass::OfClosure] {
+        let mut graph = graph.clone();
+        graph.own_class = elsewhere;
+        let verdict = verify_at(&graph, Stage::Chosen);
+        assert!(
+            matches!(verdict, Err(VerifyError::OutOfScope { .. })),
+            "{verdict:?}"
+        );
+    }
 }
 
 /// `run:turns:` hands two `Float`s on round its loop, each across a call,

@@ -708,12 +708,19 @@ fn a_churn_of_families_requests_a_collection_at_the_site_limit() {
 }
 
 /// A module whose `down:` recurses as deep as it is asked and answers the
-/// depth it reached.
+/// depth it reached. Each activation has eight arguments of its own, 1 in sum,
+/// that it reads again once the one it called returned, so that every tier's
+/// frame holds them for each and the recursion fills the stack.
 const DEEP: &str = indoc! {"
     class Deep = Object new () (
       public down: count = (
+        ^self down: count with: 1 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0
+      )
+      down: count
+        with: one with: two with: three with: four with: five with: six with: seven with: eight = (
         count = 0 ifTrue: [^0].
-        ^(self down: count - 1) + 1
+        ^(self down: count - 1 with: one + 1 with: two - 1 with: three + 1 with: four - 1 with: five + 1 with: six - 1 with: seven + 1 with: eight - 1)
+          + one + two + three + four + five + six + seven + eight
       )
     ) : ()
 "};
@@ -789,18 +796,28 @@ const SAWTOOTH: &str = indoc! {"
       |
     ) (
       public down: count = (
+        ^self down: count with: 1 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0
+      )
+      down: count
+        with: one with: two with: three with: four with: five with: six with: seven with: eight = (
         count = 0 ifTrue: [^0].
-        ^(self down: count - 1) + 1
+        ^(self down: count - 1 with: one + 1 with: two - 1 with: three + 1 with: four - 1 with: five + 1 with: six - 1 with: seven + 1 with: eight - 1)
+          + one + two + three + four + five + six + seven + eight
       )
       public cycle: depth = (
         ^self above: 3 cycle: depth
       )
       public downCollecting: count = (
+        ^self downCollecting: count with: 1 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0 with: 0
+      )
+      downCollecting: count
+        with: one with: two with: three with: four with: five with: six with: seven with: eight = (
         count = 0 ifTrue: [
           kernel garbageCollect.
           ^0
         ].
-        ^(self downCollecting: count - 1) + 1
+        ^(self downCollecting: count - 1 with: one + 1 with: two - 1 with: three + 1 with: four - 1 with: five + 1 with: six - 1 with: seven + 1 with: eight - 1)
+          + one + two + three + four + five + six + seven + eight
       )
       above: levels cycle: depth = (
         | answer |
@@ -830,15 +847,15 @@ fn only_the_stack_shrinks(damped: bool) -> ns_runtime::ShrinkPairs {
     }
 }
 
-/// A recursion that commits 8 MiB of the activation stack and collects
-/// from inside it, at a top a few frames above the bottom, shrinks the
-/// stack to the headroom above that top, 2 MiB and a page; then a hundred
-/// recursions 1 MiB of frames deeper than the headroom -- about 3 MiB, at
-/// the 112 bytes a `down:` frame takes -- each collecting the same way,
-/// grow it back by one doubling every time and never shrink it again
-/// (`heap::limits::Shrink`, the hysteresis): the stack decommits once.
-/// Only the stack may shrink, so that no other reservation's decommit is
-/// counted.
+/// A recursion that fills some 15 MiB of the activation stack and collects from
+/// inside it, at a top a few frames above the bottom, shrinks the stack to the
+/// headroom above that top, 2 MiB and a page; then a hundred recursions 1 MiB
+/// of frames deeper than the headroom -- about 3 MiB, at some 200 bytes for
+/// each interpreted `down:` frame, the only kind the test makes -- each
+/// collecting the same way, grow it back by one doubling every time and never
+/// shrink it again (`heap::limits::Shrink`, the hysteresis): the stack
+/// decommits once. Only the stack may shrink, so that no other reservation's
+/// decommit is counted.
 // spec: vm.machine.bounds-lowered-before-decommit
 #[test]
 fn a_sawtooth_of_recursions_does_not_thrash() {
@@ -850,6 +867,8 @@ fn a_sawtooth_of_recursions_does_not_thrash() {
     // The stack's own top is what its collections read: the stress mode
     // `SUSPEND_FRAMES` would take the recursion's frames off it.
     interpreter.set_stress(StressMode::SuspendFrames, false);
+    // A frame of one size, by which the depths are chosen.
+    interpreter.set_jit_enabled(false);
     // Undamped, so that the first cycle shrinks at once: the band is what
     // this pins (`a_shrink_is_damped_over_successive_collections` pins the
     // damping).
@@ -886,7 +905,7 @@ fn a_sawtooth_of_recursions_does_not_thrash() {
         "{kept} bytes kept above a top that is not 0"
     );
     for _ in 0..100 {
-        cycle(&mut interpreter, 28_500);
+        cycle(&mut interpreter, 15_000);
     }
     let after = interpreter.collector_statistics();
     assert!(
@@ -899,7 +918,7 @@ fn a_sawtooth_of_recursions_does_not_thrash() {
 
 /// `SAWTOOTH` loaded, the stress mode `COLLECT_HEAP` off and only the stack
 /// shrinking, damped as by default, and instantiated with the platform;
-/// then one `down:` 75,000 deep, which commits 16 MiB of the stack.
+/// then one `down:` 75,000 deep, which commits several MiB of the stack.
 fn deep_once() -> (Interpreter, Root) {
     let (mut interpreter, class) = load(SAWTOOTH);
     interpreter.set_stress(StressMode::CollectHeap, false);
@@ -975,11 +994,13 @@ fn a_returning_peak_resets_the_damping() {
         interpreter.enter(|mutator| integer_of(mutator.fetch(&answer))),
         75_000
     );
-    assert_eq!(
-        interpreter.table_sizes().stack_committed_bytes,
-        committed,
+    // The second recursion's frames may be another tier's, and so larger.
+    let peaked = interpreter.table_sizes().stack_committed_bytes;
+    assert!(
+        peaked >= committed,
         "the collection at the peak is out of the band"
     );
+    let committed = peaked;
     interpreter.collect_now();
     assert_eq!(
         interpreter.table_sizes().stack_committed_bytes,
@@ -1024,7 +1045,7 @@ fn a_recurring_peak_beyond_a_doubling_does_not_thrash() {
     let before = interpreter.collector_statistics();
     let jit_before = interpreter.jit_statistics();
     for _ in 0..30 {
-        cycle(&mut interpreter, 56_000);
+        cycle(&mut interpreter, 75_000);
     }
     let peaked = interpreter.collector_statistics();
     let jit_after = interpreter.jit_statistics();

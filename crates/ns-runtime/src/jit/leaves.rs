@@ -1387,22 +1387,17 @@ fn spent(mutator: &mut Mutator<'_>, arguments: [u64; 3], spend: Spend) -> u64 {
     }
 }
 
-/// The divorce leaf, which the return of code that reifies its frame
-/// calls (`jit::sends::return_from`) for a reified frame whose flags say
-/// it retains its registers: the frame whose register 0 machine code
-/// holds at `arguments[0]`, returning at `arguments[1]`, the program
-/// counter, of the body `arguments[2]`, an address inside it, names,
-/// divorced as its pop divorces it -- its registers kept in its frame
-/// object's own fields or in an `Array` made here, the object remembered
-/// when it is old and now names a young one
-/// (`Heap::divorce_at_machine_return`). Beside the cut the one leaf that
-/// takes a frame rather than operands: every register is one. It cannot
-/// fail: answers 0.
+/// The divorce leaf, which the return of code that reifies its frame calls
+/// (`jit::sends::return_from`) for a reified frame whose flags say it retains
+/// its registers: the frame whose register 0 machine code holds at
+/// `arguments[0]`, returning from the body `arguments[2]`, an address inside
+/// it, names, divorced as its pop divorces it -- its registers kept in its
+/// frame object's own fields or in an `Array` made here, the object remembered
+/// when it is old and now names a young one (`Heap::divorce_compiled`). Beside
+/// the cut the one leaf that takes a frame rather than operands: every register
+/// is one. It cannot fail: answers 0.
 fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
-    let Ok(program_counter) = u32::try_from(program_counter) else {
-        unreachable!("internal: a program counter fits 32 bits");
-    };
+    let [frame_address, _, code_address] = arguments;
     let Some(installed) = mutator
         .jit
         .body_at_code_address(materialize::return_address_of(code_address))
@@ -1410,19 +1405,11 @@ fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a leaf is called from an installed body");
     };
     let heap = &mut mutator.heap;
-    let (Some(entry), Some(register_base)) = (
-        heap.top_activation(),
-        heap.position_of_machine_address(frame_address),
-    ) else {
-        unreachable!("internal: a frame's registers lie in the stack, above the entry's");
+    let Some(register_base) = heap.position_of_machine_address(frame_address) else {
+        unreachable!("internal: a frame's registers lie in the stack");
     };
-    // The frame the run loop entered machine code at has its header.
-    if Heap::register_base_position(heap.walked_register_base(entry)) == register_base {
-        heap.divorce_at_machine_return(entry);
-        return DONE;
-    }
     let header = register_base.header(installed.code.argument_count);
-    materialize::divorce_machine_frame(heap, header, &installed, program_counter, false);
+    materialize::divorce_machine_frame(heap, header, &installed, None);
     DONE
 }
 

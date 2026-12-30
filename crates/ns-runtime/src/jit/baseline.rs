@@ -240,6 +240,10 @@ pub(super) struct BodyAssembler {
     /// whose frame is the interpreter's, and for optimized code those in
     /// registers blocks share, whose words the code reads.
     pub(super) copied_into_the_frame: Vec<u16>,
+    /// The named locals its prologue writes `nil` into, past the values its
+    /// closure copied: every one for baseline code, and for optimized code
+    /// those blocks share.
+    pub(super) entered_nil: Vec<u16>,
     /// Whether the body is a block of an evaluated expression
     /// (`EvaluationPart::Block`), whose outer locals the interpreter finds.
     pub(super) evaluated_block: bool,
@@ -428,6 +432,7 @@ impl BodyAssembler {
             frame_register_count: facts.frame_register_count,
             variables_frame: facts.variables_frame(),
             copied_into_the_frame: Vec::new(),
+            entered_nil: Vec::new(),
             evaluated_block: facts.evaluated_block,
             futures_exit,
             budget_word: None,
@@ -1453,6 +1458,7 @@ pub(crate) fn compile(
         frame_register_count: code.frame_register_count(),
         variables_frame: facts.variables_frame(),
         copied_into_the_frame: (0..facts.copied_count).collect(),
+        entered_nil: sends::named_past_copied(&facts, role).collect(),
         evaluated_block: facts.evaluated_block,
         futures_exit,
         budget_word: None,
@@ -2320,6 +2326,7 @@ mod tests {
             frame_register_count: 0,
             variables_frame: None,
             copied_into_the_frame: Vec::new(),
+            entered_nil: Vec::new(),
             evaluated_block: false,
             futures_exit: false,
             budget_word: None,

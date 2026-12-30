@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::bytecode::leftovers::{self, SortedRanges};
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
+use crate::heap::header_words::{HeaderUse, HeaderWords};
 use crate::heap::record_size::CLOSURE_FIXED_FIELDS;
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
 use crate::jit::arrivals::{Arrived, LoopArrivals};
@@ -144,10 +145,71 @@ pub(crate) struct Graph {
     /// Each conversion a word stands for, for the verifier alone, so listed
     /// only in a build with debug assertions.
     pub(crate) float_claims: Vec<FloatClaim>,
-    /// Where the raw area of the copy's frame begins: past the registers of
-    /// every scope and the callees' the plan lays there. 0 for a graph made
-    /// by hand, whose frame nobody describes.
+    /// Where the words of the copy's frame the allocation gives to values
+    /// begin: past the arguments, the return address and the receiver
+    /// (`lay_out`). 0 for a graph made by hand, whose frame nobody describes.
     pub(crate) raw_start: u32,
+    /// One past the last word of the interpreter's frames an exit writes in the
+    /// copy's place, those of every scope that can stand at once.
+    pub(crate) rebuilt: u32,
+    /// The words from `raw_start` on that no value is given.
+    pub(crate) fixed: FixedWords,
+    /// Where the current class of the body's own scope is (`lay_out`).
+    pub(crate) own_class: OwnClass,
+}
+
+/// Where the current class of a frame's own body is found while optimized code
+/// runs in it.
+///
+/// Its tag is one byte: a wider one would be where an `Option` of what the
+/// installed code says keeps its `None`, and each copy of that would be split
+/// around it (`docs/design/execution.md`, "Keeping the hot path in registers").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum OwnClass {
+    /// In the frame's header, where the call wrote it.
+    #[default]
+    Held,
+    /// The frame is a factory's, which runs on its class: it is the receiver.
+    Receiver,
+    /// So many superclasses above the receiver's class: a copy made for a
+    /// receiver's application and the one its body is entered at.
+    Above(u16),
+    /// The frame is a block's: the class of the frame its closure captured.
+    OfClosure,
+}
+
+/// The words of a copy's frame past its receiver that the code, a leaf or a
+/// block's code finds by a number of its own: a value is given none of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FixedWords {
+    /// Ascending.
+    words: Vec<u16>,
+    /// By the scope.
+    scopes: Vec<ScopeWords>,
+}
+
+impl FixedWords {
+    pub(crate) fn contains(&self, word: u16) -> bool {
+        self.words.binary_search(&word).is_ok()
+    }
+
+    /// Ascending.
+    pub(crate) fn words(&self) -> &[u16] {
+        &self.words
+    }
+}
+
+/// The words of its header a scope's code reads and writes beside the receiver
+/// and the class: where the interpreter's frame has them for the body's own,
+/// and among the frame's first free words for an inlined scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScopeWords {
+    /// Its flags, where the code notes in them that it made a block that names
+    /// the scope's registers.
+    pub(crate) flags: Option<u16>,
+    /// Its guard and its entered level, where it addresses its own slots.
+    pub(crate) own_slots: Option<(u16, u16)>,
 }
 
 /// What a cached tagged word stands for (`Graph::float_words`).
@@ -224,7 +286,7 @@ pub(crate) struct GraphScope {
     #[cfg(ns_jit)]
     pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// How an inlined scope's current class is found, `None` for the root,
-    /// whose header its call wrote: computed before each of its frame
+    /// whose is `Graph::own_class`: computed before each of its frame
     /// nodes, whose templates read it, and by the exit's walk, which writes
     /// it, for an exit in a scope that has not, so that no inlined entry
     /// pays for it where nothing reads it.
@@ -1522,9 +1584,131 @@ impl Graph {
             float_words: BTreeMap::new(),
             float_claims: Vec::new(),
             raw_start: 0,
+            rebuilt: 0,
+            fixed: FixedWords::default(),
+            own_class: OwnClass::Held,
         };
         graph.find_phi_kinds();
         graph
+    }
+
+    /// The words of the interpreter's header the frame holds while the code
+    /// runs.
+    pub(crate) fn kept_header(&self) -> HeaderWords {
+        let root = self.scope(ScopeId::ROOT);
+        HeaderWords::of_optimized(HeaderUse {
+            runs_a_block: root.kind == CodeKind::Block,
+            initializes: root.kind == CodeKind::Initializer,
+            reifies: self.reifying,
+            notes_retained: root.notes_retained(),
+            addresses_own_slots: root.addresses_own_slots,
+            holds_its_class: self.own_class == OwnClass::Held,
+        })
+    }
+
+    /// Whether the code reads the current class of its own body's scope: a
+    /// template of one of its instructions does, an inlined scope's is found
+    /// from it, or the code may make the frame's object, which names it.
+    fn reads_its_class(&self) -> bool {
+        let root = self.scope(ScopeId::ROOT);
+        let word = root.header_register(HeaderBinding::CurrentClass);
+        let mut nodes = self.blocks.iter().flat_map(|block| &block.nodes);
+        self.reifying
+            || nodes.any(|node| match node {
+                Node::FrameRead { register, .. } => *register == word,
+                Node::Frame {
+                    scope, instruction, ..
+                } => *scope == ScopeId::ROOT && instruction.header_read().current_class,
+                _ => false,
+            })
+    }
+
+    /// Decides which words of the copy's frame are no value's, once its scopes,
+    /// the registers blocks share and what it makes are known: the header's
+    /// that the code reads and each shared register, both where the interpreter
+    /// has them, and what an inlined scope needs of a header, in the lowest
+    /// words free besides. Scopes that never stand at once share theirs.
+    /// `own_class` is where the class of the body's own scope is found if no
+    /// word holds it, as none does where the code never reads it.
+    #[cfg(ns_jit)]
+    pub(crate) fn lay_out(&mut self, rebuilt: u32, own_class: OwnClass) {
+        if !self.reads_its_class() {
+            self.own_class = own_class;
+        }
+        let argument_count = self.scope(ScopeId::ROOT).argument_count;
+        let first = Heap::receiver_register(argument_count) + 1;
+        let mut words: std::collections::BTreeSet<u16> = (self.kept_header())
+            .registers(argument_count)
+            .chain(self.shared.iter().cloned().flatten())
+            .filter(|word| *word >= first)
+            .collect();
+        let mut next = first;
+        let mut free = || {
+            while !words.insert(next) {
+                next += 1;
+            }
+            next
+        };
+        let mut scopes: Vec<ScopeWords> = Vec::with_capacity(self.scopes.len());
+        let mut depths: Vec<usize> = Vec::with_capacity(self.scopes.len());
+        let mut by_depth: Vec<ScopeWords> = Vec::new();
+        for (number, scope) in (0..).map(ScopeId).zip(&self.scopes) {
+            let notes = self.run_decides_retention(number);
+            let Some((sender, _)) = scope.parent else {
+                depths.push(0);
+                scopes.push(ScopeWords {
+                    flags: notes.then(|| Heap::machine_divorce(argument_count).flags_register),
+                    own_slots: (scope.addresses_own_slots)
+                        .then(|| Heap::own_slot_registers(argument_count)),
+                });
+                continue;
+            };
+            let depth = depths[sender.0 as usize] + 1;
+            depths.push(depth);
+            if by_depth.len() < depth {
+                by_depth.resize(depth, ScopeWords::default());
+            }
+            let shared = &mut by_depth[depth - 1];
+            scopes.push(ScopeWords {
+                flags: notes.then(|| *shared.flags.get_or_insert_with(&mut free)),
+                own_slots: (scope.addresses_own_slots)
+                    .then(|| *shared.own_slots.get_or_insert_with(|| (free(), free()))),
+            });
+        }
+        self.raw_start = first.into();
+        self.rebuilt = rebuilt;
+        self.fixed = FixedWords {
+            words: words.into_iter().collect(),
+            scopes,
+        };
+    }
+
+    /// The words of the frame `scope`'s code finds its own header's in.
+    pub(crate) fn words_of(&self, scope: ScopeId) -> ScopeWords {
+        (self.fixed.scopes.get(scope.0 as usize))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The first word past the receiver that is a value's, if it is anything's.
+    pub(crate) fn first_free_word(&self) -> u32 {
+        let words = self.fixed.words().iter().copied().map(u32::from);
+        let taken = words
+            .zip(self.raw_start..)
+            .take_while(|(word, next)| word == next);
+        self.raw_start + u32::try_from(taken.count()).expect("internal: they are words of a frame")
+    }
+
+    /// Whether the code divorces its own frame while it holds the value an
+    /// inlined block returns from it.
+    pub(crate) fn returns_past_a_divorce(&self) -> bool {
+        self.reifying && self.scopes.len() > 1
+    }
+
+    /// Whether `word` holds one thing from the frame's push on: an argument,
+    /// the receiver, or a word no value is given.
+    pub(crate) fn keeps_its_place(&self, word: u16) -> bool {
+        u32::from(word) < self.raw_start || self.fixed.contains(word)
     }
 
     /// Hands each step start the builder recorded to its block

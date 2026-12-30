@@ -113,9 +113,11 @@ pub(super) fn prologue(
     let machine_words = roles.idiom_scratch;
     let (depth, scratch, spare) = (roles.depth_count, roles.frame_extent, roles.stack_end);
     let word = |name| MacroAssembler::machine_word(machine_words, name);
-    // Optimized code's frame reaches past its deepest inlined scope's
-    // registers, its slots and the arguments of its calls.
-    let frame_end = register_count(macro_assembler.frame_layout().extent);
+    // An exit writes the interpreter's frames in the place of optimized
+    // code's, which may take more room than its slots and the arguments of its
+    // calls do.
+    let layout = macro_assembler.frame_layout();
+    let frame_end = register_count(layout.room());
     let deepest_chain = i32::from(body.deepest_chain);
     macro_assembler.load_machine_words(machine_words);
     let assembler = macro_assembler.assembler();
@@ -172,6 +174,16 @@ pub(super) fn prologue(
         frame_slot(roles.frame, receiver_place),
         roles.callee_receiver(),
     );
+    // Every word past those two is the code's to write before it reads it,
+    // which a debug build finds out.
+    #[cfg(debug_assertions)]
+    if layout.passes_at_the_end {
+        poison_words(
+            macro_assembler,
+            u32::from(receiver_place) + 1..layout.extent,
+        );
+    }
+    let assembler = macro_assembler.assembler();
     // A factory runs on the class object it instantiates, which is its
     // receiver: a cell's hit hands over the receiver's class, its
     // metaclass, as the current class.
@@ -181,14 +193,16 @@ pub(super) fn prologue(
             roles.callee_class()
         }
     };
-    assembler.store(
-        Width::Word64,
-        frame_slot(
-            roles.frame,
-            Heap::current_class_register(facts.argument_count),
-        ),
-        current_class,
-    );
+    if layout.kept.hold_the_class() {
+        assembler.store(
+            Width::Word64,
+            frame_slot(
+                roles.frame,
+                Heap::current_class_register(facts.argument_count),
+            ),
+            current_class,
+        );
+    }
     if facts.addresses_own_slots {
         own_slot_words(
             macro_assembler,
@@ -198,21 +212,17 @@ pub(super) fn prologue(
             entered_level,
         );
     }
-    let assembler = macro_assembler.assembler();
-    let header_end = facts.argument_count + HEADER_REGISTERS;
-    // A block's copied values follow its header, which its call fills
-    // below rather than nils.
-    let copied = if role == BodyRole::Block {
-        facts.copied_count
-    } else {
-        0
-    };
-    for register in header_end.saturating_add(copied)..facts.local_count.max(header_end) {
-        let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
-        assembler.store_immediate32(frame_slot(roles.frame, register), nil);
+    let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
+    for register in &body.entered_nil {
+        let assembler = body.macro_assembler.assembler();
+        assembler.store_immediate32(frame_slot(roles.frame, *register), nil);
     }
     #[cfg(debug_assertions)]
-    debug_frame_words(body, facts);
+    if !layout.passes_at_the_end {
+        debug_frame_words(body, facts);
+    } else if layout.kept.hold_the_flags() {
+        (body.macro_assembler).store_frame_generation(facts.argument_count);
+    }
     if body.reifies {
         reifying_frame_words(body, facts);
     }
@@ -454,6 +464,32 @@ fn own_slot_words(
     assembler.bind(recorded);
 }
 
+/// The named locals of a body lowered as `role` that a push writes `nil` into:
+/// those past the values a block's closure copied, which follow its header and
+/// which its call fills.
+pub(super) fn named_past_copied(facts: &BodyFacts, role: BodyRole) -> std::ops::Range<u16> {
+    let header_end = facts.argument_count + HEADER_REGISTERS;
+    let copied = if role == BodyRole::Block {
+        facts.copied_count
+    } else {
+        0
+    };
+    header_end.saturating_add(copied)..facts.local_count.max(header_end)
+}
+
+/// Writes the dead register's word into `words` of a frame just begun, those
+/// optimized code holds past its receiver.
+#[cfg(debug_assertions)]
+fn poison_words(macro_assembler: &mut MacroAssembler, words: std::ops::Range<u32>) {
+    let roles = macro_assembler.roles();
+    let assembler = macro_assembler.assembler();
+    assembler.move_immediate(roles.poison, crate::heap::Word::DEAD_REGISTER_BITS);
+    for word in words {
+        let place = frame_slot(roles.frame, crate::heap::register_number(word as usize));
+        assembler.store(Width::Word64, place, roles.poison);
+    }
+}
+
 /// A debug build's words of a pushed frame the interpreter's push writes
 /// and the walk does not: the dead register's word in every scratch
 /// register (`heap.rs`'s `fill_temporaries`), and the flags word with the
@@ -661,11 +697,9 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
         load_call_shift(macro_assembler, argument_count, shift);
     }
     #[cfg(debug_assertions)]
-    trap_if_reified(
-        macro_assembler,
-        argument_count,
-        body.optimized && !body.reifies,
-    );
+    if macro_assembler.frame_layout().kept.hold_the_object() {
+        trap_if_reified(macro_assembler, argument_count);
+    }
     macro_assembler.restore_return_address(argument_count);
     let assembler = macro_assembler.assembler();
     if block {
@@ -676,22 +710,16 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
 
 /// A trap where a frame about to return is still reified: every return
 /// divorces its frame before (`divorce_if_reified`), and nothing may look at
-/// it afterwards, so a debug build holds each to it here -- but for the
-/// stretch's entry frame where the run loop pushed it and `but_the_entry`
-/// says that the run loop ends its object. Clobbers the flags and the idiom
-/// scratch register.
+/// it afterwards, so a debug build holds each to it here whose frame names its
+/// object; the run loop ends that of any other. Clobbers the flags and the
+/// idiom scratch register.
 #[cfg(debug_assertions)]
-fn trap_if_reified(macro_assembler: &mut MacroAssembler, argument_count: u16, but_the_entry: bool) {
+fn trap_if_reified(macro_assembler: &mut MacroAssembler, argument_count: u16) {
     let divorce = Heap::machine_divorce(argument_count);
     let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
     let roles = macro_assembler.roles();
     let word = roles.idiom_scratch;
     let unreified = macro_assembler.assembler().label();
-    if but_the_entry {
-        let checked = macro_assembler.assembler().label();
-        macro_assembler.branch_on_stretch_entry(word, checked, unreified);
-        macro_assembler.assembler().bind(checked);
-    }
     let assembler = macro_assembler.assembler();
     assembler.load(
         Width::Word64,

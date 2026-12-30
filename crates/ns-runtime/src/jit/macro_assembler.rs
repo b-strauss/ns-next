@@ -1032,8 +1032,8 @@ enum ColdPath {
     },
 }
 
-/// The header words optimized code fills after each call, by the point, and
-/// the count its code keeps of them, `None` until the code is emitted
+/// The words of its frame optimized code fills after each call, by the point,
+/// and the count its code keeps of them, `None` until the code is emitted
 /// (`MacroAssembler::set_unlisted_words`).
 #[cfg(test)]
 pub(crate) type UnlistedWords = (Vec<Vec<u16>>, Option<&'static std::sync::atomic::AtomicU64>);
@@ -1061,7 +1061,7 @@ pub(crate) struct MacroAssembler {
     /// (`set_refuse_poll_entries`).
     #[cfg(test)]
     refuse_poll_entries: bool,
-    /// For each interrupt point of optimized code, the header words its
+    /// For each interrupt point of optimized code, the words of the frame its
     /// description leaves out, which a test fills after the point's call
     /// (`set_unlisted_words`); `None` where none asks.
     #[cfg(test)]
@@ -1121,6 +1121,9 @@ pub(crate) struct MacroAssembler {
     /// numbered in the frame (`set_scope_offset`): 0 but in an inlined scope
     /// of optimized code.
     scope_offset: u16,
+    /// Where that scope keeps its guard and its entered level, if not where the
+    /// interpreter's frame has them (`set_scope`).
+    scope_own_slots: Option<(u16, u16)>,
     /// The `SmallInteger` tag tests emitted, which the optimizing
     /// compiler's tests count to see a known operand's left out.
     #[cfg(test)]
@@ -1219,6 +1222,7 @@ impl MacroAssembler {
             frame_layout: FrameLayout::default(),
             is_called_stub: false,
             scope_offset: 0,
+            scope_own_slots: None,
             #[cfg(test)]
             small_integer_tag_tests: 0,
             annotations: None,
@@ -1298,6 +1302,15 @@ impl MacroAssembler {
     /// register stands at the frame's own register 0 throughout.
     pub(crate) fn set_scope_offset(&mut self, offset: u16) {
         self.scope_offset = offset;
+        self.scope_own_slots = None;
+    }
+
+    /// `set_scope_offset` for a scope that keeps the guard and the entered
+    /// level its own-slot instructions read in the words `own_slots` of the
+    /// frame, if it has any (`optimizing::graph::ScopeWords`).
+    pub(crate) fn set_scope(&mut self, offset: u16, own_slots: Option<(u16, u16)>) {
+        self.scope_offset = offset;
+        self.scope_own_slots = own_slots;
     }
 
     /// The number in the frame of the register `register` of the scope whose
@@ -1407,6 +1420,30 @@ impl MacroAssembler {
         frame_stores::record(physical);
         let slot = self.physical_slot(physical);
         self.assembler.store(Width::Word64, slot, source);
+    }
+
+    /// `load_physical_register` of the interpreter's frame a loop's head is
+    /// entered from, whose words the run loop copied past the room the frame
+    /// has (`jit::switched_into_optimized`).
+    pub(crate) fn load_entering_register(&mut self, target: Register, register: u16) {
+        let slot = self.entering_slot(register);
+        self.load_frame_slot(target, slot, register);
+    }
+
+    /// `load_entering_register` of a word that may be dead -- one only a block
+    /// may still read (`optimizing::metadata::HeadSource::Retained`) -- or that
+    /// is no value. Keeps the flags and every scratch register.
+    pub(crate) fn load_entering_word(&mut self, target: Register, register: u16) {
+        let slot = self.entering_slot(register);
+        self.assembler.load(Width::Word64, target, slot);
+    }
+
+    fn entering_slot(&self, register: u16) -> Memory {
+        let copied = register_count(self.frame_layout.room()) + i32::from(register);
+        Memory {
+            base: self.roles.frame,
+            displacement: register_displacement(copied),
+        }
     }
 
     /// `target :=` the frame word of the physical frame's register
@@ -1642,7 +1679,7 @@ impl MacroAssembler {
         self.refuse_poll_entries = refuse;
     }
 
-    /// Makes optimized code fill, after each call, the header words of its
+    /// Makes optimized code fill, after each call, the words of its
     /// frame that the call's description leaves out -- `words`, by the
     /// point -- with a word no reader of them can take for its own: what
     /// code goes on to read there, a collection under the call would have
@@ -5839,6 +5876,12 @@ impl MacroAssembler {
     /// values of the program and so no operands, and found here alone by
     /// every template that reads or records one.
     pub(crate) fn own_slot_words(&self, argument_count: u16) -> OwnSlotWords {
+        if let Some((guard, entered_level)) = self.scope_own_slots {
+            return OwnSlotWords {
+                guard: self.physical_slot(guard),
+                entered_level: self.physical_slot(entered_level),
+            };
+        }
         let (guard, entered_level) = crate::heap::Heap::own_slot_registers(argument_count);
         OwnSlotWords {
             guard: self.frame_slot(guard),

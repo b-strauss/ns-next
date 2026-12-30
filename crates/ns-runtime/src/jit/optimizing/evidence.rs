@@ -174,7 +174,7 @@ impl BodyEvidence {
                 })
                 .collect(),
         };
-        let kept = evidence.header_words(true);
+        let kept = evidence.header_words(true, true);
         for word in instructions
             .iter()
             .flat_map(|instruction| header_words_read(instruction, code.kind))
@@ -196,18 +196,21 @@ impl BodyEvidence {
         }
     }
 
-    /// The registers of the header words, beside the receiver's, that a
-    /// frame of the body's own keeps for its code and for whoever rebuilds
-    /// it: its class, a block's closure, and the frame object of one that
-    /// is `reified`, whose word holds anything in every other. The operand
-    /// of one that is no block's is none of them: it is a number or `nil`,
-    /// or the class again, which whoever rebuilds the frame writes from
-    /// the current class (`Heap::write_machine_frame`) or has waiting beside
-    /// the stack (`Heap::take_over`). That nothing reads a word left out is
-    /// held to the code itself by filling it after every call
+    /// The registers of the header words, beside the receiver's, that a frame
+    /// of the body's own keeps for its code and for whoever rebuilds it: its
+    /// class where it `holds_its_class`, a block's closure, and the frame
+    /// object of one that is `reified`, whose word holds anything in every
+    /// other. The operand of one that is no block's is none of them: it is a
+    /// number or `nil`, or the class again, which whoever rebuilds the frame
+    /// writes from the current class (`Heap::write_machine_frame`) or has
+    /// waiting beside the stack (`Heap::take_over`). That nothing reads a word
+    /// left out is held to the code itself by filling it after every call
     /// (`MacroAssembler::set_unlisted_words`).
-    pub(crate) fn header_words(&self, reified: bool) -> Vec<u16> {
-        let mut words = vec![HeaderWord::CurrentClass];
+    pub(crate) fn header_words(&self, holds_its_class: bool, reified: bool) -> Vec<u16> {
+        let mut words = Vec::with_capacity(3);
+        if holds_its_class {
+            words.push(HeaderWord::CurrentClass);
+        }
         if self.kind == CodeKind::Block {
             words.push(HeaderWord::Closure);
         }

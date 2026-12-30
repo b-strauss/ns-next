@@ -394,8 +394,16 @@ const CALLER_OFFSET_BITS: u32 = 31;
 /// the chain, and the top stands at the end of one of those windows, so
 /// the distance is at most the largest window in the chain, whose registers
 /// are numbered in 16 bits, as every word of an optimized frame is:
-/// either way far inside 2^29.
+/// either way far inside 2^29. The one frame it may be longer for is one above
+/// a stretch of machine code's frames that stands, whose caller lies below all
+/// of them: the word holds `LONGEST_DISTANCE` then, and whoever pops the frame
+/// has the top from what is kept of the stretch (`jit::held`).
 const CALLER_TOP_BITS: u32 = 61 - CALLER_OFFSET_BITS;
+
+/// How far below a frame's start its caller word can say that the top it was
+/// pushed at lies.
+#[cfg(any(test, ns_jit))]
+const LONGEST_DISTANCE: usize = (1 << (CALLER_TOP_BITS - 1)) - 1;
 
 const _: () = assert!(MAXIMUM_STACK_WORDS <= 1 << CALLER_OFFSET_BITS);
 
@@ -413,6 +421,16 @@ pub(super) fn caller_link_word(caller: u32, start: usize, top: usize) -> Word {
     );
     let distance = above.cast_unsigned() << (CALLER_OFFSET_BITS + SMALL_INTEGER_TAG_BITS);
     Word::from_bits(distance | number_word(u64::from(caller)).bits())
+}
+
+/// `caller_link_word` of a frame whose caller may lie below a stretch of
+/// machine code's frames that stands: a top further below than the word can say
+/// stands as `LONGEST_DISTANCE`. Apart from it, since the interpreter's push,
+/// whose caller is the frame right below, has no use for the compare.
+#[cfg(any(test, ns_jit))]
+pub(super) fn far_caller_link_word(caller: u32, start: usize, top: usize) -> Word {
+    let nearest = start.saturating_sub(LONGEST_DISTANCE);
+    caller_link_word(caller, start, top.max(nearest))
 }
 
 /// The caller's offset a caller word holds.
@@ -1271,6 +1289,16 @@ impl FrameStack {
         self.lent(self.top)
     }
 
+    /// The words below `end`, which may lie past the top: those of a frame
+    /// machine code still runs (`Heap::divorce_compiled`).
+    pub(super) fn words_below(&self, end: usize) -> StackWords<'_> {
+        debug_assert!(
+            end <= self.committed,
+            "internal: a frame lies inside the committed stack"
+        );
+        self.lent(end)
+    }
+
     /// As `words`, mutably.
     #[inline(always)]
     pub(super) fn words_mut(&mut self) -> StackWordsMut<'_> {
@@ -1405,8 +1433,7 @@ impl FrameStack {
 
     /// Sets the top to `top`, above or below it, inside the committed
     /// stack: an exit's materialization of the frames machine code pushed
-    /// past it (`jit::materialize`), and the view of one machine code
-    /// pops while it is divorced (`Heap::view_machine_frame`).
+    /// past it (`jit::materialize`).
     #[cfg(ns_jit)]
     pub(super) fn set_top(&mut self, top: usize) {
         debug_assert!(
@@ -1567,6 +1594,12 @@ mod tests {
             assert_eq!(caller_offset_of(word), caller);
             assert_eq!(caller_top_of(word, top + raw_area), top);
         }
+        // Above a stretch that covers the whole stack.
+        let start = MAXIMUM_STACK_WORDS - 1;
+        let word = far_caller_link_word(caller, start, 0);
+        assert!(word.is_small_integer());
+        assert_eq!(caller_offset_of(word), caller);
+        assert!((1..start).contains(&caller_top_of(word, start)));
     }
 
     // spec: vm.activation.header-one-size

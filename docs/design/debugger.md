@@ -4359,49 +4359,49 @@ a line step fetches the whole stack at every repetition.
 
 ### Step into's held request
 
-**Built** (`stepping::held_step`). A step into is a step over that also
-holds the request bit `DEBUGGER_STEP` until the next push. The held
-request is taken at every poll until then, not only at pushes: a backward
-jump in the stepping frame, or a caller resumed, also reaches the
-safepoint, which goes on without stopping when nothing was pushed. A loop
-with no send, or a statement whose sends are all answered by primitives,
-so takes the safepoint at every iteration until a push or a one-shot
-breakpoint ends the step, and machine code's loop-head poll exits at each.
-The bit is one of `LOWERS_DEPTH_LIMIT`, as the pause bit is ("The poll
-words as atomics"), so that a compiled prologue refuses the push and the
-interpreter's push takes the safepoint before the callee runs. The
-safepoint recognizes a push by a frame on top whose sender is the stepping
-frame or a block the step flooded for it -- not by a `program_counter` of
-0, which a backward jump to the stepping body's first instruction, or a
-frame `retry` restarted, also shows, nor by a frame merely above the
-stepping one: a step taken in an inlined block steps in the block's
-creator, and the frames between the two, the receiver's `ifTrue:` among
-them, and what they send to are not the step's. A frame that runs a
-flooded block stands for the stepping frame's inline code and is no push,
-nor is a frame that was on the stack when the step began. One frame says
-that of all of them, the innermost (`stepping::Innermost`), by its place on
-the stack or, suspended, by its frame object: every frame at or below it was
-there, and it is the top once the program returned below it, so that a frame
-the stepping frame pushes later at its place is a push. So a step begins,
-and knows a push, without walking the frames between, however many they are
-(`a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`).
-A flooded block, or the stepping frame itself, is known suspended as it is
-running
+**Built** (`stepping::held_step`). A step into is a step over that also holds
+the request bit `DEBUGGER_STEP` until the next push. The held request is taken
+at every poll until then, not only at pushes: a backward jump in the stepping
+frame, or a caller resumed, also reaches the safepoint, which goes on without
+stopping when nothing was pushed. A loop with no send, or a statement whose
+sends are all answered by primitives, so takes the safepoint at every iteration
+until a push or a one-shot breakpoint ends the step, and machine code's
+loop-head poll exits at each. The bit is one of `LOWERS_DEPTH_LIMIT`, as the
+pause bit is ("The poll words as atomics"), so that a compiled prologue refuses
+the push and the interpreter's push takes the safepoint before the callee runs.
+The safepoint recognizes a push by a frame on top whose sender is the stepping
+frame or a block the step flooded for it -- not by a `program_counter` of 0,
+which a backward jump to the stepping body's first instruction, or a frame
+`retry` restarted, also shows, nor by a frame merely above the stepping one: a
+step taken in an inlined block steps in the block's creator, and the frames
+between the two, the receiver's `ifTrue:` among them, and what they send to are
+not the step's. A frame that runs a flooded block stands for the stepping
+frame's inline code and is no push, nor is a frame that was on the stack when
+the step began. One frame says that of all of them, the innermost
+(`stepping::Innermost`), by its place on the stack or, suspended, by its frame
+object: every frame at or below it was there, and it is the top once the program
+returned below it, so that a frame the stepping frame pushes later at its place
+is a push. A frame of optimized code that is made the interpreter's once what
+ran above it returned lays the methods it inlined past the place that was named,
+and the innermost of them is the one named from there on
+(`stepping::returned_to`). So a step begins, and knows a push, without walking
+the frames between, however many they are
+(`a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other`). A
+flooded block, or the stepping frame itself, is known suspended as it is running
 (`a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation`).
-The push drops the bit and stops at the new body's first
-statement start: at once when its frame stands there, at index 0, and
-through a one-shot for the pushed frame at index 1 for a body -- a
-method's or a block's -- whose first instruction makes its indirection
-vector (`MakeVector`, emitted before the local initializers and outside
-every statement's range, `compiler/lower.rs`), or, for an initializer of a
-declaration that writes no superclass clause, at the first statement start
-after the clause that stands for `Object new`, the step stopping where its
-frame goes on when there is none (`stepping::first_stop`). A factory's
-push stops in the factory, and the push of an initializer a clause entered
-stops at its entry, at its header, the step from there going on to its
-first statement; `Object`'s and `Top`'s initializers keep the request
-(decision 12). A send answered by a primitive or a leaf pushes nothing,
-and the next one-shot stops.
+The push drops the bit and stops at the new body's first statement start: at
+once when its frame stands there, at index 0, and through a one-shot for the
+pushed frame at index 1 for a body -- a method's or a block's -- whose first
+instruction makes its indirection vector (`MakeVector`, emitted before the local
+initializers and outside every statement's range, `compiler/lower.rs`), or, for
+an initializer of a declaration that writes no superclass clause, at the first
+statement start after the clause that stands for `Object new`, the step stopping
+where its frame goes on when there is none (`stepping::first_stop`). A factory's
+push stops in the factory, and the push of an initializer a clause entered stops
+at its entry, at its header, the step from there going on to its first
+statement; `Object`'s and `Top`'s initializers keep the request (decision 12). A
+send answered by a primitive or a leaf pushes nothing, and the next one-shot
+stops.
 
 ### Writing a frame
 

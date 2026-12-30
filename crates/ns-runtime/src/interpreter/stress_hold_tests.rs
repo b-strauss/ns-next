@@ -299,6 +299,13 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
         assert!(acted > 0, "{mode:?} acts");
 
         interpreter.set_stress(mode, false);
+        // An install has frames of optimized code leave it, and this mode left
+        // copies of the shipped modules' methods.
+        #[cfg(ns_jit)]
+        interpreter.enter(|mutator| {
+            let cause = crate::trace_events::InvalidationCause::Debugger;
+            crate::jit::invalidate_all_optimized(mutator, cause);
+        });
         let before = events(&interpreter);
         run_everything(&mut interpreter);
         assert_eq!(interpreter.stress_count(mode), 0, "{mode:?}, off");

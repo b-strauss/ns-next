@@ -14,6 +14,7 @@ use crate::bytecode::{CompiledCode, Instruction, Literal};
 use crate::heap::ClassReference;
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::{Mutator, method_code};
+use crate::jit::optimizing::graph::OwnClass;
 use crate::mixin::MethodEntry;
 use crate::{Lowering, Symbol};
 
@@ -1215,6 +1216,153 @@ crate::for_each_lowering! {
     }
 }
 
+/// `CHANGED_ABOVE` with an `outer:on:` that calls `alone:on:` of the same
+/// class, each of which sends from the class it was entered at once `change`
+/// returned, to a method its code has inlined. So the code reads that class
+/// nowhere, and the frame holds no word that says which it is.
+fn changed_above_frames_without_a_class() -> String {
+    let outer = indoc! {"
+        public outer: value on: subject = (
+          ^(self middle: value on: subject) + 0
+        )
+    "};
+    let alone = indoc! {"
+        public outer: value on: subject = (
+          ^(self alone: value on: subject) * 10 + own
+        )
+        public alone: value on: subject = (
+          | last |
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          ^(last + subject change) * 10 + own
+        )
+    "};
+    let indented =
+        |text: &str| -> String { (text.lines()).map(|line| format!("    {line}\n")).collect() };
+    let changed = CHANGED_ABOVE.replacen(&indented(outer), &indented(alone), 1);
+    assert!(changed.contains("alone:"));
+    changed
+}
+
+crate::for_each_lowering! {
+    /// The frame of a copy that holds no word of its current class, its code
+    /// never reading one, goes on in the class it was entered at where its
+    /// receiver's class or a superclass is replaced above it
+    /// (`graph::OwnClass`).
+    // spec: vm.machine.optimized-frame-is-interpreters
+    // spec: vm.machine.leaving-frames
+    // spec: runtime.forward-identity
+    fn a_frame_without_a_word_of_its_class_goes_on_in_it(lowering) {
+        let source = changed_above_frames_without_a_class();
+        for how in 1..=4 {
+            let answers = [false, true].map(|jit| {
+                let mut subject = Subject::new(&source, lowering, true);
+                subject.interpreter.set_jit_enabled(jit);
+                let mirror = subject.interpreter.enter(|mutator| {
+                    let mirror = mutator.vm_mirror();
+                    mutator.stash(mirror)
+                });
+                let instance = &subject.instance;
+                let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
+                expect_ok(handed, "take:");
+                body(&mut subject, "change").jit.refuse();
+                let plain = subject.send("run:", 0).answer;
+                subject.warm("run:", 0, plain);
+                if jit && !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                    subject.interpreter.enter(|mutator| {
+                        let derives = (mutator.jit.bodies.iter()).any(|body| {
+                            body.is_entrant() && body.layout.own_class == OwnClass::Above(0)
+                        });
+                        assert!(derives);
+                    });
+                }
+                subject.send("run:", how).answer
+            });
+            assert_eq!(answers[1], answers[0], "{how}");
+        }
+    }
+}
+
+/// `keeping:for:` sends `ifTrue:` to what is no Boolean, whose block writes
+/// `counted` by reference and is kept, holds a `Float` and a number no block
+/// names across a call, and is taken off the stack by the `^` of the block it
+/// was handed.
+const KEEPS_FOR_A_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | store = Holder new. |
+    ) (
+      class Holder = Object new (| public kept ::= nil. |) (
+        public ifTrue: block = (
+          kept:: block.
+          block value.
+          ^self
+        )
+      )
+      public kept = (
+        ^store kept
+      )
+      public weigh: value = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        ^last
+      )
+      public keeping: value for: block = (
+        | counted ::= value. beside ::= value + 1. raw ::= 2.5e-130. |
+        raw:: raw * 3.0.
+        store ifTrue: [counted:: counted + 1].
+        self weigh: counted.
+        block value: counted.
+        ^beside + (raw * 1.0e130) asInteger
+      )
+      public run: value = (
+        self keeping: value for: [:answer | ^answer].
+        ^0
+      )
+    ) : ()
+"};
+
+/// A frame of a copy compiled before a debugger had every variable kept holds
+/// those blocks name and no other. Where the cut takes it off the stack
+/// afterwards, its object keeps those: every other register is one the frame
+/// needs no more, and none is a word that was another thing in the copy's
+/// frame.
+// spec: vm.machine.optimized-frame-is-interpreters
+// spec: vm.activation.divorce-on-pop
+#[test]
+fn a_frame_cut_after_a_debugger_came_keeps_what_its_code_held() {
+    let mut subject = Subject::new(KEEPS_FOR_A_BLOCK, Lowering::Optimized, true);
+    subject.warm("run:", 3, 4);
+    (subject.interpreter).enter(|mutator| mutator.heap.set_keeps_every_variable(true));
+    let ran = subject.send("run:", 5);
+    assert_eq!(ran.answer, 6);
+    assert!(
+        a_stress_mode_is_on() || ran.after.cuts > ran.before.cuts,
+        "{:?}",
+        ran.after
+    );
+    let kept = subject
+        .interpreter
+        .send(&subject.instance, Symbol::intern("kept"), &[]);
+    let kept = expect_ok(kept, "kept");
+    subject.interpreter.enter(|mutator| {
+        let block = mutator.fetch(&kept).as_object().expect("a block");
+        let home = mutator
+            .heap
+            .closure_captured_frame(block)
+            .expect("its home");
+        let code = mutator.heap.frame_code(home).expect("it lives");
+        let first = code.argument_count + crate::bytecode::HEADER_REGISTERS;
+        let found: Vec<Option<i64>> = (first..code.local_count)
+            .filter_map(|register| mutator.heap.frame_held(home, register))
+            .map(|value| value.as_small_integer())
+            .collect();
+        assert!(a_stress_mode_is_on() || found == [Some(6)], "{found:?}");
+    });
+}
+
 /// `outer:` inlines `middle:`, which inlines `inner:`, where `signalling:`,
 /// which a test keeps from machine code, signals twice an exception that a
 /// handler far below resumes. Each frame of the recursion below holds a
@@ -1792,11 +1940,20 @@ struct ReadOfAScope {
 /// What a reader finds of every scope on the stack, each in optimized code where
 /// it stands, and how many of them are in it.
 fn read_every_scope(mutator: &crate::interpreter::Mutator<'_>) -> (Vec<ReadOfAScope>, usize) {
+    let scopes: Vec<_> = mutator.heap.standing_scopes().collect();
+    read_scopes(mutator, &scopes)
+}
+
+/// `read_every_scope`, the scopes given.
+fn read_scopes<'gc>(
+    mutator: &crate::interpreter::Mutator<'gc>,
+    scopes: &[crate::heap::walk::ScopeCursor<'gc>],
+) -> (Vec<ReadOfAScope>, usize) {
     use crate::heap::read_scopes::ReadRegister;
     let heap = &mutator.heap;
     let word = |value| heap.machine_word_of(value);
     let mut compiled = 0;
-    let read = (heap.standing_scopes())
+    let read = (scopes.iter().copied())
         .map(|scope| {
             let code = scope.code(heap);
             let standing = scope.compiled().map(|running| heap.read_scope(running));
@@ -1842,9 +1999,33 @@ thread_local! {
     static READ_SCOPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Reads every scope on the stack where it stands, holds the words of every
-/// frame of optimized code to what they were, and then what was read to the
-/// interpreter's frames, which each is rebuilt as.
+thread_local! {
+    /// What `rebuild_what_is_read` read of every scope while the innermost
+    /// stood.
+    static READ_AT_A_RETURN: std::cell::RefCell<Vec<ReadOfAScope>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Has the frame control comes back to rebuilt, and holds what was read of
+/// every scope while it stood to what is read once its scopes are the
+/// interpreter's.
+fn rebuild_what_is_read(
+    mutator: &mut crate::interpreter::Mutator<'_>,
+    moment: super::held::AtReturn,
+) -> bool {
+    let scopes = super::held::scopes_at_a_return(mutator, moment);
+    let (read, _) = read_scopes(mutator, &scopes);
+    if moment == super::held::AtReturn::Stands {
+        READ_AT_A_RETURN.set(read);
+    } else {
+        assert!(!read[0].is_optimized);
+        hold_to_the_same(&READ_AT_A_RETURN.take(), &read);
+    }
+    true
+}
+
+/// Reads every scope on the stack where it stands, and holds the words of every
+/// frame of optimized code to what they were.
 fn hold_what_is_read(mutator: &mut crate::interpreter::Mutator<'_>) {
     let top = mutator.heap.activation_stack_top();
     let words = |mutator: &crate::interpreter::Mutator<'_>| -> Vec<u64> {
@@ -1856,16 +2037,12 @@ fn hold_what_is_read(mutator: &mut crate::interpreter::Mutator<'_>) {
     };
     let before = words(mutator);
     super::held::read_all(mutator);
-    let (read, compiled) = read_every_scope(mutator);
+    let (_, compiled) = read_every_scope(mutator);
     let after = words(mutator);
     for range in super::held::words_of_optimized(mutator) {
         assert_eq!(before[range.clone()], after[range], "a read writes no word");
     }
     READ_SCOPES.set(READ_SCOPES.get() + compiled);
-    super::held::settle(mutator);
-    let (rebuilt, none) = read_every_scope(mutator);
-    assert_eq!(none, 0);
-    hold_to_the_same(&read, &rebuilt);
 }
 
 /// Holds what was read of every scope that was in optimized code to what is read
@@ -1895,17 +2072,48 @@ fn hold_to_the_same(read: &[ReadOfAScope], rebuilt: &[ReadOfAScope]) {
     }
 }
 
+/// What a debugger says of the stack: its frames, and the variables of each.
+type Shown = (
+    Vec<crate::debugger::FrameDescription>,
+    Vec<Vec<crate::debugger::Variable>>,
+);
+
 thread_local! {
-    /// How many scopes of optimized code `hold_what_a_debugger_shows` showed, how
-    /// many of them ran a block no one had made, and how many shipped ones it
-    /// was refused an evaluation in.
+    /// How many scopes of optimized code `show_as_a_debugger` showed, how many
+    /// of them ran a block no one had made, and how many shipped ones it was
+    /// refused an evaluation in.
     static SHOWN: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+    /// What it said each time.
+    static SAID: std::cell::RefCell<Vec<Shown>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Shows every frame on the stack and its variables as a debugger does, where it
-/// stands, and holds what it says to what it says once each is the
-/// interpreter's.
-fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
+/// What a debugger shows of one variable: its name and, where the frame still
+/// needs it, its value's label, class and count of children.
+type NameAndValue<'a> = (&'a str, Option<(&'a str, &'a str, usize)>);
+
+/// Each variable's name and what is shown of its value: `None` of one the frame
+/// needs no more, which a collection may have dropped in one run and in the
+/// other not.
+fn each_shown(variables: &[crate::debugger::Variable]) -> Vec<NameAndValue<'_>> {
+    use crate::debugger::VariableValue;
+    (variables.iter())
+        .map(|variable| {
+            let value = match &variable.value {
+                VariableValue::Shown(value) => Some((
+                    value.label.as_str(),
+                    value.class_name.as_str(),
+                    value.child_count,
+                )),
+                _ => None,
+            };
+            (variable.name.as_str(), value)
+        })
+        .collect()
+}
+
+/// Shows every frame on the stack and its variables as a debugger does, where
+/// it stands.
+fn show_as_a_debugger(mutator: &mut crate::interpreter::Mutator<'_>) {
     use crate::debugger::{evaluation, stack, values::StopValues};
     use crate::heap::read_scopes::ReadRegister;
     use crate::heap::walk::StackPosition;
@@ -1967,31 +2175,35 @@ fn hold_what_a_debugger_shows(mutator: &mut crate::interpreter::Mutator<'_>) {
         apart <= on_blocks,
         "a list of frames sets none apart: {apart}"
     );
-    super::held::settle(mutator);
-    let frames = every_frame(mutator);
-    let (rebuilt, rebuilt_variables, _) = show(mutator, &frames);
-    assert_eq!(trace, rebuilt);
-    for ((frame, shown), rebuilt) in trace.iter().zip(&variables).zip(&rebuilt_variables) {
-        assert_eq!(shown, rebuilt, "{}", frame.name);
-    }
+    SAID.with_borrow_mut(|said| said.push((trace, variables)));
 }
 
 crate::for_each_lowering! {
-    /// A debugger names every frame that stands and shows its variables as once
-    /// each is the interpreter's, those of a block no one made among them, whose
-    /// variables further out are its home's; the list of them sets no frame
-    /// apart; and an evaluation in a shipped one is refused before anything is
-    /// kept of it.
+    /// A debugger names every frame that stands and shows its variables as
+    /// where the program is interpreted, those of a block no one made among
+    /// them, whose variables further out are its home's; the list of them sets
+    /// no frame apart; and an evaluation in a shipped one is refused before
+    /// anything is kept of it.
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.standing-frames
     fn a_debugger_shows_a_frame_that_stands_as_the_interpreters(lowering) {
-        for (source, first, last) in [(EVERY_WAY_PAST, 0, 6), (SIGNALS_IN_A_BLOCK, 7, 9)] {
+        for ((source, first, last), attaches) in
+            [(EVERY_WAY_PAST, 0, 6), (SIGNALS_IN_A_BLOCK, 7, 9)]
+                .into_iter()
+                .flat_map(|run| [(run, false), (run, true)])
+        {
             let mut interpreted = Subject::new(source, lowering, false);
+            interpreted.interpreter.set_stress(StressMode::SuspendFrames, false);
             interpreted.interpreter.set_jit_enabled(false);
+            let _debugger = attaches.then(|| interpreted.interpreter.attach_debugger());
+            (interpreted.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(show_as_a_debugger));
+            SAID.take();
             let expected: Vec<(i64, i64)> = (first..=last)
                 .map(|value| (value, interpreted.send("run:", value).answer))
                 .collect();
-            for attaches in [false, true] {
+            let expected_said = SAID.take();
+            {
                 let mut subject = Subject::new(source, lowering, true);
                 subject.interpreter.set_stress(StressMode::SuspendFrames, false);
                 let _debugger = attaches.then(|| subject.interpreter.attach_debugger());
@@ -2003,11 +2215,26 @@ crate::for_each_lowering! {
                 }
                 SHOWN.set([0; 3]);
                 (subject.interpreter)
-                    .enter(|mutator| mutator.jit.before_search = Some(hold_what_a_debugger_shows));
+                    .enter(|mutator| mutator.jit.before_search = Some(show_as_a_debugger));
                 for (value, answer) in &expected {
                     assert_eq!(subject.send("run:", *value).answer, *answer, "{value}");
                 }
                 subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                let said = SAID.take();
+                assert_eq!(said.len(), expected_said.len());
+                for ((trace, variables), (interpreted, expected)) in said.iter().zip(&expected_said)
+                {
+                    assert_eq!(trace, interpreted);
+                    for ((frame, shown), expected) in trace.iter().zip(variables).zip(expected) {
+                        let (shown, expected) = (each_shown(shown), each_shown(expected));
+                        assert_eq!(shown.len(), expected.len(), "{}", frame.name);
+                        for (shown, expected) in shown.into_iter().zip(expected) {
+                            assert_eq!(shown.0, expected.0, "{}", frame.name);
+                            let both = shown.1.is_some() && expected.1.is_some();
+                            assert!(!both || shown.1 == expected.1, "{shown:?}, {expected:?}");
+                        }
+                    }
+                }
                 assert!(no_frame_leaves(&mut subject));
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
                     continue;
@@ -2036,11 +2263,16 @@ crate::for_each_lowering! {
         subject.warm("run:", 1, expected[1]);
         READ_SCOPES.set(0);
         subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
+        (subject.interpreter)
+            .enter(|mutator| mutator.jit.rebuild_at_return = Some(rebuild_what_is_read));
         for how in 0..7 {
             let answer = subject.send("run:", how).answer;
             assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{how}");
         }
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        subject.interpreter.enter(|mutator| {
+            mutator.jit.before_search = None;
+            mutator.jit.rebuild_at_return = None;
+        });
         assert!(no_frame_leaves(&mut subject));
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
             return;
@@ -2076,17 +2308,6 @@ fn set_every_frame_apart(mutator: &mut crate::interpreter::Mutator<'_>) {
     }
 }
 
-/// `set_every_frame_apart`, and then has each frame rebuilt from where its
-/// registers lie, which finds the same.
-fn set_apart_and_rebuild(mutator: &mut crate::interpreter::Mutator<'_>) {
-    set_every_frame_apart(mutator);
-    let (before, _) = read_every_scope(mutator);
-    super::held::settle(mutator);
-    let (after, none) = read_every_scope(mutator);
-    assert_eq!(none, 0);
-    hold_to_the_same(&before, &after);
-}
-
 crate::for_each_lowering! {
     /// A frame that is set apart holds what it held, in every scope, and goes on
     /// from there as the interpreter's: whether it is rebuilt at once or at its
@@ -2108,9 +2329,8 @@ crate::for_each_lowering! {
             Some(StressMode::LeaveCallers),
             Some(StressMode::CompactCode),
         ];
-        let hooks: [fn(&mut crate::interpreter::Mutator<'_>); 2] =
-            [set_every_frame_apart, set_apart_and_rebuild];
-        for (mode, hook) in modes.into_iter().flat_map(|mode| hooks.map(|hook| (mode, hook))) {
+        let rebuilds: [Option<crate::jit::held::RebuildAtReturn>; 2] = [None, Some(rebuild_what_is_read)];
+        for (mode, rebuild) in modes.into_iter().flat_map(|mode| rebuilds.map(|each| (mode, each))) {
             let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
             subject.warm("run:", 0, expected[0]);
             subject.warm("run:", 1, expected[1]);
@@ -2118,12 +2338,18 @@ crate::for_each_lowering! {
                 subject.interpreter.set_stress(mode, true);
             }
             SET_APART.set(0);
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hook));
+            subject.interpreter.enter(|mutator| {
+                mutator.jit.before_search = Some(set_every_frame_apart);
+                mutator.jit.rebuild_at_return = rebuild;
+            });
             for how in 0..7 {
                 let answer = subject.send("run:", how).answer;
                 assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{mode:?}, {how}");
             }
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            subject.interpreter.enter(|mutator| {
+                mutator.jit.before_search = None;
+                mutator.jit.rebuild_at_return = None;
+            });
             assert!(no_frame_leaves(&mut subject));
             if a_stress_mode_is_on() || lowering == Lowering::Reference || mode.is_some() {
                 continue;

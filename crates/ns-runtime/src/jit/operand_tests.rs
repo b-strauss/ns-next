@@ -1422,7 +1422,7 @@ fn check_refused(
     reads: &[u16],
 ) {
     // The handler has no machine code, and would run above the caller.
-    let _rebuilt = super::inlining_tests::EveryFrameRebuilt::at_each_exit();
+    let _leaving = super::inlining_tests::UncompiledCalleesLeave::at_each_call();
     subject.check(&Case {
         name,
         instructions: vec![instruction.clone(), returns(ANSWER)],

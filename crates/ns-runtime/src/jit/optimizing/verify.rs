@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::graph::{
-    Block, BlockId, End, FloatClaim, Graph, HeaderBinding, Node, Place, Representation, ScopeId,
-    ValueId, ValueKind,
+    Block, BlockId, End, FloatClaim, Graph, HeaderBinding, Node, OwnClass, Place, Representation,
+    ScopeId, ValueId, ValueKind,
 };
 use crate::heap::Immediate;
 
@@ -319,7 +319,8 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
 /// block's scope and reads and writes its own instruction's registers
 /// where that scope lies, each within the registers the scope's body
 /// names, and, in an inlined scope, whose header nobody writes, the header
-/// words its template reads (`SnapshotInstruction::header_read`).
+/// words its template reads (`SnapshotInstruction::header_read`), of which the
+/// body's own scope has the current class where its frame holds it.
 fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
     if graph.scopes.is_empty() {
         return Ok(());
@@ -359,10 +360,14 @@ fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), 
                 .into_iter()
                 .map(physical)
                 .collect();
+            let header = instruction.header_read();
+            if *scope == ScopeId::ROOT && header.current_class && graph.own_class != OwnClass::Held
+            {
+                return Err(out_of_scope);
+            }
             if *scope != ScopeId::ROOT
                 && let Some(expected) = &mut expected
             {
-                let header = instruction.header_read();
                 let receiver = owner.header_register(HeaderBinding::Receiver);
                 expected.extend(header.receiver.then_some(receiver));
                 let class = owner.header_register(HeaderBinding::CurrentClass);

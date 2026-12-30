@@ -5239,7 +5239,7 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter =
-                crate::heap::with_stack_reservation(1 << 20, || Interpreter::bootstrap_with(lowering));
+                crate::heap::with_stack_reservation(1 << 18, || Interpreter::bootstrap_with(lowering));
             // The stress mode `SUSPEND_FRAMES` moves the running activations
             // off the stack into their frame objects, so the reservation would
             // never fill and the depth limit would refuse the recursion

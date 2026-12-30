@@ -137,8 +137,13 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
             .expect("a hand-made body has few registers");
     };
     name_registers(&mut flat, false);
+    #[cfg_attr(
+        not(ns_jit),
+        expect(unused_mut, reason = "without a JIT no frame is laid out")
+    )]
     let mut graph = build_flat(&flat, speculation);
-    graph.raw_start = snapshot.facts.window_end().into();
+    #[cfg(ns_jit)]
+    graph.lay_out(snapshot.facts.window_end().into(), snapshot.own_class);
     let (reifying, retaining) = graph.makes_own_block();
     if !reifying {
         return graph;
@@ -150,8 +155,9 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
         name_registers(&mut flat, true);
     }
     let mut graph = build_flat(&flat, speculation);
-    graph.raw_start = snapshot.facts.window_end().into();
     graph.retaining = retaining;
+    #[cfg(ns_jit)]
+    graph.lay_out(snapshot.facts.window_end().into(), snapshot.own_class);
     graph.takes_kept_blocks = !graph.shared.is_empty() && takes_kept_blocks(&graph);
     graph
 }
@@ -270,8 +276,12 @@ pub(crate) fn build_inlined_copy(
         made = reached;
     };
     graph.float_guard = tree.float_guard();
-    graph.raw_start = plan.deepest_extent.max(tree.root.facts.window_end().into());
     graph.retaining = retaining;
+    #[cfg(ns_jit)]
+    graph.lay_out(
+        (plan.deepest_extent).max(tree.root.facts.window_end().into()),
+        tree.root.own_class,
+    );
     graph.takes_kept_blocks = !graph.shared.is_empty() && takes_kept_blocks(&graph);
     Ok(graph)
 }
@@ -3218,13 +3228,6 @@ impl<'flat> Builder<'flat> {
         let (written, others): (Vec<usize>, Vec<usize>) = named
             .into_iter()
             .partition(|register| own.is_entered_with(register_number(*register)));
-        let from_own_class = |scope: &GraphScope| {
-            scope
-                .class
-                .is_some_and(|recipe| recipe.from == Some(ScopeId::ROOT))
-        };
-        let class = (flat.graph_scopes.iter().any(from_own_class))
-            .then(|| usize::from(own.header_register(HeaderBinding::CurrentClass)));
         let shared = |register: usize| flat.shared.contains(register_number(register));
         let (copied, written): (Vec<usize>, Vec<usize>) = (written.into_iter())
             .partition(|register| own.copied_field(*register).is_some() && !shared(*register));
@@ -3249,7 +3252,7 @@ impl<'flat> Builder<'flat> {
                 state[register] = Some(value);
             }
         }
-        for register in written.into_iter().chain(class) {
+        for register in written {
             let value = self.new_value();
             self.blocks[0].nodes.push(Node::FrameRead {
                 register: register_number(register),
@@ -3997,6 +4000,21 @@ impl<'flat> Builder<'flat> {
         }
     }
 
+    /// The current class of the body's own scope, read from its frame's header
+    /// at its first use on a path.
+    fn own_class(&mut self, block: usize, state: &mut State) -> ValueId {
+        let register = self.flat.graph_scopes[0].header_register(HeaderBinding::CurrentClass);
+        if let Some(class) = state[usize::from(register)] {
+            return class;
+        }
+        let value = self.new_value();
+        self.blocks[block]
+            .nodes
+            .push(Node::FrameRead { register, value });
+        state[usize::from(register)] = Some(value);
+        value
+    }
+
     /// `scope`'s current class, an inlined scope's, computed at its first
     /// use on a path as a compiled call computes its callee's: from the
     /// scope's receiver, or from the current class of the scope its recipe
@@ -4014,11 +4032,7 @@ impl<'flat> Builder<'flat> {
         let receiver_register = graph_scope.header_register(HeaderBinding::Receiver);
         let from = match recipe.from {
             None => self.read(block, state, receiver_register),
-            Some(ScopeId::ROOT) => {
-                let register =
-                    self.flat.graph_scopes[0].header_register(HeaderBinding::CurrentClass);
-                self.read(block, state, register)
-            }
+            Some(ScopeId::ROOT) => self.own_class(block, state),
             Some(source) => self.scope_class(block, state, source),
         };
         let value = self.new_value();
@@ -4093,7 +4107,7 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
 
 /// The registers the computation of the inlined scope `scope`'s current
 /// class reads (`Builder::scope_class`): its receiver's, or what the scope
-/// its recipe names reads, the root's current class word for the root.
+/// its recipe names reads, none for the root, whose class is no register's.
 fn class_reads(flat: &Flat<'_>, scope: ScopeId) -> Vec<u16> {
     let graph_scope = &flat.graph_scopes[scope.0 as usize];
     let recipe = graph_scope
@@ -4101,9 +4115,7 @@ fn class_reads(flat: &Flat<'_>, scope: ScopeId) -> Vec<u16> {
         .expect("internal: an inlined scope has its class's recipe");
     match recipe.from {
         None => vec![graph_scope.header_register(HeaderBinding::Receiver)],
-        Some(ScopeId::ROOT) => {
-            vec![flat.graph_scopes[0].header_register(HeaderBinding::CurrentClass)]
-        }
+        Some(ScopeId::ROOT) => Vec::new(),
         Some(source) => class_reads(flat, source),
     }
 }
@@ -4484,6 +4496,8 @@ mod tests {
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,
+            #[cfg(ns_jit)]
+            own_class: crate::jit::optimizing::graph::OwnClass::Held,
             literal_rows: Vec::new(),
         }
     }
@@ -5143,6 +5157,7 @@ mod tests {
                 entered: DispatchId::from_bits(7),
             },
             own_slot_base: 3,
+            levels_above: 0,
             entered_level: crate::jit::optimizing::snapshot::KnownLevel {
                 word: 0x39,
                 length: 3,

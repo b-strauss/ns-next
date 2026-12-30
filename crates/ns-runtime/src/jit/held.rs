@@ -117,8 +117,6 @@ struct ReadFrames {
 struct ReadFrame {
     /// The frame as the callee of the one it returns to.
     itself: AboveStanding,
-    /// Where the header of its innermost scope would lie.
-    innermost: PhysicalFrame,
     /// Where its callee returns to, whatever word says so now.
     return_address: u64,
     /// The word its callee returns by; `None` for the topmost, whose is the
@@ -131,18 +129,14 @@ struct ReadFrame {
 }
 
 impl ReadFrames {
-    /// The one a scope of which has, or would have, its header at `frame`.
-    fn with_scope_at(&self, frame: PhysicalFrame) -> Option<&ReadFrame> {
-        let (_, read) = self
-            .frames
-            .range(..=FromOutermost::from(frame))
-            .next_back()?;
-        (!frame.is_above(read.innermost)).then_some(read)
+    /// The one whose own header is `frame`, if it is read.
+    fn get(&self, frame: PhysicalFrame) -> Option<&ReadFrame> {
+        self.frames.get(&frame.into())
     }
 
     /// The one whose own header is `frame`.
     fn read_at(&self, frame: PhysicalFrame) -> &ReadFrame {
-        let Some(read) = self.frames.get(&frame.into()) else {
+        let Some(read) = self.get(frame) else {
             unreachable!("internal: whoever reads a frame that stands has it read first");
         };
         read
@@ -315,11 +309,6 @@ impl HeldStretch {
     }
 }
 
-/// How many words may lie between the frame an exit rebuilds and the frame of
-/// the interpreter below the stretch: its caller word holds the distance
-/// (`frames::caller_link_word`).
-const LONGEST_STRETCH: u32 = 1 << 28;
-
 /// What an exit leaves for the run loop's side to hold, once the frame above
 /// is written (`hold`).
 pub(crate) struct ToHold {
@@ -328,19 +317,12 @@ pub(crate) struct ToHold {
     top: StackPosition,
 }
 
-/// Whether an exit that left the frame register at `innermost` may leave the
-/// frames below the topmost standing: whenever a record can say how far down they
-/// reach. While a debugger is attached and stops too: the code was compiled to
-/// keep every variable then, a collection asks no less of the frames of baseline
-/// code (`standing::Description::fill_maps`), whoever follows the frames an unwind
-/// pops has the unwinder pop them (`jit::cut`), and a stop reads each where it
-/// stands.
-pub(super) fn may_stand(entry: StackPosition, innermost: StackPosition) -> bool {
-    (entry.register_at(innermost)).is_some_and(|words| words < LONGEST_STRETCH)
-}
-
 /// Notes that the exit under way makes `callee` alone the interpreter's, and
-/// that the frames below it stand.
+/// that the frames below it stand. While a debugger is attached and stops too:
+/// the code was compiled to keep every variable then, a collection asks no less
+/// of the frames of baseline code (`standing::Description::fill_maps`), whoever
+/// follows the frames an unwind pops has the unwinder pop them (`jit::cut`),
+/// and a stop reads each where it stands.
 pub(super) fn stand_below(mutator: &mut Mutator<'_>, entry: StackPosition, callee: AboveStanding) {
     mutator.jit.to_hold = Some(ToHold {
         callee,
@@ -477,13 +459,13 @@ fn step_of(
 /// stand below it from here on, or none are left and the stretch is gone.
 /// Costs what the one frame does.
 ///
-/// The frames above keep their words. They lie past the slots the rebuilt
-/// frame's call placed its arguments on, whose words an exit that rebuilds a
-/// waiting frame never writes (`materialize::rebuild`). One that was popped
-/// leaves its return address in a register of the rebuilt frame, which a trace
-/// for a debugger may read as a variable's where the send never ended: an
+/// The frames above keep their words: a frame with one above it runs baseline
+/// code, and an exit that rebuilds a waiting frame never writes the words of the
+/// slots its call placed its arguments on (`materialize::rebuild`). One that was
+/// popped leaves its return address in a register of the rebuilt frame, which a
+/// trace for a debugger may read as a variable's where the send never ended: an
 /// unwind ran an `ensure:` block above it instead.
-fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
+fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     forget_read(mutator, index);
     if returned {
         let popped = mutator.jit.held[index].callee.header;
@@ -493,14 +475,6 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
     let is_entry = step.frame.registers == held.entry;
-    #[cfg(test)]
-    let layout = {
-        let address = super::materialize::return_address_of(step.frame.return_address);
-        let installed = mutator.jit.body_at_code_address(address);
-        installed
-            .expect("a frame stands in an installed body")
-            .layout
-    };
     let (entered, below, top) = (held.entered, held.below(), held.top);
     let extent = mutator.heap.stack_extent();
     let exited_physical = mutator.jit.exited_physical.take();
@@ -517,7 +491,8 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     }
     let record = mutator.jit.held[index].leaving.remove(step.frame.registers);
     debug_assert_eq!(record.is_some(), step.leaves);
-    super::materialize::rebuild_standing(mutator, &step.frame, callee, record.as_ref());
+    let was_optimized =
+        super::materialize::rebuild_standing(mutator, &step.frame, callee, record.as_ref());
     let Some(innermost) = mutator.heap.top_activation() else {
         unreachable!("internal: the frame just written is the stack's");
     };
@@ -531,16 +506,15 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) {
     }
     mutator.jit.exited_physical = exited_physical;
     mutator.jit.statistics.frames_peeled += 1;
-    #[cfg(test)]
-    super::inlining_tests::record_step(mutator, step.frame.registers, layout);
     stands_no_more(mutator, index, &step.frame);
     if is_entry {
         mutator.jit.held.remove(index);
-        return;
+        return was_optimized;
     }
     let outermost = mutator.heap.machine_activation_at(step.next.header);
     mutator.heap.return_into_standing(outermost);
     mutator.jit.held[index].callee = step.next;
+    was_optimized
 }
 
 /// Takes `frame`, the topmost, off what is known of the stretch at `index`.
@@ -587,17 +561,66 @@ pub(crate) fn suspend<'gc>(
         let Some(index) = index else {
             return Some(suspended?.top);
         };
-        peel(mutator, index, true);
+        let was_optimized = peel(mutator, index, true);
+        if was_optimized && let Some(suspended) = &mut suspended {
+            suspended.above_a_rebuilt_frame();
+        }
     }
 }
 
-/// Makes every held frame the interpreter's where it stands, which tests hold
-/// what is read of a frame that stands to.
+/// When a test looks at the frame control comes back to.
 #[cfg(test)]
-pub(crate) fn settle(mutator: &mut Mutator<'_>) {
-    while let Some(index) = mutator.jit.held.len().checked_sub(1) {
-        peel(mutator, index, false);
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AtReturn {
+    Stands,
+    Rebuilt,
+}
+
+/// What `JitState::rebuild_at_return` runs; its answer counts while the frame
+/// stands.
+#[cfg(test)]
+pub(crate) type RebuildAtReturn = fn(&mut Mutator<'_>, AtReturn) -> bool;
+
+/// Every scope on the stack where control comes back to one, innermost first,
+/// each read where it stands.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn scopes_at_a_return<'gc>(
+    mutator: &mut Mutator<'gc>,
+    moment: AtReturn,
+) -> Vec<ScopeCursor<'gc>> {
+    read_all(mutator);
+    let heap = &mutator.heap;
+    let innermost = match moment {
+        AtReturn::Stands => {
+            let above = mutator.jit.held.last().expect("a frame stands");
+            ScopeCursor::innermost_below(heap, above.callee.header)
+        }
+        AtReturn::Rebuilt => ScopeCursor::innermost(heap).expect("it was rebuilt"),
+    };
+    std::iter::successors(Some(innermost), |scope| scope.below(heap)).collect()
+}
+
+/// The callee of the innermost held stretch and the frames that stand below it,
+/// innermost first, each read there: where each lies, and where the frame of
+/// one that runs optimized code ends.
+#[cfg(test)]
+pub(super) fn innermost_stretch(
+    mutator: &mut Mutator<'_>,
+) -> Option<Vec<(StackPosition, Option<StackPosition>)>> {
+    let index = mutator.jit.held.len().checked_sub(1)?;
+    read_all_down_to(mutator, index, None);
+    let held = &mutator.jit.held[index];
+    let below = held.read.frames.values().rev().map(|read| {
+        let registers = read.itself.registers;
+        let layout = read.described.installed.layout;
+        let end = (layout.passes_at_the_end).then(|| registers.register(layout.extent));
+        (registers, end)
+    });
+    Some(
+        std::iter::once((held.callee.registers, None))
+            .chain(below)
+            .collect(),
+    )
 }
 
 /// Which words of the stack lie in a frame of optimized code that stands and was
@@ -639,10 +662,9 @@ fn index_below(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<usize> {
     (held.get(index)?.callee.header == frame).then_some(index)
 }
 
-/// Has the frame a scope of which has, or would have, its header at `frame`
-/// read, and those of its stretch above it, where it stands in a held one, and
-/// with `sender` the frame it returns to as well, so that a cursor reads each
-/// as any of the interpreter's.
+/// Has the frame with its header at `frame` read, and those of its stretch
+/// above it, where it stands in a held one, and with `sender` the frame it
+/// returns to as well, so that a cursor reads each as any of the interpreter's.
 #[inline]
 pub(crate) fn make_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sender: bool) {
     if !mutator.jit.held.is_empty() {
@@ -702,14 +724,14 @@ fn make_held_readable(mutator: &mut Mutator<'_>, frame: PhysicalFrame, sender: b
     }
 }
 
-/// Reads the frame of the stretch at `index` a scope of which has the header
+/// Reads the frame of the stretch at `index` with its header at
 /// `frame`: with those between it and the next one read above, unless it has a
 /// record, as each has whose object a reader was given. A search that goes on
 /// from handler to handler goes on from there, however deep in the stretch that
 /// is, although a collection between had what was read forgotten.
 fn read_down_to(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) {
     let read = &mutator.jit.held[index].read;
-    if read.with_scope_at(frame).is_some() || read_at_its_record(mutator, index, frame) {
+    if read.get(frame).is_some() || read_at_its_record(mutator, index, frame) {
         return;
     }
     let above = mutator.jit.held[index].read.next_above(frame);
@@ -721,8 +743,8 @@ fn read_down_to(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) {
 }
 
 /// Reads every frame of the stretch at `index` from the topmost down to the one
-/// a scope of which has the header `frame`, or to the outermost for none, so
-/// that a cursor walks down to it.
+/// with its header at `frame`, or to the outermost for none, so that a cursor
+/// walks down to it.
 fn read_all_down_to(mutator: &mut Mutator<'_>, index: usize, frame: Option<PhysicalFrame>) {
     let mut last = read_caller_of(mutator, index, None);
     while let Some(read) = last
@@ -732,8 +754,8 @@ fn read_all_down_to(mutator: &mut Mutator<'_>, index: usize, frame: Option<Physi
     }
 }
 
-/// Reads the one frame of the stretch at `index` a scope of which has the
-/// header `frame`, where that frame has a record: a step, whatever stands above
+/// Reads the one frame of the stretch at `index` with its header at
+/// `frame`, where that frame has a record: a step, whatever stands above
 /// it. Answers whether it had.
 fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFrame) -> bool {
     let Some(record) = mutator.jit.held[index].leaving.at_or_below(frame) else {
@@ -743,7 +765,7 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     let step = step_to_record(mutator, record);
     let described = described_at(mutator, index, &step.frame);
     // The frame may be another, above the one with the record.
-    if !described.has_scope_at(registers, frame) {
+    if registers.header(described.installed.code.argument_count) != frame {
         return false;
     }
     read_step(mutator, index, step, described);
@@ -799,11 +821,12 @@ pub(crate) fn read_all(mutator: &mut Mutator<'_>) {
     }
 }
 
-/// Has every held frame keep the current classes of the scopes it inlined: what
-/// whoever changes the class of an object or a superclass does first. The code
-/// finds them from both, and would find others afterwards, where a scope of the
-/// interpreter's runs on in the class it was entered at. Such a frame leaves
-/// its code at its callee's return. Costs what `read_all` does.
+/// Has every held frame keep the current classes of the scopes it inlined, and
+/// of its own body where no word of it holds that one: what whoever changes the
+/// class of an object or a superclass does first. The code finds them from
+/// both, and would find others afterwards, where a scope of the interpreter's
+/// runs on in the class it was entered at. Such a frame leaves its code at its
+/// callee's return. Costs what `read_all` does.
 ///
 /// An inlined scope that addresses its own slots keeps the guard and the entered
 /// level its push would have recorded as well, by which the interpreter goes on.
@@ -823,7 +846,9 @@ pub(crate) fn keep_classes(mutator: &mut Mutator<'_>) {
             .collect();
         for frame in frames {
             let mut classes = mutator.heap.read_classes(frame);
-            classes.retain(|(scope, _)| *scope != RunningScope::OWN);
+            if mutator.heap.holds_its_class(frame) {
+                classes.retain(|(scope, _)| *scope != RunningScope::OWN);
+            }
             if !classes.is_empty() {
                 kept_of_read(mutator, index, frame).borrow_mut().classes = classes;
             }
@@ -986,10 +1011,8 @@ fn read_step(mutator: &mut Mutator<'_>, index: usize, step: Step, described: Rc<
     };
     let read = &mut mutator.jit.held[index].read;
     (read.described).insert(walked.return_address, Rc::clone(&described));
-    let innermost = described.innermost_at(walked.registers);
     let frame = ReadFrame {
         itself: step.next,
-        innermost,
         return_address: walked.return_address,
         returned_by: None,
         leads_on: false,
@@ -1351,10 +1374,8 @@ fn read_frame_of(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(usize, 
         return None;
     }
     let index = index_holding(mutator, frame)?;
-    let Some(read) = mutator.jit.held[index].read.with_scope_at(frame) else {
-        unreachable!("internal: whoever reads a frame that stands has it read first");
-    };
-    Some((index, read.itself.header))
+    mutator.jit.held[index].read.read_at(frame);
+    Some((index, frame))
 }
 
 /// What is kept of the frame `frame`, one read of the stretch at `index`,
@@ -1692,7 +1713,7 @@ pub(super) fn below_unless_held<'gc>(
         Some(mutator.jit.held[index].read.topmost()?)
     } else if let Some(index) = index_holding(mutator, frame) {
         let held = &mutator.jit.held[index];
-        let read = held.read.with_scope_at(frame)?;
+        let read = held.read.get(frame)?;
         let next = held.read.caller_of(read);
         if next.is_none() && read.itself.registers != held.entry {
             return None;
@@ -1726,7 +1747,7 @@ pub(super) fn activation_unless_held<'gc>(
 ) -> Option<ActivationReference> {
     let physical = mutator.heap.physical_frame_of_frame(frame)?;
     if let Some(index) = index_holding(mutator, physical) {
-        let read = mutator.jit.held[index].read.with_scope_at(physical)?;
+        let read = mutator.jit.held[index].read.get(physical)?;
         if read.described.optimized.is_some() {
             return None;
         }
@@ -2127,13 +2148,33 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     let Some(index) = mutator.jit.held.len().checked_sub(1) else {
         unreachable!("internal: a frame returns into a stretch that is held");
     };
+    // The pop gave back what the frame's caller word says, which cannot say how
+    // far down the stretch reaches where that is too far
+    // (`frames::far_caller_link_word`).
+    let held = &mutator.jit.held[index];
+    let (below, top) = (held.below(), held.top);
     debug_assert!(
-        mutator.heap.activation_stack_top() == mutator.jit.held[index].top,
+        (mutator.heap.top_activation()).is_some_and(|innermost| innermost.names(below)),
         "internal: the frame above the innermost held stretch is the one popped"
     );
+    mutator.heap.view_frames_below(below, top);
     #[cfg(test)]
     if let Some(hook) = mutator.jit.before_resumption {
         hook(mutator);
+    }
+    #[cfg(test)]
+    if let Some(hook) = mutator.jit.rebuild_at_return {
+        // The frames of the stretch lie past what the stack reaches to here.
+        let end = mutator.jit.held[index].callee.header.header().register(256);
+        mutator.heap.view_frames_below(below, end);
+        let rebuilds = hook(mutator, AtReturn::Stands);
+        mutator.heap.view_frames_below(below, top);
+        if rebuilds {
+            peel(mutator, index, true);
+            hook(mutator, AtReturn::Rebuilt);
+            let sender = mutator.heap.top_activation().expect("it was rebuilt");
+            return Resumption::ReturnedToSend { sender, value };
+        }
     }
     let waits = mutator.heap.collection_requested()
         || mutator.heap.scavenge_requested()

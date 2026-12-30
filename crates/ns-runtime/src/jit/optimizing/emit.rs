@@ -47,8 +47,8 @@ use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 use super::allocate::{Allocation, Location, Move, PointPlaces, SlotSpot, Spot};
 use super::description::Descriptions;
 use super::graph::{
-    BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind,
-    ValueId, ValueKind,
+    BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId,
+    ScopeWords, SizedKind, ValueId, ValueKind,
 };
 use super::liveness::{PointKind, poll_target};
 use super::metadata::{HeadSlot, HeadSource, Metadata};
@@ -68,6 +68,9 @@ use crate::jit::{Refusal, closures, sends};
 /// JIT to install beside the body's baseline code.
 pub(crate) struct OptimizedBody {
     pub(crate) code: ns_assembler::Assembled,
+    /// The registers blocks share (`graph::Graph::shared`).
+    #[cfg(debug_assertions)]
+    pub(crate) shared: crate::bytecode::leftovers::SortedRanges,
     /// Each send's call's return address, a label bound right after the
     /// call, and the send's program counter in its own scope, as
     /// `call_send` records them.
@@ -260,6 +263,7 @@ pub(crate) struct EmittedScope<'tree> {
     pub(crate) snapshot: &'tree Snapshot,
     pub(crate) facts: ScopeFacts,
     pub(crate) offset: u16,
+    pub(crate) words: ScopeWords,
 }
 
 /// Emits the optimized code of the graph `graph` over `scopes` -- the
@@ -283,7 +287,8 @@ pub(in crate::jit) fn emit(
     let first_program_counter = graph.block(first).program_counter;
     #[cfg(test)]
     if body.macro_assembler.fills_unlisted_words() {
-        let words = super::metadata::unlisted_header_words(graph, metadata, body.role);
+        let end = body.macro_assembler.frame_layout().extent;
+        let words = super::metadata::unlisted_words(graph, metadata, allocation, end);
         let count = crate::jit::inlining_tests::count_of_fills(body.role, graph.reifying);
         body.macro_assembler
             .set_unlisted_words(Some((words, Some(count))));
@@ -1675,8 +1680,8 @@ impl Emitter<'_> {
         use_position: u32,
     ) {
         let scope = self.scope(self.graph.block(block_id).scope);
-        let (guard, entered_level) = Heap::own_slot_registers(scope.facts.argument_count);
-        let (guard, entered_level) = (scope.offset + guard, scope.offset + entered_level);
+        let (guard, entered_level) = (scope.words.own_slots)
+            .expect("internal: a scope that enters its own slots' level has words for it");
         let (none_word, _) = Heap::machine_own_slot_words();
         let small = |word: u64| {
             i32::try_from(word).expect("internal: a dispatch or application id is a small word")
@@ -1707,7 +1712,8 @@ impl Emitter<'_> {
         let inlined = scope != ScopeId::ROOT;
         let scope = self.scope(scope);
         let divorce = Heap::machine_divorce(scope.facts.argument_count);
-        let flags = scope.offset + divorce.flags_register;
+        let flags = (scope.words.flags)
+            .expect("internal: a scope that notes what it made has a word for it");
         let macro_assembler = &mut body.macro_assembler;
         let word = macro_assembler.roles().idiom_scratch;
         if inlined && !retained {
@@ -1753,14 +1759,12 @@ impl Emitter<'_> {
     /// (`return_from_block`), so that the frame retains none here that a
     /// block names and the code still holds elsewhere. The divorce may
     /// call a leaf, which keeps no allocatable register, so the value
-    /// waits in the frame word it was read from, `register`, the block's
-    /// own, which the interpreter's frame of the block, pushed where the
-    /// compile laid its scope, holds it in when the home's frame is
-    /// divorced -- the baseline's `Return` reads its value from its frame
-    /// word after the divorce too (`sends::return_from`).
-    fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
-        body.macro_assembler
-            .store_physical_register(register, value);
+    /// waits in the frame's first word that is a value's: every other value is
+    /// dead, and the leaf reads none of those words.
+    fn divorce_holding(&self, body: &mut BodyAssembler, value: Register) {
+        let word = u16::try_from(self.graph.first_free_word())
+            .expect("internal: a frame of optimized code is numbered in 16 bits");
+        body.macro_assembler.store_physical_register(word, value);
         body.macro_assembler.hold_values(&[], &[]);
         // The leaf ends the frame: nothing goes on in it or reads its
         // registers through the address.
@@ -1769,30 +1773,24 @@ impl Emitter<'_> {
         body.macro_assembler.set_site(Site::Undescribed);
         let leaf_result = body.macro_assembler.roles().leaf_result;
         body.macro_assembler
-            .load_physical_register(leaf_result, register);
+            .load_physical_register(leaf_result, word);
     }
 
     /// The `^` at `register` of an inlined block whose home is the body's own
     /// scope, as the frame node it is where blocks share registers with the
-    /// code (`build::build_inlined_copy`): the value kept in the scope's own
-    /// register, which no block names, while the leaf divorces the frame.
-    fn return_from_block(body: &mut BodyAssembler, own: &ScopeFacts, register: u16) -> Lowering {
+    /// code (`build::build_inlined_copy`).
+    fn return_from_block(
+        &self,
+        body: &mut BodyAssembler,
+        own: &ScopeFacts,
+        register: u16,
+    ) -> Lowering {
         let value = body.operand(register);
         let through = body.macro_assembler.roles().leaf_result;
-        let register = body.macro_assembler.frame_operand_slot(register).0;
         let value = body.macro_assembler.operand_in_register(value, through);
-        body.macro_assembler
-            .store_physical_register(register, value);
         body.macro_assembler.set_scope_offset(0);
         body.enter_scope(own);
-        // The leaf ends the frame: nothing goes on in it or reads its
-        // registers through the address.
-        body.macro_assembler.set_site(Site::Unrecorded);
-        sends::divorce_at_return(body);
-        body.macro_assembler.set_site(Site::Undescribed);
-        let leaf_result = body.macro_assembler.roles().leaf_result;
-        body.macro_assembler
-            .load_physical_register(leaf_result, register);
+        self.divorce_holding(body, value);
         sends::return_loaded(body);
         Lowering::Transfer
     }
@@ -1826,7 +1824,8 @@ impl Emitter<'_> {
         body.macro_assembler.hold_values(&[], &[]);
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
-        body.macro_assembler.set_scope_offset(offset);
+        let own_slots = emitted.words.own_slots;
+        body.macro_assembler.set_scope(offset, own_slots);
         body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
@@ -1910,7 +1909,7 @@ impl Emitter<'_> {
             }
             // An inlined block's `^` from the body's own frame.
             SnapshotInstruction::NonLocalReturn { register } if inlined => {
-                Self::return_from_block(body, &own, *register)
+                self.return_from_block(body, &own, *register)
             }
             other => lower(
                 &other
@@ -2025,10 +2024,10 @@ impl Emitter<'_> {
                 body.macro_assembler.trap(*program_counter, *site);
                 body.macro_assembler.set_site(Site::Undescribed);
             }
-            End::Return { value, register } => {
+            End::Return { value, .. } => {
                 let value = self.register_of(*value, end_use);
                 if body.reifies {
-                    Self::return_divorced(body, value, *register);
+                    self.divorce_holding(body, value);
                 } else {
                     let macro_assembler = &mut body.macro_assembler;
                     let leaf_result =
@@ -2342,9 +2341,16 @@ impl Emitter<'_> {
                     HeadSource::Retained(_) | HeadSource::Word(_) => None,
                 })
                 .collect();
+            let through = body.macro_assembler.roles().integer_temporaries().left;
+            let through = body.macro_assembler.temporary(through);
+            for (from, into) in super::metadata::head_scope_words(self.graph, described) {
+                body.macro_assembler.load_entering_word(through, from);
+                (body.macro_assembler).store_physical_register(into, through);
+            }
             for restore in restores {
                 Self::restore(body, &restore);
             }
+            body.macro_assembler.stand_at_extent();
             body.macro_assembler
                 .assembler()
                 .jump(self.labels[head.index()]);
@@ -2380,14 +2386,14 @@ impl Emitter<'_> {
         };
         let scratch = macro_assembler.temporary(temporaries.right);
         match &restore.source {
-            HeadSource::Frame(register) => macro_assembler.load_physical_register(word, *register),
+            HeadSource::Frame(register) => macro_assembler.load_entering_register(word, *register),
             HeadSource::Retained(registers) => {
                 let (first, others) = registers
                     .split_first()
                     .expect("internal: a value kept for blocks is in one's register");
-                macro_assembler.load_physical_unchecked_word(word, *first);
+                macro_assembler.load_entering_word(word, *first);
                 for register in others {
-                    macro_assembler.load_physical_unchecked_word(scratch, *register);
+                    macro_assembler.load_entering_word(scratch, *register);
                     let dropped = macro_assembler.assembler().label();
                     macro_assembler.jump_if_dropped(scratch, dropped);
                     macro_assembler.move_register(word, scratch);
@@ -2814,6 +2820,7 @@ mod tests {
                 entered: id,
             },
             own_slot_base: 3,
+            levels_above: 0,
             entered_level: crate::jit::optimizing::snapshot::KnownLevel {
                 word: 0x39,
                 length: 3,

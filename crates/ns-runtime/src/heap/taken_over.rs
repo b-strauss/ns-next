@@ -25,6 +25,8 @@ pub(super) struct TakenOver {
     /// The words the frame holds itself, which its code may write: those here
     /// are what they were at the entry.
     kept: HeaderWords,
+    /// `FrameLayout::holds_every_variable` of the code.
+    holds_every_variable: bool,
     header: [u64; frame_header::COUNT],
 }
 
@@ -60,6 +62,14 @@ impl ActivationStack {
             .taken_over
             .binary_search_by_key(&offset, |taken| taken.offset);
         found.ok()
+    }
+
+    /// Whether the frame at `offset` runs optimized code that holds no register
+    /// in it but those blocks name (`FrameLayout::holds_every_variable`).
+    #[inline]
+    pub(super) fn holds_shared_alone_at(&self, offset: u32) -> bool {
+        self.taken_over_at(offset)
+            .is_some_and(|index| !self.taken_over[index].holds_every_variable)
     }
 
     /// Where header word `field` of the frame at `offset` waits, unless the
@@ -128,7 +138,12 @@ impl ActivationStack {
 impl Heap<'_> {
     /// Takes the header of `activation`, a frame the run loop pushed, before
     /// optimized code runs on it whose frame holds the words `kept` alone.
-    pub(crate) fn take_over(&mut self, activation: ActivationReference, kept: HeaderWords) {
+    pub(crate) fn take_over(
+        &mut self,
+        activation: ActivationReference,
+        kept: HeaderWords,
+        holds_every_variable: bool,
+    ) {
         self.check_activation(activation);
         let offset = activation.offset;
         debug_assert!(
@@ -163,6 +178,7 @@ impl Heap<'_> {
         self.stack.taken_over.push(TakenOver {
             offset,
             kept,
+            holds_every_variable,
             header,
         });
     }

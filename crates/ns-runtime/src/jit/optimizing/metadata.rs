@@ -26,7 +26,8 @@ use super::description::{
 };
 use super::evidence::BodyEvidence;
 use super::graph::{
-    BlockId, Graph, GraphScope, HeaderBinding, Node, ScopeId, Standing, ValueId, ValueKind,
+    BlockId, Graph, GraphScope, HeaderBinding, Node, OwnClass, ScopeId, Standing, ValueId,
+    ValueKind,
 };
 use super::liveness::{
     Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target,
@@ -341,10 +342,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 },
                 runs,
                 receiver,
-                guard: scope.addresses_own_slots.then(|| {
-                    let (guard, _) = Heap::own_slot_registers(scope.argument_count);
-                    FrameSlot(scope.offset + guard)
-                }),
+                guard: (graph.words_of(stopped.scope).own_slots).map(|(guard, _)| FrameSlot(guard)),
                 protected: Vec::new(),
                 registers,
                 retained,
@@ -403,30 +401,31 @@ fn scope_number(scope: ScopeId) -> u16 {
 
 /// The word that says whether a frame of `scope` made a block naming its
 /// registers by reference, where the run of this code decides it
-/// (`Graph::run_decides_retention`): the flags word of its header, whose
+/// (`Graph::run_decides_retention`): its flags word (`Graph::words_of`), whose
 /// bit the scope's code clears before its first point and sets as it makes
 /// one (`Node::NoteRetained`, `closures::make_closure`), or that the
 /// body's own frame came in with.
 fn noted_word(graph: &Graph, scope: ScopeId) -> Option<NotedWord> {
-    graph.run_decides_retention(scope).then(|| {
-        let owner = graph.scope(scope);
-        let divorce = Heap::machine_divorce(owner.argument_count);
-        NotedWord {
-            slot: FrameSlot(owner.offset + divorce.flags_register),
-            bit: u8::try_from(divorce.retains_registers_bit.trailing_zeros())
-                .expect("internal: a word has sixty-four bits"),
-        }
+    let flags = graph.words_of(scope).flags?;
+    let divorce = Heap::machine_divorce(graph.scope(scope).argument_count);
+    Some(NotedWord {
+        slot: FrameSlot(flags),
+        bit: u8::try_from(divorce.retains_registers_bit.trailing_zeros())
+            .expect("internal: a word has sixty-four bits"),
     })
 }
 
-/// The tagged words of the body's own header that its code reads and no
-/// place of a point names: its current class, and in code that may reify its
-/// frame, whose prologue clears the word, the frame object, which its
-/// returns divorce. In any other copy that word holds whatever the stack
-/// did.
+/// The tagged words of the body's own header that its code reads and no place
+/// of a point names: its current class where the frame holds it, and in code
+/// that may reify its frame, whose prologue clears the word, the frame object,
+/// which its returns divorce. In any other copy that word holds whatever the
+/// stack did.
 fn header_words(graph: &Graph) -> Vec<FrameSlot> {
     let root = graph.scope(ScopeId::ROOT);
-    let mut words = vec![FrameSlot(root.header_register(HeaderBinding::CurrentClass))];
+    let mut words = Vec::with_capacity(2);
+    if graph.own_class == OwnClass::Held {
+        words.push(FrameSlot(root.header_register(HeaderBinding::CurrentClass)));
+    }
     if graph.reifying {
         words.push(FrameSlot(
             Heap::machine_divorce(root.argument_count).reified_register,
@@ -435,44 +434,43 @@ fn header_words(graph: &Graph) -> Vec<FrameSlot> {
     words
 }
 
-/// For each point of `metadata`, the words of its scopes' headers that hold
-/// a pointer and that its description, as a call returns there, does not
-/// list. Two are left out because a frame the run loop pushed keeps them
-/// as its push wrote them, and no collection changes them: a method's
-/// operand, its selector's number, and the `nil` of the frame object of a
-/// copy that reifies none.
+/// For each point of `metadata`, the words of its frame, which ends at `end`,
+/// that its description, as a call returns there, does not list: of those the
+/// allocation gives values, but for the ones it gives doubles, and of the
+/// frame's header those that hold a pointer.
 #[cfg(test)]
-pub(crate) fn unlisted_header_words(
+pub(crate) fn unlisted_words(
     graph: &Graph,
     metadata: &Metadata,
-    role: crate::jit::baseline::BodyRole,
+    allocation: &Allocation,
+    end: u32,
 ) -> Vec<Vec<u16>> {
-    use crate::jit::baseline::BodyRole;
+    let count = graph.scope(ScopeId::ROOT).argument_count;
+    let of_pointers = [
+        Heap::receiver_register(count),
+        Heap::current_class_register(count),
+        Heap::operand_register(count),
+        Heap::machine_divorce(count).reified_register,
+    ];
+    let places = allocation.location_at.iter().flatten();
+    let raw: Vec<u32> = places
+        .filter_map(|(_, location)| match location {
+            Location::RawSlot(slot) => Some(allocation.area + u32::from(*slot)),
+            _ => None,
+        })
+        .collect();
+    let given = (allocation.area..end).filter(|word| !raw.contains(word));
+    let words: Vec<u16> = given
+        .map(|word| u16::try_from(word).expect("a frame is numbered in 16 bits"))
+        .filter(|word| !graph.fixed.contains(*word) || of_pointers.contains(word))
+        .collect();
     (0..metadata.points.len())
         .map(|number| {
             let Some(listed) = metadata.descriptions.tagged_slots(number, Way::Delivered) else {
                 return Vec::new();
             };
             let listed: Vec<u16> = listed.always.slots().map(|slot| slot.0).collect();
-            metadata.points[number]
-                .scopes
-                .iter()
-                .flat_map(|stopped| {
-                    let scope = graph.scope(stopped.scope);
-                    let inlined = stopped.scope != ScopeId::ROOT;
-                    let count = scope.argument_count;
-                    let mut words = vec![
-                        Heap::receiver_register(count),
-                        Heap::current_class_register(count),
-                    ];
-                    if inlined || role != BodyRole::Method {
-                        words.push(Heap::operand_register(count));
-                    }
-                    if inlined || graph.reifying {
-                        words.push(Heap::machine_divorce(count).reified_register);
-                    }
-                    words.into_iter().map(move |word| scope.offset + word)
-                })
+            (words.iter().copied())
                 .filter(|word| !listed.contains(word))
                 .collect()
         })
@@ -1224,9 +1222,9 @@ fn names_only_words(
     }
 }
 
-/// Where a loop head's entry reads a value from (`head_restores`): a frame word
-/// the frame keeps there, or a constant's word. For a `Float64` the word is a
-/// `Float`'s, which the entry decodes (`HeadSlot::Raw`).
+/// Where a loop head's entry reads a value from (`head_restores`): a word of
+/// the interpreter's frame it came from, or a constant's. For a `Float64` the
+/// word is a `Float`'s, which the entry decodes (`HeadSlot::Raw`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeadSource {
     Frame(u16),
@@ -1427,14 +1425,16 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
 /// `described`, the point of a poll there, stands at, brings it: every value
 /// live there, each phi's from its own register's word, into the register and
 /// the slot the head takes it in. Each is read from a frame word the frame
-/// holds (`held_at`), or a constant from its word. What lies in the word its
-/// caller left it in is brought only where a collection may have dropped that
-/// word (`Heap::trace_stack`), and a constant only into a register. A
-/// `Float64` is decoded from its `Float`, and its cached word is that `Float`,
-/// or `nil` where the code makes another. A value kept for a block alone
-/// (`Allocation::needed_at`) is brought from the registers bound to it that
-/// one may read (`retained_at`). `None` where a value the code goes on with is
-/// in no such word and no constant: no frame enters there.
+/// holds (`held_at`), as the run loop copied it before the frame was the
+/// code's, so that no place it goes to is a word another is read from, or a
+/// constant from its word. What lies in the word its caller left it in is
+/// brought only where a collection may have dropped that word
+/// (`Heap::trace_stack`), and a constant only into a register. A `Float64` is
+/// decoded from its `Float`, and its cached word is that `Float`, or `nil`
+/// where the code makes another. A value kept for a block alone
+/// (`Allocation::needed_at`) is brought from the registers bound to it that one
+/// may read (`retained_at`). `None` where a value the code goes on with is in
+/// no such word and no constant: no frame enters there.
 pub(crate) fn head_restores(
     graph: &Graph,
     allocation: &Allocation,
@@ -1449,8 +1449,9 @@ pub(crate) fn head_restores(
     let mut restores = Vec::new();
     for each in values_at_head(graph, allocation, head)? {
         let value = each.value;
+        let stands = |slot: FrameSlot| graph.keeps_its_place(slot.0) && held.contains(&slot.0);
         let slot = match each.stable {
-            Some(Location::Slot(slot)) if held.contains(&slot.0) => None,
+            Some(Location::Slot(slot)) if stands(slot) => None,
             Some(Location::Slot(slot)) => Some(HeadSlot::Word(slot)),
             Some(Location::RawSlot(slot)) => Some(HeadSlot::Raw(slot)),
             _ => None,
@@ -1459,7 +1460,7 @@ pub(crate) fn head_restores(
             continue;
         }
         let own_word = match each.stable {
-            Some(Location::Slot(word)) if held.contains(&word.0) => Some(word.0),
+            Some(Location::Slot(word)) if stands(word) => Some(word.0),
             _ => None,
         };
         let in_the_frame = || (each.bound.iter().copied()).find(|register| held.contains(register));
@@ -1486,6 +1487,26 @@ pub(crate) fn head_restores(
         });
     }
     Some(restores)
+}
+
+/// The words of the headers of `described`'s inlined scopes that the code from
+/// a loop's head on reads (`Graph::words_of`), each where the interpreter's
+/// frame has it and where the copy's does.
+pub(crate) fn head_scope_words(graph: &Graph, described: &InterruptPoint) -> Vec<(u16, u16)> {
+    let inlined = (described.scopes.iter()).filter(|stopped| stopped.scope != ScopeId::ROOT);
+    inlined
+        .flat_map(|stopped| {
+            let count = graph.scope(stopped.scope).argument_count;
+            let words = graph.words_of(stopped.scope);
+            let flags =
+                (words.flags).map(|word| (Heap::machine_divorce(count).flags_register, word));
+            let (guard, level) = Heap::own_slot_registers(count);
+            let own_slots = (words.own_slots).map(|own| [(guard, own.0), (level, own.1)]);
+            (flags.into_iter())
+                .chain(own_slots.into_iter().flatten())
+                .map(|(register, word)| (stopped.offset + register, word))
+        })
+        .collect()
 }
 
 /// What a frame running the body's baseline code or the interpreter, at the
@@ -1814,8 +1835,11 @@ fn replay_head_entry(
             machine.insert(register, value);
         }
         match restore.slot {
-            // A word a later restore reads would be another value's.
-            Some(HeadSlot::Word(slot)) if held.contains(&slot.0) => {
+            // It is another's.
+            Some(HeadSlot::Word(slot))
+                if graph.fixed.contains(slot.0)
+                    || (graph.keeps_its_place(slot.0) && held.contains(&slot.0)) =>
+            {
                 return Err(misplaced(value));
             }
             Some(HeadSlot::Word(slot)) => {
@@ -1838,7 +1862,9 @@ fn replay_head_entry(
             Some(location) => {
                 slots.get(&location) == Some(&value)
                     || matches!(location, Location::Slot(word)
-                        if held.contains(&word.0) && is_of(in_word(word.0), value))
+                        if graph.keeps_its_place(word.0)
+                            && held.contains(&word.0)
+                            && is_of(in_word(word.0), value))
             }
         };
         if !(in_register && in_slot) {
@@ -1942,8 +1968,10 @@ fn apply_move(
     if held != Some(value) {
         return Err(VerifyError::Misplaced { value, position });
     }
-    // A window word is the frame's own: no value is given one.
-    let given = |slot: FrameSlot| u32::from(slot.0) >= allocation.area;
+    // What keeps its place in the frame is no value's.
+    let given = |slot: FrameSlot| {
+        u32::from(slot.0) >= allocation.area && !replay.graph.fixed.contains(slot.0)
+    };
     match each {
         Move::Transfer { into, .. } => {
             replay.machine.insert(into, value);
@@ -2267,7 +2295,7 @@ fn description(
         let needs = |retaining| Needs::of_point(graph, described, &evidence, in_send, retaining);
         let base = needs(None);
         let mut always: Vec<DescribedPlace> = evidence[evidence.len() - 1]
-            .header_words(graph.reifying)
+            .header_words(graph.own_class == OwnClass::Held, graph.reifying)
             .into_iter()
             .map(|register| DescribedPlace::Tagged(FrameSlot(register)))
             .collect();
@@ -2279,9 +2307,8 @@ fn description(
             let owner = graph.scope(here.scope);
             let mut kept = base.kept(depth, end);
             kept.retain(is_named);
-            let guard = owner
-                .addresses_own_slots
-                .then(|| owner.offset + Heap::own_slot_registers(owner.argument_count).0);
+            let words = graph.words_of(here.scope);
+            let guard = words.own_slots.map(|(guard, _)| guard);
             let resumes = if depth > 0 || in_send {
                 Resumes::Deliver
             } else {
@@ -2339,7 +2366,7 @@ fn description(
                     })
                     .collect();
                 if !noted.contains(&here.scope)
-                    || retained.noted.slot.0 != owner.offset + divorce.flags_register
+                    || Some(retained.noted.slot.0) != words.flags
                     || 1 << retained.noted.bit != divorce.retains_registers_bit
                     || !lists(&retained.registers, &kept)
                 {

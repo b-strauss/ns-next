@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 #[cfg(ns_jit)]
 use super::evidence::BodyEvidence;
+#[cfg(ns_jit)]
+use super::graph::OwnClass;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
@@ -1238,20 +1240,27 @@ pub(crate) struct KnownLevel {
 pub(crate) struct Customization {
     pub(crate) key: CustomizationKey,
     pub(crate) own_slot_base: u32,
+    /// How many superclasses above the receiver's own the key's entered
+    /// application lies.
+    pub(crate) levels_above: u16,
     pub(crate) entered_level: KnownLevel,
 }
 
 impl Customization {
     /// The customization of a copy for `key`, entered at `entered`;
-    /// `None` where its slot base fits no field,
-    /// which no application of this heap has.
+    /// `None` where its slot base fits no field, which no application of this
+    /// heap has, or the receiver's application is gone.
     pub(crate) fn entered_at(
+        heap: &Heap,
         key: CustomizationKey,
         entered: &crate::mixin::MixinApplication,
     ) -> Option<Customization> {
+        let receiver = heap.application(heap.application_of_dispatch_id(key.receiver)?)?;
+        let levels_above = (receiver.display.length).checked_sub(entered.display.length)?;
         Some(Customization {
             key,
             own_slot_base: u32::try_from(entered.own_slot_base).ok()?,
+            levels_above: levels_above.try_into().ok()?,
             entered_level: KnownLevel {
                 word: crate::heap::Heap::application_word_of(entered),
                 length: entered.display.length,
@@ -1321,6 +1330,10 @@ pub(crate) struct Snapshot {
     /// for a body's one uncustomized copy, whose own-slot instructions
     /// keep their templates, which find the slot base and check the guard.
     pub(crate) customization: Option<Customization>,
+    /// Where a frame of the body finds its current class if it holds no word of
+    /// it (`Graph::lay_out`).
+    #[cfg(ns_jit)]
+    pub(crate) own_class: OwnClass,
     /// For each instruction, the row of the literal table a `LoadLiteral`
     /// of a literal made once reads its object from (`Heap::literal_base`,
     /// `EncodedBody::literal_row`), which its template takes as the
@@ -1727,6 +1740,12 @@ impl Snapshot {
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,
+            #[cfg(ns_jit)]
+            own_class: match (code.kind, customization) {
+                (CodeKind::Block, _) => OwnClass::OfClosure,
+                (_, Some(customization)) => OwnClass::Above(customization.levels_above),
+                (_, None) => OwnClass::Held,
+            },
             literal_rows: Self::literal_rows_of(code, heap),
         }
     }

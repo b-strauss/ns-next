@@ -1863,17 +1863,9 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
     if stepping.action != StepAction::Into {
         return HeldStep::GoOn;
     }
-    let top_position = mutator.heap.position_of(top);
-    // The program returned below the innermost frame that was there: what is
-    // pushed from here on may lie at its place and is a push all the same.
-    if let Some(Stepping {
-        innermost: Some(Innermost::Running(position)),
-        ..
-    }) = mutator.stepping.as_deref_mut()
-        && position.is_above(top_position)
-    {
-        *position = top_position;
-    }
+    // Where the program returned below the innermost frame that was there, what
+    // is pushed from here on may lie at its place and is a push all the same.
+    returned_to(mutator, mutator.heap.position_of(top), top);
     let standing = ScopeCursor::standing(top);
     if was_there(mutator, standing) || inline_code_of_step(mutator, standing) {
         return HeldStep::GoOn;
@@ -2224,7 +2216,7 @@ fn was_there<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
         // Below a running frame that was there every one was, the suspended
         // ones included.
         Some(Innermost::Running(position)) => scope
-            .position(&mutator.heap)
+            .frame_position(&mutator.heap)
             .is_none_or(|begins| !begins.is_above(position)),
         // Every running frame lies above the suspended ones, and a walk down
         // those comes to this one first.
@@ -2430,6 +2422,29 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: StackPosition) {
     }
 }
 
+/// `top` is the innermost of the frames there are, and none that began at `from`
+/// or above it before stands there any more: where the innermost that was there
+/// when the step began did, `top` is that from here on.
+///
+/// `from` is where `top` itself begins, or, where a frame of optimized code was
+/// made the interpreter's, `top` the last of those it stands for, where that
+/// frame did. The methods it inlined begin past where whatever ran above it did,
+/// since it held no more than its code uses, so that by their places alone each
+/// would be a push since.
+pub(crate) fn returned_to(
+    mutator: &mut Mutator<'_>,
+    from: StackPosition,
+    top: ActivationReference,
+) {
+    let onto = mutator.heap.position_of(top);
+    if let Some(stepping) = &mut mutator.stepping
+        && let Some(Innermost::Running(position)) = &mut stepping.innermost
+        && !from.is_above(*position)
+    {
+        *position = onto;
+    }
+}
+
 /// `frame`, suspended, was resumed as `activation`: if the step holds it,
 /// every name the step knew it by -- the stepping frame's, its return
 /// point's, its one-shots' -- is `activation` from here on. So is the innermost
@@ -2553,7 +2568,7 @@ fn start<'gc>(
     mutator.stepping = Some(Box::new(Stepping::new(action, returned)));
     let (frame, body) = stepping_frame(mutator, taken_in);
     // Only a step into asks what is a push of its own.
-    let innermost = (action == StepAction::Into).then(|| match top.position(&mutator.heap) {
+    let innermost = (action == StepAction::Into).then(|| match top.frame_position(&mutator.heap) {
         Some(position) => Innermost::Running(position),
         None => match holder_of(mutator, top) {
             Holder::Suspended(key) => Innermost::Suspended(key),

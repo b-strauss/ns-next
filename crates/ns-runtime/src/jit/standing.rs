@@ -1248,42 +1248,16 @@ fn copy_and_offset(mutator: &Mutator<'_>, map: &FrameMap) -> (Rc<OptimizedMetada
     found
 }
 
-/// The words of a frame of optimized code past its arguments that hold a
-/// tagged word at times, for the check that code reads none that no map
-/// lists here: everything before the area of the values' slots but the words
-/// of a header that are none, and the words of the callee.
+/// The words of a frame of optimized code past its arguments that the code
+/// finds by a register's number, those of the registers blocks share, for the
+/// check that it reads none that no map lists here. A value's slot is left out,
+/// which the allocation's replay holds the code to.
 #[cfg(debug_assertions)]
 fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> Vec<u32> {
-    let body = &mutator.jit.bodies[map.body as usize];
-    let (raw_start, argument_count) = (body.layout.raw_start, u32::from(map.argument_count));
-    let (copy, offset) = copy_and_offset(mutator, map);
-    let Some(point) = copy.descriptions.point(offset) else {
-        unreachable!("internal: every address optimized code is left at is described");
-    };
-    let mut kept: Vec<u32> = Vec::new();
-    for scope in &point.scopes {
-        let Some(inlined) = copy.inlined_scope(scope.scope) else {
-            kept.extend(argument_count..argument_count + u32::from(HEADER_REGISTERS));
-            continue;
-        };
-        let arguments = inlined.code.argument_count;
-        let header = inlined.offset + arguments;
-        let tagged = [
-            Heap::receiver_register(arguments),
-            Heap::current_class_register(arguments),
-            Heap::operand_register(arguments),
-        ]
-        .map(|register| inlined.offset + register);
-        kept.extend(
-            (header..header + HEADER_REGISTERS)
-                .filter(|word| !tagged.contains(word))
-                .map(u32::from),
-        );
-    }
-    kept.sort_unstable();
-    (argument_count..raw_start)
-        .take_while(|number| map.owns(*number))
-        .filter(|number| kept.binary_search(number).is_err())
+    let (copy, _) = copy_and_offset(mutator, map);
+    (copy.shared.iter().cloned().flatten())
+        .filter(|register| *register >= map.argument_count)
+        .map(u32::from)
         .collect()
 }
 

@@ -43,11 +43,12 @@ use crate::Value;
 
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::debugger::stepping::{self, Holder};
+use crate::heap::header_words::HeaderWords;
 use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{PhysicalFrame, RunningScope, StackPosition};
 use crate::heap::{
-    ActivationReference, ClassReference, CodeId, FrameReference, Heap, Immediate, MachineFrame,
-    MachineKind, NewClosure, ObjectReference, Word,
+    ActivationReference, ClassReference, CodeId, EndedFrame, FrameReference, Heap, Immediate,
+    MachineFrame, MachineKind, NewClosure, ObjectReference, Word,
 };
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::FeedbackBase;
@@ -59,9 +60,11 @@ use super::leaving::LeavingFrame;
 use super::optimizing::description::{
     DescribedPlace, FrameSlot, Point, ResultKind, ScopeDescription, VirtualObject,
 };
-use super::optimizing::graph::{ClassRecipe, ClassStart};
+use super::optimizing::graph::{ClassRecipe, ClassStart, OwnClass};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
-use super::{InlinedScope, Installed, OptimizedMetadata, Resumption, ReturnCall, RunningCode};
+use super::{
+    FrameLayout, InlinedScope, Installed, OptimizedMetadata, Resumption, ReturnCall, RunningCode,
+};
 
 /// Where the exit's materialization stands: the next frame to write, unless
 /// it is the stretch's entry frame, which the run loop pushed. Rust's
@@ -231,9 +234,7 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     let mut walk = std::mem::take(&mut mutator.jit.raw_walk);
     walk.frames.clear();
     walk.innermost_registers = innermost;
-    if !walk_one(mutator, innermost, &mut walk) {
-        walk_frames(mutator, innermost, &mut walk);
-    }
+    walk_one(mutator, innermost, &mut walk);
     mutator.jit.raw_walk = walk;
     #[cfg(test)]
     {
@@ -257,18 +258,16 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
 /// The walk of an exit that leaves its topmost frame alone to the
 /// interpreter, the frames that called it standing (`jit::held`): the frame
 /// the exit left, or, where its callee's push was refused or its callee has
-/// returned, the one that waits for it, one step down. Answers whether it is
-/// one. What an exit refuses for a dead register ends the run; and where the
-/// topmost frame is the stretch's outermost, none stands.
-fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawWalk) -> bool {
+/// returned, the one that waits for it, one step down. A frame that waits for
+/// another is never written: the interpreter's is as large as its registers
+/// and those of the scopes inlined into it, and the frame it calls lies closer.
+/// Where the topmost frame is the stretch's outermost, none stands.
+fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawWalk) {
     let block = &mutator.jit.block;
     let kind = block.get(BlockWord::ExitKind.index());
-    if kind == ExitKind::DeadRegister as u64 {
-        return false;
-    }
     let entry = entry_registers(mutator);
-    if innermost == entry || !super::held::may_stand(entry, innermost) {
-        return false;
+    if innermost == entry {
+        return;
     }
     let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
     let left = mutator.jit.frame_of_the_body_at(left_at);
@@ -290,7 +289,7 @@ fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawW
         walk.frames.push(step.frame);
         if step.frame.registers == entry {
             // The stretch's one frame.
-            return true;
+            return;
         }
         step.next
     } else {
@@ -314,7 +313,6 @@ fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawW
         registers,
         caller: Heap::physical_frame_of(below),
     });
-    true
 }
 
 /// What a walk of the compiled frames asks at each return address, and what
@@ -339,9 +337,8 @@ impl WalkCompiled for RawWalk {
     }
 }
 
-/// The walk from `innermost` over the frames as machine code left them,
-/// whether they are to be materialized (`walk_exit`) or stand
-/// (`standing::describe`): each but the innermost is met once.
+/// The walk from `innermost` over the frames that stand as machine code left
+/// them (`standing::describe`): each but the innermost is met once.
 #[inline(always)]
 pub(super) fn walk_frames<W: WalkCompiled>(
     mutator: &Mutator<'_>,
@@ -859,8 +856,9 @@ impl<'gc> Making<'gc, '_> {
 /// not hold is allocated old, born remembered
 /// (`r[vm.heap.old-allocations-born-remembered]`).
 ///
-/// A frame that waits for a call's value has its callee laid at its end
-/// (`FrameLayout::callee_register`), past every word written here.
+/// The words written may lie past the frame's own end, up to
+/// `FrameLayout::rebuilt`: every way into the code made sure of that room, and
+/// nothing lies above the frame by now that anything reads.
 pub(crate) fn rebuild<'gc>(
     mutator: &mut Mutator<'gc>,
     left: &LeftFrame<'_>,
@@ -881,6 +879,13 @@ pub(crate) fn rebuild<'gc>(
         read_places(mutator, register_base, code)
     };
 
+    debug_assert!(
+        scopes.iter().all(|scope| {
+            let end = u32::from(scope.offset) + u32::from(super::sends::window_end(scope.code));
+            end <= left.installed.layout.room()
+        }),
+        "internal: the interpreter's frames reach past the room the code asked for"
+    );
     // Every place is read: from here on words are written.
     let boxes = doubles.boxed(mutator);
     let found = |held: Held| match held {
@@ -889,6 +894,9 @@ pub(crate) fn rebuild<'gc>(
         Held::Block(number) => Found::Block(number),
     };
     let innermost = write_headers(mutator, left, &scopes, &kept.0, found);
+    if mutator.stepping.is_some() {
+        stepping::returned_to(mutator, register_base, innermost);
+    }
     // Before a block is made, whose home's object may be one of them.
     for scope in &scopes {
         let registers = register_base.register(u32::from(scope.offset));
@@ -1128,28 +1136,10 @@ impl Described {
         *home
     }
 
-    /// Where the header of its innermost scope would lie, of a frame whose
-    /// register 0 lies at `registers`.
-    pub(super) fn innermost_at(&self, registers: StackPosition) -> PhysicalFrame {
-        match self.scopes().next() {
-            Some(innermost) => innermost.header_at(registers),
-            None => registers.header(self.installed.code.argument_count),
-        }
-    }
-
-    /// Whether the frame, whose register 0 lies at `registers`, has a scope
-    /// whose header would lie at `header`.
-    pub(super) fn has_scope_at(&self, registers: StackPosition, header: PhysicalFrame) -> bool {
-        registers.header(self.installed.code.argument_count) == header
-            || self
-                .scopes()
-                .any(|scope| scope.header_at(registers) == header)
-    }
-
     /// The current classes of the scopes of a frame of optimized code whose
-    /// register 0 lies at `registers`, by their numbers: those of its own body
-    /// as its header has it, an inlined scope's as `kept` has it, or as the code
-    /// finds it.
+    /// register 0 lies at `registers`, by their numbers: each as `kept` has it,
+    /// or else its own body's as `own_class` finds it and an inlined scope's as
+    /// the code does.
     pub(super) fn classes(
         &self,
         mutator: &Mutator<'_>,
@@ -1160,15 +1150,13 @@ impl Described {
         let scopes: Vec<ScopeAt<'_>> = self.scopes().collect();
         let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(scopes.len());
         for scope in scopes.iter().rev() {
+            let kept = kept_class(mutator, scope.number(), kept);
             let class = match scope.inlined {
-                None => mutator.heap.walked_current_class(frame),
-                Some(inlined) => {
-                    let kept = kept_class(mutator, scope.number(), kept);
-                    Some(kept.unwrap_or_else(|| {
-                        let receiver = classed_receiver(mutator, registers, scope.said.receiver);
-                        scope_class(mutator, receiver, inlined.class, &classes)
-                    }))
-                }
+                None => kept.or_else(|| own_class(mutator, self.installed.layout, frame)),
+                Some(inlined) => Some(kept.unwrap_or_else(|| {
+                    let receiver = classed_receiver(mutator, registers, scope.said.receiver);
+                    scope_class(mutator, receiver, inlined.class, &classes)
+                })),
             };
             classes.extend(class.map(|class| (scope.number(), class)));
         }
@@ -1225,11 +1213,6 @@ impl<'described> ScopeAt<'described> {
     /// Whether the frame's code inlined it and it addresses its own slots.
     pub(super) fn is_inlined_with_own_slots(self) -> bool {
         self.inlined.is_some() && self.code().addresses_own_slots
-    }
-
-    fn header_at(self, registers: StackPosition) -> PhysicalFrame {
-        let registers = registers.register(u32::from(self.offset()));
-        registers.header(self.code().argument_count)
     }
 }
 
@@ -1295,17 +1278,17 @@ fn write_headers(
             .heap
             .set_walked_word(receiver, word_of(scope.receiver));
         let Some(inlined) = scope.inlined else {
+            // Before the header is written, where the frame may hold neither
+            // this word nor the next.
+            let layout = left.installed.layout;
+            let class = kept_class(mutator, RunningScope::OWN, &kept.classes);
             mutator.heap.give_header_back(frame);
-            // Of a frame set apart, whose own words no collection followed, the
-            // one kept, and otherwise the one the frame's call wrote.
-            if let Some(class) = kept_class(mutator, RunningScope::OWN, &kept.classes) {
-                mutator.heap.set_walked_current_class(frame, class);
-            }
-            if let Some(class) = mutator.heap.walked_current_class(frame) {
-                classes.push((scope.number, class));
-            }
             if let Some(runs) = scope.runs {
                 mutator.heap.set_walked_word(operand, word_of(runs));
+            }
+            if let Some(class) = class.or_else(|| own_class(mutator, layout, frame)) {
+                mutator.heap.set_walked_current_class(frame, class);
+                classes.push((scope.number, class));
             }
             match left.header {
                 FrameHeader::Written => {}
@@ -1723,7 +1706,7 @@ pub(crate) fn machine_frame(
         optimized: _,
         index: _,
         described: _,
-        layout: _,
+        layout,
         notes_retained,
     } = installed;
     let kind = match (method, code.kind) {
@@ -1745,6 +1728,7 @@ pub(crate) fn machine_frame(
         reifies: *reifies,
         inlined: false,
         notes_retained: *notes_retained,
+        kept: layout.kept,
         caller: pushed_by(heap, caller),
     }
 }
@@ -1786,6 +1770,7 @@ fn scope_frame(
         reifies: false,
         inlined: true,
         notes_retained: false,
+        kept: HeaderWords::ALL,
         caller: pushed_by(heap, Some(caller)),
     }
 }
@@ -1803,7 +1788,8 @@ enum ClassedReceiver {
 /// machine code runs at `return_address`, the return address of a call it
 /// is making, the frame's register 0 at `register_base`: what the decision of a
 /// lexical or a `super` send starts from. A frame's own code finds it in
-/// its header, where its call or the run loop's push wrote it. An inlined
+/// its header, where its call or the run loop's push wrote it, since code that
+/// makes such a send keeps the word (`graph::OwnClass`). An inlined
 /// scope's is found as the exit finds it (`scope_class`), from the
 /// receivers the address's description names, outermost scope first, and
 /// not from the scope's header, which holds a class only where the
@@ -1818,15 +1804,16 @@ pub(crate) fn current_class_at<'gc>(
 ) -> Option<ClassReference<'gc>> {
     if running.inlined.is_none() {
         let header = register_base.header(running.code.argument_count);
-        return mutator.heap.walked_current_class(header);
+        return own_class(mutator, installed.layout, header);
     }
     let (copy, point) = description_at(mutator, installed, return_address, false);
     let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
     for scope in point.scopes.iter().rev() {
         let class = match copy.inlined_scope(scope.scope) {
-            None => mutator
-                .heap
-                .walked_current_class(register_base.header(installed.code.argument_count)),
+            None => {
+                let header = register_base.header(installed.code.argument_count);
+                own_class(mutator, installed.layout, header)
+            }
             Some(inlined) => {
                 let receiver = classed_receiver(mutator, register_base, scope.receiver);
                 Some(scope_class(mutator, receiver, inlined.class, &classes))
@@ -1878,6 +1865,26 @@ fn kept_class<'gc>(
         .machine_value(KeptOfScopes::found_for(kept, scope)?);
     debug_assert!(class.as_object().is_some(), "internal: a kept class is one");
     class.as_object()
+}
+
+/// The current class of the own body of `frame`, whose code lays it out as
+/// `layout` says: the one its call wrote, or, where the frame holds none, the
+/// one that follows from what it runs on.
+fn own_class<'gc>(
+    mutator: &Mutator<'gc>,
+    layout: FrameLayout,
+    frame: PhysicalFrame,
+) -> Option<ClassReference<'gc>> {
+    let heap = &mutator.heap;
+    match layout.own_class {
+        OwnClass::Held => heap.walked_current_class(frame),
+        OwnClass::Receiver => heap.walked_receiver(frame).as_object(),
+        OwnClass::Above(levels) => {
+            let class = mutator.class_of(heap.walked_receiver(frame));
+            Some(superclass_after(mutator, class, levels))
+        }
+        OwnClass::OfClosure => heap.walked_captured_class(frame),
+    }
 }
 
 /// The current class of an inlined scope whose receiver is `receiver`, as
@@ -2026,7 +2033,7 @@ pub(super) fn rebuild_standing(
     walked: &WalkedFrame,
     callee: Option<Callee>,
     record: Option<&LeavingFrame>,
-) {
+) -> bool {
     let Some(installed) = mutator.jit.returned_into(&walked.call) else {
         unreachable!("internal: a compiled frame's return address lies in an installed body");
     };
@@ -2048,6 +2055,7 @@ pub(super) fn rebuild_standing(
         let program_counter = walked.call.program_counter;
         write_baseline_frame(mutator, &installed, program_counter, callee, record);
     }
+    installed.optimized
 }
 
 /// Puts back what a refused call wrote over in the frame of baseline code whose
@@ -2186,6 +2194,8 @@ fn rebuild_walked(
         ),
     };
     let trapped = exits && note_trap(mutator, installed, frame);
+    #[cfg(test)]
+    let slots = super::inlining_tests::words_of_optimized(mutator, installed, frame);
     let left = LeftFrame {
         frame,
         installed,
@@ -2200,7 +2210,12 @@ fn rebuild_walked(
     let inlined = inlined_depth(&point);
     #[cfg(test)]
     if exits {
-        super::inlining_tests::note_left_at_poll(mutator, (installed, address), &copy, frame);
+        super::inlining_tests::note_left_at_poll(
+            mutator,
+            (installed, address),
+            &copy,
+            (frame, slots),
+        );
     }
     // A refused push counts against the copy, as any exit inside one of its
     // scopes does.
@@ -2299,6 +2314,8 @@ pub(crate) fn materialize_at_entry(
         "internal: the entry frame an exit left has no record"
     );
     let trapped = note_trap(mutator, &installed, frame);
+    #[cfg(test)]
+    let slots = super::inlining_tests::words_of_optimized(mutator, &installed, frame);
     let inlined = inlined_depth(&point);
     let left = LeftFrame {
         frame,
@@ -2316,7 +2333,7 @@ pub(crate) fn materialize_at_entry(
         go_on_interpreted_where_the_copy_loops(mutator, (&installed, &copy), &point, frame);
     }
     #[cfg(test)]
-    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, frame);
+    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, (frame, slots));
     if inlined == 0 {
         return None;
     }
@@ -2334,41 +2351,29 @@ pub(super) fn return_address_of(word: u64) -> usize {
     address
 }
 
-/// The divorce of the frame a compiled call pushed at `frame`, running
-/// `installed`, code that reifies its frame, when the frame is reified, as
-/// the pop of an interpreted one divorces it: at the return of one that
-/// retains its registers (`leaves::divorce`), whose header names the program
-/// counter of the last instruction that stored it, and where the cut pops
-/// one, `stopped` at `program_counter` before it stored any (`jit::cut`).
-/// The header is written as the walk writes it, its caller left out, which
-/// no divorce reads, and the frame is read as the innermost meanwhile, since
-/// a frame's words are read below the stack's top alone.
+/// The divorce of `frame`, running `installed`, code that reifies its frame,
+/// when the frame is reified, as the pop of an interpreted one divorces it: at
+/// the return of one that retains its registers (`leaves::divorce`), whose
+/// header names the program counter of the last instruction that stored it,
+/// and where the cut pops one, which stopped at `stopped_at` before it stored
+/// any (`jit::cut`).
 pub(crate) fn divorce_machine_frame(
     heap: &mut Heap<'_>,
     frame: PhysicalFrame,
     installed: &Installed,
-    program_counter: u32,
-    stopped: bool,
+    stopped_at: Option<u32>,
 ) {
     debug_assert!(
         installed.reifies,
         "internal: only code that reifies its frame has one to divorce"
     );
-    let written = machine_frame(heap, frame, installed, program_counter, None);
-    let activation = heap.write_machine_frame(&written);
-    let extent = heap.stack_extent();
-    heap.view_machine_frame(activation);
-    if heap.activation_reified(activation).is_some() {
-        if stopped {
-            heap.mark_stopped_in_machine_code(activation, program_counter);
-        }
-        heap.divorce_at_machine_return(activation);
-        // Nothing reads the frame once it is popped, so what a missed
-        // divorce leaves is found here.
-        debug_assert!(
-            heap.activation_reified(activation).is_none(),
-            "internal: a divorced frame is unreified"
-        );
-    }
-    heap.restore_stack_extent(extent);
+    let ended = EndedFrame {
+        header: frame,
+        argument_count: installed.code.argument_count,
+        code: code_id(heap, &installed.code, installed.method.as_ref()),
+        register_count: installed.code.registers_above_header(),
+        holds_every_variable: installed.layout.holds_every_variable,
+        stopped_at,
+    };
+    heap.divorce_compiled(&ended);
 }

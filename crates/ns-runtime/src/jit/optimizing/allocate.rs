@@ -243,7 +243,8 @@ pub(crate) struct Allocation {
     /// Each value's slot in the frame's area, counted from its first word, by
     /// the value's id, `None` for a value never stored.
     pub(crate) slot_of: Vec<Option<u16>>,
-    /// The area's size in words: one past the highest slot.
+    /// The area's size in words: one past the highest slot, or past the last
+    /// word in it that no value is given (`Graph::fixed`).
     pub(crate) slots: u16,
     /// Where the area begins in the frame (`Graph::raw_start`).
     pub(crate) area: u32,
@@ -560,7 +561,7 @@ fn allocate_with<const FLOATS: bool>(
         float_survivors,
         words: SlotPool::default(),
         doubles: SlotPool::default(),
-        slots: 0,
+        slots: SlotNumbers::of_area(area, graph.fixed.words()),
         flows_into: flows_into(graph),
         way_of: ways_into_merges(graph),
         without_slot: without_slot.clone(),
@@ -602,7 +603,7 @@ fn allocate_with<const FLOATS: bool>(
         allocator.exits.is_empty(),
         "internal: every way into a block was taken"
     );
-    allocator.allocation.slots = allocator.slots;
+    allocator.allocation.slots = allocator.slots.end();
     allocator.allocation
 }
 
@@ -718,7 +719,7 @@ struct Allocator<'graph, const FLOATS: bool> {
     /// The slots of tagged values and those of `Float64`s, numbered together.
     words: SlotPool,
     doubles: SlotPool,
-    slots: u16,
+    slots: SlotNumbers<'graph>,
     /// For each value, the phi it is brought to (`flows_into`).
     flows_into: Vec<Option<ValueId>>,
     /// For each block, which way into the merge it leads to it is: a way into
@@ -1347,8 +1348,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         };
         let slot = pool.take(position, ranges, &shared, &mut self.slots);
         self.allocation.slot_of[value.index()] = Some(slot);
-        if self.allocation.area + u32::from(self.slots) > u32::from(u16::MAX)
-            || self.slots == u16::MAX
+        if self.allocation.area + u32::from(self.slots.next) > u32::from(u16::MAX)
+            || self.slots.next == u16::MAX
         {
             self.allocation.too_wide = true;
         }
@@ -1880,14 +1881,14 @@ struct SlotPool {
 
 impl SlotPool {
     /// A slot free from `position` on over `ranges`, taken over them: the
-    /// first of `wanted` that is, or else the lowest one, or else a new one,
-    /// numbered by `count`, how many the frame has of every class.
+    /// first of `wanted` that is, or else the lowest one, or else a new one of
+    /// `numbers`, which the frame's slots of every class have in common.
     fn take(
         &mut self,
         position: u32,
         ranges: &[(u32, u32)],
         wanted: &[u16],
-        count: &mut u16,
+        numbers: &mut SlotNumbers<'_>,
     ) -> u16 {
         while let Some(Reverse((changed, taken, slot))) = self.changes.peek().copied()
             && changed <= position
@@ -1913,12 +1914,7 @@ impl SlotPool {
             .filter(|slot| self.free.contains(slot))
             .chain(self.free.iter().copied().take(SLOTS_TRIED))
             .find(|slot| self.is_free_over(*slot, &own))
-            .unwrap_or_else(|| {
-                let slot = *count;
-                // As many as are counted at all: the compile is refused.
-                *count = count.saturating_add(1);
-                slot
-            });
+            .unwrap_or_else(|| numbers.take());
         self.free.remove(&slot);
         let taken = self.ranges.entry(slot).or_default();
         for (start, end) in own {
@@ -1941,6 +1937,54 @@ impl SlotPool {
             // ends last of those.
             (taken.range(..*end).next_back()).is_none_or(|(_, until)| until <= start)
         })
+    }
+}
+
+/// The numbers slots are given, those of the words that are no value's left
+/// out.
+struct SlotNumbers<'graph> {
+    next: u16,
+    area: u32,
+    /// The words of the frame no slot lies in from the next number on,
+    /// ascending.
+    fixed: &'graph [u16],
+}
+
+impl<'graph> SlotNumbers<'graph> {
+    fn of_area(area: u32, fixed: &'graph [u16]) -> SlotNumbers<'graph> {
+        SlotNumbers {
+            next: 0,
+            area,
+            fixed,
+        }
+    }
+
+    fn take(&mut self) -> u16 {
+        while let Some((word, further)) = self.fixed.split_first()
+            && u32::from(*word) <= self.area + u32::from(self.next)
+        {
+            #[cfg(test)]
+            tests::count_steps(1);
+            if u32::from(*word) == self.area + u32::from(self.next) {
+                self.next = self.next.saturating_add(1);
+            }
+            self.fixed = further;
+        }
+        let slot = self.next;
+        // As many as are counted at all: the compile is refused.
+        self.next = self.next.saturating_add(1);
+        slot
+    }
+
+    /// One past the last word of the area that is a slot or no value's.
+    fn end(&self) -> u16 {
+        let fixed = self
+            .fixed
+            .last()
+            .map_or(0, |last| (u32::from(*last) + 1).saturating_sub(self.area));
+        u16::try_from(fixed)
+            .expect("internal: a word of the frame is numbered in 16 bits")
+            .max(self.next)
     }
 }
 

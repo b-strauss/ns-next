@@ -2163,19 +2163,18 @@ ns_runtime::for_each_lowering! {
 }
 
 /// A loop that stores one unchanged `Float64` makes one `Float` of it in a
-/// frame of nearly as many registers as a body may have, while the slots past
-/// them still have numbers a map can name; a frame with no such room is not
-/// optimized and answers the value from its baseline code. The
-/// bound itself is `represent`'s
-/// `a_frame_too_wide_for_a_map_to_name_a_word_is_refused`; this runs one
-/// program on either side of it, in the optimized lowering alone, since the
-/// reference lowering makes a loop of sends to blocks, each a body of its own.
+/// body of as many registers as one may have, whose frame has words for the
+/// values its code holds and none for a variable nothing reads. The bound of a
+/// frame is `represent`'s
+/// `a_frame_too_wide_for_a_map_to_name_a_word_is_refused`. In the optimized
+/// lowering alone, since the reference lowering makes a loop of sends to
+/// blocks, each a body of its own.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-shadow
 // spec: vm.machine.raw-area
 #[test]
-fn a_frame_too_wide_for_its_slots_goes_on_unoptimized() {
-    for (locals, fits) in [(65_450, true), (65_508, false)] {
+fn a_body_of_as_many_registers_as_there_may_be_is_optimized() {
+    for locals in [65_450, 65_508] {
         let declared: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
         let source = formatdoc! {"
             class Subject = Object new (
@@ -2223,7 +2222,7 @@ fn a_frame_too_wide_for_its_slots_goes_on_unoptimized() {
             let statistics = interpreter.jit_statistics();
             assert_eq!(scavenges, 0, "{locals} locals");
             let refused = statistics.optimization_requests - statistics.optimized_bodies;
-            assert_eq!(refused == 0, fits, "{statistics:?}");
+            assert_eq!(refused, 0, "{statistics:?}");
         }
     }
 }

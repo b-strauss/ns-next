@@ -37,6 +37,20 @@ pub(crate) struct LeftAtPoll {
     start: u32,
     /// The words of the physical frame's registers once it was rebuilt.
     words: Vec<u64>,
+    /// The words of its frame as its code left them.
+    slots: Vec<u64>,
+}
+
+/// The words of `frame`, which runs `installed`, optimized code.
+pub(crate) fn words_of_optimized(
+    mutator: &Mutator<'_>,
+    installed: &crate::jit::Installed,
+    frame: crate::heap::walk::PhysicalFrame,
+) -> Vec<u64> {
+    let base = frame.register_base(installed.code.argument_count);
+    (0..installed.layout.extent)
+        .map(|word| mutator.heap.walked_word(base.register(word)))
+        .collect()
 }
 
 /// What a test runs on such a frame before it may switch
@@ -49,7 +63,7 @@ pub(crate) fn note_left_at_poll(
     mutator: &mut Mutator<'_>,
     (installed, address): (&crate::jit::Installed, usize),
     copy: &std::rc::Rc<crate::jit::OptimizedMetadata>,
-    physical: crate::heap::walk::PhysicalFrame,
+    (physical, slots): (crate::heap::walk::PhysicalFrame, Vec<u64>),
 ) {
     use crate::jit::stubs::{BlockWord, ExitKind};
 
@@ -83,6 +97,7 @@ pub(crate) fn note_left_at_poll(
         offset,
         start,
         words,
+        slots,
     });
 }
 
@@ -206,22 +221,28 @@ pub(crate) fn record_walk(
     }
 }
 
-/// Records the frame `registers`, which the last walk left standing, made the
-/// interpreter's (`held::peel`): a step of that walk, made later.
-pub(crate) fn record_step(
-    mutator: &mut Mutator<'_>,
-    registers: StackPosition,
-    layout: crate::jit::FrameLayout,
-) {
-    let lookups = mutator.jit.return_lookups.get();
+/// Adds the frames an exit left standing to its walk, which found the callee of
+/// the first alone (`held::innermost_stretch`).
+fn read_the_last_walk(mutator: &mut Mutator<'_>) {
+    let before = mutator.jit.return_lookups.get();
+    let frames = crate::jit::held::innermost_stretch(mutator);
+    let lookups = mutator.jit.return_lookups.get() - before;
+    let exits = mutator
+        .jit
+        .recorder
+        .as_ref()
+        .map(|recorder| recorder.exits.len());
     if let Some(recorder) = mutator.jit.recorder.as_mut()
         && let Some(walk) = recorder.walks.last_mut()
+        && Some(walk.exits) == exits
+        && let Some(frames) = frames
+        && walk.registers.last() == Some(&frames[0].0)
     {
-        walk.registers.push(registers);
-        let end = layout.passes_at_the_end.then_some(layout.extent);
-        walk.ends
-            .push(end.map(|register| registers.register(register)));
-        walk.lookups = lookups - walk.lookups_before;
+        walk.lookups += lookups;
+        for (registers, end) in frames.into_iter().skip(1) {
+            walk.registers.push(registers);
+            walk.ends.push(end);
+        }
     }
 }
 
@@ -418,31 +439,29 @@ fn describe<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> RecordedFrame {
 }
 
 thread_local! {
-    /// Whether `record_exit` has every compiled frame below rebuilt.
-    static EXITS_REBUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether an `UncompiledCalleesLeave` lives.
+    static CALLS_LEAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether an `EveryFrameRebuilt` lives.
-pub(super) fn every_frame_is_rebuilt() -> bool {
-    EXITS_REBUILD.get()
+/// Whether an `UncompiledCalleesLeave` lives.
+pub(super) fn uncompiled_callees_leave() -> bool {
+    CALLS_LEAVE.get()
 }
 
-/// While it lives, each recorded exit of this thread rebuilds every frame below
-/// it, as a stop does, and a call of a callee without machine code is such an
-/// exit: for the tests of the walk that does so and of what it writes, which a
-/// frame read where it stands never goes through.
-pub(super) struct EveryFrameRebuilt;
+/// While it lives, each call of a callee without machine code is an exit, for
+/// the tests of the walk that begins at one.
+pub(super) struct UncompiledCalleesLeave;
 
-impl EveryFrameRebuilt {
-    pub(super) fn at_each_exit() -> Self {
-        EXITS_REBUILD.set(true);
+impl UncompiledCalleesLeave {
+    pub(super) fn at_each_call() -> Self {
+        CALLS_LEAVE.set(true);
         Self
     }
 }
 
-impl Drop for EveryFrameRebuilt {
+impl Drop for UncompiledCalleesLeave {
     fn drop(&mut self) {
-        EXITS_REBUILD.set(false);
+        CALLS_LEAVE.set(false);
     }
 }
 
@@ -458,13 +477,9 @@ pub(crate) fn record_exit(
         return;
     }
     // The whole stack is recorded, those frames too that the exit left
-    // standing in machine code, each read where it stands, but in a test of
-    // the walk that rebuilds them.
-    if EXITS_REBUILD.get() {
-        crate::jit::held::settle(mutator);
-    } else {
-        crate::jit::held::read_all(mutator);
-    }
+    // standing in machine code, each read where it stands.
+    read_the_last_walk(mutator);
+    crate::jit::held::read_all(mutator);
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();
     let mut placements = Vec::new();
@@ -1704,8 +1719,8 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
     )
     .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
     assert_eq!(optimized.deepest_chain, 1, "`helper:` is inlined");
-    let extent = optimized.layout.extent;
-    assert!(extent > window_end + 1, "the scope reaches past the window");
+    let room = optimized.layout.room();
+    assert!(room > window_end + 1, "the scope reaches past the window");
     let run_with_end = |end: u32| {
         let mut machine = Machine::new();
         machine.set_machine_word(MachineWord::DepthCount, 0);
@@ -1717,7 +1732,7 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
                 .expect("a SmallInteger")
                 .bits(),
         );
-        machine.lay_frames(0, extent);
+        machine.lay_frames(0, optimized.layout.extent);
         let body = machine.install(&optimized.code);
         let mut leaves: Vec<ns_memory::Leaf<Growth>> = vec![no_leaf; Leaf::GrowStack as usize + 1];
         leaves[Leaf::GrowStack as usize] = refuse_growth;
@@ -1739,10 +1754,10 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
     );
     assert_eq!(
         extents,
-        vec![u64::from(extent) * 8],
-        "the inlined extent asked for"
+        vec![u64::from(room) * 8],
+        "the room of the rebuilt frames asked for"
     );
-    let (exit, extents) = run_with_end(extent);
+    let (exit, extents) = run_with_end(room);
     assert!(
         matches!(exit, MachineExit::Trap { .. }),
         "past the prologue"
@@ -1866,6 +1881,152 @@ fn a_push_enters_no_copy_whose_inlined_scopes_pass_the_stack_s_end() {
             before.stack_growths,
             after.stack_growths
         );
+    }
+}
+
+/// `outer:` inlines `middle:` and that `inner:`, whose frames the interpreter
+/// lays one past the other, `inner:`'s of more variables; its code has words
+/// for few values. `inner:` goes on in a way no run took where its argument is
+/// past 5000.
+#[cfg(debug_assertions)]
+const REBUILT_AT_THE_END: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      same: value = (
+        ^value
+      )
+      inner: number = (
+        | a b c d |
+        a:: number.
+        b:: a.
+        c:: b.
+        d:: c.
+        ^number > 5000 ifTrue: [self same: d] ifFalse: [d]
+      )
+      middle: number = (
+        | mine |
+        mine:: number + 1.
+        ^(self inner: number) + mine
+      )
+      public outer: number = (
+        | own |
+        own:: number * 2.
+        ^(self middle: number) + own
+      )
+      public run: number = (
+        | sum ::= 0. |
+        1 to: 20 do: [:index | sum:: sum + (self outer: number)].
+        ^sum
+      )
+    )
+"};
+
+/// The interpreter's frames, which an exit writes in the place of one that
+/// holds what its code uses, find their room at the stack's end: the copy is
+/// entered only where the larger of the two fits, and so a trap in the
+/// innermost of three scopes writes no word past the seated end.
+#[cfg(debug_assertions)]
+// spec: vm.machine.exit-writes-every-scope
+// spec: vm.machine.raw-area
+#[test]
+fn the_frame_holds_its_rebuilt_size() {
+    let mut subject =
+        super::standing_tests::Subject::new(REBUILT_AT_THE_END, Lowering::Optimized, true);
+    subject.warm("run:", 5, 20 * 21);
+    let stressed = a_stress_mode_is_on();
+    if !stressed {
+        let id = subject.code("outer:");
+        subject.interpreter.enter(|mutator| {
+            let code = mutator.heap.code(id).expect("it lives");
+            let layout = (mutator.jit.bodies.iter())
+                .find(|body| {
+                    let is_it =
+                        (body.code.upgrade()).is_some_and(|each| std::rc::Rc::ptr_eq(&each, &code));
+                    is_it && body.is_entrant() && body.tier == super::Tier::Optimized
+                })
+                .expect("its copy")
+                .layout;
+            let window = u32::from(crate::jit::sends::window_end(&code));
+            assert!(
+                layout.extent < window && window < layout.rebuilt,
+                "{layout:?}"
+            );
+        });
+    }
+    // Where there is room the way is a trap of the copy, which stays after one.
+    let ran = subject.send("outer:", 8000);
+    assert_eq!(ran.answer, 32_001);
+    let written = ran.after.inlined_frames_materialized - ran.before.inlined_frames_materialized;
+    assert!(stressed || written >= 2, "{:?} {:?}", ran.before, ran.after);
+    // The end at the interpreter's frame of `outer:`, past the copy's own.
+    (subject.interpreter).enter(|mutator| mutator.heap.set_seat_ordinary_end_at_top(true));
+    let trapping = subject.send("outer:", 6000).answer;
+    let disturbances = subject.interpreter.enter(|mutator| {
+        mutator.heap.set_seat_ordinary_end_at_top(false);
+        mutator.heap.seat_disturbances()
+    });
+    assert_eq!(trapping, 24_001);
+    assert_eq!(disturbances, 0, "no word was written past the seated end");
+}
+
+/// A loop with a call each turn, round which thirty variables live, given their
+/// values in the reverse of the order they are declared in: more than there are
+/// words below the interpreter's registers, so that the slots lie over those,
+/// each over the register of another variable.
+#[cfg(debug_assertions)]
+fn a_loop_whose_slots_lie_over_the_registers(floats: bool) -> String {
+    let names: Vec<String> = (0..30u8)
+        .map(|each| format!("v{}", char::from(b'a' + each % 26)) + if each < 26 { "" } else { "x" })
+        .collect();
+    let assigned: String = (names.iter().enumerate().rev())
+        .map(|(number, name)| {
+            let value = if floats {
+                format!("number * {number}.5e130")
+            } else {
+                format!("number + {number}")
+            };
+            format!("    {name}:: {value}.\n")
+        })
+        .collect();
+    let summed: String = (names.iter().enumerate())
+        .map(|(number, name)| {
+            let share = if floats {
+                format!("(({name} * 2.0e-130) asInteger)")
+            } else {
+                name.clone()
+            };
+            format!("    sum:: (sum * 3 + ({share} * {number})) \\\\ 1000003.\n")
+        })
+        .collect();
+    format!(
+        "class Subject usingPlatform: platform = Object new () (\n\
+         \x20 public next: value = (\n    ^value + 1\n  )\n\
+         \x20 public run: number = (\n    | {} index ::= 0. sum ::= 0. |\n{assigned}\
+         \x20   [index < 200] whileTrue: [index:: self next: index].\n{summed}    ^sum\n  )\n\
+         ) : ()\n",
+        names.join(" ")
+    )
+}
+
+/// A frame that goes on in optimized code at a loop's head finds each value in
+/// its slot though the slots lie over the registers they come from, words and
+/// raw doubles alike: the entry reads a copy of the frame.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_loop_s_head_takes_in_a_frame_its_slots_lie_over() {
+    for floats in [false, true] {
+        let source = a_loop_whose_slots_lie_over_the_registers(floats);
+        let [interpreted, compiled] = [false, true].map(|jit| {
+            let mut subject =
+                super::standing_tests::Subject::new(&source, Lowering::Optimized, true);
+            subject.interpreter.set_jit_enabled(jit);
+            let first = subject.send("run:", 7).answer;
+            subject.warm("run:", 7, first);
+            let switched = subject.interpreter.jit_statistics().optimized_switches;
+            assert!(!jit || a_stress_mode_is_on() || switched > 0, "{floats}");
+            first
+        });
+        assert_eq!(compiled, interpreted, "{floats}");
     }
 }
 
@@ -3714,16 +3875,15 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
     assert!(in_the_twin > 0, "no `step:with:` went on in its twin");
 }
 
-/// An exit deeper than a frame of optimized code makes the blocks that
-/// frame's code eliminated too: `probe:`'s copy, which `step:with:`'s
-/// copy called, traps, and `step:with:`'s frame, which goes on in
-/// baseline code once `probe:` returns, finds its block made, one closure
-/// in its local and married to its frame. The answer is the
-/// interpreter's.
+/// A frame of optimized code made the interpreter's as its callee returns has
+/// the blocks its code eliminated made: `probe:`'s copy, which `step:with:`'s
+/// copy called, traps, and `step:with:`'s frame, which goes on interpreted once
+/// `probe:` returns, finds its block made, one closure in its local and married
+/// to its frame. The answer is the interpreter's.
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn a_block_in_a_frame_below_an_exit_is_made_there() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     let Recording {
         answer,
         recorder,
@@ -3733,7 +3893,10 @@ fn a_block_in_a_frame_below_an_exit_is_made_there() {
         A_BLOCK_BELOW_AN_EXIT,
         (true, false),
         &[("step:with:", "probe:")],
-        callees_in_machine_code,
+        |interpreter| {
+            callees_in_machine_code(interpreter);
+            interpreter.enter(|mutator| mutator.jit.rebuild_at_return = Some(|_, _| true));
+        },
     );
     assert_eq!(answer, sum_of_indices(0) * 2);
     // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
@@ -3754,7 +3917,7 @@ fn a_block_in_a_frame_below_an_exit_is_made_there() {
         .collect();
     assert!(
         !below.is_empty(),
-        "an exit above `step:with:` made its block: {:?}",
+        "`step:with:`'s block was made below an exit: {:?}",
         recorder.blocks
     );
     for block in below {
@@ -4163,7 +4326,7 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
     if a_stress_mode_is_on() {
         return;
     }
-    run_making_a_block_or_not(record_the_mark);
+    run_making_a_block_or_not(record_the_mark, &[]);
     let marks: Vec<(bool, bool, bool)> = MARKS.take().into_iter().collect();
     assert_eq!(
         marks,
@@ -4179,9 +4342,21 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
 /// Runs `A_BLOCK_MADE_OR_NOT`'s methods, with and without the block, until
 /// their copies stand -- `heavily:until:`'s its own, `lightly:until:`'s
 /// inlined -- and then twice more with `hook` on the frame every exit at a
-/// poll made the interpreter's.
-fn run_making_a_block_or_not(hook: PollHook) {
-    let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
+/// poll made the interpreter's, the methods `interpreted` without machine code.
+fn run_making_a_block_or_not(hook: PollHook, interpreted: &[&str]) {
+    let (mut interpreter, class, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
+    interpreter.enter(|mutator| {
+        for selector in interpreted {
+            let selector = Symbol::intern(selector);
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                crate::interpreter::inline_cache::MethodSide::Instance,
+                selector,
+            );
+            code.expect("the method").jit.refuse();
+        }
+    });
     interpreter.set_every_safepoint_exits(true);
     interpreter.set_stress(StressMode::ReenterLoops, true);
     let run = |interpreter: &mut Interpreter| {
@@ -5181,8 +5356,6 @@ mod polls {
             if stopped.scopes != 1 {
                 return;
             }
-            // The caller's frame, which stands in its code, is read below.
-            crate::jit::held::settle(mutator);
             let (copy, installed) = (&stopped.copy, &stopped.installed);
             let point = copy.descriptions.point(stopped.offset);
             let point = point.expect("described");
@@ -5207,9 +5380,19 @@ mod polls {
                 .standing_activation();
             let words: Vec<u64> = (0..)
                 .map(|register| base.register(register))
-                .take(usize::try_from(installed.layout.extent).expect("a small frame"))
+                .take(usize::try_from(installed.layout.room()).expect("a small frame"))
                 .map(|slot| mutator.heap.walked_word(slot))
                 .collect();
+            for (register, bits) in (0..).zip(&stopped.slots) {
+                mutator.heap.set_walked_word(base.register(register), *bits);
+            }
+            // Its class is found from the receiver, which a collection since
+            // may have moved.
+            let receiver = Heap::receiver_register(argument_count);
+            (mutator.heap).set_walked_word(
+                base.register(u32::from(receiver)),
+                words[usize::from(receiver)],
+            );
             // The stack as the walk of an exit finds it, before the frame
             // machine code pushed is the interpreter's.
             mutator.heap.fold_inlined_scopes(caller, 1);
@@ -5234,7 +5417,7 @@ mod polls {
                     panic!("`count` lies in a word of the frame: {place:?}");
                 };
                 let expected = if made {
-                    words[usize::from(slot.0)]
+                    stopped.slots[usize::from(slot.0)]
                 } else {
                     Word::DEAD_REGISTER_BITS
                 };
@@ -5261,7 +5444,7 @@ mod polls {
             if a_stress_mode_is_on() {
                 return;
             }
-            run_making_a_block_or_not(the_root_s_noted_block);
+            run_making_a_block_or_not(the_root_s_noted_block, &["runLightly", "runHeavily"]);
             let roots: Vec<bool> = ROOTS.take().into_iter().collect();
             assert_eq!(roots, [false, true]);
         }
@@ -5397,27 +5580,28 @@ mod polls {
 
     thread_local! {
         /// The first argument of `of:upTo:`'s scope, made the interpreter's
-        /// while `heavy:`, which it called, had left its code.
+        /// as `heavy:`, which it called and which had left its code, returned.
         static ARGUMENTS_BELOW: std::cell::RefCell<Vec<u64>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    fn note_the_argument_below_heavy(mutator: &mut Mutator<'_>, _left: &LeftAtPoll) {
-        crate::jit::held::settle(mutator);
+    fn note_the_argument_below_heavy(
+        mutator: &mut Mutator<'_>,
+        moment: crate::jit::held::AtReturn,
+    ) -> bool {
+        if moment == crate::jit::held::AtReturn::Stands {
+            let scopes = crate::jit::held::scopes_at_a_return(mutator, moment);
+            return (scopes[0].compiled()).is_some_and(|scope| !scope.is_own());
+        }
         let heap = &mutator.heap;
-        let named = |activation, selector| {
-            matches!(heap.activation_kind(activation),
-                crate::types::ActivationKind::Method(name) if name == Symbol::intern(selector))
-        };
-        let innermost = heap.top_activation().expect("the frame stands");
-        let caller = ScopeCursor::standing(innermost)
-            .below(heap)
-            .expect("a method sent it")
-            .standing_activation();
-        if named(innermost, "heavy:") && named(caller, "of:upTo:") {
-            let word = heap.frame_word_bits(heap.activation_register_base(caller), 0);
+        let innermost = heap.top_activation().expect("it was rebuilt");
+        if matches!(heap.activation_kind(innermost),
+            crate::types::ActivationKind::Method(name) if name == Symbol::intern("of:upTo:"))
+        {
+            let word = heap.frame_word_bits(heap.activation_register_base(innermost), 0);
             ARGUMENTS_BELOW.with_borrow_mut(|words| words.push(word));
         }
+        true
     }
 
     /// So does an exit inside a copy machine code called, for the frame it
@@ -5437,10 +5621,19 @@ mod polls {
                     ""
                 },
             );
-            let hook = calling.then_some(note_the_argument_below_heavy as PollHook);
+            let rebuilds = |interpreter: &mut Interpreter| {
+                interpreter.enter(|mutator| {
+                    mutator.jit.rebuild_at_return = Some(note_the_argument_below_heavy);
+                });
+            };
+            let configure = if calling {
+                rebuilds
+            } else {
+                |_: &mut Interpreter| {}
+            };
             let Polled {
                 answer, recorder, ..
-            } = run_polling_with((&source, 200), 2_000, hook, (|_| {}, |_| {}));
+            } = run_polling_with((&source, 200), 2_000, None, (configure, |_| {}));
             assert_eq!(answer, 4_000);
             if a_stress_mode_is_on() {
                 return;
@@ -8286,7 +8479,7 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
             receiver,
             Some(current_class),
         )
-        .and_then(|key| Customization::entered_at(key, &application));
+        .and_then(|key| Customization::entered_at(&mutator.heap, key, &application));
         assert!(customization.is_some());
         let mut tree = SnapshotTree::take(
             &code,
@@ -8527,7 +8720,7 @@ const EVERY_KIND_OF_BODY: &str = indoc! {"
 type FillCount = (String, bool, &'static std::sync::atomic::AtomicU64);
 
 thread_local! {
-    /// The count of each copy compiled to fill header words.
+    /// The count of each copy compiled to fill words of its frame.
     static FILLS: std::cell::RefCell<Vec<FillCount>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -8544,7 +8737,7 @@ pub(crate) fn count_of_fills(
     count
 }
 
-/// What a frame's description leaves out of its header is read by no one
+/// What a frame's description leaves out of its words is read by no one
 /// after the call: with each such word filled with an object of another
 /// kind as the call returns, every kind of body goes on, makes a block,
 /// exits, is collected and returns out of a block as the interpreter does,
@@ -8552,7 +8745,7 @@ pub(crate) fn count_of_fills(
 /// ran for.
 // spec: vm.machine.optimized-frame-is-interpreters
 #[test]
-fn a_header_word_no_description_lists_is_read_by_no_one() {
+fn a_word_no_description_lists_is_read_by_no_one() {
     let run = |filled: Option<bool>| {
         let (mut interpreter, _, instance) = subject_of(EVERY_KIND_OF_BODY, filled.is_some());
         if filled == Some(true) {
@@ -8610,8 +8803,7 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
     assert!(
         ["Initializer", "EnteredOnly"]
             .into_iter()
-            .all(|role| copied_as(role, false) && copied_as(role, true))
-            && copied_as("Factory", false),
+            .all(|role| copied_as(role, false) && copied_as(role, true)),
         "{filled:?}"
     );
 }
@@ -8712,11 +8904,15 @@ struct Met {
 /// Holds every walk `recorder` holds to the stack its exit left: each frame the
 /// walk found begins a scope of that stack, and lies where the scope that
 /// called it lays a callee by its own bytecode -- on the slots, or its
-/// arguments at the end of a frame of optimized code, a block machine code called past the arguments
-/// placed there --, which the walk did not ask; and the walk asked the return
-/// addresses' table once for each frame it stepped to. Answers what the walks
-/// met.
+/// arguments at the end of a frame of optimized code, a block machine code
+/// called past the arguments placed there --, which the walk did not ask; and
+/// the walk asked the return addresses' table once for each frame it stepped
+/// to. Answers what the walks met.
 fn check_walks(recorder: &Recorder) -> Met {
+    let place = |position| {
+        let place = StackPosition::OUTERMOST.register_at(position);
+        place.expect("nothing lies below the outermost end")
+    };
     let mut met = Met::default();
     let mut shifted = Vec::new();
     for walk in &recorder.walks {
@@ -8745,11 +8941,11 @@ fn check_walks(recorder: &Recorder) -> Met {
             let caller = if step == 0 && walk.refused {
                 let caller = stack[0];
                 let (first, count) = caller.call.expect("a refused call's sender stands at it");
-                let lies = caller.registers.register_at(*callee).expect("above");
-                let first = walk.ends[1].map_or(u32::from(first), |end| {
-                    let end = caller.registers.register_at(end);
-                    end.expect("above the caller") - u32::from(count)
-                });
+                let lies = place(*callee);
+                let first = walk.ends[1]
+                    .map_or(place(caller.registers) + u32::from(first), |end| {
+                        place(end) - u32::from(count)
+                    });
                 if lies == first + u32::from(count) && count > 0 {
                     met.refused_past_the_slots += 1;
                 } else {
@@ -8771,17 +8967,15 @@ fn check_walks(recorder: &Recorder) -> Met {
                     assert!(entry, "only the entry's frame lies at the bottom");
                     continue;
                 };
-                let (Some((first, count)), Some(lies)) =
-                    (caller.call, caller.registers.register_at(*callee))
-                else {
+                let lies = place(*callee);
+                let Some((first, count)) = caller.call else {
                     assert!(entry, "machine code calls only at a call");
                     continue;
                 };
                 let past = scope.is_block && count > 0;
                 let end = walk.ends.get(step + 1).copied().flatten();
-                let first = end.map_or(u32::from(first), |end| {
-                    let end = caller.registers.register_at(end);
-                    end.expect("above the caller") - u32::from(count)
+                let first = end.map_or(place(caller.registers) + u32::from(first), |end| {
+                    place(end) - u32::from(count)
                 });
                 let count = u32::from(count);
                 if entry {
@@ -8823,7 +9017,7 @@ fn check_walks(recorder: &Recorder) -> Met {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn the_walk_finds_every_frame_of_a_stretch() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     let recorder = every_call_recorded((true, false), callees_in_machine_code);
     let met = check_walks(&recorder);
     assert!(met.of_every_kind > 0, "{met:?}");
@@ -8838,10 +9032,13 @@ fn the_walk_finds_every_frame_of_a_stretch() {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_ends_at_the_frame_its_stretch_began_at() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     let configure = |interpreter: &mut Interpreter| {
         never_suspended(interpreter);
         callees_in_machine_code(interpreter);
+        // Each frame a call comes back to goes on interpreted, and calls from
+        // there.
+        interpreter.enter(|mutator| mutator.jit.rebuild_at_return = Some(|_, _| true));
     };
     let recorder = every_call_recorded((false, true), configure);
     let met = check_walks(&recorder);
@@ -8882,7 +9079,7 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_ends_at_its_stretch_s_start_under_suspensions() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     for warmed_and_deopt in [(true, true), (false, true)] {
         let recorder = every_call_recorded(warmed_and_deopt, |_| {});
         let met = check_walks(&recorder);
@@ -8911,7 +9108,7 @@ const BLOCKS_TO_THE_LIMIT: &str = indoc! {"
 // spec: vm.machine.observers-after-exit
 #[test]
 fn a_walk_from_a_block_refused_at_the_limit_begins_past_the_slots() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     // `INTERPRET_CALLEES` would have every call on the way down leave, each
     // exit recorded with the whole stack below it.
     let Recording {
@@ -8967,7 +9164,7 @@ const TO_A_DEPTH: &str = indoc! {"
 // spec: vm.machine.cut-pops-as-returns-pop
 #[test]
 fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
-    let _rebuilt = EveryFrameRebuilt::at_each_exit();
+    let _leaving = UncompiledCalleesLeave::at_each_call();
     let longest = |depth: i64| {
         let source = TO_A_DEPTH.replace("depth ::= 0", &format!("depth ::= {depth}"));
         // In baseline code throughout: a scope inlined on the way would

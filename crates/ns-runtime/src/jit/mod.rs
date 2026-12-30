@@ -2384,6 +2384,11 @@ pub(crate) struct JitState {
     /// its machine code, before its room is asked for (`resumed`).
     #[cfg(all(test, ns_jit))]
     before_resumption: Option<fn(&mut Mutator<'_>)>,
+    /// What a test runs wherever control comes back to a frame that stands in
+    /// machine code, which is made the interpreter's there if it says so:
+    /// before that and after it (`held::returned_into`).
+    #[cfg(all(test, ns_jit))]
+    rebuild_at_return: Option<held::RebuildAtReturn>,
     /// What a test runs on a frame an exit at a poll made the interpreter's,
     /// once the safepoint is served and before the frame may switch
     /// (`vm::after_safepoint`), and that frame until then.
@@ -2700,6 +2705,8 @@ impl JitState {
             installations: 0,
             #[cfg(all(test, ns_jit))]
             before_resumption: None,
+            #[cfg(all(test, ns_jit))]
+            rebuild_at_return: None,
             #[cfg(all(test, ns_jit))]
             after_poll_exit: None,
             #[cfg(all(test, ns_jit))]
@@ -3906,6 +3913,8 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             before_resumption: None,
             #[cfg(all(test, ns_jit))]
+            rebuild_at_return: None,
+            #[cfg(all(test, ns_jit))]
             after_poll_exit: None,
             #[cfg(all(test, ns_jit))]
             left_at_poll: None,
@@ -3975,10 +3984,13 @@ pub(crate) struct FrameLayout {
     /// frame: where the stack pointer of an architecture whose calls push
     /// stands while the body runs (`MacroAssembler::stand_at_extent`).
     pub(crate) extent: u32,
-    /// The first word of the raw area, past every register of the frame
-    /// and of the scopes inlined into it (`r[vm.machine.raw-area]`).
+    /// One past the last word of the interpreter's frames an exit writes in
+    /// this one's place (`Graph::rebuilt`), which may lie past the extent.
+    pub(crate) rebuilt: u32,
+    /// The first word of the area of the values' slots, past the arguments, the
+    /// return address and the receiver (`r[vm.machine.raw-area]`).
     pub(crate) raw_start: u32,
-    /// The words of the raw area; 0 for a body without one.
+    /// The words of that area; 0 for a body without one.
     pub(crate) raw_words: u16,
     /// Whether the arguments of every call end at the extent, as optimized
     /// code lays them; a frame of baseline code has them on the send's slots,
@@ -3988,6 +4000,13 @@ pub(crate) struct FrameLayout {
     /// runs; the rest of the header of a frame the run loop pushed waits beside
     /// the stack (`Heap::take_over`).
     pub(crate) kept: HeaderWords,
+    /// Where the frame's current class is found, if no word of it is that.
+    pub(crate) own_class: optimizing::graph::OwnClass,
+    /// Whether a frame whose registers a block may read holds every variable of
+    /// its body, and not those alone that blocks name: baseline code's, and
+    /// that of a copy compiled while a debugger has them all kept
+    /// (`SnapshotTree::root_named`).
+    pub(crate) holds_every_variable: bool,
 }
 
 impl FrameLayout {
@@ -3996,11 +4015,21 @@ impl FrameLayout {
     pub(crate) fn of_registers(extent: u32) -> FrameLayout {
         FrameLayout {
             extent,
+            rebuilt: extent,
             raw_start: extent,
             raw_words: 0,
             passes_at_the_end: false,
             kept: HeaderWords::ALL,
+            own_class: optimizing::graph::OwnClass::Held,
+            holds_every_variable: true,
         }
+    }
+
+    /// The words the stack must have room for from the frame's register 0 on:
+    /// for the frame, and for those an exit writes in its place, which nothing
+    /// can refuse.
+    pub(crate) fn room(self) -> u32 {
+        self.extent.max(self.rebuilt)
     }
 
     /// The register that register 0 of a callee taking `argument_count`
@@ -4021,8 +4050,8 @@ struct FrameEntry {
     /// One past the last word the entered code's frame reaches on the
     /// activation stack (`FrameLayout::extent`).
     end: StackPosition,
-    /// `FrameLayout::kept` of that code.
-    kept: HeaderWords,
+    /// The layout of that code's frame.
+    layout: FrameLayout,
 }
 
 impl FrameEntry {
@@ -4032,7 +4061,7 @@ impl FrameEntry {
         FrameEntry {
             entry,
             end,
-            kept: HeaderWords::ALL,
+            layout: FrameLayout::default(),
         }
     }
 }
@@ -4129,6 +4158,9 @@ pub(crate) struct OptimizedMetadata {
     /// descriptions say so themselves
     /// (`optimizing::description::RetainedRegisters`).
     pub(crate) notes_retained: bool,
+    /// The registers blocks share, which the code reads in the frame.
+    #[cfg(debug_assertions)]
+    pub(crate) shared: crate::bytecode::leftovers::SortedRanges,
 }
 
 #[cfg(ns_jit)]
@@ -7766,7 +7798,7 @@ fn recompilable(
     // As `optimize` customizes the copy for the key the request names.
     let customization = key.and_then(|key| {
         let application = current_class.and_then(|class| heap.class_application(class))?;
-        optimizing::snapshot::Customization::entered_at(key, &application)
+        optimizing::snapshot::Customization::entered_at(heap, key, &application)
     });
     Some(Recompilable {
         code,
@@ -8271,10 +8303,13 @@ fn optimize(
     // index holds, is compiled as the shared body is: its own-slot
     // instructions keep their templates, which find the base and check
     // the guard, and are right for any key.
-    let customization = key
-        .and_then(|key| optimizing::snapshot::Customization::entered_at(key, &*entered.upgrade()?));
+    let customization = key.and_then(|key| {
+        let entered = entered.upgrade()?;
+        optimizing::snapshot::Customization::entered_at(&mutator.heap, key, &entered)
+    });
     let started = std::time::Instant::now();
     let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
+    let role = baseline::BodyRole::of_code(code, method.is_some());
     let mut tree = optimizing::tree::SnapshotTree::take(
         code,
         &mut mutator.heap,
@@ -8285,6 +8320,9 @@ fn optimize(
     );
     if let Some(tree) = &mut tree {
         tree.root.arrivals = code.jit.arrivals.borrow().of_key(key);
+        if role == baseline::BodyRole::Factory {
+            tree.root.own_class = optimizing::graph::OwnClass::Receiver;
+        }
         optimizing::build::run_to_reached_loops(&mut tree.root, speculation);
     }
     let mut macro_assembler = macro_assembler::MacroAssembler::new(macro_assembler::Abi::host());
@@ -8308,7 +8346,6 @@ fn optimize(
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
     #[cfg(test)]
     macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Default::default));
-    let role = baseline::BodyRole::of_code(code, method.is_some());
     // What the copy inlined -- its scopes, type-case arms, eliminated
     // blocks and sites -- counted once it is installed.
     let mut inlined = (0_u64, 0_u64, 0_u64, 0_u64);
@@ -8337,6 +8374,7 @@ fn optimize(
             speculation,
         );
         let described = compiled.and_then(|mut optimized| {
+            optimized.layout.holds_every_variable = heap.keeps_every_variable();
             let metadata = optimized_metadata(heap, &mut optimized)?;
             Ok((optimized, metadata))
         });
@@ -8972,6 +9010,8 @@ fn optimized_metadata(
         by_address,
         scopes,
         notes_retained,
+        #[cfg(debug_assertions)]
+        shared: std::mem::take(&mut optimized.shared),
     }))
 }
 
@@ -9134,13 +9174,13 @@ pub(crate) fn entered(
             mutator.heap.machine_frame_fits(
                 Heap::register_base_position(register_base),
                 *chain,
-                layout.extent,
+                layout.room(),
             )
         })
         .map(|(entry, _, layout)| FrameEntry {
             entry,
             end: Heap::register_base_position(register_base).register(layout.extent),
-            kept: layout.kept,
+            layout,
         });
     let entry = optimized.or_else(|| {
         let entry = entry_of_frame(mutator, activation, code, feedback_base, 0)?;
@@ -9524,6 +9564,8 @@ const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
 struct OptimizedSwitch {
     physical: ActivationReference,
     entry: FrameEntry,
+    /// `FrameLayout::room` of the copy.
+    room: u32,
     inlined: u16,
     reified: bool,
 }
@@ -9621,6 +9663,7 @@ fn switched_into_optimized(
     let OptimizedSwitch {
         physical,
         entry,
+        room,
         inlined,
         reified,
     } = switch;
@@ -9666,6 +9709,9 @@ fn switched_into_optimized(
     }
     #[cfg(debug_assertions)]
     check_none_taken_in_is_waited_for(mutator, innermost, physical);
+    let registers = mutator.heap.activation_register_base(physical);
+    let registers = Heap::register_base_position(registers);
+    let end = (mutator.heap).copy_frames_beyond(registers, innermost, room);
     mutator.heap.fold_inlined_scopes(physical, inlined);
     let statistics = &mut mutator.jit.statistics;
     statistics.optimized_switches += 1;
@@ -9676,6 +9722,7 @@ fn switched_into_optimized(
         statistics.optimized_switches_reified += 1;
     }
     let register_base = mutator.heap.activation_register_base(physical);
+    let entry = FrameEntry { end, ..entry };
     // `at_back_edge` and `switch_refusal` found both stacks' room, and the
     // frame cannot start over at its first instruction, as
     // `run_machine_code` starts one without room.
@@ -9783,8 +9830,9 @@ fn switch_into_optimized(
                         entry: FrameEntry {
                             entry: CodeOffset(body.start + poll.entry),
                             end,
-                            kept: body.layout.kept,
+                            layout: body.layout,
                         },
+                        room: body.layout.room(),
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
                         reified,
@@ -9924,11 +9972,10 @@ fn switch_refusal<'gc>(
             return Some(OptimizedSwitchRefusal::ReceiverClass);
         }
     }
-    if !heap.machine_frame_fits_without(
-        physical_position,
-        (body.deepest_chain, body.layout.extent),
-        inlined,
-    ) {
+    // The words of the frames that enter are copied past the room the copy's
+    // needs, and read from there (`optimizing::metadata::head_restores`).
+    let room = body.layout.room() + heap.words_through(physical_position, chain[0]);
+    if !heap.machine_frame_fits_without(physical_position, (body.deepest_chain, room), inlined) {
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
     #[cfg(debug_assertions)]
@@ -10184,7 +10231,7 @@ fn enter_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
-    FrameEntry { entry, end, kept }: FrameEntry,
+    FrameEntry { entry, end, layout }: FrameEntry,
 ) -> Resumption {
     let Some(zone) = mutator.jit.zone.as_ref() else {
         panic!("internal: machine code is entered without a zone");
@@ -10205,8 +10252,8 @@ fn enter_machine_code(
     #[cfg(debug_assertions)]
     mutator.jit.verify_no_record();
     mutator.heap.note_entered_frame(activation);
-    if kept != HeaderWords::ALL {
-        mutator.heap.take_over(activation, kept);
+    if layout.kept != HeaderWords::ALL {
+        (mutator.heap).take_over(activation, layout.kept, layout.holds_every_variable);
     }
     let kind = enter_block(mutator, &code, entry_stub, &block);
     left_a_push(mutator, activation, &block, kind)

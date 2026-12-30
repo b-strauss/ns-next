@@ -19,8 +19,7 @@
 //! - a frame's push and pop, suspension, resumption, reification and
 //!   divorce, in `heap.rs`;
 //! - the activations a frame that enters optimized code takes in
-//!   (`Heap::fold_inlined_scopes`), and the view of the frame machine code's
-//!   divorce pops (`Heap::view_machine_frame`);
+//!   (`Heap::fold_inlined_scopes`);
 //! - an outer local's access, which goes to the captured frame and walks
 //!   nothing (`interpreter/locals.rs`);
 //! - the running activation, which the run loop holds
@@ -426,6 +425,16 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
+    /// The innermost scope of the frame that machine code called `above` from,
+    /// which was read and whose activation may have ended.
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    pub(crate) fn innermost_below(heap: &Heap<'gc>, above: PhysicalFrame) -> ScopeCursor<'gc> {
+        ScopeCursor {
+            scope: heap.innermost_read_below(above),
+            callee_delivers: true,
+        }
+    }
+
     /// The scope `running` names, which runs.
     pub(crate) fn running(heap: &Heap<'gc>, running: RunningScope) -> ScopeCursor<'gc> {
         ScopeCursor {
@@ -615,13 +624,25 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
-    /// Where the scope begins on the stack (`Heap::position_of`); `None` for a
-    /// suspended one.
+    /// Where the scope begins on the stack (`Heap::position_of`), or would as
+    /// the interpreter's frame; `None` for a suspended one.
+    #[cfg(test)]
     pub(crate) fn position(self, heap: &Heap<'gc>) -> Option<StackPosition> {
         match self.found_at(heap) {
             Where::Header(activation) => Some(heap.position_of(activation)),
             #[cfg(ns_jit)]
             Where::Read(scope) => Some(scope.position()),
+            Where::Object(_) => None,
+        }
+    }
+
+    /// Where the physical frame it runs in begins, above which every frame
+    /// further in lies; `None` for a suspended one.
+    pub(crate) fn frame_position(self, heap: &Heap<'gc>) -> Option<StackPosition> {
+        match self.found_at(heap) {
+            Where::Header(activation) => Some(heap.position_of(activation)),
+            #[cfg(ns_jit)]
+            Where::Read(scope) => Some(scope.frame_position()),
             Where::Object(_) => None,
         }
     }
@@ -1206,19 +1227,20 @@ impl<'gc> Heap<'gc> {
         })
     }
 
-    /// The stack frame `frame` is married to, as `frame_activation` finds
-    /// it, without minting a handle: the frame may be one machine code
-    /// pushed, whose header its call has not written whole, which no handle
-    /// may name before an exit or its divorce writes it
-    /// (`write_machine_frame`).
-    /// The cut looks for it among the compiled frames it walks
-    /// (`jit::cut`).
+    /// The stack frame `frame` is married to, as `frame_activation` finds it,
+    /// without minting a handle: the frame may be one machine code pushed,
+    /// whose header its call has not written whole, which no handle may name
+    /// before an exit or its divorce writes it (`write_machine_frame`). `None`
+    /// of a scope a compiled frame inlined, whose frame is another's. The cut
+    /// looks for it among the compiled frames it walks (`jit::cut`).
     #[cfg(ns_jit)]
     pub(crate) fn married_physical_frame(
         &self,
         frame: FrameReference<'gc>,
     ) -> Option<PhysicalFrame> {
-        self.married_offset(frame).map(PhysicalFrame::of_header)
+        self.married_offset(frame)
+            .filter(|_| !self.is_inlined(frame))
+            .map(PhysicalFrame::of_header)
     }
 }
 
