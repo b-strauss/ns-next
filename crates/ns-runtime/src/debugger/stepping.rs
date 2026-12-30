@@ -2585,6 +2585,14 @@ fn start<'gc>(
 /// copy of the body, so that the step sees the frame on top before it pushes
 /// anything, which may lie where a frame that was there did. The flood sees to
 /// that in a body with metadata.
+///
+/// The case is a method that sends `pass` where no handler is left, stopped for
+/// that exception: a loop in the exception's `defaultAction` goes back into a copy
+/// of the method that inlined all between them, which returns into the method
+/// without a safepoint and goes on to what the method sends next, inlined too, so
+/// that the step runs past it. The handler search always stands between the two, a frame of its own
+/// (`r[vm.machine.observed-never-inlined]`), so that only a test compiles such a
+/// copy (`plan::INLINES_THE_HANDLER_SEARCH`); the step does not rely on it.
 fn see_return_to<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>, frame: Holder) {
     let (code, after) = (scope.code(&mutator.heap), index_of(mutator, scope) + 1);
     if after < code.instruction_count() {

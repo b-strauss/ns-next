@@ -9247,3 +9247,180 @@ fn a_dropped_word_leaves_a_value_s_facts_to_the_words_still_held() {
         assert_eq!(failed, expected, "{value:?} {words:x?}");
     }
 }
+
+/// A step into beside a copy that holds the stepping frame and frames above it.
+mod steps_beside_a_shared_copy {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::{MethodSide, StressMode, a_stress_mode_is_on, expect_ok, indoc};
+    use crate::image::{ModuleSource, load, snapshot};
+    use crate::jit::optimizing::plan::INLINES_THE_HANDLER_SEARCH;
+    use crate::modules::ModuleIdentity;
+    use crate::{Command, DebugRemote, Event, Interpreter, Lowering, StopReason, Symbol};
+
+    /// `passOn:` passes an exception no other handler takes, whose default
+    /// action loops and answers. `cold` runs it without one.
+    const PASSING: &str = indoc! {"
+        class Passing = Object new () (
+          class Passed = Exception new () (
+            public defaultAction = (
+              | index ::= 0. |
+              [index < 3] whileTrue: [index:: index + 1].
+              ^index
+            )
+          )
+          note = (
+            | noted ::= 1. |
+            noted:: noted + 3.
+            ^noted
+          )
+          passOn: exception = (
+            exception isNil ifTrue: [^0].
+            ^exception pass + self note
+          )
+          public run = (
+            ^[Passed new signal] on: Passed do: [:exception | ^self passOn: exception]
+          )
+          public cold = (
+            ^self passOn: nil
+          )
+        ) : ()
+    "};
+
+    fn set_exception_breakpoints(remote: &DebugRemote, uncaught: bool) {
+        remote.send(Command::SetExceptionBreakpoints {
+            uncaught,
+            caught: false,
+            halt: false,
+            classes: Vec::new(),
+        });
+    }
+
+    /// The next event of `remote` that `is_awaited` takes.
+    fn event(remote: &DebugRemote, is_awaited: impl Fn(&Event) -> bool) -> Event {
+        loop {
+            match remote.next_event(Duration::from_secs(10)) {
+                Some(event) if is_awaited(&event) => return event,
+                Some(_) => {}
+                None => panic!("the awaited event never came"),
+            }
+        }
+    }
+
+    /// The name of the first frame the stopped program shows.
+    fn first_shown(remote: &DebugRemote) -> String {
+        remote.send(Command::WHOLE_STACK);
+        let answer = event(remote, |event| matches!(event, Event::StackTrace { .. }));
+        let Event::StackTrace { frames, .. } = answer else {
+            unreachable!("only a stack trace was awaited");
+        };
+        let shown = frames.into_iter().find(|frame| !frame.hidden);
+        shown.expect("a frame is shown").name
+    }
+
+    /// `PASSING`'s instance loaded from an image without its source, so that no
+    /// body of its has metadata.
+    fn without_source() -> (Interpreter, crate::Root) {
+        let module = ns_syntax::parse(PASSING).expect("parse");
+        let origin = crate::SourceOrigin::File("passing.ns".into());
+        let resolved = crate::resolve(module, PASSING.into(), origin)
+            .unwrap_or_else(|_| panic!("the module resolves"));
+        let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        let class = interpreter.load_module(&resolved);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let identity = ModuleIdentity::undeclared("passing.ns", "Passing");
+        let bytes = interpreter
+            .enter(|mutator| {
+                let class = mutator.fetch(&class).as_object().expect("the module class");
+                let modules = [ModuleSource {
+                    class,
+                    identity: &identity,
+                    with_source: false,
+                }];
+                snapshot(mutator, &modules, &[mutator.fetch(&instance)])
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut image = load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        (image.interpreter, image.roots.remove(0))
+    }
+
+    /// Steps into from the stop `remote` waits for, and answers the frames shown
+    /// at both.
+    fn stepped_into(remote: &DebugRemote) -> [String; 2] {
+        let is_stop = |event: &Event| matches!(event, Event::Stopped { .. });
+        event(remote, is_stop);
+        let stopped = first_shown(remote);
+        set_exception_breakpoints(remote, false);
+        remote.send(Command::StepInto);
+        let Event::Stopped { reason, .. } = event(remote, is_stop) else {
+            unreachable!("only a stop was awaited");
+        };
+        assert!(matches!(reason, StopReason::Step), "{reason:?}");
+        [stopped, first_shown(remote)]
+    }
+
+    /// The copy of `passOn:` holds the method, `pass`, the handler search and the
+    /// default action, whose loop goes back into it while the step waits for a
+    /// push: the return to `passOn:` meets no safepoint, and the step stops in
+    /// what `passOn:` sends next all the same, in a body without metadata too.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_step_into_stops_in_what_its_frame_sends_after_a_return_inside_one_copy() {
+        INLINES_THE_HANDLER_SEARCH.set(true);
+        let (mut interpreter, instance) = without_source();
+        interpreter.set_jit_enabled(true);
+        let remote = interpreter.attach_debugger();
+        set_exception_breakpoints(&remote, false);
+        let send = |interpreter: &mut Interpreter, selector: &str| {
+            let sent = interpreter.send(&instance, Symbol::intern(selector), &[]);
+            let answer = expect_ok(sent, selector);
+            interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer())
+        };
+        for _ in 0..5 {
+            assert_eq!(send(&mut interpreter, "run"), Some(7));
+        }
+        // `passOn:` alone gets a copy, so that none of what it inlined has one
+        // the loop would enter first.
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        for _ in 0..5 {
+            assert_eq!(send(&mut interpreter, "cold"), Some(0));
+        }
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        set_exception_breakpoints(&remote, true);
+        if !a_stress_mode_is_on() {
+            let class = interpreter.enter(|mutator| {
+                let instance = mutator.fetch(&instance);
+                mutator.stash(crate::Value::object(mutator.class_of(instance)))
+            });
+            // `pass`, the search, its test of a handler and the default action.
+            let method = Symbol::intern("passOn:");
+            let inlined = interpreter.jit_inlined_bodies(&class, MethodSide::Instance, method);
+            assert!(inlined >= 4, "{inlined}");
+        }
+        let finished = Arc::new(AtomicBool::new(false));
+        let agent = std::thread::spawn({
+            let finished = Arc::clone(&finished);
+            move || {
+                let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    stepped_into(&remote)
+                }));
+                // Lets the run end whatever came of the step.
+                while !finished.load(Ordering::SeqCst) {
+                    remote.send(Command::Continue);
+                    remote.next_event(Duration::from_millis(10));
+                }
+                caught
+            }
+        });
+        let answer = send(&mut interpreter, "run");
+        finished.store(true, Ordering::SeqCst);
+        let stood = agent
+            .join()
+            .expect("the agent's thread")
+            .unwrap_or_else(|failure| std::panic::resume_unwind(failure));
+        assert_eq!(stood, ["Passing>>passOn:", "Passing>>note"]);
+        assert_eq!(answer, Some(7));
+    }
+}

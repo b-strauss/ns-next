@@ -115,7 +115,30 @@ pub(crate) struct Limits {
     pub(crate) inline_blocks: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Has every compile of this thread inline the handler search, which
+    /// `is_observed` keeps a frame of its own and which weighs more than
+    /// `METHOD_LIMIT`: for a test of a copy that holds both a method and the
+    /// default action of an exception it passes, which no program compiles.
+    pub(crate) static INLINES_THE_HANDLER_SEARCH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 impl Limits {
+    /// The limits every compile plans under: `STANDARD`, but for a test's
+    /// `INLINES_THE_HANDLER_SEARCH`.
+    pub(crate) fn of_a_compile() -> Limits {
+        #[cfg(test)]
+        if INLINES_THE_HANDLER_SEARCH.get() {
+            return Limits {
+                method: 10 * METHOD_LIMIT,
+                ..Limits::STANDARD
+            };
+        }
+        Limits::STANDARD
+    }
+
     pub(crate) const STANDARD: Limits = Limits {
         method: METHOD_LIMIT,
         block: BLOCK_LIMIT,
@@ -504,10 +527,10 @@ pub(crate) enum BlockPlan {
     Created,
 }
 
-/// The plan of `tree` under the standard limits, for a copy that
+/// The plan of `tree` under the limits of a compile, for a copy that
 /// speculates as `speculation` says.
 pub(crate) fn plan(tree: &SnapshotTree, speculation: Speculation) -> InliningPlan {
-    plan_with(tree, &Limits::STANDARD, speculation)
+    plan_with(tree, &Limits::of_a_compile(), speculation)
 }
 
 /// The plan of `tree` under `limits` (the module's comment). A copy that
@@ -1032,6 +1055,10 @@ fn program_counter_u32(program_counter: usize) -> u32 {
 /// `signal` and the handler search do; the exception machinery stops at
 /// such an activation, so it stays a frame of its own.
 fn is_observed(snapshot: &Snapshot) -> bool {
+    #[cfg(test)]
+    if INLINES_THE_HANDLER_SEARCH.get() {
+        return snapshot.facts.unwind_marker;
+    }
     snapshot.facts.unwind_marker
         || snapshot.instructions.iter().any(|instruction| {
             matches!(

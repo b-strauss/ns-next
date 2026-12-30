@@ -7876,7 +7876,7 @@ fn inlines(
         &mutator.caches,
         candidate.feedback_base,
         candidate.customization,
-        &optimizing::plan::Limits::STANDARD,
+        &optimizing::plan::Limits::of_a_compile(),
     );
     // A body no compile takes inlines nothing.
     let Some(tree) = tree else {
@@ -8281,7 +8281,7 @@ fn optimize(
         &mutator.caches,
         feedback_base,
         customization,
-        &optimizing::plan::Limits::STANDARD,
+        &optimizing::plan::Limits::of_a_compile(),
     );
     if let Some(tree) = &mut tree {
         tree.root.arrivals = code.jit.arrivals.borrow().of_key(key);
