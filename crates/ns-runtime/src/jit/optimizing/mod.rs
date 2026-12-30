@@ -1461,7 +1461,7 @@ fn bodies_of(
 mod tests {
     #[cfg(debug_assertions)]
     use crate::StressMode;
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::allocate::Move;
     use super::graph::Node;
@@ -1671,6 +1671,59 @@ mod tests {
         );
         assert!(!entries.is_empty(), "a poll holds such a Float64");
         assert!(entries.iter().all(|entered| *entered), "{entries:?}");
+    }
+
+    /// A conditional inside a block split at its fallback paths makes the
+    /// block's vector where its receiver was no Boolean and jumps into the
+    /// block's second copy, whose first send is the one that path runs
+    /// (`docs/design/execution.md`, "Splitting a block at its fallback paths").
+    /// One that never ran is a trap before the vector is made, and its copy of
+    /// the block no code; one that ran is built.
+    // spec: vm.machine.fallback-closure-as-interpreter
+    #[test]
+    fn a_split_block_s_fallback_that_never_ran_is_a_trap() {
+        use super::snapshot::SnapshotInstruction;
+
+        let program = |receiver: &str| {
+            formatdoc! {"
+                class Splitting = Object new (| runner = Runner new. yes = true. |) (
+                  class Runner = Object new () (
+                    public ifTrue: block = ( ^block value )
+                  )
+                  public run = (
+                    | turn ::= 0. sum ::= 0. |
+                    [turn < 20] whileTrue: [
+                      | held ::= turn. |
+                      {receiver} ifTrue: [held:: held + 1].
+                      sum:: sum + held.
+                      turn:: turn + 1.
+                    ].
+                    ^sum
+                  )
+                )
+            "}
+        };
+        let vectors = |receiver: &str| {
+            let tree = super::tree_of_run(&program(receiver), "run");
+            let made = (tree.root.instructions.iter())
+                .filter(|each| matches!(each, SnapshotInstruction::MakeVector { .. }))
+                .count();
+            assert_eq!(made, 1, "the fallback path makes the split block's vector");
+            let plan = super::plan::plan(&tree, super::Speculation::Traps);
+            let graph = super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps)
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+            (graph.blocks.iter())
+                .flat_map(|block| &block.nodes)
+                .filter(|node| {
+                    let Node::Frame { instruction, .. } = node else {
+                        return false;
+                    };
+                    matches!(instruction, SnapshotInstruction::MakeVector { .. })
+                })
+                .count()
+        };
+        assert_eq!(vectors("yes"), 0);
+        assert_eq!(vectors("(turn = 9 ifTrue: [runner] ifFalse: [true])"), 1);
     }
 
     /// Every byte of a copy that depends on the feedback

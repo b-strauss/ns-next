@@ -892,6 +892,7 @@ ns-cli::bin/ns-next debug::sources::tests::a_text_asked_at_a_stop_is_current_for
 ns-cli::bin/ns-next debug::sources::tests::two_versions_of_a_file_less_module_are_not_named_by_their_name
 ns-cli::bin/ns-next debug::stepping::tests::a_step_by_line_goes_on_only_in_its_activation_on_its_line
 ns-cli::bin/ns-next debug::stepping::tests::a_step_goes_by_line_unless_asked_otherwise
+ns-cli::bin/ns-next debug::stopped::tests::a_page_of_frames_is_asked_for_once_and_alone
 ns-cli::bin/ns-next debug::stopped::tests::a_value_keeps_one_value_reference_per_stop
 ns-cli::bin/ns-next debug::wire::tests::wire_reads_a_header_in_any_case_and_with_other_fields
 ns-cli::bin/ns-next debug::wire::tests::wire_refuses_a_length_above_the_bound_before_reading_it
@@ -1378,6 +1379,8 @@ ns-runtime jit::optimizing::description::tests::records_of_one_hash_are_told_apa
 ns-runtime jit::optimizing::graph::tests::a_callee_s_dead_arguments_are_joined_within_what_both_hold
 ns-runtime jit::optimizing::graph::tests::a_node_stays_the_size_the_optimizer_was_measured_at
 ns-runtime jit::optimizing::internal_failures::tests::a_failed_check_of_a_guarded_compile_is_a_refusal_naming_it
+ns-runtime jit::optimizing::liveness::tests::loops_into_another_beside_its_head_take_steps_in_proportion_to_them
+ns-runtime jit::optimizing::liveness::tests::the_intervals_of_values_no_point_names_are_the_reference_computation_s
 ns-runtime jit::optimizing::plan::tests::every_leaf_the_plan_inlines_the_graph_expresses
 ns-runtime jit::optimizing::represent::tests::a_conversion_of_a_float_goes
 ns-runtime jit::optimizing::represent::tests::a_phi_a_pass_relied_on_stays_a_float
@@ -1388,7 +1391,10 @@ ns-runtime jit::optimizing::represent::tests::a_type_case_on_a_float64_folds_to_
 ns-runtime jit::optimizing::represent::tests::a_type_case_whose_float_arm_lies_behind_it_is_kept
 ns-runtime jit::optimizing::represent::tests::a_way_into_a_loop_that_branches_elsewhere_converts_in_a_block_of_its_own
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_crosses_threads
-ns-runtime jit::optimizing::snapshot::tests::the_fallback_site_is_the_first_send_before_any_jump
+ns-runtime jit::optimizing::tests::a_frame_whose_calls_arguments_end_past_the_last_word_is_refused
+ns-runtime jit::optimizing::tries::tests::the_bindings_are_those_a_map_of_their_registers_holds
+ns-runtime jit::optimizing::tries::tests::the_sets_are_those_a_tree_of_their_values_holds
+ns-runtime jit::optimizing::tries::tests::what_two_sets_share_costs_nothing
 ns-runtime jit::optimizing::verify::tests::a_cached_word_of_another_value_is_refused
 ns-runtime jit::optimizing::verify::tests::a_float64_in_a_float_free_graph_is_refused
 ns-runtime jit::optimizing::verify::tests::a_float64_read_as_a_tagged_word_is_refused
@@ -1563,6 +1569,7 @@ ns-runtime::debugger a_mark_past_index_99_is_read
 ns-runtime::element_access an_element_access_answers_what_it_was_made_of
 ns-runtime::frame_walk_split only_the_walk_compares_stack_offsets
 ns-runtime::frame_walk_split the_scan_finds_a_comparison_but_not_prose_or_an_equality
+ns-runtime::generated_programs a_line_is_alike_but_for_a_resolved_future
 ns-runtime::image a_backwards_source_span_is_a_decode_error_not_a_panic
 ns-runtime::image a_bad_magic_is_rejected
 ns-runtime::image a_clause_body_count_past_the_rows_clauses_is_refused_as_it_is_read
@@ -2735,6 +2742,12 @@ xtask::bin/xtask runtime_paths::tests::every_crate_ns_next_is_built_from_is_list
 xtask::bin/xtask runtime_paths::tests::every_line_is_its_own_trimmed_form
 xtask::bin/xtask runtime_paths::tests::the_analyzer_and_the_plugin_are_not_listed
 xtask::bin/xtask runtime_paths::tests::what_the_gates_run_is_listed
+xtask::bin/xtask runtime_programs::tests::a_call_runs_what_its_variables_name_and_else_fresh_programs
+xtask::bin/xtask runtime_programs::tests::a_nights_platforms_run_programs_of_their_own
+xtask::bin/xtask runtime_programs::tests::a_program_that_failed_or_whose_process_died_is_named
+xtask::bin/xtask runtime_programs::tests::the_checks_read_these_variables_and_have_this_prefix
+xtask::bin/xtask runtime_programs::tests::the_line_a_call_prints_repeats_it
+xtask::bin/xtask runtime_programs::tests::two_builds_share_the_programs_and_repeat_none
 xtask::bin/xtask spec::invariants::tests::a_detector_naming_no_rule_is_refused
 xtask::bin/xtask spec::invariants::tests::a_detector_naming_no_vm_rule_is_refused
 xtask::bin/xtask spec::invariants::tests::a_detector_row_names_a_mode_or_a_run
@@ -2860,6 +2873,7 @@ xtask::bin/xtask tests::the_lean_group_builds_the_proofs_checks_their_axioms_and
 xtask::bin/xtask tests::the_lean_sources_group_leaves_out_the_long_and_the_generated_inputs_alone
 xtask::bin/xtask tests::the_local_commit_group_chooses_from_the_whole_one
 xtask::bin/xtask tests::the_local_suite_builds_and_is_refused_from_an_archive
+xtask::bin/xtask tests::the_nightly_workflow_runs_generated_programs_on_every_platform
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_workflows_run_every_run
@@ -4583,6 +4597,7 @@ ns-runtime jit::cross_assembly_tests::an_initializer_call_has_no_jump_beside_it
 ns-runtime jit::cross_assembly_tests::annotating_changes_no_byte
 ns-runtime jit::cross_assembly_tests::every_golden_body_compiles_for_aapcs64
 ns-runtime jit::cross_assembly_tests::every_stub_assembles_for_aapcs64
+ns-runtime jit::cross_assembly_tests::nothing_a_call_reaches_names_a_register_an_operand_may_lie_in
 ns-runtime jit::floats::tests::a_float_boxed_with_eden_full_declines_having_written_nothing
 ns-runtime jit::floats::tests::a_float_operation_on_raw_doubles_answers_what_it_answers_on_words
 ns-runtime jit::floats::tests::a_raw_float_answer_never_declines_for_a_full_eden
@@ -4643,6 +4658,7 @@ ns-runtime jit::optimizing::emit::tests::a_result_known_to_be_a_small_integer_is
 ns-runtime jit::optimizing::emit::tests::a_send_never_executed_traps_with_its_arguments_described
 ns-runtime jit::optimizing::emit::tests::a_speculating_body_assembles_under_every_abi
 ns-runtime jit::optimizing::emit::tests::a_taken_fallback_is_sent_at_its_own_program_counter_without_the_fast_path
+ns-runtime jit::optimizing::emit::tests::an_argument_is_stored_once_where_its_callee_reads_it
 ns-runtime jit::optimizing::emit::tests::an_inlined_class_of_an_immediate_reads_the_machine_words
 ns-runtime jit::optimizing::emit::tests::an_inlined_float_arm_answers_and_traps_at_its_send
 ns-runtime jit::optimizing::emit::tests::an_inlined_integer_arm_answers_and_traps_at_its_send
@@ -5144,6 +5160,7 @@ ns-runtime jit::optimizing::build::tests::the_fast_path_and_its_fallback_meet_in
 ns-runtime jit::optimizing::build::tests::unreachable_code_is_not_built
 ns-runtime jit::optimizing::liveness::tests::a_value_lives_from_its_definition_to_its_last_use
 ns-runtime jit::optimizing::liveness::tests::a_value_only_a_description_names_lives_to_its_call_and_no_further
+ns-runtime jit::optimizing::liveness::tests::the_intervals_of_irregular_jumps_are_the_reference_computation_s
 ns-runtime jit::optimizing::liveness::tests::the_live_values_of_a_long_body_take_steps_in_proportion_to_it
 ns-runtime jit::optimizing::snapshot::tests::the_list_holds_every_instruction_once
 ns-runtime jit::optimizing::snapshot::tests::the_two_ways_to_a_call_s_slots_agree
@@ -5258,6 +5275,7 @@ ns-runtime heap::tests::a_frame_object_has_ten_fields_whatever_its_method
 ns-runtime heap::tests::a_frame_of_a_body_whose_arguments_fill_the_ceiling_holds_its_arguments_alone
 ns-runtime heap::tests::a_frame_s_record_is_the_same_wherever_its_registers_are
 ns-runtime heap::tests::a_freed_row_is_never_answered_from_the_cache
+ns-runtime heap::tests::a_header_taken_over_is_moved_and_given_back
 ns-runtime heap::tests::a_married_frame_is_copied_and_its_entry_follows_it
 ns-runtime heap::tests::a_married_frame_reads_and_writes_the_live_registers
 ns-runtime heap::tests::a_married_frame_survives_a_collection_and_reads_its_live_registers
@@ -5334,6 +5352,7 @@ ns-runtime heap::tests::the_depth_count_is_a_machine_word
 ns-runtime heap::tests::the_divorce_into_a_tenured_frame_keeps_its_young_registers
 ns-runtime heap::tests::the_forward_rewrites_a_register_off_the_stack
 ns-runtime heap::tests::the_ordinary_end_follows_growth
+ns-runtime heap::tests::the_return_of_a_frame_taken_over_ends_its_object
 ns-runtime heap::tests::two_heaps_holding_one_body_each_get_their_own_id
 ns-runtime heap::walk::tests::a_cursor_answers_where_each_register_lies
 ns-runtime heap::walk::tests::a_run_s_frames_lie_above_its_floor
@@ -5342,6 +5361,7 @@ ns-runtime interpreter::inline_cache::tests::a_family_keeps_the_range_it_was_fir
 ns-runtime interpreter::inline_cache::tests::a_family_nothing_runs_gives_its_range_back
 ns-runtime interpreter::inline_cache::tests::a_family_without_sends_takes_no_room
 ns-runtime interpreter::inline_cache::tests::a_fresh_range_is_appended
+ns-runtime jit::optimizing::allocate::tests::a_body_of_irregular_jumps_is_allocated
 ns-runtime jit::optimizing::allocate::tests::a_loop_counter_stays_in_a_register_across_the_loop
 ns-runtime jit::optimizing::allocate::tests::a_loop_head_s_entry_leaves_a_dead_register_as_it_stands
 ns-runtime jit::optimizing::allocate::tests::a_loop_head_s_entry_that_brings_a_value_wrong_is_refused
@@ -5722,10 +5742,13 @@ ns-runtime interpreter::inline_cache::tests::a_slot_level_verification_answers_i
 ns-runtime interpreter::inline_cache::tests::no_slot_level_verification_is_recorded_or_answered_for_no_guard
 ns-runtime jit::macro_assembler::encoding_tests::every_float_register_but_the_scratch_ones_is_allocatable_the_preserved_last
 ns-runtime jit::macro_assembler::encoding_tests::float_scratch_registers_are_volatile_under_every_convention
+ns-runtime jit::macro_assembler::encoding_tests::no_role_is_played_in_a_register_an_operand_may_lie_in
 ns-runtime jit::macro_assembler::encoding_tests::the_aapcs64_roles_alias_as_x64_s_do
 ns-runtime jit::macro_assembler::encoding_tests::the_allocatable_registers_take_no_fixed_role_and_the_survivors_come_first
 ns-runtime jit::macro_assembler::encoding_tests::the_integer_temporaries_hold_no_value_and_no_pinned_role
 ns-runtime jit::optimizing::represent::tests::a_merge_a_fold_leaves_one_way_in_keeps_no_phi
+ns-runtime jit::optimizing::snapshot::tests::the_fallback_site_is_the_first_send_of_the_way
+ns-runtime jit::optimizing::snapshot::tests::the_walk_ends_on_a_jump_back
 ns-runtime jit::tests::the_jit_is_available_on_its_architectures
 ns-tooling processor::tests::a_processor_with_every_feature_is_not_refused
 ns-tooling processor::tests::the_build_machine_has_every_feature_the_binary_requires

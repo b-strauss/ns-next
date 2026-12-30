@@ -44,7 +44,7 @@ use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::build::{CompiledWay, compiled_ways};
-use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction};
+use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction, WayOn, first_sends};
 use super::tree::{CalleeFacts, ReceiverFacts, SnapshotTree};
 
 /// The weight of an instruction that is no send, closure or non-local
@@ -270,29 +270,60 @@ pub(crate) fn never_run_consumer(
 }
 
 /// For each instruction, whether it lies on a fast path's fallback: an
-/// `IntegerBinary`'s send at its target, and a `JumpIfNotBoolean`'s way
-/// from its target up to the first send, both before any jump.
+/// `IntegerBinary`'s send at its target, and a `JumpIfNotBoolean`'s way from
+/// its target up to the first send, across the jumps on that it takes
+/// (`snapshot::first_sends`). Two passes over the body, however many paths share
+/// an end.
 fn fallback_instructions(instructions: &[SnapshotInstruction]) -> Vec<bool> {
+    let first_sends = first_sends(instructions, way_on);
     let mut fallback = vec![false; instructions.len()];
+    // The instructions a conditional's not-Boolean way comes to.
+    let mut on_the_way = vec![false; instructions.len()];
     for instruction in instructions {
-        let (target, whole_way) = match instruction {
-            SnapshotInstruction::IntegerBinary { target, .. } => (*target, false),
-            SnapshotInstruction::JumpIfNotBoolean { target, .. } => (*target, true),
-            _ => continue,
+        match instruction {
+            SnapshotInstruction::IntegerBinary { target, .. } => {
+                if let Some(send) = first_sends.get(*target as usize).copied().flatten() {
+                    fallback[send as usize] = true;
+                }
+            }
+            SnapshotInstruction::JumpIfNotBoolean { target, .. } => {
+                if let Some(reached) = on_the_way.get_mut(*target as usize) {
+                    *reached = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    for index in 0..instructions.len() {
+        if !on_the_way[index] {
+            continue;
+        }
+        fallback[index] = true;
+        let next = match way_on(&instructions[index]) {
+            WayOn::Next => index + 1,
+            WayOn::Jumps(target) => target as usize,
+            WayOn::Sends | WayOn::Ends => continue,
         };
-        let mut index = target as usize;
-        while let Some(next) = instructions.get(index) {
-            let send = is_call_site(next);
-            if send || whole_way {
-                fallback[index] = true;
-            }
-            if send || next.jump_target().is_some() || !next.falls_through() {
-                break;
-            }
-            index += 1;
+        if next > index
+            && let Some(reached) = on_the_way.get_mut(next)
+        {
+            *reached = true;
         }
     }
     fallback
+}
+
+/// Where control goes on from `instruction` (`snapshot::first_sends`).
+fn way_on(instruction: &SnapshotInstruction) -> WayOn {
+    if is_call_site(instruction) {
+        WayOn::Sends
+    } else if let SnapshotInstruction::Jump { target } = instruction {
+        WayOn::Jumps(*target)
+    } else if instruction.jump_target().is_none() && instruction.falls_through() {
+        WayOn::Next
+    } else {
+        WayOn::Ends
+    }
 }
 
 /// Whether `instruction` is a send through a cache: one with a call site.

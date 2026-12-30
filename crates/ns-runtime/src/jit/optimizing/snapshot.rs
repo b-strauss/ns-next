@@ -1319,7 +1319,7 @@ pub(crate) struct Snapshot {
     /// For each instruction, the site a speculation of it rests on: a
     /// send's own, an `IntegerBinary`'s fallback send's and a
     /// `JumpIfNotBoolean`'s first send at its not-Boolean target
-    /// (`fallback_site`) -- the send that runs where the speculation
+    /// (`first_sends`) -- the send that runs where the speculation
     /// fails, so that the site's executed bit says whether a send there
     /// ever filled its cache, which one that ran unrecorded did not
     /// (`SiteFacts` says which), and its trapped bit whether a
@@ -1774,14 +1774,27 @@ impl Snapshot {
         caches: &InlineCaches,
         feedback_base: FeedbackBase,
     ) -> Vec<Option<SiteFacts>> {
+        let first_sends = first_sends(instructions, |instruction| {
+            if instruction.call_site().is_some() {
+                WayOn::Sends
+            } else if let Instruction::Jump { target } = instruction {
+                WayOn::Jumps(*target)
+            } else if jump_target(instruction).is_none() && falls_through(instruction) {
+                WayOn::Next
+            } else {
+                WayOn::Ends
+            }
+        });
+        let fallback_site = |target: u32| {
+            let send = (*first_sends.get(target as usize)?)?;
+            Some(instructions[send as usize].call_site()?.number)
+        };
         instructions
             .iter()
             .map(|instruction| {
                 let site = match instruction {
                     Instruction::IntegerBinary { target, .. }
-                    | Instruction::JumpIfNotBoolean { target, .. } => {
-                        Self::fallback_site(instructions, *target)
-                    }
+                    | Instruction::JumpIfNotBoolean { target, .. } => fallback_site(*target),
                     _ => instruction.call_site().map(|site| site.number),
                 }?;
                 let recorded = site < family_size;
@@ -1797,23 +1810,45 @@ impl Snapshot {
             })
             .collect()
     }
+}
 
-    /// The call site of the first send at or after `target`, before any
-    /// instruction that jumps or ends the path: the send a fallback path
-    /// runs -- an `IntegerBinary`'s at its target, a conditional's past
-    /// the closures and moves its not-Boolean path lowers first.
-    pub(crate) fn fallback_site(instructions: &[Instruction], target: u32) -> Option<u32> {
-        let start = usize::try_from(target).ok()?;
-        for instruction in instructions.get(start..)? {
-            if let Some(site) = instruction.call_site() {
-                return Some(site.number);
-            }
-            if jump_target(instruction).is_some() || !falls_through(instruction) {
-                return None;
-            }
-        }
-        None
+/// Where control goes on from an instruction, as a way with one end is followed
+/// (`first_sends`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WayOn {
+    /// It is a send with a call site.
+    Sends,
+    /// To the next instruction alone.
+    Next,
+    /// To this one alone.
+    Jumps(u32),
+    /// Nowhere, or to one of several.
+    Ends,
+}
+
+/// For each of `instructions`, the first send the way from it on runs whatever
+/// it finds, itself included, as an index: what a fallback path runs -- an
+/// `IntegerBinary`'s at its target, a conditional's past the closures and moves
+/// its not-Boolean path lowers first, and, where the path makes the vector of a
+/// block split at it, past the jump into the block's second copy. `None` where
+/// the way branches, ends or jumps back before it. One pass from the last
+/// instruction, whatever the number of paths that share an end.
+pub(crate) fn first_sends<I>(instructions: &[I], way_on: impl Fn(&I) -> WayOn) -> Vec<Option<u32>> {
+    let mut first = vec![None; instructions.len()];
+    for (index, instruction) in instructions.iter().enumerate().rev() {
+        let after = |target: usize| {
+            (target > index)
+                .then(|| first.get(target).copied().flatten())
+                .flatten()
+        };
+        first[index] = match way_on(instruction) {
+            WayOn::Sends => u32::try_from(index).ok(),
+            WayOn::Next => after(index + 1),
+            WayOn::Jumps(target) => after(target as usize),
+            WayOn::Ends => None,
+        };
     }
+    first
 }
 
 #[cfg(test)]
@@ -2064,17 +2099,46 @@ mod tests {
         });
     }
 
-    /// The fallback's send is the first at or after the target; a jump,
-    /// a branch or a return before any send leaves it without one.
+    /// The site a conditional whose not-Boolean path begins at `target` of
+    /// `instructions` rests on, the conditional appended to them.
+    fn fallback_site(instructions: &[Instruction], target: u32) -> Option<u32> {
+        let mut instructions = instructions.to_vec();
+        instructions.push(Instruction::JumpIfNotBoolean {
+            register: 17,
+            target,
+        });
+        let caches = crate::interpreter::inline_cache::InlineCaches::new();
+        let sites = Snapshot::sites_of(&instructions, 0, &caches, FeedbackBase::NOT_ASSIGNED);
+        sites.last().copied().flatten().map(|facts| facts.site)
+    }
+
+    /// The fallback's send is the first the way from the target runs; a branch
+    /// or a return before any send leaves it without one.
+    // spec: vm.machine.fallback-closure-as-interpreter
     #[test]
-    fn the_fallback_site_is_the_first_send_before_any_jump() {
+    fn the_fallback_site_is_the_first_send_of_the_way() {
         let instructions = a_body_of_three_speculations();
-        assert_eq!(Snapshot::fallback_site(&instructions, 9), Some(2));
-        assert_eq!(Snapshot::fallback_site(&instructions, 4), Some(1));
-        assert_eq!(Snapshot::fallback_site(&instructions, 2), None);
-        assert_eq!(Snapshot::fallback_site(&instructions, 7), None);
-        assert_eq!(Snapshot::fallback_site(&instructions, 11), None);
-        assert_eq!(Snapshot::fallback_site(&instructions, 12), None);
+        assert_eq!(fallback_site(&instructions, 9), Some(2));
+        assert_eq!(fallback_site(&instructions, 4), Some(1));
+        assert_eq!(fallback_site(&instructions, 2), None);
+        assert_eq!(fallback_site(&instructions, 7), None);
+        assert_eq!(fallback_site(&instructions, 11), None);
+        assert_eq!(fallback_site(&instructions, 12), None);
+        assert_eq!(fallback_site(&instructions, 40), None);
+        // A jump on is followed.
+        let mut jumping = instructions;
+        jumping[6] = Instruction::Jump { target: 9 };
+        assert_eq!(fallback_site(&jumping, 6), Some(2));
+    }
+
+    // spec: vm.machine.fallback-closure-as-interpreter
+    #[test]
+    fn the_walk_ends_on_a_jump_back() {
+        let mut instructions = a_body_of_three_speculations();
+        instructions[11] = Instruction::Jump { target: 1 };
+        assert_eq!(fallback_site(&instructions, 11), None);
+        instructions[11] = Instruction::Jump { target: 11 };
+        assert_eq!(fallback_site(&instructions, 11), None);
     }
 
     /// One of every `Instruction`, each field a distinct number, so that a

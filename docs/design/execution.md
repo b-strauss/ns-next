@@ -14318,8 +14318,9 @@ only its trapped bit says it ran; a site past its family, which runs
 uncached, reads as both. The snapshot names, for each instruction, the site
 its speculation rests on (`Snapshot::sites`): a send's own, an
 `IntegerBinary`'s fallback send's, and a `JumpIfNotBoolean`'s first send
-at its not-Boolean target (`Snapshot::fallback_site`) -- the send that
-runs where the speculation fails, so that the overflow's and the
+on the way from its not-Boolean target (`snapshot::first_sends`), across
+the jump into a split block's second copy where the way takes one -- the
+send that runs where the speculation fails, so that the overflow's and the
 non-Boolean's sticky bits are that site's executed bit.
 
 **A site speculates only when neither bit is set**
