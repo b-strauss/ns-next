@@ -12592,6 +12592,70 @@ const HALTING_BETWEEN: &str = indoc! {"
     ) : ()
 "};
 
+/// Under the stress mode `INTERPRET_CALLEES`, where machine code hands the
+/// callees it would call to the interpreter, an uncaught exception's stop is
+/// made before the first instruction of the `defaultAction` the search runs,
+/// in every round: the handler search's loop switches into its machine code as
+/// a stretch of the run loop begins, and that code then calls it.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-is-safepoint
+#[test]
+fn an_uncaught_stop_stands_in_a_callee_machine_code_hands_to_the_interpreter() {
+    const ROUNDS: usize = 40;
+    let source = formatdoc! {"
+        class Telling = Object new () (
+          class Told = Exception new () (
+            public defaultAction = (
+              {padding}
+              ^3
+            )
+          ) : ()
+          class Other = Exception new () () : ()
+          public run = (
+            | sum ::= 0. |
+            1 to: {ROUNDS} do: [:each | sum:: sum + (self within: 20 + each)].
+            ^sum
+          )
+          /// Within `depth` handlers of another exception, by which the
+          /// search's loop goes on.
+          within: depth = (
+            depth = 0 ifTrue: [^Told new signal].
+            ^[self within: depth - 1] on: Other do: [:raised | 0]
+          )
+        ) : ()
+        ", padding = "self yourself. ".repeat(40)};
+    // Not warmed: a search compiled before is entered at its push instead.
+    let (mut interpreter, instance) = instance_of(&source, Lowering::Optimized);
+    for mode in [
+        StressMode::CompileEarly,
+        StressMode::OptimizeEarly,
+        StressMode::InterpretCallees,
+    ] {
+        interpreter.set_stress(mode, true);
+    }
+    let remote = interpreter.attach_debugger();
+    set_exception_breakpoints(&remote, true, false, false, Vec::new());
+    let (stood, result, _) = debugged_by(
+        remote,
+        |remote| {
+            expect_exception_breakpoints_set(remote);
+            let mut stood = Vec::new();
+            for _ in 0..ROUNDS {
+                expect_stop(remote);
+                stood.push(stack_trace(remote).remove(0).name);
+                continue_stopped(remote);
+            }
+            stood
+        },
+        || run(&mut interpreter, &instance),
+    );
+    assert_eq!(answered(&mut interpreter, result), 120);
+    assert_eq!(
+        stood,
+        vec![String::from("Telling/Told>>defaultAction"); ROUNDS]
+    );
+}
+
 /// Takes the step `command` at the `Halt` stop of `HALTING_BETWEEN` and
 /// answers the frame and statement it stops at, and the run's outcome.
 fn stepped_from_halt(

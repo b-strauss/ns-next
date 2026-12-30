@@ -285,13 +285,9 @@ pub(super) fn pushed(mutator: &mut Mutator<'_>, entered: EnteredBy) -> Resumptio
     if mutator.jit.withheld_by.is_some() {
         super::settle_after_exit(mutator);
     }
-    if counts_entry {
-        Resumption::Pushed { activation }
-    } else {
-        Resumption::Interpreted {
-            activation,
-            program_counter: 0,
-        }
+    Resumption::Pushed {
+        activation,
+        counts_entry,
     }
 }
 

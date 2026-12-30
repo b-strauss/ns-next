@@ -9091,9 +9091,13 @@ pub(crate) enum Resumption {
     },
     /// Machine code called a callee without machine code, whose frame
     /// `activation` was pushed above it (`interpreted_calls`): the loop goes on
-    /// at its first instruction as after a push of its own, which counts the
-    /// body's entry and may find it compiled by then.
-    Pushed { activation: ActivationReference },
+    /// at its first instruction as after a push of its own, which takes a
+    /// safepoint requested, and which counts the body's entry and may find it
+    /// compiled by then, but for a callee that is not counted (`counts_entry`).
+    Pushed {
+        activation: ActivationReference,
+        counts_entry: bool,
+    },
     /// Machine code found a safepoint requested before the instruction at
     /// this program counter of `activation`; the loop takes it there, as a
     /// backward jump that found one does.

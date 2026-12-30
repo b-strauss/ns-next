@@ -145,6 +145,9 @@ enum Transfer {
     /// instruction the exit handed it rather than enter machine code
     /// again there (`stopped`).
     Stopped,
+    /// `Stopped`, at the first instruction of a callee the machine code pushed
+    /// whose entry is not counted: a push takes a safepoint requested.
+    StoppedAtPush,
     /// `Stopped`, at a poll that found a safepoint requested: the loop
     /// takes it before the frame's instruction runs.
     StoppedAtSafepoint,
@@ -669,7 +672,9 @@ fn unwind_at_safepoint<'gc>(
             }
             crate::debugger::evaluation::has_ended(mutator).then_some(false)
         }
-        Transfer::Stopped => mutator.heap.safepoint_requested().then_some(false),
+        Transfer::Stopped | Transfer::StoppedAtPush => {
+            mutator.heap.safepoint_requested().then_some(false)
+        }
         Transfer::StoppedAtSafepoint => Some(true),
         Transfer::Next => unreachable!("internal: an unwind switches frames or exits"),
     };
@@ -2015,7 +2020,9 @@ fn run_stretch<'gc, Mode: RunMode>(
                             .expect("internal: an exit carries its result"),
                     );
                 }
-                transfer @ (Transfer::Stopped | Transfer::StoppedAtSafepoint) => {
+                transfer @ (Transfer::Stopped
+                | Transfer::StoppedAtPush
+                | Transfer::StoppedAtSafepoint) => {
                     activation = handoff.activation;
                     code = handoff
                         .code
@@ -3214,7 +3221,14 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
         // A push, whose switch counts the entry of the body.
-        Resumption::Pushed { activation } => (activation, 0, Transfer::Switched),
+        Resumption::Pushed {
+            activation,
+            counts_entry: true,
+        } => (activation, 0, Transfer::Switched),
+        Resumption::Pushed {
+            activation,
+            counts_entry: false,
+        } => (activation, 0, Transfer::StoppedAtPush),
         Resumption::Returned { .. } | Resumption::ReturnedToSend { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
@@ -3491,6 +3505,19 @@ enum Switched {
     Exited,
 }
 
+/// The loop goes on in `running`, a frame switched to, once it has taken the
+/// safepoint a request asks for.
+fn safepoint_or_run(mutator: &Mutator<'_>, running: FrameRegisters) -> Switched {
+    if mutator.heap.real_safepoint_requested() {
+        Switched::Safepoint {
+            running,
+            at_loop_head: false,
+        }
+    } else {
+        Switched::Run(running)
+    }
+}
+
 /// The loop's way into machine code at a switch to `activation`, which runs
 /// `code` from `program_counter`, as it `arrives` there: a push -- the JIT
 /// counts the body's entry and runs its machine code, if any (`jit::entered`)
@@ -3567,7 +3594,22 @@ fn machine_code_switch<'gc>(
                     at_loop_head: true,
                 };
             }
-            Resumption::Pushed { activation } => handoff.switch_to(mutator, activation, 0),
+            Resumption::Pushed {
+                activation,
+                counts_entry: true,
+            } => handoff.switch_to(mutator, activation, 0),
+            // A callee that is not counted runs interpreted, but it was pushed
+            // like any other: a debugger's stop is due before its first
+            // instruction, not after it ran.
+            Resumption::Pushed {
+                activation,
+                counts_entry: false,
+            } => {
+                return safepoint_or_run(
+                    mutator,
+                    FrameRegisters::of_activation(mutator, activation, 0),
+                );
+            }
             Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
                     Arrival::Pushed => &mut counts.at_a_push,
@@ -3631,20 +3673,13 @@ fn machine_code_switch<'gc>(
                         feedback_base: handoff.feedback_base,
                         register_base: mutator.heap.activation_register_base(activation),
                     };
-                    return if mutator.heap.real_safepoint_requested() {
-                        Switched::Safepoint {
-                            running,
-                            at_loop_head: false,
-                        }
-                    } else {
-                        Switched::Run(running)
-                    };
+                    return safepoint_or_run(mutator, running);
                 }
             }
             Transfer::Exited => return Switched::Exited,
             // Frames that stood below the one that returned went on, and an
             // exit left them again.
-            Transfer::Stopped | Transfer::StoppedAtSafepoint => {
+            Transfer::Stopped | Transfer::StoppedAtPush | Transfer::StoppedAtSafepoint => {
                 let frame = FrameRegisters::of_standing(
                     mutator,
                     handoff.activation,
@@ -3656,6 +3691,7 @@ fn machine_code_switch<'gc>(
                         running: frame,
                         at_loop_head: true,
                     },
+                    Transfer::StoppedAtPush => safepoint_or_run(mutator, frame),
                     _ => Switched::Run(frame),
                 };
             }
