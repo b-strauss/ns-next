@@ -82,6 +82,17 @@ below that applies:
     linear in the size of the program, the image or the input, or names the
     bound (`docs/design/README.md`, "Principles"), and tests it by counted
     steps at two sizes. A reviewer's brief names it among the risks to check.
+11. **Fix the cause.** In every brief under which something may be fixed --
+    an implementer's, a fixer's, a fix round's --, in these words: "Before
+    fixing, name what actually goes wrong and list every place the same
+    cause acts, in the code around the finding too. Fix the cause, not the
+    place that showed it. If a second finding has the same cause as an
+    earlier fix, that fix was too narrow: replace it. If the cause needs a
+    choice between designs, stop and report. The report names the cause and
+    the places looked at." The rule itself is `solving-at-the-cause`, which a
+    subagent does not know unless the brief says it. A reviewer's brief asks
+    of every fix whether it fixes the cause or only the place, and calls a
+    fix of the place alone Important.
 
 ## One committing agent at a time
 
@@ -107,3 +118,13 @@ Never wait on a notification alone. When a subagent reports that it stopped
 with background work running, or has been quiet for a while, check `git log`,
 its report file and `ListAgents`. If the work is committed and the report
 complete, stop the agent and continue. Wait only in bounded stretches.
+
+## When a fix is reported
+
+Before a fix is accepted, by the controller as by a reviewer: read which
+cause the report names, and compare it with the fixes of the same area
+before it on the branch. The same cause a second time means that the
+earlier fix was too narrow: the agent goes back to the cause at once, and
+no further place is repaired by itself. (Decided with the user 2026-12-30:
+a step in the debugger took a place on the stack for a frame, and three
+places were repaired one by one before anyone asked for the cause.)
