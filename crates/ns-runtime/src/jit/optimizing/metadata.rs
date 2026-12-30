@@ -38,6 +38,7 @@ use super::verify::{FloatWords, VerifyError};
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
+use crate::jit::SharingState;
 use crate::jit::macro_assembler::Roles;
 
 /// One scope an interrupt point stops in: the activation the exit leaves
@@ -2376,7 +2377,11 @@ fn description(
             let retention = graph.retention(described.way, here.scope);
             let run_decides = retention == Retention::ByRun;
             let makes_own = graph.retaining && here.scope == ScopeId::ROOT;
-            if makes_own && !evidence[depth].makes_retaining_block() {
+            // A block made outside the code may name its registers too: one of
+            // an evaluation, whose frame arrives at a loop.
+            let arrives =
+                (owner.arrivals.iter()).any(|arrivals| arrivals.sharing != SharingState::Free);
+            if makes_own && !arrives && !evidence[depth].makes_retaining_block() {
                 return disagrees;
             }
             if !made_as_written

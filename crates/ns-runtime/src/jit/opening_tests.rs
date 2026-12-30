@@ -470,3 +470,111 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// `turning:` makes no block and turns a loop, in which it reads what a block of
+/// an evaluation wrote into its variable.
+const LOOPS_WITHOUT_A_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (| kept ::= nil. |) (
+      class Asked = Exception new () ()
+
+      public take: blocks = (
+        kept:: blocks. kept at: 1 put: [[0]]. ^0)
+
+      turning: count = (
+        | turn ::= 0. seen ::= 1. sum ::= 0. |
+        Asked new signal.
+        [turn < count] whileTrue: [
+          turn:: turn + 1.
+          (kept at: 1) value value.
+          sum:: sum + seen].
+        ^sum
+      )
+
+      public run: count = (
+        ^[(self turning: count) + 0] on: Asked do: [:signalled | signalled resume: 7]
+      )
+    ) : ()
+"};
+
+/// Has the array hold an evaluation that answers a block, which writes `seen`,
+/// over the frame of `turning:` there is, where
+/// its first signal is, as a debugger's evaluation makes one.
+fn write_seen(mutator: &mut Mutator<'_>) {
+    let turning = DOWN.with_borrow(Clone::clone).expect("it is there");
+    let opening = OPENING.take().expect("a run opens");
+    let scope = all_scopes(mutator)
+        .into_iter()
+        .find(|scope| std::rc::Rc::ptr_eq(&scope.code(&mutator.heap), &turning));
+    if let Some(scope) = scope {
+        let frame = StackFrame::of_scope(&mutator.heap, scope);
+        super::held::forget_what_was_read(mutator);
+        let text = "[seen:: turn]";
+        let compiled = evaluation::compile_with(mutator, &frame, text, &[], |_, dialect| {
+            evaluation::parsed(text, dialect)
+        });
+        let code = compiled.unwrap_or_else(|_| panic!("it compiles")).code;
+        super::held::forget_what_was_read(mutator);
+        let captured_frame = evaluation::opened_for(mutator, &frame, &code);
+        let closure = mutator.new_closure(crate::heap::NewClosure {
+            code,
+            captured_frame,
+            copied: Vec::new(),
+            feedback_base: crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+        });
+        let blocks = mutator.fetch(&opening.blocks).as_object();
+        let blocks = blocks.expect("the array");
+        assert!((mutator.heap).array_set_element(blocks, 0, Value::object(closure)));
+    }
+    OPENING.set(Some(opening));
+}
+
+crate::for_each_lowering! {
+    /// A block of an evaluation shares the variables of a frame whose body makes
+    /// no block: optimized code the frame enters at a loop reads what the block
+    /// wrote, whether the ways of its scope are kept apart or not.
+    // spec: vm.machine.shared-variable-in-its-slot
+    // spec: vm.activation.evaluation-retains-reached-frames
+    fn a_loop_reads_what_an_evaluations_block_writes(lowering) {
+        for limit in [None, Some(0)] {
+            let _limit = limit.map(crate::jit::optimizing::plan::SplitUpTo::new);
+            let mut subject = Subject::new(LOOPS_WITHOUT_A_BLOCK, lowering, true);
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            let debugger = subject.interpreter.attach_debugger();
+            // Nobody serves a stop, which an error no program handles makes.
+            debugger.send(crate::debugger::Command::SetExceptionBreakpoints {
+                uncaught: false,
+                caught: false,
+                halt: false,
+                classes: Vec::new(),
+            });
+            let blocks = subject.interpreter.enter(|mutator| {
+                let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                let blocks = mutator.heap.allocate_array(class, &[Value::nil()]);
+                mutator.stash(Value::object(blocks))
+            });
+            let handed = std::slice::from_ref(&blocks);
+            let taken =
+                (subject.interpreter).send(&subject.instance, Symbol::intern("take:"), handed);
+            expect_ok(taken, "take:");
+            // The block handed to it at first writes nothing.
+            subject.warm("run:", 2_000, 2_000);
+            DOWN.set(Some(body(&mut subject, "turning:")));
+            OPENING.set(Some(Opening {
+                dice: Dice(1),
+                blocks,
+                log: Vec::new(),
+                returns: 0,
+                openings: 0,
+                rebuilds: false,
+                stood: 0,
+            }));
+            (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(write_seen));
+            for _ in 0..8 {
+                assert_eq!(subject.send("run:", 2_000).answer, 2_001_000, "{limit:?}");
+            }
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            DOWN.set(None);
+            OPENING.set(None);
+        }
+    }
+}

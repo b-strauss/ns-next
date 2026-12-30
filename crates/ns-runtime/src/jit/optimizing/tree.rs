@@ -136,9 +136,9 @@ pub(crate) struct SnapshotTree {
     pub(crate) root_entered: Option<ReceiverFacts>,
     /// The registers of the root's frame a block the root makes anywhere
     /// names by reference (`leftovers::named_by_any_block`), and every
-    /// variable of a root that makes one while a debugger keeps them
-    /// (`Heap::keeps_every_variable`): memory such a block shares with the
-    /// copy (`Graph::shared`).
+    /// variable while a debugger keeps them (`Heap::keeps_every_variable`),
+    /// since a block of an evaluation names those of a root that makes none
+    /// too: memory such a block shares with the copy (`Graph::shared`).
     pub(crate) root_named: SortedRanges,
     /// What the snapshots left of the ranges the compile may hold.
     pub(crate) left: RangesLeft,
@@ -280,11 +280,17 @@ impl SnapshotTree {
         let root = Snapshot::take(code, heap, caches, feedback_base, customization, &mut left)?;
         let root_weight = cached_weight(caches, &root);
         #[cfg(ns_jit)]
-        let root_named = if root.instructions.iter().any(SnapshotInstruction::retains) {
-            let named = crate::bytecode::leftovers::named_by_any_block(code);
+        let root_named = {
+            let named = if root.instructions.iter().any(SnapshotInstruction::retains) {
+                crate::bytecode::leftovers::named_by_any_block(code)
+            } else {
+                SortedRanges::default()
+            };
             if heap.keeps_every_variable() {
-                // An evaluation in such a block reads any of them, and the
-                // frame's return keeps them all (`Heap::keep_registers`).
+                // A block of an evaluation names any of them, whatever blocks
+                // the body makes, and has the frame keep its registers
+                // (`evaluation::opened_for`); the frame's return keeps them all
+                // (`Heap::keep_registers`).
                 let first = code.argument_count.saturating_add(HEADER_REGISTERS);
                 let variables = first..code.local_count.max(first);
                 let named = named.iter().cloned();
@@ -292,8 +298,6 @@ impl SnapshotTree {
             } else {
                 named
             }
-        } else {
-            SortedRanges::default()
         };
         #[cfg(not(ns_jit))]
         let root_named = SortedRanges::default();

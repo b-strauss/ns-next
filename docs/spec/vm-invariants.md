@@ -2675,13 +2675,16 @@ it or a description names it. Every tagged word the code goes on with after the
 node is named to the collection, which rewrites it. The one exception is a
 register blocks share
 ([`vm.machine.shared-variable-in-its-slot`](#r-vm.machine.shared-variable-in-its-slot)):
-every register of the body's own scope that any block of the body names, in the
-code past the making of one that names registers, and in all the code of a scope
-that is not split and may make a block, since a frame may come in with a block
-made elsewhere. A frame node may run such a block, so the register lives in its
-own frame word: it is stored there where that code begins, every assignment
-stores it there at once, a `Float` for a `Float64`, a description names the
-word, and past a frame node or a merge the register is read from it again.
+every register of the body's own scope that any block of the body names -- while
+every variable is kept (`runtime.memory.variable-lifetime`), every variable,
+since a block a debugger's evaluation makes names those of a body that makes
+none too --, in the code past the making of one that names registers or that a
+frame a block shares its registers with comes in at, and in all the code of a
+scope that is not split and may make a block or take in such a frame. A frame
+node may run such a block, so the register lives in its own frame word: it is
+stored there where that code begins, every assignment stores it there at once, a
+`Float` for a `Float64`, a description names the word, and past a frame node or
+a merge the register is read from it again.
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),

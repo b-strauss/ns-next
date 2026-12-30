@@ -15645,6 +15645,13 @@ has its shared registers in their words from the entry on. A register no block
 names is kept as ever, in the same copy, and a copy whose blocks name none
 shares none.
 
+What the body's own blocks name is not all where a debugger evaluates: a block an
+evaluation makes names any variable of the frame it stands in, and has the frame
+keep its registers (`evaluation::opened_for`), whatever blocks the body makes. So
+while every variable is kept (`Heap::keeps_every_variable`), as it is from the
+attachment to the end of the run the debugger leaves in, `root_named` is every
+variable, of a body that makes no block too.
+
 The `MakeClosure` of such a block, by the snapshot's `retains`
 (`closures::make_closure`), makes the frame's object, if it has none yet, with
 room for the registers, and then marks the frame as one that retains them, so
