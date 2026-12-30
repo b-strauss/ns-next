@@ -11,7 +11,7 @@ use super::Tier;
 use super::inlining_tests::EveryFrameRebuilt;
 #[cfg(debug_assertions)]
 use super::leaving_tests::SEARCHES_AT_THE_TOP;
-use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
+use super::standing_tests::{Ran, Subject, a_stress_mode_is_on, expect_ok};
 use crate::bytecode::{CompiledCode, Instruction};
 use crate::debugger::{Command, Evaluation, Event, LineBreakpoint, ModuleName};
 use crate::interpreter::inline_cache::MethodSide;
@@ -808,12 +808,25 @@ enum AtStop {
     Sets(usize, &'static str, &'static str),
 }
 
-/// What the debugger heard while `run:` of `STOPPED_ABOVE` ran under `script`,
-/// each stop with the frames' names and places, and what it answered.
-fn stopped_above(mut subject: Subject, script: &[AtStop]) -> (Vec<String>, i64, u64) {
+/// `stopped_at` for `STOPPED_ABOVE`: what the debugger heard, what `run:`
+/// answered and how many calls entered the interpreter.
+fn stopped_above(subject: Subject, script: &[AtStop]) -> (Vec<String>, i64, u64) {
+    let (heard, ran) = stopped_at(subject, (STOPPED_ABOVE, "reached:: reached +"), script);
+    let called = ran.after.interpreted_calls - ran.before.interpreted_calls;
+    (heard, ran.answer, called)
+}
+
+/// What the debugger heard while `run:` of the subject ran under `script`,
+/// stopped at the statement given of the source given, each stop with the frames'
+/// names and places, and how it ran.
+fn stopped_at(
+    mut subject: Subject,
+    (source, statement): (&str, &str),
+    script: &[AtStop],
+) -> (Vec<String>, Ran) {
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
     let (control, events) = subject.interpreter.attach_debugger().into_parts();
-    let statement = STOPPED_ABOVE.find("reached:: reached +").expect("it");
+    let statement = source.find(statement).expect("it");
     control.send(Command::SetBreakpoints {
         module: ModuleName::named("Subject"),
         breakpoints: vec![LineBreakpoint::at_offset(
@@ -871,13 +884,12 @@ fn stopped_above(mut subject: Subject, script: &[AtStop]) -> (Vec<String>, i64, 
         heard
     });
     let ran = subject.send("run:", 5);
-    let called = ran.after.interpreted_calls - ran.before.interpreted_calls;
     subject
         .interpreter
         .enter(|mutator| assert!(super::held::holds_nothing(mutator)));
     // Which ends the events.
     drop(subject);
-    (agent.join().expect("the agent ends"), ran.answer, called)
+    (agent.join().expect("the agent ends"), ran)
 }
 
 crate::for_each_lowering! {
@@ -917,6 +929,75 @@ crate::for_each_lowering! {
                 assert_eq!(heard.1, expected.1, "{script:?}, {optimizes}");
                 if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
                     assert!(heard.2 > 0, "{script:?}, {optimizes}: {heard:?}");
+                }
+            }
+        }
+    }
+}
+
+/// `find:` returns out of a block two calls above it, which machine code cuts;
+/// the debugger stops before `run:` sends it.
+const RETURNS_FROM_A_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | reached ::= 0. |
+    ) (
+      each: action to: last = (
+        action value: last.
+        ^last < 1 ifTrue: [0] ifFalse: [self each: action to: last - 1]
+      )
+
+      find: value = (
+        self each: [:each | each = 2 ifTrue: [^each * value]] to: 6.
+        ^0
+      )
+
+      finds: value = (
+        | first |
+        first:: self find: value.
+        ^(self find: value) max: first
+      )
+
+      public run: value = (
+        | found |
+        reached:: reached + 1.
+        found:: self finds: value.
+        reached:: reached + found.
+        ^found + 1
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// Machine code leaves a return out of a block to the unwinder while a step
+    /// is in progress or an expression is evaluated, which each hear of every
+    /// frame popped, and cuts it itself while the program only goes on.
+    // spec: vm.machine.cut-pops-as-returns-pop
+    fn no_return_is_cut_while_a_debugger_follows_the_frames(lowering) {
+        use AtStop::{Evaluates, GoesOn};
+        let scripts: [(&[AtStop], bool); 3] = [
+            (&[], true),
+            (&[GoesOn(|| Command::StepOver), GoesOn(|| Command::StepOver)], false),
+            (
+                &[Evaluates(0, "self finds: 3"), GoesOn(|| Command::StepOver), GoesOn(|| Command::StepOver)],
+                false,
+            ),
+        ];
+        let stops_at = (RETURNS_FROM_A_BLOCK, "reached:: reached + 1");
+        for optimizes in [false, true] {
+            for (script, cuts) in scripts {
+                let mut interpreted = Subject::new(RETURNS_FROM_A_BLOCK, lowering, false);
+                interpreted.interpreter.set_jit_enabled(false);
+                let (expected, answered) = stopped_at(interpreted, stops_at, script);
+                assert_eq!(answered.answer, 11, "{script:?}");
+                let mut subject = Subject::new(RETURNS_FROM_A_BLOCK, lowering, optimizes);
+                subject.warm("run:", 5, 11);
+                let (heard, ran) = stopped_at(subject, stops_at, script);
+                assert_eq!(heard, expected, "{script:?}, {optimizes}");
+                assert_eq!(ran.answer, 11, "{script:?}, {optimizes}");
+                // Optimized code inlines the block, whose return is then a jump.
+                if !a_stress_mode_is_on() && lowering == Lowering::Optimized && !optimizes {
+                    let cut = ran.after.cuts - ran.before.cuts;
+                    assert_eq!(cut > 0, cuts, "{script:?}, {optimizes}: {cut}");
                 }
             }
         }

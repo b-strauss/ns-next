@@ -104,7 +104,9 @@ impl CutWalk {
 /// `arguments[1]`, the program counter, of the block whose register 0
 /// machine code holds at `arguments[0]` and whose body `arguments[2]`, an
 /// address inside it, names. The closure the block runs and the value it
-/// returns are handed over in the machine words. Takes the home as
+/// returns are handed over in the machine words. `EXIT` while a debugger
+/// follows the frames an unwind pops: during a step or an evaluation, and while
+/// a method breakpoint is set. Takes the home as
 /// `raise_return` does, from the closure: `EXIT` for a body
 /// that is no block's -- an initializer's or a clause's `^` from an
 /// inlined block, which the interpreter returns from the activation
@@ -116,6 +118,13 @@ impl CutWalk {
 pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, program_counter, code_address] = arguments;
     mutator.jit.cut.reset();
+    // Each frame popped is reported: to a step, which may step in it or wait for
+    // its caller, and as the exit of a method a breakpoint names. Only the
+    // unwinder does.
+    if crate::interpreter::breakpoint::follows_unwinds(mutator) {
+        mutator.jit.cut_declined_for_the_debugger = true;
+        return u64::from(EXIT);
+    }
     let Ok(program_counter) = u32::try_from(program_counter) else {
         unreachable!("internal: a program counter fits 32 bits");
     };
@@ -243,17 +252,6 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     // is live is left to the exit too, which makes the block.
     if caller.optimized && mutator.jit.inlined_in(caller.index, address).is_some() {
         mutator.jit.cut.reset();
-        return u64::from(EXIT);
-    }
-    // A method a method breakpoint names reports its exit by an unwind,
-    // which only the interpreter's unwinder makes. Its entry's patch makes
-    // its body exit at once, but the stress mode `COMPILE_EARLY` installs such
-    // a body all the same, and an on-stack replacement at a loop's head runs it
-    // as the stretch's entry frame, the home this walk would return from
-    // when its own block returns non-locally.
-    if mutator.breakpoints.reports_exits_of(&caller.code) {
-        mutator.jit.cut.reset();
-        mutator.jit.cut_declined_for_a_method_exit = true;
         return u64::from(EXIT);
     }
     let caller_base = caller_of(current_base, current_is_block, &call);

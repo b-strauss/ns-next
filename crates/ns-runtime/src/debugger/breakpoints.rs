@@ -1051,13 +1051,6 @@ impl Breakpoints {
             .collect()
     }
 
-    /// Whether `code` is the body of a method a method breakpoint names:
-    /// the cut, which pops compiled frames without the unwinder, leaves a
-    /// frame of it to the unwinder, which reports its exit.
-    pub(crate) fn reports_exits_of(&self, code: &Rc<CompiledCode>) -> bool {
-        self.has_method_breakpoints() && !self.exits_of(code).is_empty()
-    }
-
     /// Records `home`, a frame object, as the home whose method's exit a
     /// stop at a non-local return reported.
     pub(crate) fn report_home(&mut self, home: Root) {

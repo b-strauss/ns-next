@@ -2355,12 +2355,11 @@ pub(crate) struct JitState {
     /// optimized code to the interpreter (`refuses_for_stress`).
     #[cfg(debug_assertions)]
     interprets_callees: bool,
-    /// Whether the cut declined the last non-local return because a
-    /// frame it would pop runs a method a method breakpoint names
-    /// (`cut::cut_frame`): the debugger's exit, not the code's, which
-    /// counts against no budget (`resumption_after_exit`). Cleared with
-    /// `walked` before every entry.
-    pub(crate) cut_declined_for_a_method_exit: bool,
+    /// Whether the cut declined the last non-local return because a debugger
+    /// follows the frames it would pop (`cut::cut`): the debugger's exit, not
+    /// the code's, which counts against no budget (`resumption_after_exit`).
+    /// Cleared with `walked` before every entry.
+    pub(crate) cut_declined_for_the_debugger: bool,
     /// The block every entry hands machine code (`stubs::BlockWord`), kept
     /// from one entry to the next: an entry writes only the words that
     /// name its frame and its code, the others when `block_stale` says
@@ -2646,7 +2645,7 @@ impl JitState {
             interpreted_callee: None,
             #[cfg(debug_assertions)]
             interprets_callees: stress.interpret_callees.is_on(),
-            cut_declined_for_a_method_exit: false,
+            cut_declined_for_the_debugger: false,
             block: layout.entry_block(),
             block_stale: true,
             compaction_requested: false,
@@ -3851,7 +3850,7 @@ impl JitState {
             interpreted_callee: None,
             #[cfg(debug_assertions)]
             interprets_callees: false,
-            cut_declined_for_a_method_exit: false,
+            cut_declined_for_the_debugger: false,
             block: EntryBlock::new(),
             block_stale: true,
             compaction_requested: false,
@@ -10045,7 +10044,7 @@ fn forget_last_exit(mutator: &mut Mutator<'_>) {
     mutator.jit.walked_in = None;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
-    mutator.jit.cut_declined_for_a_method_exit = false;
+    mutator.jit.cut_declined_for_the_debugger = false;
 }
 
 /// What the run loop goes on with once the stretch of machine code entered
@@ -10796,7 +10795,7 @@ fn resumption_after_exit(
         mutator.jit.statistics.breakpoint_exits += 1;
     }
     let for_the_debugger =
-        at_a_breakpoint || std::mem::take(&mut mutator.jit.cut_declined_for_a_method_exit);
+        at_a_breakpoint || std::mem::take(&mut mutator.jit.cut_declined_for_the_debugger);
     let circumstances = ExitCircumstances {
         for_the_debugger,
         real_request: mutator.heap.real_safepoint_requested(),

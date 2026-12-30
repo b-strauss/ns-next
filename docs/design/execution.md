@@ -14004,10 +14004,9 @@ baseline code abandons the body as before, its optimized code with it,
 and raises no version.
 **An exit that says nothing of the code counts against neither
 budget**: `FORCE_DEOPTS`'s forced exits; the debugger's exits -- one at a slot a
-breakpoint patched, and a non-local return the cut declined because a frame it
-would pop runs a method a method breakpoint names
-(`JitState::cut_declined_for_a_method_exit`) -- which say nothing of the code
-and, counted, would abandon a body stopped at often; a call whose callee has no
+breakpoint patched, and a non-local return the cut declined because the debugger
+follows the frames it would pop (`JitState::cut_declined_for_the_debugger`) --
+which say nothing of the code and, counted, would abandon a body stopped at often; a call whose callee has no
 machine code, whatever keeps it from it, since the caller's code is no worse for
 its callee (`JitState::refused_for_an_uncompiled_callee`, for the few such calls
 that are exits: "The interpreter runs above standing frames"); and a push a
@@ -18226,7 +18225,7 @@ the baseline JIT's foundation moved" that of the first two.
     call, not a poll, nor a call of a callee without machine code
     ("Exits, abandonment and the code zone"),
     nor an exit the debugger made -- at a slot a breakpoint patched, or a
-    non-local return the cut declined for a method breakpoint
+    non-local return the cut declined for the debugger
     ([debugger.md](debugger.md), "Where the original lives")
     -- is **abandoned** (`jit::abandon`,
     `JitStatistics::abandoned_bodies`): it is settled abandoned

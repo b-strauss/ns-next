@@ -5568,11 +5568,9 @@ and stops every activation of it at its entry and at each of its exits.
   (`AfterPast::ExitReported`, `Breakpoints::report_home`), held as its
   frame object, so that the unwind's arrival there does not report the
   exit again. The cut, which pops compiled frames without the unwinder,
-  answers its exit for a frame of such a method (`jit::cut::cut_frame`):
-  the entry's patch makes the body exit at once, but the stress mode
-  `COMPILE_EARLY` installs such a body all the same, and an on-stack replacement
-  at a loop's head then runs it as the stretch's entry frame, the home the
-  cut would return from when its own block returns non-locally.
+  answers its exit while a method breakpoint is set, as during a step and an
+  evaluation (`breakpoint::follows_unwinds`, `jit::cut::cut`): every pop of
+  a non-local return is then the unwinder's, which reports it.
   A pause served after an unwind left such a method, before the step
   that reports the exit stopped, reports `MethodExit` rather than
   `Pause`, as any stop does that serves a pause.

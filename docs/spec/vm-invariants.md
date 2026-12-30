@@ -4038,12 +4038,13 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send)
 r[vm.machine.cut-pops-as-returns-pop]
 Machine code's non-local return changes nothing before it has found the
 home among the compiled frames of the current stretch; it declines,
-leaving the return to the one unwinder, for a body that is no block's, a
+leaving the return to the one unwinder, while a step is in progress, an
+expression is evaluated or a method breakpoint is set, each of which hears of
+every frame an unwind pops, and for a body that is no block's, a
 block that is the entry frame, a home not running, suspended or below
 the entry frame, an unwind marker's activation between, a return address into a
-stub before the home but the return stub, whose record names the caller, a home
-that catches no return and a frame of a method a method breakpoint names; found,
-it pops each frame as its return pops it, divorcing a reified one, taking its
+stub before the home but the return stub, whose record names the caller, and a
+home that catches no return; found, it pops each frame as its return pops it, divorcing a reified one, taking its
 count off and dropping its record where it was to leave its code, and runs no
 Newspeak code, never collects and never pushes.
 
