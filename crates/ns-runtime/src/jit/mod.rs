@@ -63,7 +63,7 @@ pub(crate) mod held {
         frame: FrameReference<'gc>,
     ) -> Option<ScopeCursor<'gc>> {
         let activation = mutator.heap.frame_activation(frame)?;
-        ScopeCursor::standing(activation).above(&mutator.heap)
+        ScopeCursor::standing(activation).interpreted_above(&mutator.heap)
     }
 
     pub(crate) fn reified<'gc>(
@@ -153,6 +153,8 @@ mod leaving_tests;
 pub(crate) mod macro_assembler;
 #[cfg(ns_jit)]
 pub(crate) mod materialize;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod opening_tests;
 #[cfg(all(test, ns_jit))]
 mod operand_tests;
 pub(crate) mod optimizing;
@@ -657,9 +659,9 @@ pub struct JitStatistics {
     /// The frames of optimized code that were set apart where they stand
     /// (`held::set_apart`).
     pub frames_set_apart: u64,
-    /// Compiled frames that stood below an interpreter's whose headers were
-    /// written where they stood, for whoever walks the frames
-    /// (`held::make_readable`).
+    /// Compiled frames below an interpreter's that were read where they
+    /// stood, for whoever walks the frames (`held::make_readable`), each as
+    /// often as it was read again after what was read was forgotten.
     pub frames_read: u64,
     /// Those an unwind took off the stack unread (`held::uncover`).
     pub frames_passed: u64,

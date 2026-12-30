@@ -1360,12 +1360,13 @@ stack, in a register array a row of the suspension table names, together with
 the word the frame object has when they do not. Such an activation runs as any
 other: its frame object answers it as running, and no suspension counts it. All
 its registers lie there, the dead word for each it needs no more, and what the
-stack holds at their positions is read by nothing and followed by no collection.
-Every reader and writer of an activation's registers from outside its own code
--- an outer access in either tier, a walk of the stack, the debugger -- asks the
-array first. A frame of optimized code that stands is set apart whole: the
-registers of every scope it holds, each scope with a frame object, and a block
-or a `Float64` its code made no object of made once for all that hold it.
+stack holds at their positions is read for this activation by nothing and
+followed for it by no collection; an argument's word there is still its
+caller's. Every reader and writer of an activation's registers from outside its
+own code -- an outer access in either tier, a walk of the stack, the debugger --
+asks the array first. A frame of optimized code that stands is set apart whole:
+the registers of every scope it holds, each scope with a frame object, and a
+block or a `Float64` its code made no object of made once for all that hold it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),

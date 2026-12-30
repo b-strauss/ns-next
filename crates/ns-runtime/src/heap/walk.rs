@@ -191,8 +191,8 @@ impl PhysicalFrame {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[expect(
     dead_code,
-    reason = "every frame that stands is the interpreter's, whose registers are tagged words; the \
-              other places are those of a frame of optimized code"
+    reason = "read by the tests alone: whoever reads a register of optimized code asks for its \
+              value, not for its place"
 )]
 pub(crate) enum Place {
     /// In the tagged word at the position.
@@ -562,16 +562,15 @@ impl<'gc> ScopeCursor<'gc> {
         })
     }
 
-    /// The scope directly above this one on the stack: the one it sent to,
-    /// while it waits for it. `None` for the innermost, and for a scope
-    /// that is not on the stack.
-    pub(crate) fn above(self, heap: &Heap<'gc>) -> Option<ScopeCursor<'gc>> {
+    /// The next frame of the interpreter above this one on the stack, past any
+    /// that stand in machine code between them: the one it sent to only where
+    /// none stands above it, which `jit::held::scope_above` decides. `None` for
+    /// the innermost, and for a scope that is not on the stack.
+    pub(crate) fn interpreted_above(self, heap: &Heap<'gc>) -> Option<ScopeCursor<'gc>> {
         // Walked down from the innermost: a callee that lies on its
         // sender's slots starts inside the sender's window, so the frame
         // above is not where the window ends. Only the depth limit's
-        // reserve and the debugger ask.
-        // Past frames that stand in machine code, which the depth limit's
-        // reserve asks for itself (`jit::held::scope_above`).
+        // reserve asks.
         let mut above = None;
         for offset in heap.stack.offsets() {
             let scope = ScopeCursor::standing(heap.activation_handle(offset));
@@ -855,8 +854,8 @@ impl<'gc> ScopeCursor<'gc> {
         not(test),
         expect(
             dead_code,
-            reason = "asked by whoever reads a scope that holds registers elsewhere than in \
-                      tagged words, which no frame that stands does"
+            reason = "whoever reads a register of optimized code asks for its value, not for its \
+                      place"
         )
     )]
     pub(crate) fn place(self, heap: &Heap<'gc>, register: u16) -> Place {
@@ -1349,7 +1348,7 @@ mod tests {
         );
         let suspended = resumed.sender(&heap).expect("a suspended sender");
         assert!(suspended.below(&heap).is_none());
-        assert!(suspended.above(&heap).is_none());
+        assert!(suspended.interpreted_above(&heap).is_none());
         assert!(!suspended.lies_above(&heap, StackPosition::OUTERMOST));
         let standing: Vec<u32> = heap
             .standing_scopes()
@@ -1465,18 +1464,30 @@ mod tests {
         }
 
         assert!(!heap.lies_above_the_top(RunningScope::of_activation(above)));
-        assert!(ScopeCursor::standing(above).above(&heap).is_none());
+        assert!(
+            ScopeCursor::standing(above)
+                .interpreted_above(&heap)
+                .is_none()
+        );
         for (lower, upper) in [(base, above), (below, base)] {
             assert!(
                 ScopeCursor::standing(lower)
-                    .above(&heap)
+                    .interpreted_above(&heap)
                     .is_some_and(|scope| scope.is_at(ScopeCursor::standing(upper)))
             );
         }
         heap.pop_activation(above);
         // One that is not on the stack has none above it.
-        assert!(ScopeCursor::standing(above).above(&heap).is_none());
-        assert!(ScopeCursor::standing(base).above(&heap).is_none());
+        assert!(
+            ScopeCursor::standing(above)
+                .interpreted_above(&heap)
+                .is_none()
+        );
+        assert!(
+            ScopeCursor::standing(base)
+                .interpreted_above(&heap)
+                .is_none()
+        );
         assert!(heap.lies_above_the_top(RunningScope::of_activation(above)));
         assert!(!heap.lies_above_the_top(RunningScope::of_activation(base)));
         heap.pop_activation(base);

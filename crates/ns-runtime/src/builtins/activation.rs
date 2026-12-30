@@ -171,6 +171,13 @@ fn activation_leaf<'gc>(
     subject: Value<'gc>,
     arguments: Arguments<'_, 'gc>,
 ) -> Option<Result<Step<'gc>, Signal<'gc>>> {
+    // Before anything is read, which the hook may have forgotten.
+    #[cfg(all(test, ns_jit))]
+    if matches!(leaf, SubjectLeaf::NextHandler)
+        && let Some(hook) = mutator.jit.before_search
+    {
+        hook(mutator);
+    }
     let object = subject.as_object()?;
     let frame = mutator.heap.object_frame(object)?;
     // Of a frame that stands in machine code nothing is read, nor of the one
@@ -195,10 +202,6 @@ fn activation_leaf<'gc>(
             None => Value::nil(),
         },
         SubjectLeaf::NextHandler => {
-            #[cfg(all(test, ns_jit))]
-            if let Some(hook) = mutator.jit.before_search {
-                hook(mutator);
-            }
             match scope.and_then(|start| next_active_handler(mutator, start)) {
                 Some(handler) => Value::object(mutator.new_activation_object(handler)),
                 None => Value::nil(),

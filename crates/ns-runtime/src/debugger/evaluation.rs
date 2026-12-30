@@ -395,6 +395,7 @@ fn compile_against(
     body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
+    let scope = stack_frame.found(mutator);
     // Decided before the metadata is asked for, which compiles the body
     // again, and before anything is kept of a frame that stands: a shipped
     // frame is refused whatever its body.
@@ -402,7 +403,6 @@ fn compile_against(
     if module_is_shipped(mutator, &origin.mixin).ok_or(NO_SOURCE)? {
         return Err(String::from(SHIPPED_FRAME));
     }
-    let scope = stack_frame.read(&mutator.heap);
     held::keep_makers_found(mutator, scope);
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
@@ -653,7 +653,7 @@ pub(crate) fn opened_for<'gc>(
     stack_frame: &StackFrame,
     code: &CompiledCode,
 ) -> FrameReference<'gc> {
-    let scope = stack_frame.read(&mutator.heap);
+    let scope = stack_frame.found(mutator);
     let captured_frame = held::opened(mutator, scope);
     let mut reached = captured_frame;
     for _ in 2..=code.outer_reach {

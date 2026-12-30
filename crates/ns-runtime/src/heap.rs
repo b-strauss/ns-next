@@ -100,7 +100,7 @@ pub use value::{
     fits_small_integer,
 };
 use value::{at_rest, branded};
-use walk::{PhysicalFrame, ScopeCursor, StackPosition};
+use walk::{PhysicalFrame, StackPosition};
 pub(crate) use world::{Invalidation, World, forward_identity};
 
 /// The header an ordinary instance of an application is born with --
@@ -12511,13 +12511,13 @@ impl<'gc> Heap<'gc> {
             unreachable!("internal: a program counter fits its frame word");
         };
         let start = self.stack.frame_start(activation.offset);
-        let end = self.stack.window_end(activation.offset).min(
-            ScopeCursor::standing(activation)
-                .above(self)
-                .map_or(usize::MAX, |above| {
-                    self.position_of(above.standing_activation()).words()
-                }),
-        );
+        // A callee, whoever runs it, lies on the slots of the call the frame
+        // waits at or past the window, and what lies above may be machine
+        // code's, which no walk of the interpreter's frames meets.
+        let end = match code.instruction(program_counter as usize).argument_slots() {
+            Some((argument_base, _)) => start + usize::from(argument_base),
+            None => self.stack.window_end(activation.offset),
+        };
         let header = activation.offset as usize..activation.offset as usize + frame_header::COUNT;
         let tainted = self.tainted_before(&code, program_counter).to_vec();
         for register in tainted.into_iter().flatten() {
@@ -16478,6 +16478,7 @@ mod tests {
         clippy::cast_possible_truncation,
         reason = "a test's values are small literals and lengths it built"
     )]
+    use super::walk::ScopeCursor;
     use super::*;
 
     /// A bare heap that can reify: one with an `Activation` class recorded,
@@ -18769,7 +18770,7 @@ mod tests {
         );
         assert!(
             ScopeCursor::standing(sender)
-                .above(&heap)
+                .interpreted_above(&heap)
                 .is_some_and(|above| above.is_at(ScopeCursor::standing(callee)))
         );
 

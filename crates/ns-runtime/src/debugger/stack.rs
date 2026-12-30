@@ -58,7 +58,8 @@ impl StackFrame {
         }
     }
 
-    /// The frame as one command reads it.
+    /// The frame as one command reads it, which found it (`found`) or walked
+    /// to it.
     pub(crate) fn read<'gc>(&self, heap: &Heap<'gc>) -> ScopeCursor<'gc> {
         match self {
             StackFrame::Running(running) => ScopeCursor::running(heap, *running),
@@ -73,6 +74,15 @@ impl StackFrame {
                 ScopeCursor::in_object(frame)
             }
         }
+    }
+
+    /// `read` of a frame named earlier, which is read again where it stands in
+    /// machine code: a collection since forgot what was read of it.
+    pub(crate) fn found<'gc>(&self, mutator: &mut Mutator<'gc>) -> ScopeCursor<'gc> {
+        if let StackFrame::Running(running) = self {
+            held::make_readable(mutator, running.frame(), false);
+        }
+        self.read(&mutator.heap)
     }
 }
 

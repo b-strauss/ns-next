@@ -767,7 +767,7 @@ pub(super) fn set_apart(
         .map(|(scope, object)| (*scope, mutator.heap.frame_word(*object)))
         .collect();
     kept.classes.clear();
-    kept.retain = making.retain;
+    kept.retain.append(&mut making.retain);
     kept.is_apart = true;
     mutator.jit.statistics.frames_set_apart += 1;
 }

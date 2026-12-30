@@ -93,7 +93,7 @@ const NESTED: &str = indoc! {"
 /// The kinds of value `NESTED` answers.
 const KINDS: [i64; 4] = [1, 2, 3, 4];
 
-fn body(subject: &mut Subject, selector: &str) -> Rc<CompiledCode> {
+pub(super) fn body(subject: &mut Subject, selector: &str) -> Rc<CompiledCode> {
     let class = &subject.class;
     subject.interpreter.enter(|mutator| {
         method_code(

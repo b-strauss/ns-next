@@ -4518,7 +4518,8 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   has no match over continuations.
 - **The frame it reads.** The stopped frame loses the registers the
   leftover analysis finds tainted at the program counter it stores
-  (`Heap::nil_tainted_registers`, below the window of the frame above it),
+  (`Heap::nil_tainted_registers`, below the slots of the call it waits at, on
+  which its callee may lie, whoever runs that),
   so that a variable not live at the stop reads nil, never a word a callee
   or a popped frame left; it is reified and its compiled mark cleared, so
   that it goes on interpreted -- a frame the debugger may write needs no

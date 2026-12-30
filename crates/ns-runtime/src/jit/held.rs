@@ -705,8 +705,7 @@ fn read_at_its_record(mutator: &mut Mutator<'_>, index: usize, frame: PhysicalFr
     true
 }
 
-/// Has the headers of every held frame written, for whoever walks the whole
-/// stack.
+/// Reads every held frame where it stands, for whoever walks the whole stack.
 pub(crate) fn read_all(mutator: &mut Mutator<'_>) {
     for index in 0..mutator.jit.held.len() {
         read_all_down_to(mutator, index, None);
@@ -896,7 +895,7 @@ fn forget_read(mutator: &mut Mutator<'_>, index: usize) {
 }
 
 /// Forgets which held frames were read: what was read of them is no root, so that
-///  whoever moves or reclaims objects, or moves code, says so first.
+/// whoever moves or reclaims objects, or moves code, says so first.
 pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     for index in 0..mutator.jit.held.len() {
         forget_read(mutator, index);
@@ -1279,7 +1278,8 @@ pub(crate) fn scope_above<'gc>(
 ) -> Option<ScopeCursor<'gc>> {
     let physical = mutator.heap.physical_frame_of_frame(frame)?;
     if mutator.jit.held.is_empty() {
-        return ScopeCursor::of_running_frame(&mutator.heap, frame)?.above(&mutator.heap);
+        return ScopeCursor::of_running_frame(&mutator.heap, frame)?
+            .interpreted_above(&mutator.heap);
     }
     if let Some(index) = index_holding(mutator, physical) {
         read_all_down_to(mutator, index, Some(physical));
@@ -1301,7 +1301,7 @@ pub(crate) fn scope_above<'gc>(
         let outermost = RunningScope::own_of(outermost);
         return Some(ScopeCursor::running(&mutator.heap, outermost));
     }
-    ScopeCursor::of_running_frame(&mutator.heap, frame)?.above(&mutator.heap)
+    ScopeCursor::of_running_frame(&mutator.heap, frame)?.interpreted_above(&mutator.heap)
 }
 
 /// What an unwind does once it popped the frame above the innermost held

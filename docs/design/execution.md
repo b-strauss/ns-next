@@ -11011,7 +11011,7 @@ could only end the run as L, uncatchable and under the wrong name.
   above it is the error's `signal`, marked by
   `Continuation::VmErrorSignalled`, or the kernel's `doesNotUnderstand:`
   (`Mutator::holds_the_depth_reserve`): above a married frame
-  `ScopeCursor::above`, above a suspended one the activation a walk down
+  `held::scope_above`, above a suspended one the activation a walk down
   from the top finds returning to it (`ScopeCursor`, "Suspending and
   resuming" above). A frame and not a stack offset: a
   frame is divorced on its activation's pop and married to nothing again,
@@ -17026,7 +17026,7 @@ it forgotten first (`held::forget_what_was_read`).
   leads to (`StoredRegisters::Apart`), those written before among them. From
   then on the objects are all there is of the frame: a cursor is answered from
   them, its blocks and it share the `Array`, and `rebuild` reads them in place
-  of the frame. Its own words are followed by no collection
+  of the frame. Its own words are followed for it by no collection
   (`standing::Description::apply`), which would keep what a variable held before
   it was written. Nothing is written into the frame, no other frame of the
   stretch changes, and nothing collects.

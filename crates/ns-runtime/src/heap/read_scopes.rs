@@ -30,6 +30,9 @@ pub(crate) struct ReadStretch {
     /// word says nothing yet.
     #[cfg(debug_assertions)]
     unlinked: std::collections::BTreeSet<FromOutermost>,
+    /// Every one of baseline code.
+    #[cfg(debug_assertions)]
+    baseline: std::collections::BTreeSet<FromOutermost>,
     /// Those of optimized code. One of baseline code is read as the
     /// interpreter's, whose header it has.
     optimized: BTreeMap<FromOutermost, ReadFrame>,
@@ -68,8 +71,11 @@ impl<'gc> Heap<'gc> {
     ) {
         let read = self.stack.read_stretches.entry(above.into()).or_default();
         #[cfg(debug_assertions)]
-        if optimized.is_none() && !is_outermost {
-            read.unlinked.insert(frame.into());
+        if optimized.is_none() {
+            read.baseline.insert(frame.into());
+            if !is_outermost {
+                read.unlinked.insert(frame.into());
+            }
         }
         let _ = is_outermost;
         if let Some(optimized) = optimized {
@@ -153,7 +159,23 @@ impl<'gc> Heap<'gc> {
             running.is_own(),
             "internal: whoever keeps the name of an inlined scope is told of its frame's rebuilding"
         );
+        #[cfg(debug_assertions)]
+        self.check_is_read(running.frame());
         Scope::Standing(self.activation_handle(running.frame().offset()))
+    }
+
+    /// That `frame` is one of the interpreter's, or one of baseline code that was
+    /// read: a frame that machine code called, and nobody read, has only part of a
+    /// header, or none.
+    #[cfg(debug_assertions)]
+    fn check_is_read(&self, frame: PhysicalFrame) {
+        let from = FromOutermost::from(frame);
+        let place = frame.offset() as usize + frame_header::RETURN_ADDRESS;
+        assert!(
+            self.stack.frames.committed_word(place) == frame_header::NO_RETURN_ADDRESS
+                || (self.read_stretch_of(from)).is_some_and(|read| read.baseline.contains(&from)),
+            "internal: whoever keeps the name of a frame that stands has it read again first"
+        );
     }
 
     /// What a cursor stands at that came to `frame` from its callee.
