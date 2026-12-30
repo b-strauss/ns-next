@@ -3138,7 +3138,12 @@ fn pending(breakpoints: &[BreakpointState]) -> BreakpointId {
 
 /// Waits for a stop at a breakpoint and answers the ids it names.
 fn expect_breakpoint_stop(remote: &DebugRemote) -> Vec<BreakpointId> {
-    match remote.next_event(EVENT_TIMEOUT) {
+    expect_breakpoint_stop_within(remote, EVENT_TIMEOUT)
+}
+
+/// `expect_breakpoint_stop`, waiting for as long as `timeout`.
+fn expect_breakpoint_stop_within(remote: &DebugRemote, timeout: Duration) -> Vec<BreakpointId> {
+    match remote.next_event(timeout) {
         Some(Event::Stopped {
             reason: StopReason::Breakpoint { ids },
             returned: None,
@@ -22376,6 +22381,12 @@ mod standing_frames {
         depth + 4 + usize::from(lowering == Lowering::Reference)
     }
 
+    /// How long the way down to the foot may take: under the densely paced
+    /// stress modes a recursion nine thousand deep is traced at many of its
+    /// safepoints, and took some six seconds of a machine that did nothing
+    /// else.
+    const DESCENT_TIMEOUT: Duration = Duration::from_secs(120);
+
     /// The page of the frame list from `start` on, of `count` frames, and how
     /// many there are.
     fn page(remote: &DebugRemote, start: usize, count: usize) -> (Vec<FrameDescription>, usize) {
@@ -22416,7 +22427,8 @@ mod standing_frames {
         let ((), result, _) = debugged_by(
             remote,
             move |remote| {
-                expect_first_stop(remote, "Deep");
+                let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
+                assert_eq!(expect_breakpoint_stop_within(remote, DESCENT_TIMEOUT), [id]);
                 agent(remote);
                 set_breakpoints(remote, "Deep", Vec::new());
                 expect_breakpoints(remote, "Deep");
