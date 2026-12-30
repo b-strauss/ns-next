@@ -286,13 +286,11 @@ fn reifying_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
 /// What `Step::Block`'s push writes into a block's frame besides what
 /// every push writes (`Mutator::push_step`), from what the call handed
 /// over: the closure as the frame's operand (`Roles::callee_closure`),
-/// read before anything else uses its register; the argument the call
-/// places itself, `cull:`'s receiver, into a block of one parameter
-/// (`Roles::callee_argument`); the closure's copied values into the
-/// registers after the header, in order, as `Heap::fill_copied_values`
-/// copies them -- after a debug build's dead register's word, which a
-/// copied value past the named locals overwrites as the push's does; and
-/// what the call adds to the flags word (`Roles::callee_counted`): the
+/// read before anything else uses its register; the closure's copied values
+/// into the registers after the header, in order, as
+/// `Heap::fill_copied_values` copies them -- after a debug build's dead
+/// register's word, which a copied value past the named locals overwrites as
+/// the push's does; and what the call adds to the flags word (`Roles::callee_counted`): the
 /// `counted` bit as the call said, which a frame the exit materializes
 /// keeps (`Heap::write_machine_frame`), and the slots it shifted the frame
 /// by, which the block's return reads (`unshift_block_frame`). Clobbers
@@ -308,19 +306,6 @@ fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts) {
         frame_slot(roles.frame, Heap::operand_register(argument_count)),
         closure,
     );
-    if argument_count == 1 {
-        let placed = assembler.label();
-        let no_value = i32::try_from(crate::heap::Word::NO_VALUE_BITS)
-            .expect("internal: the word no value is is a small constant");
-        assembler.compare_immediate(roles.callee_argument(), no_value);
-        assembler.jump_if(Condition::Equal, placed);
-        assembler.store(
-            Width::Word64,
-            frame_slot(roles.frame, 0),
-            roles.callee_argument(),
-        );
-        assembler.bind(placed);
-    }
     if facts.copied_count > 0 {
         assembler.move_register(address, closure);
         assembler.add(address, roles.object_space);

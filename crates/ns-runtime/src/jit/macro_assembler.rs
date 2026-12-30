@@ -484,7 +484,6 @@ struct EnteredWith {
     callee_class: Register,
     callee_closure: Register,
     callee_counted: Register,
-    callee_argument: Register,
 }
 
 impl Roles {
@@ -497,20 +496,19 @@ impl Roles {
     /// entry stub saves, and System V none, so a leaf call keeps a float
     /// only under Win64.
     ///
-    /// Two registers play no role and are no scratch registers, `r13` and
-    /// `rbp`: preserved by both conventions and saved by the entry stub,
-    /// they are the free registers a value survives a leaf call in, `r13`
-    /// left for road step 9's register allocation: the baseline keeps no
-    /// frame register in a machine register (`docs/design/execution.md`,
-    /// "The register cache").
+    /// Three registers play no role and are no scratch registers, `r13`,
+    /// `rbp` and `r12`: preserved by both conventions and saved by the entry
+    /// stub, they are the free registers a value survives a leaf call in.
+    /// The baseline keeps no frame register in a machine register
+    /// (`docs/design/execution.md`, "The register cache").
     ///
     /// Under AAPCS64 each role takes the register x64's does, one to one
     /// (`rax` `x0`, `rcx` `x1`, `rdx` `x2`, `rsi` `x3`, `rdi` `x4`, `r8`
-    /// to `r10` `x5` to `x7`, `r12` `x8`, `r11` `x9`, the pinned `rbx`,
-    /// `r14` and `r15` the preserved `x19` to `x21`, and `r13` and `rbp`'s
-    /// place `x22` and `x23`), so that every register two roles share
-    /// under x64 they share here, and no other. `x24` to `x29` take no
-    /// role; the encoder keeps `x16` to `x18` and `x30` for itself.
+    /// to `r10` `x5` to `x7`, `r11` `x9`, the pinned `rbx`, `r14` and `r15`
+    /// the preserved `x19` to `x21`, and `r13`, `rbp` and `r12`'s place `x22`
+    /// to `x24`), so that every register two roles share under x64 they share
+    /// here, and no other. `x8` and `x25` to `x29` take no role; the encoder
+    /// keeps `x16` to `x18` and `x30` for itself.
     pub(crate) fn of_abi(abi: Abi) -> Roles {
         // Every machine code a test builds takes its roles here, mostly
         // the host's convention's: code that differs by platform.
@@ -522,7 +520,7 @@ impl Roles {
                 object_space: R15,
                 idiom_scratch: R11,
                 leaf_result: RAX,
-                scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R12],
+                scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10],
                 dividend: DIVIDEND,
                 remainder: REMAINDER,
                 shift_count: SHIFT_COUNT,
@@ -564,7 +562,6 @@ impl Roles {
                     callee_class: RDI,
                     callee_closure: R9,
                     callee_counted: R10,
-                    callee_argument: R12,
                 },
             },
             Abi::Aapcs64 => Roles {
@@ -573,7 +570,7 @@ impl Roles {
                 object_space: X21,
                 idiom_scratch: X9,
                 leaf_result: X0,
-                scratch: &[X0, X1, X2, X3, X4, X5, X6, X7, X8],
+                scratch: &[X0, X1, X2, X3, X4, X5, X6, X7],
                 dividend: X0,
                 remainder: X2,
                 shift_count: X1,
@@ -609,7 +606,6 @@ impl Roles {
                     callee_class: X4,
                     callee_closure: X6,
                     callee_counted: X7,
-                    callee_argument: X8,
                 },
             },
         }
@@ -667,15 +663,6 @@ impl Roles {
         self.entered_with.callee_counted
     }
 
-    /// The register a call of a block's body of one parameter hands the
-    /// argument it places itself in -- `cull:`'s receiver -- once the
-    /// prologue's checks have passed, so that a refused call leaves the
-    /// send's slots as they were; the word no value is for a call whose
-    /// argument already lies in its slot. Under `callee_closure`'s rule.
-    pub(crate) fn callee_argument(self) -> Register {
-        self.entered_with.callee_argument
-    }
-
     /// The register a body's dispatching entry hands the shared
     /// dispatching stub the address of the body's dispatching rows in
     /// (`targets::assemble_dispatching_stub`): the send's guard, which the
@@ -694,11 +681,11 @@ impl Roles {
     /// What a prologue reads after its checks, of what the call handed it
     /// and of what it counted: the machine words' address it stores the
     /// count through, the depth count it is about to store, the receiver,
-    /// the current class, and a block's closure, `counted` word and
-    /// argument. None is pinned, so the stack's growth from a prologue
+    /// the current class, and a block's closure and `counted` word. None is
+    /// pinned, so the stack's growth from a prologue
     /// (`MacroAssembler::grow_stack_if`) keeps them in the entry block
     /// across its leaf call.
-    pub(crate) fn call_handover(self) -> [Register; 7] {
+    pub(crate) fn call_handover(self) -> [Register; 6] {
         [
             self.idiom_scratch,
             self.depth_count,
@@ -706,7 +693,6 @@ impl Roles {
             self.callee_class(),
             self.callee_closure(),
             self.callee_counted(),
-            self.callee_argument(),
         ]
     }
 
@@ -765,15 +751,15 @@ impl Roles {
             && !self.scratch.contains(&register)
     }
 
-    /// The two registers under `abi` that play no role and are no scratch
+    /// The registers under `abi` that play no role and are no scratch
     /// registers (`of`): preserved by the convention and saved by the
     /// entry stub, the free registers a value survives a leaf call in,
     /// which the tests that run machine code hold to that.
     #[cfg(test)]
-    pub(crate) fn free_survivors(abi: Abi) -> [Register; 2] {
+    pub(crate) fn free_survivors(abi: Abi) -> [Register; 3] {
         match abi {
-            Abi::Windows64 | Abi::SystemV => [R13, RBP],
-            Abi::Aapcs64 => [X22, X23],
+            Abi::Windows64 | Abi::SystemV => [R13, RBP, R12],
+            Abi::Aapcs64 => [X22, X23, X24],
         }
     }
 }
@@ -6783,7 +6769,7 @@ pub(crate) fn leaf_call_argument_registers(abi: Abi) -> Vec<Register> {
 /// The encoding's delegation, which holds on every host.
 #[cfg(test)]
 mod encoding_tests {
-    use ns_assembler::aarch64::{X22, X23};
+    use ns_assembler::aarch64::{X22, X23, X24};
     use ns_assembler::{Aarch64, Assembler, Encoder, Memory, Register, X64};
 
     use super::{Abi, Encoding, Roles};
@@ -6894,7 +6880,6 @@ mod encoding_tests {
                     callee_class,
                     callee_closure,
                     callee_counted,
-                    callee_argument,
                 },
         } = roles;
         let mut registers = vec![
@@ -6926,7 +6911,6 @@ mod encoding_tests {
             callee_class,
             callee_closure,
             callee_counted,
-            callee_argument,
         ];
         registers.extend(scratch);
         registers.extend(placement);
@@ -6941,7 +6925,7 @@ mod encoding_tests {
     // spec: vm.machine.decline-before-write
     #[test]
     fn no_role_is_played_in_a_register_an_operand_may_lie_in() {
-        for (abi, expected) in [(Abi::Windows64, 2), (Abi::SystemV, 2), (Abi::Aapcs64, 7)] {
+        for (abi, expected) in [(Abi::Windows64, 3), (Abi::SystemV, 3), (Abi::Aapcs64, 7)] {
             let roles = Roles::of_abi(abi);
             for register in played(roles) {
                 assert!(!roles.takes_operand(register), "{abi:?} {register:?}");
@@ -6956,8 +6940,8 @@ mod encoding_tests {
     /// The roles under AAPCS64 share a register exactly where x64's do,
     /// so that every argument about which role a value survives in carries
     /// over; each pinned role sits in a register the convention preserves,
-    /// so that a leaf call keeps it; and the two free survivors, `x22` and
-    /// `x23` as `r13` and `rbp` under x64, are preserved too and play no
+    /// so that a leaf call keeps it; and the free survivors, `x22` to `x24`
+    /// as `r13`, `rbp` and `r12` under x64, are preserved too and play no
     /// role.
     #[test]
     fn the_aapcs64_roles_alias_as_x64_s_do() {
@@ -6980,7 +6964,7 @@ mod encoding_tests {
         for pinned in [roles.frame, roles.context, roles.object_space] {
             assert!(Abi::Aapcs64.callee_saved().contains(&pinned));
         }
-        assert_eq!(Roles::free_survivors(Abi::Aapcs64), [X22, X23]);
+        assert_eq!(Roles::free_survivors(Abi::Aapcs64), [X22, X23, X24]);
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let roles = played(Roles::of_abi(abi));
             for survivor in Roles::free_survivors(abi) {
@@ -7084,7 +7068,7 @@ mod encoding_tests {
                     "{abi:?} {register:?}"
                 );
             }
-            assert_eq!(roles.allocatable[..2], Roles::free_survivors(abi));
+            assert_eq!(roles.allocatable[..3], Roles::free_survivors(abi));
         }
         assert_eq!(Roles::of_abi(Abi::Windows64).survive_leaf_calls, 5);
         assert_eq!(Roles::of_abi(Abi::SystemV).survive_leaf_calls, 3);

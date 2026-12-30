@@ -18084,12 +18084,11 @@ the baseline JIT's foundation moved" that of the first two.
     every value at a frame node, but a value a machine register holds there as
     well from that register, if it is one an operand may lie in
     (`Roles::takes_operand`): one a leaf call keeps and that plays no role,
-    x64's `r13` and `rbp` and AArch64's `x22` to `x28`. A call its callee
+    x64's `r13`, `rbp` and `r12` and AArch64's `x22` to `x28`. A call its callee
     refuses runs its send again as a template that declines does, after the
     stubs it went through and the callee's prologue wrote what they compute in
     and hand on, and every register they take is a scratch register
-    (`Roles::scratch`), `r12` among them, in which a closure's stub hands a
-    block's prologue its argument. A template never writes an operand it reads
+    (`Roles::scratch`). A template never writes an operand it reads
     and writes its result's place only after its last decline or exit
     (`r[vm.machine.decline-before-write]`), so that an exit's description finds
     each value where it says. The recorded guard and the entered level are no
@@ -19577,14 +19576,14 @@ operands for it.
 
 Under AAPCS64 every role takes the register x64's takes, one to one
 (`Roles::of_abi`): `rax` `x0`, `rcx` `x1`, `rdx` `x2`, `rsi` `x3`, `rdi` `x4`,
-`r8` to `r10` `x5` to `x7`, `r12` `x8`, `r11`, the idioms' scratch, `x9`;
+`r8` to `r10` `x5` to `x7`, `r11`, the idioms' scratch, `x9`;
 the pinned frame base, context and object space's base, `rbx`, `r14` and
-`r15`, the preserved `x19` to `x21`; and the two free survivors, `r13`
-and `rbp`, `x22` and `x23`. So every register two roles share under x64
+`r15`, the preserved `x19` to `x21`; and the free survivors, `r13`,
+`rbp` and `r12`, `x22` to `x24`. So every register two roles share under x64
 they share under AAPCS64, and no other, which
 `the_aapcs64_roles_alias_as_x64_s_do` holds, and every argument of the
 internal convention, the registers a stub or a callee is entered with
-among them, lies where x64's does in its role. `x24` to `x29` take no
+among them, lies where x64's does in its role. `x25` to `x29` take no
 role: the entry stub saves them with the other preserved registers, and
 `x29`, the frame pointer, is never written, since Apple requires it to
 address a valid frame record at all times. `x16` and `x17` are the
@@ -20647,27 +20646,25 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), the
     divorce of a frame that retains its registers keeps them as it writes
     the header, and the block's return shifts the frame register back
-    before its `ret`. The block's arguments lie right past the slots:
-    `cull:`'s one, the receiver, which the prologue places once its checks
-    have passed; a block row's, the send's own, copied there from the slots by
-    the stub, before the prologue's check of the frame's room. The
-    stub copies them only where they end within the ordinary end
-    (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that
-    the interpreter's push grows the stack otherwise. The copies a call the
-    prologue refuses leaves lie past the slots, in registers whose words the
-    callee's window covers and the leftover analysis counts dead after any
-    send (`compiler.md`, "What a callee leaves"), and the interpreter's push
-    of the block, re-executing the send, overwrites them. A block frame a stub
-    lays reaches up to three words higher
-    (`r[vm.machine.block-frame-room]`) than the interpreter's push of the same
-    block on the slots -- the arguments it takes, copied or placed past them
-    -- so no argument about the stack's room may assume the interpreter's
-    layout for a frame machine code called. The walk places a block a compiled send
-    called past the slots and its arguments, and one an interpreter's send
-    called (`jit::called_closure`), whose arguments are the slots, on them
-    (`materialize`'s `Callee`). The stub moves the return address, which the
-    send's `call` wrote right past the slots, to the block's own word, and
-    the stack pointer with it.
+    before its `ret`. The block's arguments lie right past the slots: `cull:`'s
+    one, the receiver, or a block row's, the send's own, copied there from the
+    slots. The stub writes them before the prologue's check of the frame's room,
+    and so only where they end within the ordinary end
+    (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that the
+    interpreter's push grows the stack otherwise. What a call the prologue
+    refuses leaves of them lies past the slots, in registers whose words the
+    callee's window covers and the leftover analysis counts dead after any send
+    (`compiler.md`, "What a callee leaves"), and the interpreter's push of the
+    block, re-executing the send, overwrites them. A block frame a stub lays
+    reaches up to three words higher (`r[vm.machine.block-frame-room]`) than the
+    interpreter's push of the same block on the slots -- the arguments it takes,
+    copied or placed past them -- so no argument about the stack's room may
+    assume the interpreter's layout for a frame machine code called. The walk
+    places a block a compiled send called past the slots and its arguments, and
+    one an interpreter's send called (`jit::called_closure`), whose arguments
+    are the slots, on them (`materialize`'s `Callee`). The stub moves the return
+    address, which the send's `call` wrote right past the slots, to the block's
+    own word, and the stack pointer with it.
   - A stub finds the block's machine entry by the closure's code id in a table
     of the heap's (`heap/machine_entries.rs`, the entry block's
     `MachineEntries`; `r[vm.machine.machine-entry-rows]`): each row the

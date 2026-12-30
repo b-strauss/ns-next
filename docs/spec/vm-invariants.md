@@ -3817,9 +3817,9 @@ Protects:
 r[vm.machine.block-frame-room]
 A block frame a closure stub lays past the send's slots may reach
 further than the interpreter's push of the same block, so its prologue
-checks the stack's room where the frame lies; the stub copies the block's
-arguments only where they end within the ordinary end and declines
-otherwise with none copied. Where a call pushes its return address, the
+checks the stack's room where the frame lies; the stub writes the block's
+arguments, the send's or the receiver `cull:` hands it, only where they end
+within the ordinary end and declines otherwise with none written. Where a call pushes its return address, the
 stub has moved it past the block's arguments by then and left nil where
 it lay, which the exit makes good
 ([`vm.activation.reexecuted-instruction-wrote-nothing`](#r-vm.activation.reexecuted-instruction-wrote-nothing)).

@@ -32,7 +32,7 @@ use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{FrameAbove, KeptOfScopes, StandingEntry, StandingFrames};
 use crate::heap::walk::{FromOutermost, StackPosition};
-use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap, Word};
+use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap};
 use crate::interpreter::Mutator;
 
 use super::leaving::{LeavingFrame, LeavingRecords};
@@ -1018,8 +1018,7 @@ pub(crate) fn forget_held(mutator: &mut Mutator<'_>) {
 
 /// Marks what a refused call handed its callee, whose prologue runs again:
 /// the arguments, and the registers the convention hands the receiver, the
-/// current class and, for a block, the closure and the argument the call
-/// places itself, `cull:`'s receiver, over.
+/// current class and, for a block, the closure over.
 fn mark_refused_callee(
     mutator: &Mutator<'_>,
     standing: &mut StandingFrames,
@@ -1032,21 +1031,14 @@ fn mark_refused_callee(
     };
     let roles = Roles::of_abi(Abi::host());
     let block = &mutator.jit.block;
-    let mut add = |register: ns_assembler::Register| -> u64 {
+    let mut add = |register: ns_assembler::Register| {
         let word = SavedRegisters::word_of(register.0);
-        let bits = block.get(word);
-        standing.add_register(word, bits);
-        bits
+        standing.add_register(word, block.get(word));
     };
     add(roles.callee_receiver());
     add(roles.callee_class());
     if is_block {
         add(roles.callee_closure());
-        // The one argument lies in its slot only where the register says
-        // that it holds no value.
-        if argument_count == 1 && add(roles.callee_argument()) != Word::NO_VALUE_BITS {
-            return;
-        }
     }
     for number in 0..u32::from(argument_count) {
         standing.mark(registers.register(number));

@@ -513,7 +513,7 @@ pub(crate) const CLOSURE_VALUE_ARITIES: u8 = 4;
 /// trace checks of every frame on the stack (`Heap::trace_stack`) and the
 /// exit's walk derives from a call (`materialize::caller_of`):
 /// a block row's, the send's own arguments, copied there from the slots;
-/// `cull:`'s one, the receiver, which the prologue places; none for
+/// `cull:`'s one, the receiver, which the stub stores there; none for
 /// `^<parameter> value`'s and `cull:`'s of none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ClosureStub {
@@ -654,9 +654,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     let receiver = roles.callee_receiver();
     let assembler = macro_assembler.assembler();
     // Beside the getter's, the registers the setter and the row stubs
-    // hold an index, an element's address and a scratch word in, and the
-    // two more a concatenation's stub takes: none the receiver, the
-    // field, the answer or the send's cells are in.
+    // hold an index, an element's address and a scratch word in, and one
+    // more a concatenation's stub takes: none the receiver, the field, the
+    // answer or the send's cells are in.
     let free: Vec<Register> = roles
         .scratch
         .iter()
@@ -903,7 +903,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             MachineCall::Stub(stub) => Some(emit_row_stub(
                 &mut macro_assembler,
                 (row, stub),
-                [index, element, spare, free[3], free[4]],
+                // A row stub goes on at the mirror method's, which asks
+                // for no cell.
+                [index, element, spare, free[3], roles.send_cells],
                 mirror_method,
             )),
             MachineCall::Leaf | MachineCall::Exit => None,
@@ -1045,8 +1047,8 @@ fn emit_closure_stub_entry(
 /// entry table (`BlockWord::MachineEntries`) with a machine entry,
 /// compiled against the closure's feedback base, whose parameter count is
 /// what its entry demands -- the send's, none, or for `cull:` none or one,
-/// the receiver, which the prologue places once its checks have passed
-/// (`Roles::callee_argument`). Then the block's prologue is handed the
+/// the receiver, which is stored at the block's register 0, past the send's
+/// slots (`emit_culled_argument`). Then the block's prologue is handed the
 /// receiver and the current class of the frame the closure captured, the
 /// closure, and what its flags word adds (`Roles::callee_counted`): that
 /// its activation counts, which every activation a compiled send pushes
@@ -1070,11 +1072,7 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
     let rows = crate::heap::Heap::machine_entry_layout();
-    let (closure, counted, argument) = (
-        roles.callee_closure(),
-        roles.callee_counted(),
-        roles.callee_argument(),
-    );
+    let (closure, counted) = (roles.callee_closure(), roles.callee_counted());
     let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
     // The scratch registers none of the roles the block's prologue is
     // handed are in.
@@ -1082,12 +1080,11 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
         .scratch
         .iter()
         .copied()
-        .filter(|register| ![receiver, class, closure, counted, argument].contains(register))
+        .filter(|register| ![receiver, class, closure, counted].contains(register))
         .collect();
     let (address, row, entry, word) = (free[0], free[1], free[2], free[3]);
     let field = |base: Register, displacement: i32| Memory { base, displacement };
     let entries = macro_assembler.block_word(BlockWord::MachineEntries);
-    let no_value = crate::heap::Word::NO_VALUE_BITS;
     let counted_word = i32::try_from(crate::heap::Heap::machine_counted_word())
         .expect("internal: the counted bit lies in the flags word's low half");
     let uncompiled = macro_assembler.assembler().label();
@@ -1136,31 +1133,14 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
         word,
         field(row, rows.parameters_displacement),
     );
-    // The demand split: what the block must take into `argument`, the
-    // slot count stays.
-    let (none_or_receiver, receiver_taken, no_argument) =
-        (assembler.label(), assembler.label(), assembler.label());
-    assembler.move_register(argument, counted);
-    assembler.shift_right_logical(argument, DEMAND_SHIFT);
-    assembler.and_immediate(counted, SLOTS_MASK);
-    assembler.compare_immediate(argument, small_demand(TAKES_THE_SLOTS));
-    assembler.jump_if(Condition::NotEqual, none_or_receiver);
+    // A block that takes the send's slots takes as many as there are, with no
+    // demand above their count; every other is asked at `demanded`.
+    let (demanded, placed) = (assembler.label(), assembler.label());
+    assembler.compare_immediate(counted, demand_word(TAKES_NONE));
+    assembler.jump_if(Condition::AboveOrEqual, demanded);
     assembler.compare(word, counted);
     assembler.jump_if(Condition::NotEqual, uncompiled);
-    assembler.jump(no_argument);
-    assembler.bind(none_or_receiver);
-    assembler.compare_immediate(word, 0);
-    assembler.jump_if(Condition::Equal, no_argument);
-    // Only `cull:` takes a block of one, its argument the receiver.
-    assembler.compare_immediate(argument, small_demand(TAKES_THE_RECEIVER));
-    assembler.jump_if(Condition::NotEqual, uncompiled);
-    assembler.compare_immediate(word, 1);
-    assembler.jump_if(Condition::NotEqual, uncompiled);
-    assembler.move_register(argument, receiver);
-    assembler.jump(receiver_taken);
-    assembler.bind(no_argument);
-    assembler.move_immediate(argument, no_value);
-    assembler.bind(receiver_taken);
+    assembler.bind(placed);
     // The receiver and the current class of the frame the closure
     // captured, as `Heap::closure_activation` reads them.
     assembler.load(
@@ -1189,10 +1169,9 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.shift_left(row, WORD_SHIFT);
     assembler.move_register(address, roles.frame);
     assembler.subtract(address, row);
-    // A block that takes the send's own arguments takes copies of them;
-    // `cull:`'s receiver its prologue places. The return address the
-    // send's call left past the send's slots, at the block's register 0,
-    // goes past the block's arguments with them.
+    // A block that takes the send's own arguments takes copies of them. The
+    // return address the send's call left past the send's slots, at the
+    // block's register 0, goes past the block's arguments with them.
     assembler.compare_immediate(word, 0);
     assembler.jump_if(Condition::Equal, copied);
     assembler.move_register(roles.idiom_scratch, word);
@@ -1200,9 +1179,6 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.move_register(row, address);
     assembler.subtract(row, roles.idiom_scratch);
     macro_assembler.move_return_address(row, roles.idiom_scratch);
-    let assembler = macro_assembler.assembler();
-    assembler.compare_immediate(argument, small_demand(no_value));
-    assembler.jump_if(Condition::NotEqual, copied);
     // The copies lie past the sender's window, where nothing has made sure
     // the stack is committed: only the block's prologue checks its frame's
     // room. So they are made only where they end within the ordinary
@@ -1235,14 +1211,88 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.shift_left(counted, crate::heap::Heap::machine_call_shift_shift());
     assembler.add_immediate(counted, counted_word);
     assembler.jump_register(entry);
+    assembler.bind(demanded);
+    let culled = assembler.label();
+    assembler.compare_immediate(word, 0);
+    assembler.jump_if(Condition::NotEqual, culled);
+    assembler.and_immediate(counted, SLOTS_MASK);
+    assembler.jump(placed);
+    assembler.bind(culled);
+    emit_culled_argument(
+        macro_assembler,
+        [address, row, word],
+        (placed, uncompiled, decline),
+    );
     // The receiver is the send's still wherever this is jumped to.
-    assembler.bind(uncompiled);
+    macro_assembler.assembler().bind(uncompiled);
     super::stubs::emit_refusal_without_machine_code(macro_assembler);
 }
 
-/// A demand as the immediate it is compared with.
-fn small_demand(demand: u64) -> i32 {
-    i32::try_from(demand).expect("internal: a demand is a small constant")
+/// The part of `emit_closure_stub_body` for a block that takes arguments and
+/// was not demanded to take the send's: only `cull:` takes one of one
+/// parameter, whose argument is the receiver. No slot of the send holds it, so
+/// it is stored where the block finds it, at its register 0 past the send's
+/// slots, where the send's call left the return address, which goes past it.
+/// Nothing the send reads is written, so that it can still be refused or
+/// decline. Then goes on at `placed` with no argument left to copy, or at
+/// `uncompiled` for a block the interpreter activates, before anything moved,
+/// or at `decline` where the stack holds no room, as for the copies.
+/// `address` holds the closure's address, as `placed` finds it again; `word`
+/// the block's parameter count, 0 at `placed`.
+fn emit_culled_argument(
+    macro_assembler: &mut MacroAssembler,
+    [address, row, word]: [Register; 3],
+    (placed, uncompiled, decline): (Label, Label, Label),
+) {
+    let roles = macro_assembler.roles();
+    let layout = crate::heap::Heap::machine_layout();
+    let counted = roles.callee_counted();
+    let assembler = macro_assembler.assembler();
+    assembler.compare_immediate(counted, demand_word(TAKES_THE_RECEIVER));
+    assembler.jump_if(Condition::Below, uncompiled);
+    assembler.compare_immediate(word, 1);
+    assembler.jump_if(Condition::NotEqual, uncompiled);
+    // `placed` refuses a closure without a captured frame, which it may only
+    // do before the return address moved.
+    assembler.load(
+        Width::Word64,
+        row,
+        Memory {
+            base: address,
+            displacement: layout.closure_captured_frame_displacement,
+        },
+    );
+    macro_assembler.jump_unless_object(row, uncompiled);
+    let assembler = macro_assembler.assembler();
+    assembler.and_immediate(counted, SLOTS_MASK);
+    assembler.move_register(word, counted);
+    assembler.shift_left(word, WORD_SHIFT);
+    assembler.move_register(row, roles.frame);
+    assembler.subtract(row, word);
+    assembler.add_immediate(row, register_displacement(1));
+    macro_assembler.move_return_address(row, roles.idiom_scratch);
+    macro_assembler.load_machine_words(roles.idiom_scratch);
+    let assembler = macro_assembler.assembler();
+    assembler.compare_memory(
+        row,
+        MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::OrdinaryStackEnd),
+    );
+    assembler.jump_if(Condition::Below, decline);
+    assembler.store(
+        Width::Word64,
+        Memory {
+            base: row,
+            displacement: -register_displacement(1),
+        },
+        roles.callee_receiver(),
+    );
+    assembler.move_immediate(word, 0);
+    assembler.jump(placed);
+}
+
+/// The least word that hands `demand` over, any slot count below it.
+fn demand_word(demand: u64) -> i32 {
+    i32::try_from(demand << DEMAND_SHIFT).expect("internal: a demand is a small constant")
 }
 
 // A frame shifted by a stub's slots -- the most a quick method's send or a

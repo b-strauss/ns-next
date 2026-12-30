@@ -716,6 +716,54 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `descend` recurses through a block that `ifNotNil:`, `^<parameter> cull:
+/// self`, hands its receiver, each block's frame laid past its send's slot.
+/// `run` goes deeper than the stack committed at the start; `limited` goes
+/// past the depth limit.
+const CULLED_ALL_THE_WAY: &str = indoc! {"
+    class Subject = Object new () (
+      class Step for: number = Object new (
+        | public number = number. |
+      ) (
+        public descend = (
+          ^number = 0
+            ifTrue: [0]
+            ifFalse: [
+              (Step for: number - 1) ifNotNil: [:next |
+                next descend + next number + number
+              ]
+            ]
+        )
+      ) : ()
+      public run = (
+        |
+          sum ::= 0.
+        |
+        1 to: 10 do: [:index | sum:: sum + (Step for: index) descend].
+        ^(sum + (Step for: 700) descend) printString
+      )
+      public limited = (
+        ^[(Step for: 1000000) descend. 'no limit']
+          on: Error
+          do: [:error | error messageText]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The receiver a stub hands a block as its argument is written only
+    /// where the stack has room for it, past the send's slots: the send
+    /// runs again otherwise, with its slot as it was, and the stack grows.
+    // spec: vm.machine.block-frame-room
+    fn a_culled_block_finds_its_argument_where_the_stack_grows(lowering) {
+        answers_as_the_interpreter(CULLED_ALL_THE_WAY, lowering, |setting, statistics| {
+            if setting == Setting::Baseline {
+                assert!(statistics.compiled_calls > 700, "{statistics:?}");
+            }
+        });
+    }
+}
+
 /// `floats:` keeps three doubles across a call of each kind, in optimized
 /// code in its raw area, past which its callees' frames lie: one that
 /// returns, one that leaves machine code, one the interpreter runs, one that allocates, one a

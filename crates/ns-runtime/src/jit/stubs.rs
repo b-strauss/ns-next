@@ -504,9 +504,7 @@ pub(crate) fn assemble_call_stub(abi: Abi) -> Assembled {
 /// block's compiled body (`jit::called_closure`): the call stub, which
 /// also hands the block's prologue the closure and whether its activation
 /// counts, from the machine words the interpreter left them in
-/// (`MachineWord::CalleeClosure`, `MachineWord::CalleeCounted`), and no
-/// argument of its own, since the send's lie in its slots
-/// (`Roles::callee_argument`).
+/// (`MachineWord::CalleeClosure`, `MachineWord::CalleeCounted`).
 pub(crate) fn assemble_closure_call_stub(abi: Abi) -> Assembled {
     let mut macro_assembler = MacroAssembler::new(abi);
     emit_entry(&mut macro_assembler, abi, Entered::ByClosureCall);
@@ -533,12 +531,11 @@ pub(crate) enum Entered {
 /// them as the return does; the roles pinned from the
 /// block and the leaf frame fixed below the saved room
 /// (`MacroAssembler::fix_leaf_frame`), for a call the callee's receiver,
-/// current class and `send_cells` handed over -- and for a block's the closure,
-/// whether it counts and no argument of the call's own -- `EnteredByCall`
-/// written, the stack pointer saved, the body called on the activation stack
-/// where the architecture's calls push -- its return address in its frame
-/// either way --, the thread's stack taken up again, and the body's value
-/// stored into `ExitProgramCounter`.
+/// current class and `send_cells` handed over -- and for a block's the closure
+/// and whether it counts -- `EnteredByCall` written, the stack pointer saved,
+/// the body called on the activation stack where the architecture's calls push
+/// -- its return address in its frame either way --, the thread's stack taken
+/// up again, and the body's value stored into `ExitProgramCounter`.
 fn emit_entry(macro_assembler: &mut MacroAssembler, abi: Abi, entered: Entered) {
     let by_call = entered != Entered::AtPush;
     let roles = macro_assembler.roles();
@@ -582,7 +579,6 @@ fn emit_entry(macro_assembler: &mut MacroAssembler, abi: Abi, entered: Entered) 
             let counted = MacroAssembler::machine_word(machine_words, MachineWord::CalleeCounted);
             assembler.load(Width::Word64, roles.callee_closure(), closure);
             assembler.load(Width::Word64, roles.callee_counted(), counted);
-            assembler.move_immediate(roles.callee_argument(), crate::heap::Word::NO_VALUE_BITS);
         }
     }
     let assembler = macro_assembler.assembler();
@@ -2012,7 +2008,7 @@ mod tests {
         // role, so a leaf call keeps it, as the register cache is to rely
         // on: the call saves the stack pointer in the block, not in a
         // register.
-        let [survivor, _] = Roles::free_survivors(Abi::host());
+        let [survivor, ..] = Roles::free_survivors(Abi::host());
         let mut machine = Machine::new();
         let body = machine.body(|macro_assembler| {
             macro_assembler.load_immediate_word(survivor, 0x1234_5678_9ABC);
