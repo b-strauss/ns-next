@@ -5417,7 +5417,11 @@ initializer, a factory, a superclass clause, the top level. The frame
 the loop goes on with runs interpreted -- the restarted frame, and a
 caller a forced return resumed, whose machine code it leaves as a caller
 resumed for a safepoint does
-(`r[vm.machine.written-frame-goes-on-interpreted]`; `Heap::clear_compiled`).
+(`r[vm.machine.written-frame-goes-on-interpreted]`; `Heap::clear_compiled`)
+-- but where the caller stands in the machine code of a stretch, which the
+forced return goes on in as any other does (`vm::into_standing`). The loop then
+goes on at that code's next exit or poll, and a safepoint requested meanwhile,
+the step's among them, is taken before anything runs (`vm::ServedOnce`).
 A command that is
 refused leaves the program stopped where it was, nothing begun.
 

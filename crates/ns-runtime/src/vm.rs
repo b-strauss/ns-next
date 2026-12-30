@@ -469,17 +469,15 @@ fn take_safepoint(
     floor: StackPosition,
     at_loop_head: bool,
 ) -> AfterSafepoint {
-    if interpreter.serve_under_standing_frames() {
-        return AfterSafepoint::Run(Some(Arrival::Standing));
-    }
     match served_safepoint(interpreter, frame, floor, at_loop_head) {
         (AfterSafepoint::Run(_), true) => run_checked(interpreter, frame, floor),
         (after, _) => after,
     }
 }
 
-/// `take_safepoint`'s safepoint, and whether a checked evaluation runs
-/// once it was served, which the checked loop runs.
+/// `take_safepoint`'s safepoint, and each that serving the last one left owed
+/// (`ServedOnce::Owes`), and whether a checked evaluation runs once they were
+/// served, which the checked loop runs.
 fn served_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
@@ -487,27 +485,38 @@ fn served_safepoint(
     mut at_loop_head: bool,
 ) -> (AfterSafepoint, bool) {
     loop {
-        if let Some(after) = safepoint_once(interpreter, frame, floor, at_loop_head) {
-            return (after, checked_evaluation_runs(interpreter));
+        if interpreter.serve_under_standing_frames() {
+            return (AfterSafepoint::Run(Some(Arrival::Standing)), false);
         }
-        // The unwind switched to the stopped frame, which stands at its
-        // slot, never at a loop head the backward jump that made the
-        // first safepoint left: that jump was the evaluation's, and
-        // counting it against the stopped body could switch the frame
-        // into machine code mid-body.
-        at_loop_head = false;
+        match safepoint_once(interpreter, frame, floor, at_loop_head) {
+            ServedOnce::GoesOn(after) => return (after, checked_evaluation_runs(interpreter)),
+            ServedOnce::Owes { at_loop_head: next } => at_loop_head = next,
+        }
     }
 }
 
-/// One safepoint of `take_safepoint`: what the loop goes on with, or
-/// `None` when an abort's unwind ended an evaluation, whose stop's
-/// safepoint is taken next.
+/// What one safepoint comes to.
+enum ServedOnce {
+    /// The loop goes on.
+    GoesOn(AfterSafepoint),
+    /// The unwind the safepoint started came to a frame, now the loop's, before
+    /// whose next instruction another is taken: the frame an evaluation left
+    /// stopped, whose stop is served again, or one that machine code stopped at.
+    /// `at_loop_head` says whether that code's poll stopped it at a loop's
+    /// head, whose frames may stand there still. Of a stopped frame it is never
+    /// true: the backward jump that made the first safepoint was the
+    /// evaluation's, and counting it against the stopped body could switch the
+    /// frame into machine code mid-body.
+    Owes { at_loop_head: bool },
+}
+
+/// One safepoint of `take_safepoint`.
 fn safepoint_once(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
     floor: StackPosition,
     at_loop_head: bool,
-) -> Option<AfterSafepoint> {
+) -> ServedOnce {
     let after = match interpreter.safepoint(floor) {
         // A different frame is on top -- the running activation,
         // suspended and resumed by the stress mode `SUSPEND_FRAMES`, the
@@ -535,35 +544,24 @@ fn safepoint_once(
             if outcome == (SafepointOutcome::Refused { rebuilt: true }) {
                 read_top_frame(interpreter, frame);
             }
-            match interpreter.enter_in_run(|mutator| {
+            return interpreter.enter_in_run(|mutator| {
                 let signal = if refused {
                     crate::interpreter::checked::refused_to_collect(mutator)
                 } else {
                     crate::debugger::termination(mutator)
                 };
                 unwind_at_safepoint(mutator, frame, floor, signal)
-            }) {
-                Some(result) => AfterSafepoint::Exit(result),
-                None if interpreter
-                    .enter_in_run(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
-                {
-                    return None;
-                }
-                None => AfterSafepoint::Run(None),
-            }
+            });
         }
         SafepointOutcome::Unwind => {
             let started = interpreter.take_started_unwind();
-            match interpreter.enter_in_run(|mutator| {
+            return interpreter.enter_in_run(|mutator| {
                 let signal = started.signal(mutator);
                 unwind_at_safepoint(mutator, frame, floor, signal)
-            }) {
-                Some(result) => AfterSafepoint::Exit(result),
-                None => AfterSafepoint::Run(None),
-            }
+            });
         }
     };
-    Some(after)
+    ServedOnce::GoesOn(after)
 }
 
 /// Reads the top activation into `frame`, the safepoint having rebuilt
@@ -631,10 +629,12 @@ fn after_safepoint(
 /// aborted an evaluation, whose base ends the unwind and leaves the frame
 /// it stood above stopped where it was; or it restarts a frame or forces
 /// it to return (`debugger::Served::Unwind`), which ends at that frame.
-/// Answers the run's result once the unwind popped the floor, or `None`
-/// with `frame` the frame the loop goes on with, interpreted: the block
-/// the unwind runs next, the stopped frame, the restarted one, or the one
-/// a forced return went on in.
+/// Answers the run's result once the unwind popped the floor, or else leaves in
+/// `frame` the one the loop goes on with, interpreted: the block the unwind
+/// runs next, the stopped frame, the restarted one, or the one a forced return
+/// went on in. That return may go on in the machine code of the frames that
+/// stand below, whose exit, or poll, is then where the loop goes on: as at a
+/// send's (`run_stretch`), a safepoint requested meanwhile is owed.
 #[cold]
 #[inline(never)]
 fn unwind_at_safepoint<'gc>(
@@ -642,7 +642,7 @@ fn unwind_at_safepoint<'gc>(
     frame: &mut FrameRegisters,
     floor: StackPosition,
     signal: Signal<'gc>,
-) -> Option<HostResult> {
+) -> ServedOnce {
     let mut handoff = Handoff {
         activation: frame.activation,
         code: None,
@@ -651,13 +651,13 @@ fn unwind_at_safepoint<'gc>(
         exit: None,
         resume_in_machine_code: false,
     };
-    match unwind(mutator, signal, floor, &mut handoff) {
-        Transfer::Exited => Some(
-            handoff
-                .exit
-                .take()
-                .expect("internal: an exit carries its result"),
-        ),
+    let owes = match unwind(mutator, signal, floor, &mut handoff) {
+        Transfer::Exited => {
+            let result = handoff.exit.take();
+            return ServedOnce::GoesOn(AfterSafepoint::Exit(
+                result.expect("internal: an exit carries its result"),
+            ));
+        }
         Transfer::Switched => {
             // A block the unwind pushed starts interpreted, and so do the
             // stopped and the restarted frame; a caller a forced return
@@ -667,13 +667,23 @@ fn unwind_at_safepoint<'gc>(
             if handoff.resume_in_machine_code {
                 mutator.heap.clear_compiled(handoff.activation);
             }
-            *frame =
-                FrameRegisters::of_activation(mutator, handoff.activation, handoff.program_counter);
-            None
+            crate::debugger::evaluation::has_ended(mutator).then_some(false)
         }
-        Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
-            unreachable!("internal: an unwind switches frames or exits")
+        Transfer::Stopped => mutator.heap.safepoint_requested().then_some(false),
+        Transfer::StoppedAtSafepoint => Some(true),
+        Transfer::Next => unreachable!("internal: an unwind switches frames or exits"),
+    };
+    let (activation, program_counter) = (handoff.activation, handoff.program_counter);
+    *frame = FrameRegisters::of_activation(mutator, activation, program_counter);
+    match owes {
+        Some(at_loop_head) => {
+            // Where the safepoint finds it, as a stretch leaves it.
+            mutator
+                .heap
+                .activation_set_program_counter(activation, program_counter);
+            ServedOnce::Owes { at_loop_head }
         }
+        None => ServedOnce::GoesOn(AfterSafepoint::Run(None)),
     }
 }
 

@@ -22979,6 +22979,130 @@ mod standing_frames {
             }
         }
     }
+
+    /// `shielded`'s sender goes on with what the block it hands to `ensure:`
+    /// answers, once with a call of its own and once by an instruction that
+    /// takes a number.
+    const SHIELDED: &str = indoc! {"
+        class Shielded = Object new (
+          | ensured ::= 0. |
+        ) (
+          pause = (
+            ^1
+          )
+          bottom = (
+            | answer ::= 1. |
+            answer:: answer + self pause.
+            ^answer
+          )
+          kept: value = (
+            ^value
+          )
+          shielded = (
+            | sum ::= 1. |
+            sum:: sum + ([self bottom] ensure: [ensured:: ensured + 1]).
+            ^self kept: sum
+          )
+          public warm = (
+            30 timesRepeat: [self shielded].
+            ^0
+          )
+          public run = (
+            ^self shielded
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `SHIELDED` stands after the block of `shielded`
+    /// was forced to answer an evaluation's 40, or `nil`, and after each of three
+    /// steps over from there, and what it comes to.
+    fn forced_past_an_ensure(
+        (lowering, compiles, optimizes): (Lowering, bool, bool),
+        answers_nil: bool,
+    ) -> (Vec<String>, String) {
+        let (mut interpreter, instance, _) = compiled(SHIELDED, lowering);
+        interpreter.set_jit_enabled(compiles);
+        if compiles {
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        }
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("warm"), &[]),
+            "warm",
+        );
+        let offset = line_start(SHIELDED, "^1");
+        let (places, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Shielded", vec![offset]),
+            move |remote| {
+                expect_first_stop(remote, "Shielded");
+                set_breakpoints(remote, "Shielded", Vec::new());
+                expect_breakpoints(remote, "Shielded");
+                let (frames, _) = page(remote, 0, 4);
+                let frame = (frames.iter())
+                    .position(|frame| frame.name.ends_with("Shielded>>shielded"))
+                    .expect("the block's frame");
+                let value =
+                    (!answers_nil).then(|| match evaluation::evaluate(remote, frame, "40") {
+                        Evaluation::Value(value) => value.id,
+                        other => panic!("a value was expected, not {other:?}"),
+                    });
+                let mut places = Vec::new();
+                let mut command = Command::ForceReturn { frame, value };
+                for _ in 0..4 {
+                    remote.send(command);
+                    command = Command::StepOver;
+                    loop {
+                        match remote.next_event(Duration::from_millis(10)) {
+                            Some(Event::Stopped { reason, .. }) => {
+                                let reason = match reason {
+                                    StopReason::Exception { class_name, .. } => class_name,
+                                    _ => String::new(),
+                                };
+                                let (frames, total) = page(remote, 0, 3);
+                                let names: Vec<_> =
+                                    frames.into_iter().map(|frame| frame.name).collect();
+                                places.push(format!("{reason} {names:?} of {total}"));
+                                break;
+                            }
+                            None if run_finished() => return places,
+                            None | Some(Event::Continued) => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    }
+                }
+                continue_stopped(remote);
+                places
+            },
+        );
+        let answer = match result {
+            Ok(root) => small_integer(&mut interpreter, &root).to_string(),
+            Err(HostSignal::Error(error)) => error.message.to_string(),
+            Err(_) => panic!("the program was expected to answer or to fail"),
+        };
+        (places, answer)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A block forced to return from under an `ensure:` whose sender stands
+        /// in machine code hands it the value, and the program goes on, stops and
+        /// ends as interpreted code does, with a value the sender's next
+        /// instruction takes and with one it refuses.
+        // spec: vm.machine.standing-frames
+        fn a_forced_return_goes_on_in_the_machine_code_below(lowering) {
+            for answers_nil in [false, true] {
+                let expected = forced_past_an_ensure((lowering, false, false), answers_nil);
+                if !answers_nil {
+                    assert_eq!(expected.1, "41");
+                }
+                for optimizes in [false, true] {
+                    let mode = (lowering, true, optimizes);
+                    assert_eq!(forced_past_an_ensure(mode, answers_nil), expected);
+                }
+            }
+        }
+    }
 }
 
 #[path = "support/opened_programs.rs"]
