@@ -10,6 +10,10 @@ use super::unattended::attach_unattended;
 use crate::debugger::{evaluation, stack::StackFrame};
 use crate::heap::walk::{RunningScope, ScopeCursor};
 use crate::interpreter::Mutator;
+use crate::jit::optimizing::plan::{SPLIT_LIMIT, SplitUpTo};
+use crate::trace_events::{
+    Printing, TraceCategories, TraceCategory, TraceEvent, TraceFilter, TraceSettings, TraceSink,
+};
 use crate::{Lowering, Root, StressMode, Symbol, Value};
 use indoc::indoc;
 use std::fmt::Write;
@@ -19,7 +23,7 @@ mod generated_programs;
 #[path = "../../tests/support/generated_runs.rs"]
 mod generated_runs;
 use generated_programs::{BLOCKS, Dice, KEPT, LeftOut, MOST_METHODS, VALUES, depth, program};
-use generated_runs::{Passed, Seeds, check_each};
+use generated_runs::{Passed, Seeds, Splits, check_each};
 
 /// The seeds of the programs every run of the suite opens.
 const SEEDS: std::ops::Range<u64> = 7..13;
@@ -215,7 +219,18 @@ struct Opened {
     answers: Vec<i64>,
     log: Vec<String>,
     stood: usize,
+    splits: Splits,
 }
+
+impl TraceSink for Splits {
+    fn event(&mut self, event: &TraceEvent) {
+        self.hear(event);
+    }
+}
+
+/// The split's limits a program is run under, one by its seed: none, so few steps
+/// that most scopes pass it, the compiler's own and none at all.
+const SPLIT_LIMITS: [u32; 4] = [0, 12, SPLIT_LIMIT, u32::MAX];
 
 fn run_opened(
     (seed, left_out): (u64, &LeftOut),
@@ -257,6 +272,17 @@ fn run_opened(
     let handed = std::slice::from_ref(&blocks);
     let taken = (subject.interpreter).send(&subject.instance, Symbol::intern("take:"), handed);
     expect_ok(taken, "take:");
+    let splits = Splits::default();
+    subject.interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Inlining),
+            filter: TraceFilter::everything(),
+            printing: Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(splits.clone()),
+    );
     let plain = subject.send("runAfresh:", depth).answer;
     subject.warm("runAfresh:", depth, plain);
     if let Some(mode) = mode {
@@ -293,6 +319,7 @@ fn run_opened(
         answers,
         log: opening.log,
         stood: opening.stood,
+        splits,
     }
 }
 
@@ -326,6 +353,8 @@ crate::for_each_lowering! {
         let seeds = Seeds::chosen_or(SEEDS);
         let stood = check_each(test, &seeds, |seed, left_out| {
             let program = (seed, left_out);
+            let limit = SPLIT_LIMITS[Dice::new(seed ^ 0x5911).roll(SPLIT_LIMITS.len())];
+            let _limit = SplitUpTo::new(limit);
             let expected = run_opened(program, lowering, (RunBy::Interpreter, None, false));
             if expected.answers[0] != expected.answers[1] {
                 written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -334,6 +363,7 @@ crate::for_each_lowering! {
             let mode = MODES[usize::try_from(seed % 5).expect("small")];
             let mode = cfg!(debug_assertions).then_some(mode);
             let mut reached = 0;
+            let mut happened = Vec::new();
             for ran in [
                 (RunBy::Optimized, None, false),
                 (RunBy::Optimized, None, true),
@@ -357,9 +387,16 @@ crate::for_each_lowering! {
                         opened.answers, expected.answers
                     ));
                 }
+                if ran == (RunBy::Optimized, None, false) {
+                    happened.push(opened.splits.over_limit());
+                    // The reference lowering has no caches, so it inlines no send.
+                    if lowering == Lowering::Optimized {
+                        happened.push(opened.splits.inlined());
+                    }
+                }
                 reached += u64::try_from(opened.stood).expect("few");
             }
-            Ok(Passed { reached, ..Passed::default() })
+            Ok(Passed { reached, happened, ..Passed::default() })
         });
         let written = written.into_inner();
         println!(

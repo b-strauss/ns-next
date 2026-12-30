@@ -359,6 +359,44 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         b#:: b# + (self leave: j# with: j# \\\\ 3 = 0 but: j# \\\\ 14)].
       RAN. b#:: b# + NEXT + (self leave: a# with: COND but: 5).",
     ),
+    // Callees light enough to be inlined, whose block one receiver in many has
+    // made: the ways of an inlined scope are laid out apart. The first of all
+    // is one, before anything is optimized: code that met it later would keep
+    // a send for what else may come, which the block escapes to.
+    construct(
+        "no Boolean after many, given to a tiny callee",
+        6,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1. f#:: self more: f# * 0.5 if: (self mostly: j# \\\\ 32 of: 1 or: passer).
+        a#:: a# + (self more: 1 if: (self mostly: j# \\\\ 36 of: 1 or: passer))].
+      RAN. self noteFloat: f#. b#:: b# + NEXT.",
+    ),
+    construct(
+        "no Boolean after many, given to a tiny callee that loops",
+        5,
+        "j#:: 0. [j# < 30] whileTrue: [
+        j#:: j# + 1. f#:: (self more: f# times: 3 if: (self mostly: j# \\\\ 20 of: 1 or: passer)) * 0.25].
+      RAN. self noteFloat: f#. b#:: b# + NEXT.",
+    ),
+    construct(
+        "no Boolean after many, given to tiny callees in one another",
+        5,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1.
+        f#:: self more: f# * 0.5 if: (self mostly: j# \\\\ 26 of: 1 or: passer) then: (self mostly: j# \\\\ 32 of: 1 or: passer)].
+      RAN. self noteFloat: f#. b#:: b# + NEXT.",
+    ),
+    // No ways meet past the blocks of this callee, each of which returns. A
+    // debugger has every register kept, so that a block one way holds and another
+    // does not escapes where the two meet, and its scope is not inlined: under one
+    // this callee alone is split.
+    construct(
+        "no Boolean after many, given to a tiny callee whose ways never meet",
+        10,
+        "j#:: 0. [j# < 40] whileTrue: [
+        j#:: j# + 1. f#:: self either: f# * 0.5 if: (self mostly: j# \\\\ 32 of: 1 or: passer)].
+      RAN. self noteFloat: f#. b#:: b# + NEXT.",
+    ),
     construct(
         "a message not understood",
         3,
@@ -1021,9 +1059,10 @@ const FRAME: &str = "
   class Subject usingPlatform: p = Object new (
     | made ::= Array new: 6. kept = Array new: 6. log ::= 0. stops ::= false. fuel ::= 0.
       platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      passing = Passing new. leaver = Leaver new. stayer = Stayer new.
+      leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. taken ::= 0.
-      chooser = Chooser new. keeper = Keeper new. public values ::= nil. turns ::= 0. |
+      chooser = Chooser new. keeper = Keeper new. passer = Passer new. public values ::= nil.
+      turns ::= 0. |
   ) (
     class Answering = Object new (| public cull ::= nil. |) ()
     class Exception = everyException new () ()
@@ -1041,7 +1080,6 @@ const FRAME: &str = "
         ^r \\\\ 1000)
       public doesNotUnderstand: message = (^(message arguments at: 1) value: 3)
     )
-    class Passing = Object new () (public ifTrue: action = (^action value))
     class Leaver = Object new () (
       public act: action with: condition with: first with: second = (
         | own ::= 1. |
@@ -1050,6 +1088,10 @@ const FRAME: &str = "
     )
     class Stayer = Object new () (
       public act: action with: condition with: first with: second = (^second)
+    )
+    class Passer = Object new () (
+      public ifTrue: action = (^action value)
+      public ifTrue: action ifFalse: other = (^action value)
     )
     class Keeper = Object new (| held ::= nil. |) (
       public ifTrue: action = (held:: action. ^action value)
@@ -1115,6 +1157,25 @@ const FRAME: &str = "
     )
     mostly: index of: turn = (^self mostly: index of: turn or: chooser)
     mostly: index of: turn or: other = (index = turn ifTrue: [^other]. ^index \\\\ 2 = 0)
+    more: value if: condition = (
+      | sum ::= value. |
+      condition ifTrue: [sum:: sum + 1].
+      ^sum
+    )
+    either: value if: condition = (
+      | sum ::= value. |
+      condition ifTrue: [sum:: sum + 1. ^sum] ifFalse: [^sum]
+    )
+    more: value times: count if: condition = (
+      | sum ::= value. i ::= 0. |
+      [i < count] whileTrue: [i:: i + 1. condition ifTrue: [sum:: sum + i]].
+      ^sum
+    )
+    more: value if: first then: second = (
+      | sum ::= self more: value if: first. |
+      second ifTrue: [sum:: sum + 2].
+      ^sum
+    )
     nudge: value at: index but: turn = (
       | nudged ::= value * 0.5. |
       (self mostly: index of: turn) ifTrue: [nudged:: nudged + 1.0].
@@ -1124,7 +1185,7 @@ const FRAME: &str = "
       | sum ::= value \\\\ 50. i ::= 0. actor |
       [i < 30] whileTrue: [
         i:: i + 1.
-        (self mostly: i of: turn or: passing) ifTrue: [sum:: sum + 1].
+        (self mostly: i of: turn or: passer) ifTrue: [sum:: sum + 1].
         actor:: i = 12 ifTrue: [leaver] ifFalse: [stayer].
         actor act: [:left | ^left \\\\ 1000] with: condition with: 7 with: sum].
       ^sum
@@ -1214,9 +1275,9 @@ METHODS
         'class Subject usingPlatform: p = Object new (
     | log ::= 0. made ::= Array new: 6. kept = Array new: 6. stops ::= false. fuel ::= 0.
       taken ::= 0. platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
-      passing = Passing new. leaver = Leaver new. stayer = Stayer new.
+      leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. chooser = Chooser new.
-      keeper = Keeper new. public values ::= nil. turns ::= 0. |
+      keeper = Keeper new. passer = Passer new. public values ::= nil. turns ::= 0. |
   )'.
       builder install.
       ^0

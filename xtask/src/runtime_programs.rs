@@ -396,16 +396,17 @@ pub(crate) const PLATFORMS: [&str; 4] = ["linux", "linux-arm", "windows", "macos
 /// How long a program takes a platform's runner in a build, in thousandths of a
 /// second, and how many minutes the job takes before the first: measured with 400
 /// programs on each on 2026-12-30 -- 3,300, 1,300 and 2,200 in the debug build,
-/// 570, 700 and 1,060 in the other -- and a quarter more for what the checks do
-/// since. macOS, never measured, takes the longest of each.
+/// 570, 700 and 1,060 in the other -- and for what the checks do since a quarter
+/// more, then 13% in the debug build and 5% in the other, as measured on the
+/// development machine. macOS, never measured, takes the longest of each.
 fn estimate(platform: &str, build: Build) -> (u64, u64) {
     match (platform, build) {
-        ("linux-arm", Build::Debug) => (1_625, 2),
-        ("windows", Build::Debug) => (2_750, 2),
-        (_, Build::Debug) => (4_125, 2),
-        ("linux", Build::Release) => (715, 4),
-        ("linux-arm", Build::Release) => (875, 4),
-        (_, Build::Release) => (1_325, 11),
+        ("linux-arm", Build::Debug) => (1_835, 2),
+        ("windows", Build::Debug) => (3_110, 2),
+        (_, Build::Debug) => (4_660, 2),
+        ("linux", Build::Release) => (750, 4),
+        ("linux-arm", Build::Release) => (920, 4),
+        (_, Build::Release) => (1_390, 11),
     }
 }
 
@@ -505,9 +506,9 @@ mod tests {
             platforms[1],
             (
                 "linux-arm",
-                "[{\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"6005\",\"timeout\":129},\
-                 {\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"7505\",\"timeout\":129},\
-                 {\"group\":\"generated-release\",\"programs\":\"3000\",\"seed\":\"9005\",\"timeout\":144}]"
+                "[{\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"6005\",\"timeout\":144},\
+                 {\"group\":\"generated-debug\",\"programs\":\"1500\",\"seed\":\"7505\",\"timeout\":144},\
+                 {\"group\":\"generated-release\",\"programs\":\"3000\",\"seed\":\"9005\",\"timeout\":150}]"
                     .to_string()
             )
         );
@@ -517,9 +518,9 @@ mod tests {
         let jobs: Vec<_> = (platforms.iter())
             .map(|(_, jobs)| (count(jobs, Build::Debug), count(jobs, Build::Release)))
             .collect();
-        assert_eq!(jobs, [(4, 1), (2, 1), (3, 2), (4, 2)]);
+        assert_eq!(jobs, [(5, 1), (2, 1), (3, 2), (5, 2)]);
         // What an hour is enough for is one job's.
-        let (_, jobs) = &night("1600", 0).expect("a night")[0];
+        let (_, jobs) = &night("1400", 0).expect("a night")[0];
         assert_eq!(jobs.matches("generated-debug").count(), 1);
         assert_eq!(jobs.matches("generated-release").count(), 1);
         assert_eq!(

@@ -10,10 +10,14 @@
 //! that runs, taken away when it ends: a process that dies leaves it.
 
 use super::generated_programs::{CONSTRUCTS, ENDED, FOOT, LeftOut, program};
+use ns_runtime::trace_events::{TraceEvent, TraceEventKind};
 use std::backtrace::{Backtrace, BacktraceStatus};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -200,6 +204,37 @@ pub(crate) struct Passed {
     pub(crate) optimized: Vec<u64>,
     /// How many times what the check is about happened, as frames opened.
     pub(crate) reached: u64,
+    /// How many times each other thing it is to reach happened, by name.
+    pub(crate) happened: Vec<(&'static str, u64)>,
+}
+
+/// How often optimized code kept the ways of a scope it had inlined apart, past
+/// the making of a block that names the scope's variables, and how often that was
+/// more than a compile lays out: heard from its trace.
+#[derive(Clone, Default)]
+pub(crate) struct Splits(Rc<Cell<(u64, u64)>>);
+
+impl Splits {
+    pub(crate) fn hear(&self, event: &TraceEvent) {
+        if let TraceEventKind::Split { in_body, apart, .. } = &event.kind {
+            let (mut inlined, mut over_limit) = self.0.get();
+            let is_inlined = (event.body.as_ref()).is_some_and(|body| body.name != in_body.name);
+            inlined += u64::from(*apart && is_inlined);
+            over_limit += u64::from(!*apart);
+            self.0.set((inlined, over_limit));
+        }
+    }
+
+    /// How many inlined scopes were split, by the name a run prints.
+    pub(crate) fn inlined(&self) -> (&'static str, u64) {
+        ("inlined scopes split", self.0.get().0)
+    }
+
+    /// How many scopes were not, being over the limit.
+    #[allow(dead_code, reason = "only a unit test sets the limit")]
+    pub(crate) fn over_limit(&self) -> (&'static str, u64) {
+        ("scopes over the split's limit", self.0.get().1)
+    }
 }
 
 /// What a check of a program without `LeftOut` says: how it failed otherwise.
@@ -389,6 +424,7 @@ pub(crate) fn check_each(
     let next = AtomicU64::new(0);
     let shrunk = AtomicUsize::new(0);
     let reached = AtomicU64::new(0);
+    let happened = Mutex::new(BTreeMap::new());
     let counts = Mutex::new(vec![0; CONSTRUCTS.len()]);
     let optimized = Mutex::new(vec![0; CONSTRUCTS.len()]);
     // How many of the programs ran it at all.
@@ -413,6 +449,10 @@ pub(crate) fn check_each(
             match checked {
                 Ok(passed) => {
                     reached.fetch_add(passed.reached, Ordering::Relaxed);
+                    for (name, count) in passed.happened {
+                        let mut happened = happened.lock().expect("no thread panics with it");
+                        *happened.entry(name).or_insert(0) += count;
+                    }
                     for (index, programs) in &programs_with {
                         let ran = passed
                             .constructs
@@ -492,6 +532,12 @@ pub(crate) fn check_each(
         println!("{length:>9.1?} {seed}");
     }
     let mut never = Vec::new();
+    for (name, count) in happened.into_inner().expect("no thread panics with it") {
+        println!("{count:>9} {name}");
+        if count == 0 {
+            never.push(name);
+        }
+    }
     if counts.iter().any(|count| *count > 0) {
         println!(
             "constructs run by {} programs, and how many methods with each had optimized code:",
@@ -510,7 +556,7 @@ pub(crate) fn check_each(
     );
     assert!(
         seeds.count < LARGE_RUN || !seeds.left_out.is_empty() || never.is_empty(),
-        "never run by {} programs: {never:?}",
+        "never reached by {} programs: {never:?}",
         seeds.count
     );
     if counts.iter().any(|count| *count > 0) {

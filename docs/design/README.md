@@ -810,7 +810,8 @@ constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
 slots, blocks that answer, keep and are given blocks, handlers that resume,
 retry, pass and return, handlers that are no block, errors nothing handles,
 returns out of a block's later runs, conditionals whose receiver is a Boolean
-many times and then none, mixins and `super`, value classes, numbers of every
+many times and then none, in the loop itself, in one an inlined arm leaves and
+in callees light enough to be inlined, mixins and `super`, value classes, numbers of every
 kind, and the program edited while it runs. It always ends -- every
 call takes one from a budget only the run itself fills, a loop counts by a
 variable no debugger's command writes, and a `retry` and a block that calls
@@ -830,14 +831,18 @@ over a few fixed seeds, about 20 seconds of one processor. `generated` runs
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): 4,000 took
 764 seconds on that day, about three minutes of them the two builds, before the
-checks came to do a quarter more.
+checks came to do about four tenths more.
 The number is fixed and no clock ends a run, so that a seed and a number name
 the same programs everywhere; whoever makes a check slower measures again and
 changes `DEFAULT_COUNT`. `NS_NEXT_GENERATED_PROGRAMS` names another number. A
 run starts at a fresh seed, which it prints first and `NS_NEXT_GENERATED_SEED`
 repeats, prints how often each construct ran and how many methods with it had
-optimized code, and fails where one never ran or where most programs ended
-early. A program that fails is made smaller, printed with the command that
+optimized code, and how often optimized code split a scope it had inlined
+(`execution.md`, "The graph splits where a block shares its variables"), and
+fails where one of these never happened or where most programs ended early.
+The check that opens frames, a unit test, draws the most steps a split may lay
+out from the program's seed -- none, 12, the compiler's own or any number --
+and counts the scopes that were over it as well. A program that fails is made smaller, printed with the command that
 repeats it alone, which carries every variable of the runtime's that was set,
 and written into `target/generated-programs/`, as it failed first and made
 smaller, never into the tree; a program the process died in is named too.
@@ -958,9 +963,9 @@ once, and a broken build reached `master`.
   time. `cargo xtask stress-plan` shares them out: no platform repeats another's
   seeds, and a build's programs, more than one job runs in an hour, are split
   evenly into as few jobs as that needs. By what 400 programs took on each on
-  2026-12-30, a program takes 4.1 seconds in the debug build on Linux on x64, 1.6
-  on AArch64 and 2.8 on Windows, and 0.7, 0.9 and 1.3 without debug assertions
-  (`estimate`), which makes five, three and five jobs of 43 to 54 minutes, their
+  2026-12-30, a program takes 4.7 seconds in the debug build on Linux on x64, 1.8
+  on AArch64 and 3.1 on Windows, and 0.8, 0.9 and 1.4 without debug assertions
+  (`estimate`), which makes six, three and five jobs of 42 to 54 minutes, their
   timeouts three times that.
   The command that repeats a failed program alone stands in the summary. One
   fresh seed serves the whole night. By hand the workflow's form, or `gh

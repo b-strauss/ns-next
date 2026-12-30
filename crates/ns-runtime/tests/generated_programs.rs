@@ -33,7 +33,7 @@ mod generated_runs;
 mod support;
 
 use generated_programs::{BLOCKS, CONSTRUCTS, Dice, KEPT, LeftOut, VALUES, program};
-use generated_runs::{Passed, Seeds, check_each, longest};
+use generated_runs::{Passed, Seeds, Splits, check_each, longest};
 
 /// The seeds of the programs every run of the suite takes: which are run, and
 /// nothing else, decides what is covered.
@@ -180,17 +180,21 @@ fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), St
 /// The numbers of the generated methods that optimized code was compiled of, a
 /// body of their own or inlined into another.
 #[derive(Clone, Default)]
-struct Optimized(Rc<RefCell<BTreeSet<String>>>);
+struct Optimized {
+    methods: Rc<RefCell<BTreeSet<String>>>,
+    splits: Splits,
+}
 
 impl TraceSink for Optimized {
     fn event(&mut self, event: &TraceEvent) {
+        self.splits.hear(event);
         let body = match &event.kind {
             TraceEventKind::Optimized { .. } => event.body.as_ref(),
             TraceEventKind::Inlined { callee, .. } => Some(callee),
             _ => None,
         };
         if let Some(method) = body.and_then(|body| method_of(&body.name)) {
-            self.0.borrow_mut().insert(method.to_owned());
+            self.methods.borrow_mut().insert(method.to_owned());
         }
     }
 }
@@ -218,7 +222,7 @@ impl Optimized {
     /// How many of these methods of `source` hold each construct.
     fn constructs(&self, source: &str) -> Vec<u64> {
         let mut counts = vec![0; CONSTRUCTS.len()];
-        for method in self.0.borrow().iter() {
+        for method in self.methods.borrow().iter() {
             let text = (source.split_once(&format!("\n    m{method}:")))
                 .and_then(|(_, rest)| rest.split("\n    )").next())
                 .expect("the program has the method");
@@ -260,6 +264,7 @@ fn answers(source: &str, lowering: Lowering, run_by: RunBy, modes: &[StressMode]
         lines,
         constructs: counts,
         optimized: optimized.constructs(source),
+        splits: optimized.splits,
     }
 }
 
@@ -270,6 +275,7 @@ struct Answers {
     constructs: Vec<u64>,
     /// How many methods with each had optimized code.
     optimized: Vec<u64>,
+    splits: Splits,
 }
 
 /// Each program answers the same, and runs each construct as often, by the
@@ -286,6 +292,7 @@ fn a_generated_program_answers_alike_however_it_runs() {
             let modes = drawn_modes(seed, &every_mode);
             let expected = answers(&source, Lowering::Optimized, RunBy::Interpreter, &[]);
             let mut optimized = Vec::new();
+            let mut happened = Vec::new();
             for (lowering, run_by, modes) in [
                 (Lowering::Optimized, RunBy::Baseline, &[][..]),
                 (Lowering::Optimized, RunBy::Optimized, &[]),
@@ -303,11 +310,13 @@ fn a_generated_program_answers_alike_however_it_runs() {
                 if (lowering, run_by) == (Lowering::Optimized, RunBy::Optimized) && modes.is_empty()
                 {
                     optimized = got.optimized;
+                    happened.push(got.splits.inlined());
                 }
             }
             Ok(Passed {
                 constructs: expected.constructs,
                 optimized,
+                happened,
                 ..Passed::default()
             })
         },
