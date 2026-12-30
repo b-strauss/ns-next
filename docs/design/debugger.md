@@ -846,6 +846,13 @@ that a command queued while the queue is drained keeps its bit set for
 the next safepoint; the other order would lose it, a `Terminate` sent to
 a fully compiled loop included.
 
+A stop takes its commands off the queue whatever the bit says. Once the
+program goes on, it takes the bit back if nothing is queued any more
+(`take_back_served_commands_bit`), so that no poll finds a request with
+nothing to serve. The agent queues and arms under one hold of the arming
+lock, so that the bit of every command the stop took is set by then
+(`a_stop_leaves_no_request_behind`).
+
 A command that acts on a run is served by the run it arrives during.
 `run_from_host` clears the commands bit, under the arming lock, and then
 takes every queued command, before a run starts and once it ended

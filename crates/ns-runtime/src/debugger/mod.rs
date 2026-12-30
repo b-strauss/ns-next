@@ -148,8 +148,9 @@ pub(crate) struct Debugger {
     /// The unwind a stop started to restart a frame or force it to return,
     /// held until the run loop raises it (`Served::Unwind`).
     started: Option<unwinding::StartedUnwind>,
-    /// A command taken off the queue that the safepoint could not serve, the
-    /// first the next one takes (`serve_commands_under_standing_frames`).
+    /// A command taken off the queue that was not served, the first the next
+    /// safepoint takes (`serve_commands_under_standing_frames`,
+    /// `take_back_served_commands_bit`).
     put_back: Option<Command>,
 }
 
@@ -288,7 +289,8 @@ struct AfterStop {
 /// The lock under which the poll is armed and the debugger's bits are
 /// cleared, one per `Interpreter`, shared by every remote it ever handed
 /// out. Held by the agent across its two writes that arm the poll -- the
-/// request bit's `fetch_or` and the store of 0 into the depth limit --
+/// request bit's `fetch_or` and the store of 0 into the depth limit --,
+/// and across the queueing of the command it arms the poll for,
 /// and by the VM across its clearing of a debugger bit, which
 /// resynchronizes the limit. Without it the VM could serve and clear the
 /// bit between the agent's two writes, and the agent's late 0 would leave
@@ -2175,6 +2177,7 @@ impl Interpreter {
         if let Some(debugger) = &mut self.debugger {
             debugger.next_value_id = stop.values.next_first();
         }
+        self.take_back_served_commands_bit();
         if served != Served::GoOn {
             return served;
         }
@@ -2544,6 +2547,28 @@ impl Interpreter {
             mutator.breakpoints.arm_under(None);
         });
         self.debugger = None;
+    }
+
+    /// Clears the commands bit where the stop just served left nothing queued.
+    /// A stop takes its commands off the queue whatever their bit says, which
+    /// would otherwise have the program take a safepoint with nothing to serve,
+    /// at whichever poll it reached by the time the agent had set the bit. Under
+    /// the lock the agent queues and arms under, so that no command queued
+    /// meanwhile loses its bit; one found is kept for that safepoint, and a
+    /// queue closed leaves the bit to the departure it stands for.
+    fn take_back_served_commands_bit(&mut self) {
+        let attachments = Arc::clone(&self.debugger_arming.attachments);
+        let _armed = attachments.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(debugger) = &mut self.debugger else {
+            return;
+        };
+        match debugger.next_command() {
+            Ok(command) => debugger.put_back = Some(command),
+            Err(TryRecvError::Empty) => {
+                self.enter(|mutator| mutator.heap.clear_debugger_bits(DEBUGGER_COMMANDS));
+            }
+            Err(TryRecvError::Disconnected) => {}
+        }
     }
 
     /// Clears the debugger's `bits` under the arming lock, which keeps the

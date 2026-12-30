@@ -1121,14 +1121,18 @@ impl DebugControl {
     /// next run if no run executes, which drops it unless it is a
     /// configuration command (`Command`) and answers it with a refusal.
     /// Queued before the bit is set, so that the safepoint that finds the
-    /// bit finds the command; a remote whose VM is gone queues it nowhere.
+    /// bit finds the command, and both under the arming lock, so that a stop
+    /// that took the command finds its bit too and takes that back
+    /// (`Interpreter::take_back_served_commands_bit`); a remote whose VM is
+    /// gone queues it nowhere.
     pub fn send(&self, command: Command) {
+        let armed = self.arming.lock().unwrap_or_else(PoisonError::into_inner);
         if self
             .commands
             .as_ref()
             .is_some_and(|commands| commands.send(command).is_ok())
         {
-            self.arm(DEBUGGER_COMMANDS);
+            self.arm_under(&armed, DEBUGGER_COMMANDS);
         }
     }
 
@@ -1142,6 +1146,11 @@ impl DebugControl {
     /// remote's debugger, or for none.
     fn arm(&self, bit: u64) {
         let armed = self.arming.lock().unwrap_or_else(PoisonError::into_inner);
+        self.arm_under(&armed, bit);
+    }
+
+    /// `arm`, under the hold of the lock that guards `armed`.
+    fn arm_under(&self, armed: &Attachments, bit: u64) {
         if !armed.is_current(self.attachment) {
             return;
         }

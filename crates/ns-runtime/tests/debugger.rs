@@ -22365,6 +22365,10 @@ mod standing_frames {
     /// 1 each of the block, `leaving`, `unwinding` and its own.
     const FOOT: i64 = 108;
 
+    /// How often `run` and `far` each enter `work`, the last time at the foot of
+    /// the deepest recursion.
+    const HITS: u32 = 31;
+
     /// How many frames a run `depth` deep has in `work`: that and `middle`, the
     /// recursion's, the run's own and, where no conditional is inlined, the
     /// block that sends `middle`.
@@ -22404,7 +22408,7 @@ mod standing_frames {
             &remote,
             "Deep",
             vec![LineBreakpoint {
-                hit_condition: Some(HitCondition::GreaterOrEqual(31)),
+                hit_condition: Some(HitCondition::GreaterOrEqual(HITS)),
                 ..LineBreakpoint::at_offset(offset)
             }],
         );
@@ -22432,6 +22436,51 @@ mod standing_frames {
             after.frames_read - before.frames_read,
             after.frames_peeled - before.frames_peeled,
         )
+    }
+
+    /// How many pushes of machine code were refused in a run of `DEEP`'s `run`
+    /// whose breakpoint in `work` stops from its `hit`th hit on, the program
+    /// continued once the stop served a few commands.
+    fn refused_pushes(lowering: Lowering, hit: u32) -> u64 {
+        let (mut interpreter, instance, _) = compiled(DEEP, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        expect_ok(warm, "warm");
+        let offset = line_start(DEEP, "total:: self weigh: 1.");
+        let remote = interpreter.attach_debugger();
+        let breakpoint = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(hit)),
+            ..LineBreakpoint::at_offset(offset)
+        };
+        set_line_breakpoints(&remote, "Deep", vec![breakpoint]);
+        let before = interpreter.jit_statistics().pushes_refused;
+        let (_, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                if hit > HITS {
+                    return;
+                }
+                expect_first_stop(remote, "Deep");
+                for _ in 0..5 {
+                    page(remote, 0, 3);
+                    variables(remote, Command::Variables { frame: 0 });
+                }
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        let refused = interpreter.jit_statistics().pushes_refused - before;
+        assert_eq!(answered(&mut interpreter, result), 20 + FOOT);
+        refused
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The commands a stop served leave no request in the program that goes
+        /// on, which would refuse it its next push: as many are refused as where
+        /// the same breakpoint stops nowhere.
+        fn a_stop_leaves_no_request_behind(lowering) {
+            assert_eq!(refused_pushes(lowering, HITS), refused_pushes(lowering, HITS + 1));
+        }
     }
 
     ns_runtime::for_each_lowering! {
