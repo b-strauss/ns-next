@@ -21,8 +21,27 @@ a method breakpoint was set on kept. A program that installs in a loop under a
 breakpoint grows both ([debugger.md](../design/debugger.md), "A breakpoint names
 a source position", "Method breakpoints").
 
+The stress mode `PATCH_STATEMENTS` grows them too: its patches
+(`PatchKind::Stress`) are no set a client sends again, so nothing ever takes
+them from the bodies an install replaced. Counted in a generated
+program that installs an edit of its own class in each round, interpreted, with
+a full collection after each:
+
+| Rounds | Live bodies | Superseded versions | Cache sites | One collection |
+|---|---|---|---|---|
+| 1 | 202 | 18 | 2,303 | 0.17 ms |
+| 2 | 330 | 39 | 3,907 | 0.33 ms |
+| 4 | 586 | 81 | 7,115 | 1.05 ms |
+| 8 | 1,098 | 165 | 13,531 | 1.38 ms |
+
+Each round leaves 128 bodies, 21 versions and about 1,600 cache sites more, so
+that rounds with a collection each cost together the square of their number.
+Without the mode every table is level from the second round on.
+
 ### Where
 
 - [debugger.md](../design/debugger.md), "A breakpoint names a source position",
   "Method breakpoints"
 - `MethodBreakpointEntry::bodies`
+- `patch_running_for_stress` and `Breakpoints::patches`
+  (`crates/ns-runtime/src/debugger/breakpoints.rs`)
