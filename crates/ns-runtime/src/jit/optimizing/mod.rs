@@ -27,6 +27,7 @@ pub(crate) mod split;
 pub(crate) mod tree;
 pub(crate) mod tries;
 pub(crate) mod verify;
+pub(crate) mod ways;
 
 #[cfg(ns_jit)]
 use crate::jit::FrameLayout;

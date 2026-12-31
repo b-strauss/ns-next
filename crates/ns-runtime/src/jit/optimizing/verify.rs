@@ -1138,7 +1138,6 @@ mod tests {
     fn block(program_counter: u32, nodes: Vec<Node>, end: End, predecessors: Vec<u32>) -> Block {
         Block {
             scope: crate::jit::optimizing::graph::ScopeId::ROOT,
-            program_counter,
             stands_at: (
                 crate::jit::optimizing::graph::ScopeId::ROOT,
                 program_counter,

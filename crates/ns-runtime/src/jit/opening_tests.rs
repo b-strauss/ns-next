@@ -414,10 +414,11 @@ crate::for_each_lowering! {
     }
 }
 
-/// The seeds of the programs whose ways every run of the suite parts: with either
-/// of two defects put back, a branch's ways left without blocks of their own and a
-/// dropped block still described, some of them fail.
-const PARTED_SEEDS: std::ops::Range<u64> = 5107..5113;
+/// The seeds of the programs whose ways every run of the suite parts: with any of
+/// four defects put back, some of them fail -- a branch's ways left without blocks
+/// of their own, a dropped block still described, a loop taken for its head's
+/// scope's, and a check at a loop's entry placed in the scope its head enters.
+const PARTED_SEEDS: std::ops::Range<u64> = 5100..5106;
 
 /// The program of a seed whose callee that never leaves its caller reads the
 /// block it is given before it makes one of its own, where the condition is no

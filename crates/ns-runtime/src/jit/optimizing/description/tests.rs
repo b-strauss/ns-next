@@ -848,8 +848,8 @@ impl Replayed {
         block: EliminatedId,
     ) -> Result<(), VerifyError> {
         let mut graph = self.graph.clone();
-        graph.scopes[scope.0 as usize].eliminated_before[program_counter as usize]
-            .push((register, block));
+        let tables = &mut graph.scopes[scope.0 as usize].by_counter;
+        tables.name_block(program_counter, register, block);
         let lives = intervals(&graph, &block_order(&graph));
         let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::host()));
         let wrong = metadata(&graph, &allocation);

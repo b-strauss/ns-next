@@ -1376,7 +1376,7 @@ fn super_sends_read_as_never_run() -> bool {
 /// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
 /// check holds every edge to the dead set at its successor's top, which a
 /// stretch does not follow; the collector's pre-pass drops those registers
-/// in the frame all the same (`graph::nilled_at`).
+/// in the frame all the same (`ways::FrameAt::nilled`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeadSets {
     /// Every set's ranges, one set after another: for each instruction the

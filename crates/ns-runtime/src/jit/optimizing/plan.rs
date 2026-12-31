@@ -46,6 +46,7 @@ use super::Speculation;
 use super::build::{CompiledWay, compiled_ways};
 use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction, WayOn, first_sends};
 use super::tree::{CalleeFacts, ReceiverFacts, SnapshotTree};
+use super::ways::EliminatedBefore;
 
 /// The weight of an instruction that is no send, closure or non-local
 /// return (Strongtalk's `costModel.cpp`, the start the measurement of
@@ -537,7 +538,7 @@ pub(crate) struct ScopePlan {
     /// frame holds an eliminated block on one way and anything else on
     /// another: such a block is created (`Planner::escapes`), so that where
     /// a block is is a fact of the instruction, not of the way taken.
-    pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
+    pub(crate) eliminated_before: EliminatedBefore,
 }
 
 /// The plan of one compile.

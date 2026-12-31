@@ -288,7 +288,7 @@ pub(in crate::jit) fn emit(
         .expect("internal: a compile has the body's own scope");
     let order = &allocation.positions.order;
     let first = *order.first().expect("internal: a graph has an entry block");
-    let first_program_counter = graph.block(first).program_counter;
+    let first_program_counter = graph.block(first).first_instruction();
     #[cfg(test)]
     if body.macro_assembler.fills_unlisted_words() {
         let end = body.macro_assembler.frame_layout().extent;
@@ -402,7 +402,7 @@ fn clause_checks_end(
     let block = graph.block(entry);
     let positions = &allocation.positions;
     let opens_with_the_run = block.scope == ScopeId::ROOT
-        && block.program_counter == 0
+        && block.first_instruction() == 0
         && block.nodes.len() > count
         && block.nodes[..count]
             .iter()
@@ -796,12 +796,12 @@ impl Emitter<'_> {
         body.macro_assembler
             .assembler()
             .bind(self.labels[block_id.index()]);
-        self.record_position(body, Some((block.scope, block.program_counter)));
+        self.record_position(body, Some((block.scope, block.first_instruction())));
         // A debug build's refusal of a dead register names the instruction
         // being run: the block's first, then each frame node's.
-        body.program_counter = block.program_counter;
+        body.program_counter = block.first_instruction();
         body.macro_assembler
-            .set_program_counter(block.program_counter);
+            .set_program_counter(block.first_instruction());
         self.moves(body, positions.entry(block_id));
         self.moves(body, positions.phi_definition(block_id));
         for (index, node) in block.nodes.iter().enumerate() {

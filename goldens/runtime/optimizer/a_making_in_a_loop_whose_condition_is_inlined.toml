@@ -1,0 +1,5 @@
+rules = ["runtime.memory.variable-lifetime", "vm.machine.shared-variable-in-its-slot"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+4258428
+'''

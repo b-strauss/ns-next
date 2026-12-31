@@ -2,7 +2,10 @@
 //! what comes after the split meets merges, loops and edges a program would need
 //! the right shape for.
 //!
-//! No rule of the split is bent for it: some stretches of the code are given out
+//! No rule of the split is bent for it. There are two kinds, and a compile draws
+//! either or both.
+//!
+//! Some stretches of the code are given out
 //! for the bodies of callees inlined there, which make blocks naming their
 //! registers by reference, and the split lays out what it does for such callees
 //! (`Runs::split`). So a stretch is what an inlined callee's code is: runs with
@@ -11,13 +14,21 @@
 //! their code. What gives out a making is a step that falls through. Afterwards
 //! the ways forget the stretches: the copies stay, each the same code, on a way
 //! that says of the real scopes what it says without them.
+//!
+//! And the ways part wherever they meet, for nothing (`Drawn::salted`): each place
+//! is told by a number more for each loop around it, which any way within a turn
+//! may change and which a turn ends with, as the sharing of a scope is. A graph so
+//! made has its loops' one way in for the reason the split's has. It is dense where
+//! a stretch is rare: any two ways of any register's holding something else meet
+//! somewhere.
 
-use super::{Decided, Loops, Run, Runs, Split};
+use super::{Decided, Found, Holds, Loops, Nest, Run, Runs, Split, Walked};
 use crate::jit::optimizing::graph::{ScopeId, SharingState, SharingWay, WayId};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
-/// How many steps more than its limit a split may lay out for stretches.
+/// How many steps more than its limit a split may lay out for stretches, and how
+/// many more ways parted for nothing may.
 const ROOM: u64 = 1_500;
 
 /// How many stretches a compile has at most, and how many runs one has.
@@ -27,12 +38,12 @@ const LONGEST: usize = 60;
 thread_local! {
     /// What the next compile's stretches are drawn from, if any are.
     static DRAWN_FROM: Cell<Option<u64>> = const { Cell::new(None) };
-    /// How many compiles laid something out for a stretch.
+    /// How many compiles laid something out more than they would.
     static ALTERED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// While it lives, every compile of this thread that splits up to any limit but 0
-/// has stretches drawn from the seed it was made with.
+/// has its ways parted as numbers drawn from its seed say.
 pub(crate) struct RandomWays(Option<u64>);
 
 impl RandomWays {
@@ -41,7 +52,7 @@ impl RandomWays {
         RandomWays(DRAWN_FROM.replace(Some(seed)))
     }
 
-    /// How many compiles laid something out for a stretch since it was made.
+    /// How many compiles laid something out more than they would since it was made.
     pub(crate) fn altered(&self) -> usize {
         ALTERED.get()
     }
@@ -58,7 +69,7 @@ pub(in crate::jit::optimizing) struct Drawn(u64);
 
 /// The scopes with the stretches among them: what each was before, `None` for a
 /// stretch.
-pub(in crate::jit::optimizing) struct Stretches {
+struct Stretches {
     was: Vec<Option<ScopeId>>,
 }
 
@@ -89,17 +100,124 @@ impl Drawn {
         (0..count).map(|_| self.roll(6) == 0).collect()
     }
 
-    /// `runs` with stretches of them given out for inlined callees.
-    pub(in crate::jit::optimizing) fn with_stretches(
+    /// What becomes of `runs`, a split of which may lay out `limit` steps, more
+    /// than 0, and never more than `room`.
+    pub(in crate::jit::optimizing) fn split(
         &mut self,
-        mut runs: Runs,
-    ) -> (Runs, Stretches) {
+        runs: Runs,
+        (limit, room): (u64, u64),
+    ) -> Decided {
+        let kind = self.roll(3);
+        let (runs, stretches) = if kind == 0 {
+            (runs, None)
+        } else {
+            let (runs, stretches) = self.with_stretches(runs);
+            (runs, Some(stretches))
+        };
+        let most = if stretches.is_some() {
+            limit + ROOM
+        } else {
+            limit
+        };
+        let (mut decided, mut found) = runs.decide(most.min(room));
+        let mut altered = stretches.as_ref().is_some_and(|stretches| {
+            (decided.scopes.iter()).any(|(scope, split)| {
+                stretches.was[scope.0 as usize].is_none() && *split == Split::Ways
+            })
+        });
+        let left = |found: &Found| ROOM.min(room.saturating_sub(found.added));
+        if kind != 1
+            && let Some(loops) = Loops::find(&runs)
+        {
+            let plain = found
+                .take()
+                .unwrap_or_else(|| runs.walk(&loops, &|_| false, Walked::whole()));
+            let most = left(&plain);
+            let salted = self.salted(&runs, &plain, most);
+            altered |= salted.places.len() > plain.places.len();
+            found = Some(salted);
+        }
+        if altered {
+            ALTERED.set(ALTERED.get() + 1);
+        }
+        decided.layout = found.map(|found| Runs::ordered(&found));
+        match stretches {
+            Some(stretches) => stretches.forgotten(decided),
+            None => decided,
+        }
+    }
+
+    /// `found` with its ways parted at random, about `most` steps more: a place
+    /// for each number each loop around it has there, and one for the body around
+    /// them all. A way changes the number of the innermost loop it leads into,
+    /// never at a loop's head, where it is 0, and no way that leads out of a
+    /// type-case does, whose arms are entered by it alone. Past `most` every such
+    /// way ends in the number 0, so that the ways come together again.
+    fn salted(&mut self, runs: &Runs, found: &Found, most: u64) -> Found {
+        let successors: Vec<&[usize]> = found.successors.iter().map(Vec::as_slice).collect();
+        let nest = Nest::find(&successors)
+            .expect("internal: a copy of a loop is entered at its head alone");
+        let depth = |innermost: Option<usize>| nest.outward(innermost).count();
+        // Where a number is not 0: how many loops lie around, and the number.
+        type Salts = Vec<(usize, usize)>;
+        let mut salted = Found::default();
+        let mut places: Vec<(usize, Salts)> = vec![(0, Salts::new())];
+        let mut numbers: HashMap<(usize, Salts), usize> = HashMap::from([(places[0].clone(), 0)]);
+        while salted.successors.len() < places.len() {
+            let (from, salts) = places[salted.successors.len()].clone();
+            let (holds, _) = &found.places[from];
+            salted.places.push(found.places[from].clone());
+            let mut onward = Vec::with_capacity(found.successors[from].len());
+            for into in found.successors[from].iter().copied() {
+                let mut there = salts.clone();
+                let leaves_a_case = matches!(holds, Holds::Run(run) if runs.runs[*run].cases);
+                if !leaves_a_case {
+                    let around = depth(nest.common(from, into));
+                    there.retain(|(level, _)| *level <= around);
+                    if let Some(back) = nest.goes_back(from, into) {
+                        there.retain(|(level, _)| *level < depth(Some(back)));
+                    }
+                }
+                let is_plain =
+                    matches!(holds, Holds::Run(_)) && matches!(found.places[into].0, Holds::Run(_));
+                if is_plain && !leaves_a_case && nest.headed[into].is_none() {
+                    let level = depth(nest.innermost[into]);
+                    let drawn = if salted.added >= most {
+                        Some(0)
+                    } else {
+                        (self.roll(4) == 0).then(|| self.roll(3))
+                    };
+                    if let Some(number) = drawn {
+                        there.retain(|(known, _)| *known != level);
+                        there.extend((number > 0).then_some((level, number)));
+                    }
+                }
+                let place = (into, there);
+                let number = *numbers.entry(place).or_insert_with_key(|place| {
+                    places.push(place.clone());
+                    if !place.1.is_empty() {
+                        salted.added += match found.places[into].0 {
+                            Holds::Run(run) => runs.runs[run].steps as u64,
+                            Holds::Fork { .. } | Holds::Share { .. } => 1,
+                        };
+                    }
+                    places.len() - 1
+                });
+                onward.push(number);
+            }
+            salted.successors.push(onward);
+        }
+        salted
+    }
+
+    /// `runs` with stretches of them given out for inlined callees.
+    fn with_stretches(&mut self, mut runs: Runs) -> (Runs, Stretches) {
         let mut stretches = Stretches {
             was: (0..runs.senders.len())
                 .map(|scope| Some(scope_id(scope)))
                 .collect(),
         };
-        let Some(loops) = Loops::find(&runs.runs) else {
+        let Some(loops) = Loops::find(&runs) else {
             return (runs, stretches);
         };
         for _ in 0..=self.roll(STRETCHES) {
@@ -114,17 +232,24 @@ impl Drawn {
     /// The runs of a stretch that begins at `entry`; `None` where none can.
     fn stretch(&mut self, runs: &Runs, loops: &Loops, entry: usize) -> Option<BTreeSet<usize>> {
         let scope = runs.runs[entry].scope;
+        // A frame arrives in the body's own scope alone, also where the head is the
+        // entry of a callee inlined there.
+        let arrives = |run: usize| runs.arrivals.iter().any(|(head, _)| *head == run);
         let is_own = |run: usize| {
-            let arrives = runs.arrivals.iter().any(|(head, _)| *head == run);
             let known = &runs.runs[run];
-            known.scope == scope && !known.enters && known.raises.is_none() && !arrives
+            known.scope == scope && !known.enters && known.raises.is_none()
         };
         let may_be_a_callees = |grown: &BTreeSet<usize>| {
             let within = |run: &usize| runs.stands_in(runs.runs[*run].scope, scope);
-            (grown.iter())
-                .all(|run| within(run) && (runs.runs[*run].scope != scope || is_own(*run)))
+            (grown.iter()).all(|run| {
+                let may_lie_there = runs.runs[*run].scope != scope || is_own(*run);
+                within(run) && may_lie_there && !arrives(*run)
+            })
         };
-        if entry == 0 || !loops.reachable[entry] || loops.headed[entry].is_some() || !is_own(entry)
+        if entry == 0
+            || !loops.nest.reachable[entry]
+            || loops.nest.headed[entry].is_some()
+            || !is_own(entry)
         {
             return None;
         }
@@ -215,22 +340,10 @@ impl Drawn {
     }
 }
 
-/// How many steps a split with stretches lays out at most, for a limit of
-/// `limit`: none at 0, as without them.
-pub(in crate::jit::optimizing) fn limit_with_stretches(limit: u64) -> u64 {
-    if limit == 0 { 0 } else { limit + ROOM }
-}
-
 impl Stretches {
     /// `decided` as it is of the scopes there are.
-    pub(in crate::jit::optimizing) fn forgotten(&self, mut decided: Decided) -> Decided {
+    fn forgotten(&self, mut decided: Decided) -> Decided {
         let was = |scope: ScopeId| self.was[scope.0 as usize];
-        if decided.layout.is_some()
-            && (decided.scopes.iter())
-                .any(|(scope, split)| was(*scope).is_none() && *split == Split::Ways)
-        {
-            ALTERED.set(ALTERED.get() + 1);
-        }
         decided.scopes = (decided.scopes.into_iter())
             .filter_map(|(scope, split)| Some((was(scope)?, split)))
             .collect();
@@ -240,12 +353,11 @@ impl Stretches {
             let of_scopes: Vec<WayId> = (layout.ways.iter())
                 .map(|way| {
                     let states = way.states.iter();
-                    let way = SharingWay {
-                        states: states
+                    let way = SharingWay::in_states(
+                        states
                             .filter_map(|(scope, state)| Some((was(*scope)?, *state)))
                             .collect(),
-                        ..way.clone()
-                    };
+                    );
                     *numbers.entry(way).or_insert_with_key(|way| {
                         ways.push(way.clone());
                         WayId(u32::try_from(ways.len() - 1).expect("few ways"))
@@ -283,10 +395,11 @@ fn grown_by(
         let own = runs.runs[inside].scope;
         let numbered = || runs.runs.iter().enumerate();
         let mut with: Vec<usize> = Vec::new();
-        if let Some(headed) = loops.headed[inside] {
+        if let Some(headed) = loops.nest.headed[inside] {
             with.extend((0..runs.runs.len()).filter(|other| {
                 loops
-                    .outward(loops.innermost[*other])
+                    .nest
+                    .outward(loops.nest.innermost[*other])
                     .any(|around| around == headed)
             }));
         }
@@ -313,7 +426,7 @@ fn grown_by(
     }
     let is_inside = |run: &usize| stretch.contains(run) || grown.contains(run);
     let entered_elsewhere = (runs.runs.iter().enumerate())
-        .filter(|(number, _)| loops.reachable[*number] && !is_inside(number))
+        .filter(|(number, _)| loops.nest.reachable[*number] && !is_inside(number))
         .flat_map(|(_, other)| &other.successors)
         .any(|onward| grown.contains(onward) && !(stretch.is_empty() && *onward == run));
     (!entered_elsewhere).then_some(grown)

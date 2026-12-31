@@ -359,6 +359,23 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         b#:: b# + (self leave: j# with: j# \\\\ 3 = 0 but: j# * 2)].
       RAN. b#:: b# + NEXT + (self leave: a# with: COND but: 5).",
     ),
+    // The loop's head is what its condition was inlined from: a callee's first
+    // instruction, whose activation ends within the turn, one that makes a block
+    // there, and a block's. The last carries what is a Float on most of its ways in.
+    construct(
+        "a loop whose condition is an inlined callee or block",
+        6,
+        "fuel:: fuel - 8. j#:: 0. [self below: j#] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.25.
+        (self mostly: j# of: 26 or: passer) ifTrue: [RAN. f#:: f# + 1.0. a#:: a# + 1]].
+      self noteFloat: f#. j#:: 0. [self below: j# but: 24] whileTrue: [
+        j#:: j# + 1. (self mostly: j# of: 21 or: passer) ifTrue: [b#:: b# + 1]].
+      (self turned: 3) ifTrue: [f#:: 2].
+      j#:: 0. k#:: [:x# | x# < 30]. [k# value: j#] whileTrue: [
+        j#:: j# + 1. f#:: f# * 0.5 + 0.125.
+        (self mostly: j# of: 27 or: passer) ifTrue: [a#:: a# + j#]].
+      self noteFloat: f#. b#:: b# + NEXT.",
+    ),
     // Callees light enough to be inlined, whose block one receiver in many has
     // made: the ways of an inlined scope are laid out apart. The first of all
     // is one, before anything is optimized: code that met it later would keep
@@ -1160,6 +1177,12 @@ const FRAME: &str = "
     )
     mostly: index of: turn = (^self mostly: index of: turn or: chooser)
     mostly: index of: turn or: other = (index = turn ifTrue: [^other]. ^index \\\\ 2 = 0)
+    below: value = (^value < 30)
+    below: value but: turn = (
+      | more ::= value < 30. |
+      (self mostly: value of: turn or: passer) ifTrue: [more:: value < 29].
+      ^more
+    )
     more: value if: condition = (
       | sum ::= value. |
       condition ifTrue: [sum:: sum + 1].

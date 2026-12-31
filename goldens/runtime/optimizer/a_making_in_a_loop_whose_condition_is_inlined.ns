@@ -1,0 +1,66 @@
+/// A loop whose head is an inlined block's or callee's first instruction, and
+/// whose rest is run by a block that is made at any turn: what it drops, a turn
+/// brings back to the head dropped.
+class AMakingInALoopWhoseConditionIsInlined = Object new (
+  |
+    passing = Passing new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+  )
+
+  turning: start with: round = (
+    |
+      sum ::= start.
+      index ::= 0.
+      condition
+      more
+    |
+    more:: [round > 0].
+    [more value] whileTrue: [
+      index:: index + 1.
+      condition:: index + round \\ 37 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      condition ifTrue: [sum:: sum + index].
+      index = 90 ifTrue: [^sum].
+    ].
+    ^sum.
+  )
+
+  private go = (
+    ^true.
+  )
+
+  other: start with: round = (
+    |
+      sum ::= start.
+      index ::= 0.
+      condition
+    |
+    [go] whileTrue: [
+      index:: index + 1.
+      condition:: index + round \\ 37 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      condition ifTrue: [sum:: sum + index].
+      index = 90 ifTrue: [^sum].
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 1000] whileTrue: [
+      round:: round + 1.
+      total:: total
+          + (self turning: round \\ 10 with: round)
+          + (self other: round \\ 10 with: round).
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

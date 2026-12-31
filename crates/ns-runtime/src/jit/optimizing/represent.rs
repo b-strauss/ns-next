@@ -351,8 +351,8 @@ fn converted_at_entry(
     let block = &graph.blocks[head];
     let trapped_before = graph
         .scopes
-        .get(block.scope.0 as usize)
-        .is_some_and(|scope| scope.entries_trapped.contains(&block.program_counter));
+        .get(block.stands_at.0.0 as usize)
+        .is_some_and(|scope| scope.entries_trapped.contains(&block.stands_at.1));
     speculation == Speculation::Traps
         && block.loop_head
         && !trapped_before
@@ -742,9 +742,10 @@ fn place_block_values(graph: &mut Graph, index: usize) {
 
 /// Converts, on each way into a loop from before it, every input a
 /// `Float64` phi of the loop's head takes tagged (`converted_at_entry`):
-/// a `Node::TaggedToFloat` trapping at the head's first instruction for
+/// a `Node::TaggedToFloat` trapping at the instruction a frame at the head
+/// stands at (`Block::stands_at`) for
 /// anything but a `Float`, at the end of the way's block where that block
-/// belongs to the head's scope and ends in a jump to the head alone, so
+/// belongs to that instruction's scope and ends in a jump to the head alone, so
 /// that the trap's program counter is its own scope's and the block's
 /// steps are done; otherwise in a block of its own on
 /// the edge, laid out right before the head, so that its jump to the head
@@ -784,7 +785,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         if conversions.is_empty() {
             continue;
         }
-        let program_counter = graph.blocks[head].program_counter;
+        let (stands_in, program_counter) = graph.blocks[head].stands_at;
         let mut nodes = Vec::with_capacity(conversions.len());
         for (phi_index, register, input) in conversions {
             let value = new_value(graph, Representation::Float64);
@@ -810,7 +811,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         // where the block's last step made a block that names the scope's
         // registers: what an exit past it retains is what the head's way says.
         let source = &graph.blocks[predecessor.index()];
-        if source.scope == graph.blocks[head].scope
+        if source.scope == stands_in
             && source.way == graph.blocks[head].way
             && source.end == End::Jump(head_id)
             && source.nodes.iter().all(|node| node.fallback().is_none())
@@ -826,15 +827,8 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
     let count = splits.len();
     shift_blocks(graph, head, count);
     let moved_head = BlockId::of_index(head + count);
-    let (scope, program_counter, stands_at, way) = {
-        let block = &graph.blocks[head];
-        (
-            block.scope,
-            block.program_counter,
-            block.stands_at,
-            block.way,
-        )
-    };
+    // On the way into an inlined scope's entry a block still is its sender's.
+    let (stands_at, way) = (graph.blocks[head].stands_at, graph.blocks[head].way);
     let mut inserted = Vec::with_capacity(count);
     for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
         let split = BlockId::of_index(head + offset);
@@ -843,8 +837,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         graph.blocks.insert(
             head + offset,
             Block {
-                scope,
-                program_counter,
+                scope: stands_at.0,
                 stands_at,
                 way,
                 phis: Vec::new(),
@@ -1006,7 +999,7 @@ fn step_at(block: &Block, position: usize) -> (usize, u32) {
         block.step_starts.is_empty() && block.stands_at.0 == block.scope,
         "internal: no conversion is placed in an inlined scope's entry, before its frame is laid"
     );
-    (0, block.program_counter)
+    (0, block.stands_at.1)
 }
 
 /// Where an exit at the end of `block` runs on, for a way out to
@@ -1925,7 +1918,6 @@ mod tests {
         use ns_assembler::FloatArithmetic;
         let block = |nodes: Vec<Node>, end: End, predecessors: Vec<u32>| Block {
             scope: ScopeId::ROOT,
-            program_counter: 0,
             stands_at: (ScopeId::ROOT, 0),
             way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
@@ -1938,7 +1930,7 @@ mod tests {
         };
         let mut head = block(vec![], End::Jump(BlockId(2)), vec![0, 2]);
         head.loop_head = true;
-        head.program_counter = 1;
+        head.stands_at.1 = 1;
         head.phis.push(Phi {
             register: Some(1),
             value: ValueId(2),
@@ -2235,6 +2227,67 @@ mod tests {
         assert!(tagged_to_float(&graph).is_empty(), "{graph:#?}");
     }
 
+    /// A loop whose condition is a callee inlined at its head: the frame there
+    /// stands at the send, in the body's own scope, for whatever is asked of it
+    /// -- the check of what comes in, whether one trapped, what a frame brought.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.float-rows-as-leaf
+    // spec: vm.machine.refusal-is-feedback
+    #[test]
+    fn a_loop_headed_by_an_inlined_callee_is_entered_at_its_send() {
+        use crate::bytecode::HEADER_REGISTERS;
+        use crate::jit::arrivals::{Arrived, LoopArrivals};
+        use crate::jit::optimizing::graph::{ScopeId, SharingState};
+
+        let source = SLOT_STARTED
+            .replace("[index <= 100]", "[self goes: index]")
+            .replace(
+                "public run = (",
+                "private goes: index = (^index <= 100) public run = (",
+            );
+        // A copy for the receiver that ran it takes a private send without a test.
+        let mut tree = tree_of_run(&source, "run");
+        let receivers = tree.sites.values().flat_map(|site| &site.arms);
+        let receiver = (receivers.map(|(receiver, _)| receiver))
+            .find(|receiver| !receiver.small_integer && !receiver.float)
+            .cloned();
+        assert!(receiver.is_some());
+        tree.root_receiver.clone_from(&receiver);
+        tree.root_entered = receiver;
+        let speculating = represented(&tree);
+        let (head, _) = the_loop(&speculating);
+        assert_ne!(speculating.blocks[head].scope, ScopeId::ROOT);
+        let (scope, send) = speculating.blocks[head].stands_at;
+        assert_eq!(scope, ScopeId::ROOT);
+        assert!(speculating.is_float(returned_phi(&speculating, head)));
+        let checks = nodes(&speculating).filter_map(|(_, node)| match node {
+            Node::TaggedToFloat {
+                program_counter, ..
+            } => Some(*program_counter),
+            _ => None,
+        });
+        assert_eq!(checks.collect::<Vec<_>>(), [send], "{speculating:#?}");
+
+        let is_tagged = |tree: &SnapshotTree| {
+            let graph = represented(tree);
+            let (head, _) = the_loop(&graph);
+            !graph.is_float(returned_phi(&graph, head)) && tagged_to_float(&graph).is_empty()
+        };
+        tree.root.entries_trapped = vec![send];
+        assert!(is_tagged(&tree));
+        tree.root.entries_trapped.clear();
+        let registers = u16::try_from(tree.root.register_count()).expect("a frame");
+        tree.root.arrivals = vec![LoopArrivals {
+            head: send,
+            reached: false,
+            registers: (HEADER_REGISTERS..registers)
+                .map(|register| (register, Arrived::Any))
+                .collect(),
+            sharing: SharingState::Free,
+        }];
+        assert!(is_tagged(&tree));
+    }
+
     const RESTARTS: &str = indoc! {"
         class Floats = (
           | total ::= 0.0. |
@@ -2303,7 +2356,8 @@ mod tests {
         let (block, _, program_counter) = the_tagging(&graph);
         assert_eq!(program_counter, ret, "{graph:#?}");
         assert_ne!(
-            program_counter, graph.blocks[block].program_counter,
+            program_counter,
+            graph.blocks[block].first_instruction(),
             "the block's first instruction, a move, is done: {graph:#?}"
         );
     }
@@ -2359,8 +2413,10 @@ mod tests {
         use crate::jit::optimizing::graph::ScopeId;
         crate::jit::optimizing::graph::Block {
             scope: ScopeId::ROOT,
-            program_counter: step_starts.first().map_or(0, |(_, counter)| *counter),
-            stands_at: (ScopeId::ROOT, 0),
+            stands_at: (
+                ScopeId::ROOT,
+                step_starts.first().map_or(0, |(_, counter)| *counter),
+            ),
             way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),
             nodes,

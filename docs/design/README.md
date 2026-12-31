@@ -829,8 +829,8 @@ and loops, simultaneous temporaries and slots, lazy slots, blocks that answer,
 keep and are given blocks, handlers that resume, retry, pass and return,
 handlers that are no block, errors nothing handles, returns out of a block's
 later runs, conditionals whose receiver is a Boolean many times and then none,
-in the loop itself, in one an inlined arm leaves and in callees light enough to
-be inlined, mixins and `super`, value classes, numbers of every kind, and the
+in the loop itself, in one an inlined arm leaves, in one whose condition is an
+inlined callee or block and in callees light enough to be inlined, mixins and `super`, value classes, numbers of every kind, and the
 program edited while it runs. It always ends -- every call takes one from a
 budget only the run itself fills, a loop counts by a variable no debugger's
 command writes, and a `retry` and a block that calls itself count too. A

@@ -1,0 +1,5 @@
+rules = ["vm.machine.float-rows-as-leaf"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+30000.0
+'''

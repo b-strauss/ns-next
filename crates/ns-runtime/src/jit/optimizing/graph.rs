@@ -16,13 +16,13 @@
 //! arithmetic that runs no Newspeak code: none emits a call but a store's
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
+#[cfg(ns_jit)]
 use std::sync::Arc;
 
-use crate::bytecode::leftovers::{self, SortedRanges};
-use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
+use crate::bytecode::leftovers::SortedRanges;
+use crate::bytecode::{CodeKind, HEADER_REGISTERS, IntegerOperation};
 use crate::heap::header_words::{HeaderUse, HeaderWords};
 use crate::heap::record_size::CLOSURE_FIXED_FIELDS;
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
@@ -35,7 +35,11 @@ use crate::types::BuiltinClass;
 #[cfg(ns_jit)]
 use super::evidence::BodyEvidence;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
-use super::snapshot::{DeadSets, SnapshotInstruction};
+use super::snapshot::SnapshotInstruction;
+use super::ways::run_decides_retention;
+pub(crate) use super::ways::{
+    ByCounter, FrameAt, Retention, SharingState, SharingWay, Standing, WayId,
+};
 
 /// A block of the graph: its index in `Graph::blocks`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,112 +71,6 @@ impl ValueId {
     }
 }
 
-/// Which blocks naming its registers by reference a scope's activation has
-/// made on the way to a block of the graph, for a scope whose ways the graph
-/// keeps apart (`docs/design/execution.md`, "The graph splits where a block
-/// shares its variables"). It only rises while the activation runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub(crate) enum SharingState {
-    /// None: no register is anyone's but the code's.
-    #[default]
-    Free,
-    /// One the compile eliminated: the activation keeps what such a block
-    /// names, and nobody but the code reads or writes it.
-    Noted,
-    /// One that was made: the registers blocks share lie in their own words.
-    Open,
-}
-
-/// What the way to a block of the graph says of the frame there: the state of
-/// each scope whose ways the graph keeps apart, of those the block stands in,
-/// outermost first; and which registers it dropped an eliminated block in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub(crate) struct SharingWay {
-    pub(crate) states: Vec<(ScopeId, SharingState)>,
-    /// The physical registers, ascending, whose variable a making on some way
-    /// to the block found needed no more, and that nothing has written since:
-    /// they hold the word of a dropped one, whatever the plan found in them
-    /// (`SharingWay::block_in`, `Flat::find_dropped`).
-    pub(crate) dropped: Vec<u16>,
-}
-
-impl SharingWay {
-    /// The state of `scope` on the way; `None` for one whose ways are not kept
-    /// apart.
-    pub(crate) fn state_of(&self, scope: ScopeId) -> Option<SharingState> {
-        (self.states.iter())
-            .find(|(id, _)| *id == scope)
-            .map(|(_, state)| *state)
-    }
-
-    /// The eliminated block the register `register` of `owner` holds on the way
-    /// where a frame stands before `owner`'s instruction at `program_counter`.
-    ///
-    /// The one place that says so: the builder binds by it, the liveness keeps
-    /// what the block copied by it, the descriptions name the block by it, so
-    /// that an exit makes it, and the replay checks by it. The plan's own answer
-    /// (`GraphScope::eliminated_before`) is by the program counter alone, which
-    /// a way that dropped the variable passes too.
-    pub(crate) fn block_in(
-        &self,
-        owner: &GraphScope,
-        program_counter: u32,
-        register: u16,
-    ) -> Option<EliminatedId> {
-        (self.blocks_in(owner, program_counter))
-            .find(|(holder, _)| *holder == register)
-            .map(|(_, block)| block)
-    }
-
-    /// Every register of `owner` that holds an eliminated block there, and the
-    /// block (`block_in`).
-    pub(crate) fn blocks_in<'owner>(
-        &'owner self,
-        owner: &'owner GraphScope,
-        program_counter: u32,
-    ) -> impl Iterator<Item = (u16, EliminatedId)> + 'owner {
-        let planned = owner.eliminated_before.get(program_counter as usize);
-        (planned.into_iter().flatten().copied()).filter(|(register, _)| {
-            let physical = owner.offset.saturating_add(*register);
-            self.dropped.binary_search(&physical).is_err()
-        })
-    }
-
-    /// Whether `scope` retains its registers on the way, `run_decides` saying it
-    /// for one whose ways are not kept apart.
-    pub(crate) fn retention(
-        &self,
-        scope: ScopeId,
-        run_decides: impl FnOnce() -> bool,
-    ) -> Retention {
-        match self.state_of(scope) {
-            Some(SharingState::Free) => Retention::None,
-            Some(state) => Retention::Made(state),
-            None if run_decides() => Retention::ByRun,
-            None => Retention::None,
-        }
-    }
-
-    /// The registers of `shared` that lie in their own words on the way: all of
-    /// them, but none where the body's own scope has made no block that names
-    /// one.
-    pub(crate) fn shared_of<'shared>(
-        &self,
-        shared: &'shared SortedRanges,
-    ) -> &'shared SortedRanges {
-        static NONE: SortedRanges = SortedRanges::none();
-        match self.state_of(ScopeId::ROOT) {
-            Some(SharingState::Free | SharingState::Noted) => &NONE,
-            Some(SharingState::Open) | None => shared,
-        }
-    }
-}
-
-/// A way of a graph, by its number in `Graph::ways`: 0 the one that keeps no
-/// scope apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub(crate) struct WayId(pub(crate) u32);
-
 /// Whether the graph keeps the ways of a scope apart by its `SharingState`
 /// (`split`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -187,43 +85,6 @@ pub(crate) enum Split {
     /// every register such a block names lies where the block finds it from
     /// the scope's entry on.
     OverLimit,
-}
-
-/// Whether the activation of a scope retains its registers for a block that
-/// names them by reference, as the code knows it at a block of the graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Retention {
-    /// It made none.
-    None,
-    /// The run decides it, and a word of the frame says it
-    /// (`Node::NoteRetained`, `closures::make_closure`).
-    ByRun,
-    /// It made one, as the block's way says.
-    Made(SharingState),
-}
-
-impl Retention {
-    /// Whether code in which a scope retains its registers as `self` says goes
-    /// on right in an activation that shares its own as `sharing` says: a
-    /// description names what a block may still read where it retains them alone,
-    /// and an activation without one would keep more than it has to.
-    #[cfg(ns_jit)]
-    pub(crate) fn takes(self, sharing: SharingState) -> bool {
-        match self {
-            Retention::None => sharing == SharingState::Free,
-            Retention::ByRun => true,
-            Retention::Made(most) => sharing != SharingState::Free && sharing <= most,
-        }
-    }
-
-    /// Whether `self` is the way of exactly such an activation.
-    #[cfg(ns_jit)]
-    pub(crate) fn is_of(self, sharing: SharingState) -> bool {
-        match self {
-            Retention::Made(most) => sharing == most,
-            Retention::None | Retention::ByRun => self.takes(sharing),
-        }
-    }
 }
 
 /// A body's graph: its blocks, block 0 the entry, where each value is
@@ -423,14 +284,9 @@ pub(crate) struct GraphScope {
     /// Whether its code addresses its own slots, so that its header's guard
     /// word is written and read (`BodyFacts::addresses_own_slots`).
     pub(crate) addresses_own_slots: bool,
-    /// The registers its frame needs no more at each of the body's
-    /// instructions, in its own numbering (`Snapshot::dead`).
-    pub(crate) dead: Arc<DeadSets>,
-    /// Those the collector's pre-pass may drop in it (`Snapshot::nilled`).
-    pub(crate) nilled: Option<Arc<DeadSets>>,
-    /// The stretches of the body's inlined blocks' registers
-    /// (`Snapshot::inlined_lifetimes`).
-    pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
+    /// What is known of the body's registers by the instruction alone, whichever
+    /// way leads there: asked through a frame on its way (`FrameAt`).
+    pub(crate) by_counter: ByCounter,
     /// The program counters of the scope's loop heads whose entry check
     /// trapped in an earlier copy (`Snapshot::entries_trapped`), whose
     /// phis stay tagged.
@@ -441,11 +297,6 @@ pub(crate) struct GraphScope {
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
-    /// The registers the plan found an eliminated block in before each of the
-    /// body's instructions, in its own numbering, and the block
-    /// (`plan::ScopePlan::eliminated_before`). It knows no way, so that what a
-    /// register holds is asked of `SharingWay::block_in`.
-    pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
     pub(crate) split: Split,
@@ -515,13 +366,10 @@ impl GraphScope {
             copied_count: 0,
             register_count,
             addresses_own_slots: false,
-            dead: Arc::new(DeadSets::default()),
-            nilled: None,
-            inlined_lifetimes: Box::default(),
+            by_counter: ByCounter::default(),
             entries_trapped: Vec::new(),
             arrivals: Vec::new(),
             block: None,
-            eliminated_before: Vec::new(),
             makes: Vec::new(),
             split: Split::Never,
             #[cfg(ns_jit)]
@@ -765,10 +613,6 @@ pub(crate) struct Block {
     /// The scope the block's instructions belong to: a block holds one
     /// scope's alone.
     pub(crate) scope: ScopeId,
-    /// The index of the block's first instruction in its scope's body.
-    /// The entry block a body whose first instruction is a loop's head is
-    /// given holds no instruction and names 0 as well.
-    pub(crate) program_counter: u32,
     /// The scope and the instruction whose leftover analysis holds at the
     /// block's top, which is also where a frame goes on that leaves at a
     /// back edge to it: the block's own first instruction, but for the
@@ -1703,6 +1547,21 @@ impl End {
 }
 
 impl Block {
+    /// The index of the block's first instruction in its scope's body: that of
+    /// the instruction it stands at, but in the block an inlined scope's entry
+    /// begins, whose scope has not run yet. It says where the block's code comes
+    /// from; where a frame stands at its top `stands_at` alone says. The entry
+    /// block a body whose first instruction is a loop's head is given holds no
+    /// instruction and answers 0 as well.
+    pub(crate) fn first_instruction(&self) -> u32 {
+        let (scope, program_counter) = self.stands_at;
+        if scope == self.scope {
+            program_counter
+        } else {
+            0
+        }
+    }
+
     /// The blocks control goes to from this one, each once: the end's,
     /// then an integer fast path's fallback.
     pub(crate) fn successors(&self) -> Vec<BlockId> {
@@ -1963,62 +1822,16 @@ impl Graph {
         &self.scopes[id.0 as usize]
     }
 
-    /// The physical registers whose words the collector's pre-pass may drop
-    /// while a frame stands, in a block of `way`, before the instruction at
-    /// `program_counter` of `scope`, or in the send it is (`Standing`); none for
-    /// a graph that knows no scope.
-    pub(crate) fn nilled_at(
+    /// The frame that stands, in a block of `way`, at the instruction at
+    /// `program_counter` of `scope`, as `standing` says: what each of its
+    /// registers holds there is asked of it.
+    pub(crate) fn frame_at(
         &self,
         way: WayId,
         place: (ScopeId, u32),
         standing: Standing,
-    ) -> SortedRanges {
-        if self.scopes.is_empty() {
-            return SortedRanges::default();
-        }
-        nilled_at(&self.scopes, self.way(way), place, standing)
-    }
-
-    /// The physical registers whose words hold nothing of a value any more
-    /// for optimized code that goes on, in a block of `way`, from before the
-    /// instruction at `program_counter` of `scope`, or from the send it is: those dead
-    /// there and those of the inlined blocks whose stretches have ended
-    /// (`Asked::Lost`).
-    pub(crate) fn lost_at(
-        &self,
-        way: WayId,
-        place: (ScopeId, u32),
-        standing: Standing,
-    ) -> SortedRanges {
-        if self.scopes.is_empty() {
-            return SortedRanges::default();
-        }
-        registers_at(&self.scopes, self.way(way), place, standing, Asked::Lost)
-    }
-
-    /// The physical registers a frame needs no more in a block of `way`
-    /// where, of its scopes whose run decides it, `retaining` alone made a
-    /// block naming its registers by reference, or none did
-    /// (`Asked::Unneeded`).
-    pub(crate) fn unneeded_at(
-        &self,
-        way: WayId,
-        (scope, program_counter): (ScopeId, u32),
-        standing: Standing,
-        retaining: Option<ScopeId>,
-    ) -> SortedRanges {
-        if self.scopes.is_empty() {
-            return SortedRanges::default();
-        }
-        let retains =
-            |id| retaining == Some(id) || matches!(self.retention(way, id), Retention::Made(_));
-        registers_at(
-            &self.scopes,
-            self.way(way),
-            (scope, program_counter),
-            standing,
-            Asked::Unneeded { retains: &retains },
-        )
+    ) -> FrameAt<'_> {
+        FrameAt::new(&self.scopes, self.retaining, self.way(way), place, standing)
     }
 
     /// The way `way` numbers.
@@ -2030,7 +1843,7 @@ impl Graph {
     /// `way`.
     pub(crate) fn retention(&self, way: WayId, scope: ScopeId) -> Retention {
         self.way(way)
-            .retention(scope, || self.run_decides_retention(scope))
+            .retention((&self.scopes, self.retaining), scope)
     }
 
     /// The registers blocks share with the code in `block`, each in its own
@@ -2050,37 +1863,10 @@ impl Graph {
         self.way_of(block).state_of(scope)
     }
 
-    /// The physical registers no description names where the frame stands, in
-    /// a block of `way`, at the instruction at `program_counter` of `scope`, as
-    /// `standing` says (`unnamed_at`); none for a graph that knows no scope.
-    pub(crate) fn unnamed_at(
-        &self,
-        way: WayId,
-        (scope, program_counter): (ScopeId, u32),
-        standing: Standing,
-    ) -> SortedRanges {
-        if self.scopes.is_empty() {
-            return SortedRanges::default();
-        }
-        unnamed_at(
-            &self.scopes,
-            self.way(way),
-            &|id| self.retention(way, id),
-            (scope, program_counter),
-            standing,
-        )
-    }
-
-    /// Whether the run of this code decides whether a frame of `scope`
-    /// retains its registers: where the scope notes a block the compile
-    /// eliminated, and in the body's own scope, where a `MakeClosure` the
-    /// code runs makes one that names registers. In any other scope a
-    /// `MakeClosure` leaves the copy; a frame marked elsewhere is refused at
-    /// a loop's head (`jit::switch_refusal`).
+    /// Whether the run of this code decides whether a frame of `scope` retains
+    /// its registers.
     pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
-        let scope_of = self.scope(scope);
-        scope_of.notes_retained()
-            || self.retaining && scope == ScopeId::ROOT && scope_of.split != Split::Ways
+        run_decides_retention((&self.scopes, self.retaining), scope)
     }
 
     /// Whether the graph holds a frame node of the body's own scope that
@@ -2323,312 +2109,8 @@ impl Graph {
     }
 }
 
-/// How a frame stands at an instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Standing {
-    /// It runs the instruction next, or again.
-    Before,
-    /// The callee of the instruction runs and will deliver to it.
-    InSend,
-}
-
-/// Which registers `registers_at` answers.
-#[derive(Clone, Copy)]
-enum Asked<'asked> {
-    /// Those of `GraphScope::dead`, and the registers of the inlined blocks
-    /// whose stretches have ended, which `dead` leaves out since a stretch
-    /// does not follow control flow
-    /// (`r[vm.compiler.inlined-temporaries-fresh]`). A frame word `Nilled`
-    /// holds beside these is one only a block
-    /// reading the frame by reference may still read: the pre-pass keeps it
-    /// where the frame made such a block, and where it drops it, nobody
-    /// reads the word.
-    Lost,
-    /// Those the collector's pre-pass may drop, and so no fewer: in a frame
-    /// that made no block naming its registers by reference, all it needs
-    /// no more in that form, and the registers of the inlined blocks whose
-    /// stretches have ended.
-    Nilled,
-    /// Those a frame needs no more where the scopes `retains` says, and no
-    /// other, made a block naming its registers by reference, whichever
-    /// blocks the compile eliminated: what a description lists the rest of,
-    /// those a scope needs only if its run made one apart from every scope's.
-    Unneeded {
-        retains: &'asked dyn Fn(ScopeId) -> bool,
-    },
-}
-
-/// The physical registers nothing needs any more before the instruction at
-/// `program_counter` of `scope`, one of `scopes`: the scope's own there,
-/// and every register past the highest it names, where no frame lies --
-/// what a callee inlined there left, past the sender's own; for each scope
-/// it is inlined into, that scope's own in the send it is inlined at,
-/// among the registers below the slots the send lays it on, the rest being
-/// the callee's; and the header words the exit writes of every inlined
-/// scope of the chain, which no instruction reads.
-///
-/// An argument of an inlined scope is its sender's slot, one word, and so
-/// dead only where neither needs it. A register whose value a live
-/// eliminated block copied is not dead, whatever its home's instructions
-/// still read: the exit makes the closure from it, and a block that runs
-/// keeps every value it captured (`r[runtime.memory.variable-lifetime]`).
-pub(crate) fn nilled_at(
-    scopes: &[GraphScope],
-    way: &SharingWay,
-    place: (ScopeId, u32),
-    standing: Standing,
-) -> SortedRanges {
-    registers_at(scopes, way, place, standing, Asked::Nilled)
-}
-
-/// The physical registers no description names where a frame of `scopes`
-/// stands at the instruction at `program_counter` of `scope`: those it
-/// needs no more whichever of its scopes made a block naming registers by
-/// reference, where the run of the code decides it, and with those that did
-/// where `way` does (`Graph::retention`). The
-/// builder, the liveness and the descriptions ask this one function, so that
-/// a register has a value wherever a description names it, and a value lives
-/// no longer than something names or reads it
-/// (`r[runtime.memory.variable-lifetime]`).
-pub(crate) fn unnamed_at(
-    scopes: &[GraphScope],
-    way: &SharingWay,
-    retention: &dyn Fn(ScopeId) -> Retention,
-    (scope, program_counter): (ScopeId, u32),
-    standing: Standing,
-) -> SortedRanges {
-    let unneeded = |retaining: Option<ScopeId>| {
-        let retains = |id| retaining == Some(id) || matches!(retention(id), Retention::Made(_));
-        let asked = Asked::Unneeded { retains: &retains };
-        registers_at(scopes, way, (scope, program_counter), standing, asked)
-    };
-    let mut unnamed = unneeded(None);
-    let mut next = Some(scope);
-    while let Some(id) = next {
-        if retention(id) == Retention::ByRun {
-            unnamed = unnamed.within(&unneeded(Some(id)));
-        }
-        next = scopes[id.0 as usize].parent.map(|(sender, _)| sender);
-    }
-    unnamed
-}
-
-/// `lost_at`, `nilled_at` and `unneeded_at`.
-fn registers_at(
-    scopes: &[GraphScope],
-    way: &SharingWay,
-    (scope, program_counter): (ScopeId, u32),
-    standing: Standing,
-    asked: Asked<'_>,
-) -> SortedRanges {
-    // The chain, innermost first.
-    let mut chain = vec![(scope, program_counter, standing)];
-    while let Some((sender, call)) = scopes[chain[chain.len() - 1].0.0 as usize].parent {
-        chain.push((sender, call, Standing::InSend));
-    }
-    // The eliminated blocks found live, and what their homes keep for them:
-    // each may hold another in a register it copied.
-    let mut live: Vec<EliminatedId> = Vec::new();
-    loop {
-        let mut found = chain_registers_at(scopes, &chain, asked, &live);
-        let known = live.len();
-        for ((id, program_counter, _), dead) in chain.iter().zip(found.each()) {
-            let owner = &scopes[id.0 as usize];
-            let held = (way.blocks_in(owner, *program_counter))
-                .filter(|(register, _)| {
-                    let physical = owner.offset.saturating_add(*register);
-                    !leftovers::holds(dead, physical)
-                })
-                .map(|(_, block)| block);
-            for block in owner.block.into_iter().chain(held) {
-                if !live.contains(&block) {
-                    live.push(block);
-                }
-            }
-        }
-        if live.len() > known {
-            continue;
-        }
-        // Each scope's below the slots the next one in lies on.
-        let mut limit = u16::MAX;
-        for (index, (id, _, _)) in chain.iter().enumerate() {
-            for range in found.of_mut(index) {
-                range.end = range.end.min(limit);
-            }
-            limit = scopes[id.0 as usize].offset;
-        }
-        let mut registers = found.ranges;
-        registers.push(scopes[scope.0 as usize].top()..u16::MAX);
-        registers.extend(
-            chain
-                .iter()
-                .flat_map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
-        );
-        return SortedRanges::from_ranges(registers);
-    }
-}
-
-/// What `chain_registers_at` found, in one allocation, since a compile asks
-/// at every step and every point.
-struct ChainRegisters {
-    /// Each scope's registers, the outermost's first.
-    ranges: Vec<Range<u16>>,
-    /// Where each scope's begin, the outermost's first.
-    starts: Vec<usize>,
-}
-
-impl ChainRegisters {
-    /// Where those of the scope at `index` of the chain, innermost first,
-    /// lie.
-    fn span(&self, index: usize) -> Range<usize> {
-        let position = self.starts.len() - 1 - index;
-        let end = self.starts.get(position + 1);
-        self.starts[position]..end.copied().unwrap_or(self.ranges.len())
-    }
-
-    /// Each scope's, in the chain's order.
-    fn each(&self) -> impl Iterator<Item = &[Range<u16>]> {
-        (0..self.starts.len()).map(|index| &self.ranges[self.span(index)])
-    }
-
-    fn of_mut(&mut self, index: usize) -> &mut [Range<u16>] {
-        let span = self.span(index);
-        &mut self.ranges[span]
-    }
-}
-
-/// Each scope of `chain`'s own registers `asked` asks for, in the physical
-/// numbering, the eliminated blocks of `live` being live: its arguments
-/// among them only where its sender needs them no more either. A scope's
-/// are ascending and disjoint.
-fn chain_registers_at(
-    scopes: &[GraphScope],
-    chain: &[(ScopeId, u32, Standing)],
-    asked: Asked<'_>,
-    live: &[EliminatedId],
-) -> ChainRegisters {
-    let mut found = ChainRegisters {
-        ranges: Vec::with_capacity(16),
-        starts: Vec::with_capacity(chain.len()),
-    };
-    // From the outermost in, whose arguments no scope shares.
-    for (id, program_counter, standing) in chain.iter().rev() {
-        let owner = &scopes[id.0 as usize];
-        let made = owner.makes.iter().filter(|made| live.contains(&made.block));
-        let retains = made.clone().any(|made| made.retains);
-        let sets = match (asked, &owner.nilled) {
-            (Asked::Nilled, Some(nilled)) if !retains => nilled,
-            (Asked::Unneeded { retains }, Some(nilled)) if !retains(*id) => nilled,
-            _ => &owner.dead,
-        };
-        let mut own = Cow::Borrowed(match standing {
-            Standing::Before => sets.before(*program_counter),
-            Standing::InSend => sets.in_send(*program_counter),
-        });
-        if !owner.inlined_lifetimes.is_empty() {
-            own = Cow::Owned(leftovers::with_ended_temporaries(
-                own.into_owned(),
-                &owner.inlined_lifetimes,
-                *program_counter,
-            ));
-        }
-        let mut kept: Vec<u16> = made.flat_map(|made| made.copied.iter().copied()).collect();
-        if !kept.is_empty() {
-            kept.sort_unstable();
-            own = Cow::Owned(leftovers::ranges_without(&own, &kept));
-        }
-        let own = own.iter().map(|range| {
-            range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
-        });
-        let shared_end = owner.offset.saturating_add(owner.argument_count);
-        let start = found.ranges.len();
-        match found.starts.last().map(|sender| *sender..start) {
-            None => found.ranges.extend(own),
-            Some(sender) => {
-                for range in own {
-                    let shared = range.start..range.end.min(shared_end);
-                    // The sender's that meet it alone, both ascending and
-                    // disjoint: a crafted sender has thousands beside them.
-                    let from = found.ranges[sender.clone()]
-                        .partition_point(|other| other.end <= shared.start);
-                    for position in sender.start + from..sender.end {
-                        let other = found.ranges[position].clone();
-                        if other.start >= shared.end {
-                            break;
-                        }
-                        let both = shared.start.max(other.start)..shared.end.min(other.end);
-                        if !both.is_empty() {
-                            found.ranges.push(both);
-                        }
-                    }
-                    let unshared = range.start.max(shared_end)..range.end;
-                    if !unshared.is_empty() {
-                        found.ranges.push(unshared);
-                    }
-                }
-            }
-        }
-        found.starts.push(start);
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
-    /// The arguments of an inlined callee are its sender's slots, dead only
-    /// where neither needs them: what both say is joined within the ranges
-    /// they hold, never their product, however many each has.
-    // spec: image.untrusted
-    #[test]
-    fn a_callee_s_dead_arguments_are_joined_within_what_both_hold() {
-        use std::sync::Arc;
-
-        use super::{Asked, GraphScope, ScopeId, Standing, chain_registers_at};
-        use crate::jit::optimizing::snapshot::DeadSets;
-
-        /// One dead register in two below this in the sender, and in the
-        /// callee one in two of its arguments, which lie on the upper half.
-        const REGISTERS: u16 = 2_000;
-        let striped = |until: u16| (0..until).step_by(2).map(|index| index..index + 1);
-        let scope = |parent, offset, argument_count, dead: Vec<_>| GraphScope {
-            parent,
-            offset,
-            argument_count,
-            dead: Arc::new(DeadSets::of_each(&[dead])),
-            ..GraphScope::alone(REGISTERS)
-        };
-        let half = REGISTERS / 2;
-        let scopes = [
-            scope(None, 0, 0, striped(REGISTERS).collect()),
-            scope(
-                Some((ScopeId::ROOT, 0)),
-                half,
-                half,
-                striped(half).collect(),
-            ),
-        ];
-        let found = chain_registers_at(
-            &scopes,
-            &[
-                (ScopeId(1), 0, Standing::Before),
-                (ScopeId::ROOT, 0, Standing::InSend),
-            ],
-            Asked::Lost,
-            &[],
-        );
-        let shared: Vec<_> = striped(REGISTERS)
-            .filter(|range| range.start >= half)
-            .collect();
-        let of_callee = found.each().next().expect("the callee's");
-        assert_eq!(of_callee, shared, "both have them dead");
-        // The sender's lie beside them, and a `Vec` doubles its room.
-        assert!(
-            found.ranges.capacity() <= usize::from(4 * REGISTERS),
-            "room for {} ranges",
-            found.ranges.capacity()
-        );
-    }
-
     /// A node stays the size the optimizer was measured at: every pass copies
     /// nodes, and the 24 bytes of one `Vec` more in each cost it 2 to 3% of
     /// its time. A block holds its step starts as

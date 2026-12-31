@@ -2685,7 +2685,9 @@ scope that is not split and may make a block or take in such a frame. A frame
 node may run such a block, so the register lives in its own frame word: it is
 stored there where that code begins, every assignment stores it there at once, a
 `Float` for a `Float64`, a description names the word, and past a frame node or
-a merge the register is read from it again.
+a merge the register is read from it again. Where the register holds a block that
+was eliminated, the word says nothing: the register is that block to the code and
+to the descriptions, until a making drops it or an instruction writes it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),

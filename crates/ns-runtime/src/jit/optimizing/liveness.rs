@@ -426,7 +426,9 @@ pub(crate) fn entry_bindings(
         // Elsewhere one stays bound, and no point names it.
         if positions.is_reached_again(graph, *block) {
             let head = graph.block(*block);
-            let unnamed = graph.unnamed_at(head.way, head.stands_at, Standing::Before);
+            let unnamed = graph
+                .frame_at(head.way, head.stands_at, Standing::Before)
+                .unnamed();
             entry = maps.without(entry, &unnamed);
         }
         let shared = graph.shared_in(*block);
@@ -572,7 +574,7 @@ pub(super) fn range_end(ranges: &[(u32, u32)], position: u32) -> Option<u32> {
 /// two ways a frame goes on from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unnamed {
-    /// Those it names no value of at all (`Graph::unnamed_at`).
+    /// Those it names no value of at all (`FrameAt::unnamed`).
     pub(crate) entirely: SortedRanges,
     /// Those the frame needs no more, whether or not a block naming
     /// registers by reference may still read them where it made one: every
@@ -699,9 +701,12 @@ pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> U
         },
         PointKind::Poll | PointKind::Trap { .. } => false,
     };
-    let unnamed = |standing| Unnamed {
-        entirely: graph.unnamed_at(way, (scope, program_counter), standing),
-        unless_retained: graph.unneeded_at(way, (scope, program_counter), standing, None),
+    let unnamed = |standing| {
+        let frame = graph.frame_at(way, (scope, program_counter), standing);
+        Unnamed {
+            entirely: frame.unnamed(),
+            unless_retained: frame.unneeded(None),
+        }
     };
     UnnamedThere {
         before: unnamed(Standing::Before),
@@ -1772,7 +1777,6 @@ pub(crate) mod tests {
         let blocks = (0..).zip(ends).zip(predecessors);
         let blocks = blocks.map(|((number, end), predecessors)| Block {
             scope: ScopeId::ROOT,
-            program_counter: number,
             stands_at: (ScopeId::ROOT, number),
             way: crate::jit::optimizing::graph::WayId::default(),
             phis: Vec::new(),

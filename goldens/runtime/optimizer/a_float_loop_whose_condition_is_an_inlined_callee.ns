@@ -1,0 +1,55 @@
+/// A loop that carries a `Float`, entered with an `Integer` now and then, whose
+/// head is the first instruction of a callee inlined there: the check of what
+/// comes in stands at the send, where the callee's frame is not laid yet.
+class AFloatLoopWhoseConditionIsAnInlinedCallee = Object new () (
+  private more: index = (
+    ^index < 60.
+  )
+
+  private go = (
+    ^true.
+  )
+
+  turning: start with: round = (
+    |
+      sum
+      index ::= 0.
+    |
+    sum:: start.
+    [self more: index] whileTrue: [
+      index:: index + 1.
+      sum:: sum * 0.5 + 1.25.
+    ].
+    ^sum.
+  )
+
+  other: start with: round = (
+    |
+      sum
+      index ::= 0.
+    |
+    sum:: start.
+    [self go] whileTrue: [
+      index:: index + 1.
+      sum:: sum * 0.5 + 1.25.
+      index = 60 ifTrue: [^sum].
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 6000] whileTrue: [
+      round:: round + 1.
+      total:: total
+          + (self turning: (round = 5000 ifTrue: [3] ifFalse: [round / 7.0]) with: round)
+          + (self other: (round \\ 1000 = 0 ifTrue: [2] ifFalse: [round / 7.0]) with: round).
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

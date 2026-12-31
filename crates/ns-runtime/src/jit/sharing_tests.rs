@@ -441,6 +441,17 @@ fn a_block_read_before_another_is_made_keeps_nothing() {
     for called in ["reading", "parting"] {
         let source = READ_BEFORE.replace("CALLED", called);
         let mut subject = Subject::new(&source, Lowering::Optimized, true);
+        // Once a frame made a block, the interpreter keeps every register one of
+        // its body names, and so the block given: what is asked of optimized code
+        // is asked of a frame no mode hands to the interpreter.
+        for mode in [
+            StressMode::InterpretCallees,
+            StressMode::LeaveCallers,
+            StressMode::ForceDeopts,
+            StressMode::DiscardOptimized,
+        ] {
+            subject.interpreter.set_stress(mode, false);
+        }
         subject.warm("turning:", 0, 0);
         assert_eq!(subject.send("turning:", 1).answer, 1, "{called}");
     }

@@ -118,44 +118,42 @@ struct Sharing {
 /// Each scope around a place whose ways are kept apart, outermost first.
 type Path = Vec<(ScopeId, Sharing)>;
 
-#[derive(Debug)]
-struct Loop {
-    head: usize,
-    /// The scope the head's step belongs to, whose loop it is.
-    scope: ScopeId,
-    parent: Option<usize>,
-}
-
-/// The loops of a reducible graph of runs.
-struct Loops {
-    loops: Vec<Loop>,
-    /// The innermost loop each run lies in.
+/// The loops of a reducible graph, whose nodes are the runs or what is laid out
+/// of them, each loop numbered after every one in it.
+struct Nest {
+    heads: Vec<usize>,
+    /// The loop directly around each.
+    parents: Vec<Option<usize>>,
+    /// The innermost loop each node lies in.
     innermost: Vec<Option<usize>>,
-    /// The loop each run is the head of.
+    /// The loop each node is the head of.
     headed: Vec<Option<usize>>,
     reachable: Vec<bool>,
 }
 
-impl Loops {
-    /// The loops of `runs`; `None` where one is entered elsewhere than at its
-    /// head. The loops are found from the innermost out, each run looked at
-    /// once a loop it is directly in.
-    fn find(runs: &[Run]) -> Option<Loops> {
-        let order = reverse_postorder(runs);
-        let mut position = vec![usize::MAX; runs.len()];
+impl Nest {
+    /// The loops of the graph that begins at its first node and goes on from
+    /// each at those of `successors`; `None` where a loop is entered elsewhere
+    /// than at its head. The loops are found from the innermost out, each node
+    /// looked at once a loop it is directly in.
+    fn find(successors: &[&[usize]]) -> Option<Nest> {
+        let count = successors.len();
+        let order = reverse_postorder(successors);
+        let mut position = vec![usize::MAX; count];
         for (number, run) in order.iter().enumerate() {
             position[*run] = number;
         }
-        let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); runs.len()];
+        let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); count];
         for run in &order {
-            for successor in &runs[*run].successors {
+            for successor in successors[*run] {
                 predecessors[*successor].push(*run);
             }
         }
-        let mut found = Loops {
-            loops: Vec::new(),
-            innermost: vec![None; runs.len()],
-            headed: vec![None; runs.len()],
+        let mut found = Nest {
+            heads: Vec::new(),
+            parents: Vec::new(),
+            innermost: vec![None; count],
+            headed: vec![None; count],
             reachable: position
                 .iter()
                 .map(|number| *number != usize::MAX)
@@ -171,12 +169,9 @@ impl Loops {
             if pending.is_empty() {
                 continue;
             }
-            let this = found.loops.len();
-            found.loops.push(Loop {
-                head,
-                scope: runs[head].scope,
-                parent: None,
-            });
+            let this = found.heads.len();
+            found.heads.push(head);
+            found.parents.push(None);
             around.push(this);
             found.headed[head] = Some(this);
             found.innermost[head] = Some(this);
@@ -196,8 +191,8 @@ impl Loops {
                 }
                 if outermost != this {
                     around[outermost] = this;
-                    found.loops[outermost].parent = Some(this);
-                    pending.extend(&predecessors[found.loops[outermost].head]);
+                    found.parents[outermost] = Some(this);
+                    pending.extend(&predecessors[found.heads[outermost]]);
                 }
             }
         }
@@ -206,15 +201,7 @@ impl Loops {
 
     /// `innermost` and every loop around it.
     fn outward(&self, innermost: Option<usize>) -> impl Iterator<Item = usize> + '_ {
-        std::iter::successors(innermost, |number| self.loops[*number].parent)
-    }
-
-    /// How many of `scope`'s own loops `innermost` and those around it are.
-    fn depth_in(&self, scope: ScopeId, innermost: Option<usize>) -> u32 {
-        let own = self
-            .outward(innermost)
-            .filter(|number| self.loops[*number].scope == scope);
-        u32::try_from(own.count()).expect("internal: loops nest fewer than 2^32 deep")
+        std::iter::successors(innermost, |number| self.parents[*number])
     }
 
     /// The innermost loop both runs lie in.
@@ -233,13 +220,69 @@ impl Loops {
     }
 }
 
-fn reverse_postorder(runs: &[Run]) -> Vec<usize> {
-    let mut visited = vec![false; runs.len()];
-    let mut order = Vec::with_capacity(runs.len());
+/// The loops of the runs of a compile.
+struct Loops {
+    nest: Nest,
+    /// Whose loop each is: the innermost scope one activation of which holds
+    /// every run of the loop. The head alone does not say it: a loop that begins
+    /// with a send the compile inlined has its head in the callee, whose
+    /// activation ends within the turn.
+    scopes: Vec<ScopeId>,
+}
+
+impl Loops {
+    /// The loops of `runs`; `None` where one is entered elsewhere than at its
+    /// head.
+    fn find(runs: &Runs) -> Option<Loops> {
+        let successors: Vec<&[usize]> = (runs.runs.iter())
+            .map(|run| run.successors.as_slice())
+            .collect();
+        let nest = Nest::find(&successors)?;
+        let mut scopes: Vec<Option<ScopeId>> = vec![None; nest.heads.len()];
+        let holds = |known: Option<ScopeId>, scope: ScopeId| match known {
+            Some(known) => runs.around_both(known, scope),
+            None => scope,
+        };
+        for (run, innermost) in runs.runs.iter().zip(&nest.innermost) {
+            if let Some(innermost) = *innermost {
+                // The activation a run begins with is no longer than the turn.
+                let scope = if run.enters {
+                    runs.senders[run.scope.0 as usize].expect("internal: a scope entered is sent")
+                } else {
+                    run.scope
+                };
+                scopes[innermost] = Some(holds(scopes[innermost], scope));
+            }
+        }
+        // Each loop's before that of the one around it, which has a later number.
+        for number in 0..scopes.len() {
+            if let (Some(parent), Some(scope)) = (nest.parents[number], scopes[number]) {
+                scopes[parent] = Some(holds(scopes[parent], scope));
+            }
+        }
+        let scopes = (scopes.into_iter())
+            .map(|scope| scope.expect("internal: a loop holds its head"))
+            .collect();
+        Some(Loops { nest, scopes })
+    }
+
+    /// How many of `scope`'s own loops `innermost` and those around it are.
+    fn depth_in(&self, scope: ScopeId, innermost: Option<usize>) -> u32 {
+        let own = self
+            .nest
+            .outward(innermost)
+            .filter(|number| self.scopes[*number] == scope);
+        u32::try_from(own.count()).expect("internal: loops nest fewer than 2^32 deep")
+    }
+}
+
+fn reverse_postorder(successors: &[&[usize]]) -> Vec<usize> {
+    let mut visited = vec![false; successors.len()];
+    let mut order = Vec::with_capacity(successors.len());
     let mut stack = vec![(0, 0)];
     visited[0] = true;
     while let Some((run, next)) = stack.last_mut() {
-        if let Some(successor) = runs[*run].successors.get(*next).copied() {
+        if let Some(successor) = successors[*run].get(*next).copied() {
             *next += 1;
             if !std::mem::replace(&mut visited[successor], true) {
                 stack.push((successor, 0));
@@ -264,6 +307,14 @@ impl Runs {
         std::iter::successors(Some(scope), |each| self.senders[each.0 as usize])
     }
 
+    /// The innermost scope both `first` and `second` are or are inlined into:
+    /// every scope is inlined into the body's own.
+    fn around_both(&self, first: ScopeId, second: ScopeId) -> ScopeId {
+        (self.outward(first))
+            .find(|scope| self.stands_in(second, *scope))
+            .expect("internal: every scope is inlined into the body's own")
+    }
+
     /// What `scope`, in `sharing` past the end of `from`, is in at the top of
     /// `into`; `None` where its activation has ended or another begins.
     fn passes(
@@ -281,9 +332,9 @@ impl Runs {
         // there.
         let mut unfinished = sharing.unfinished;
         if unfinished > 0 && !self.runs[from].cases {
-            unfinished = unfinished.min(loops.depth_in(scope, loops.common(from, into)));
-            if let Some(back) = loops.goes_back(from, into)
-                && loops.loops[back].scope == scope
+            unfinished = unfinished.min(loops.depth_in(scope, loops.nest.common(from, into)));
+            if let Some(back) = loops.nest.goes_back(from, into)
+                && loops.scopes[back] == scope
             {
                 unfinished = unfinished.min(loops.depth_in(scope, Some(back)) - 1);
             }
@@ -299,7 +350,7 @@ impl Runs {
         match self.runs[run].raises {
             Some(state) if self.runs[run].scope == scope && state > sharing.state => Sharing {
                 state,
-                unfinished: loops.depth_in(scope, loops.innermost[run]),
+                unfinished: loops.depth_in(scope, loops.nest.innermost[run]),
             },
             _ => sharing,
         }
@@ -310,7 +361,7 @@ impl Runs {
     fn arriving(loops: &Loops, head: usize, state: SharingState) -> Sharing {
         Sharing {
             state,
-            unfinished: loops.depth_in(ScopeId::ROOT, loops.innermost[head]) - 1,
+            unfinished: loops.depth_in(ScopeId::ROOT, loops.nest.innermost[head]) - 1,
         }
     }
 
@@ -332,11 +383,12 @@ impl Runs {
     /// - What an outer scope is in at a run of an inner one follows from what it
     ///   was in where the inner one was entered, whichever way led on from
     ///   there. Its state does not rise, since only its own runs raise it. Its
-    ///   turns end by the run alone: a loop of its own has its head outside the
-    ///   inner scope and no other way in, so that no way within the inner scope
-    ///   goes back to the head or enters the loop, and a run in the loop is
-    ///   reached from within it alone; a compile with any other loop has nothing
-    ///   split. Past a type-case a turn that was left stands one run longer, and
+    ///   turns end by the run alone: a loop of its own holds a run outside the
+    ///   inner scope's activation (`Loops::scopes`), and so all of that
+    ///   activation or none of it, and its head lies outside or is the entry, so
+    ///   that no way within the inner scope goes back to the head or enters the
+    ///   loop, and a run in the loop is reached from within it alone; a compile
+    ///   with any other loop has nothing split. Past a type-case a turn that was left stands one run longer, and
     ///   that run is entered from the type-case alone, so that this too follows
     ///   from the run.
     /// - What the inner scope is in does not depend on the outer ones, whose
@@ -353,18 +405,26 @@ impl Runs {
     /// says which runs there are. A scope is decided after every one around it,
     /// so that none weighs in later, and one that was refused has one way.
     pub(super) fn split(&self, limit: u64) -> Decided {
+        let (mut decided, found) = self.decide(limit);
+        decided.layout = found.map(|found| Runs::ordered(&found));
+        decided
+    }
+
+    /// Which scopes' ways are kept apart (`split`), and what is laid out if any
+    /// scope's are, not in order yet.
+    fn decide(&self, limit: u64) -> (Decided, Option<Found>) {
         let mut decided = Decided::default();
-        let Some(loops) = Loops::find(&self.runs) else {
+        let Some(loops) = Loops::find(self) else {
             decided.scopes = self.asking(None);
-            return decided;
+            return (decided, None);
         };
         decided.scopes = self.asking(Some(&loops));
         if limit == 0 {
-            return decided;
+            return (decided, None);
         }
         let mut entries: HashMap<ScopeId, usize> = HashMap::from([(ScopeId::ROOT, 0)]);
         for (number, run) in self.runs.iter().enumerate() {
-            if run.enters && loops.reachable[number] {
+            if run.enters && loops.nest.reachable[number] {
                 entries.insert(run.scope, number);
             }
         }
@@ -397,22 +457,16 @@ impl Runs {
                 }
             }
         }
-        if !splitting.is_empty() {
-            let whole = Walked {
-                start: 0,
-                within: None,
-                weights: None,
-                most: u64::MAX,
-            };
-            let found = self.walk(&loops, &|scope| splitting.contains(&scope), whole);
-            debug_assert_eq!(
-                found.added,
-                limit - left,
-                "internal: the layout adds the steps counted"
-            );
-            decided.layout = Some(self.ordered(&loops, &found));
+        if splitting.is_empty() {
+            return (decided, None);
         }
-        decided
+        let found = self.walk(&loops, &|scope| splitting.contains(&scope), Walked::whole());
+        debug_assert_eq!(
+            found.added,
+            limit - left,
+            "internal: the layout adds the steps counted"
+        );
+        (decided, Some(found))
     }
 
     /// Whether each run a type-case leads to is led to by it alone.
@@ -438,12 +492,12 @@ impl Runs {
     fn asking(&self, loops: Option<&Loops>) -> Vec<(ScopeId, Split)> {
         let mut scopes: Vec<ScopeId> = (self.runs.iter().enumerate())
             .filter(|(number, run)| {
-                run.raises.is_some() && loops.is_none_or(|loops| loops.reachable[*number])
+                run.raises.is_some() && loops.is_none_or(|loops| loops.nest.reachable[*number])
             })
             .map(|(_, run)| run.scope)
             .collect();
         let arrives = |(head, _): &(usize, SharingState)| {
-            loops.is_some_and(|loops| loops.headed[*head].is_some())
+            loops.is_some_and(|loops| loops.nest.headed[*head].is_some())
         };
         if self.arrivals.iter().any(arrives) {
             scopes.push(ScopeId::ROOT);
@@ -467,7 +521,7 @@ impl Runs {
         state: SharingState,
     ) -> Option<SharingState> {
         let arriving = *arrivals.get(&into)?;
-        let outside = from.is_none_or(|from| loops.goes_back(from, into).is_none());
+        let outside = from.is_none_or(|from| loops.nest.goes_back(from, into).is_none());
         (outside && state < arriving).then_some(arriving)
     }
 
@@ -476,7 +530,7 @@ impl Runs {
         &'runs self,
         loops: &'runs Loops,
     ) -> impl Iterator<Item = (usize, SharingState)> + 'runs {
-        (self.arrivals.iter().copied()).filter(|(head, _)| loops.headed[*head].is_some())
+        (self.arrivals.iter().copied()).filter(|(head, _)| loops.nest.headed[*head].is_some())
     }
 
     /// The path at the top of `into`, come from `from`, whose own is `path`.
@@ -563,8 +617,14 @@ impl Runs {
                     ]
                 }
                 Holds::Share { head, state } => {
+                    // The body's own scope alone is in another state there.
                     let arriving = Runs::arriving(loops, head, state);
-                    let path = vec![(ScopeId::ROOT, arriving)];
+                    let path = (path.into_iter())
+                        .map(|(scope, sharing)| match scope {
+                            ScopeId::ROOT => (scope, arriving),
+                            _ => (scope, sharing),
+                        })
+                        .collect();
                     vec![place(&mut found, Holds::Run(head), path)]
                 }
             };
@@ -603,87 +663,21 @@ impl Runs {
         number
     }
 
-    /// The loops a place lies in, innermost first: each by its number and the
-    /// way it is turned in. One still in the turn that was left is none of
-    /// them, since nothing goes back to its head from there.
-    fn turns(&self, loops: &Loops, (holds, path): &(Holds, Path)) -> Vec<(usize, Path)> {
-        let innermost = match holds {
-            Holds::Run(run) => loops.innermost[*run],
-            // Before the head.
-            Holds::Fork { head } | Holds::Share { head, .. } => {
-                let headed = loops.headed[*head].expect("internal: a frame arrives at a head");
-                loops.loops[headed].parent
-            }
-        };
-        loops
-            .outward(innermost)
-            .filter_map(|number| {
-                let scope = loops.loops[number].scope;
-                let own = path.iter().find(|(known, _)| *known == scope);
-                let unfinished = own.map_or(0, |(_, sharing)| sharing.unfinished);
-                (unfinished < loops.depth_in(scope, Some(number))).then(|| {
-                    let around = (path.iter())
-                        .filter(|(known, _)| self.stands_in(scope, *known))
-                        .copied()
-                        .collect();
-                    (number, around)
-                })
-            })
-            .collect()
-    }
-
     /// `found` in the order it is laid out in: each place after every place a
     /// way leads to it from but a loop's way back, a loop's places together,
-    /// and otherwise as the runs lie, a lower state first.
-    fn ordered(&self, loops: &Loops, found: &Found) -> Layout {
-        // The loops of the layout, each within one numbered after it or in none.
-        let mut numbers: HashMap<(usize, Path), usize> = HashMap::new();
-        let mut parents: Vec<usize> = Vec::new();
-        let mut left: Vec<usize> = Vec::new();
+    /// and otherwise as the runs lie, a lower state first. The loops are those of
+    /// what is laid out, not of the runs: a copy of a loop's step no way leads
+    /// back to the head from lies in none.
+    fn ordered(found: &Found) -> Layout {
+        let successors: Vec<&[usize]> = found.successors.iter().map(Vec::as_slice).collect();
+        let nest = Nest::find(&successors)
+            .expect("internal: a copy of a loop is entered at its head alone");
         const OUTSIDE: usize = usize::MAX;
-        let mut within: Vec<usize> = Vec::with_capacity(found.places.len());
-        for place in &found.places {
-            let turns: Vec<usize> = self
-                .turns(loops, place)
-                .into_iter()
-                .map(|turn| {
-                    *numbers.entry(turn).or_insert_with(|| {
-                        parents.push(OUTSIDE);
-                        left.push(0);
-                        parents.len() - 1
-                    })
-                })
-                .collect();
-            for pair in turns.windows(2) {
-                parents[pair[0]] = pair[1];
-            }
-            for turn in &turns {
-                left[*turn] += 1;
-            }
-            within.push(turns.first().copied().unwrap_or(OUTSIDE));
-        }
-        let head_of = |place: usize| {
-            let Holds::Run(run) = found.places[place].0 else {
-                return None;
-            };
-            let innermost = within[place];
-            loops.headed[run].filter(|_| innermost != OUTSIDE)?;
-            Some(innermost)
-        };
+        let within = |place: usize| nest.innermost[place].unwrap_or(OUTSIDE);
+        let around = |number: usize| nest.parents[number].unwrap_or(OUTSIDE);
         // A way back stays in the loop it goes back to the head of.
+        let back = |from: usize, into: usize| nest.goes_back(from, into).is_some();
         let mut waits = vec![0_usize; found.places.len()];
-        let back = |from: usize, into: usize| {
-            let (Holds::Run(run), Some(turned)) = (found.places[from].0, head_of(into)) else {
-                return false;
-            };
-            let Holds::Run(head) = found.places[into].0 else {
-                return false;
-            };
-            loops.goes_back(run, head).is_some()
-                && std::iter::successors(Some(within[from]), |turn| parents.get(*turn).copied())
-                    .take_while(|turn| *turn != OUTSIDE)
-                    .any(|turn| turn == turned)
-        };
         for (from, successors) in found.successors.iter().enumerate() {
             for into in successors {
                 waits[*into] += usize::from(!back(from, *into));
@@ -701,17 +695,14 @@ impl Runs {
         // The places ready to be laid out, by the loop they are entered from:
         // a loop's head waits outside it.
         type Ready = BinaryHeap<Reverse<(usize, Path, u8, usize)>>;
-        let mut ready: Vec<Ready> = vec![Ready::new(); parents.len()];
+        let mut ready: Vec<Ready> = vec![Ready::new(); nest.heads.len()];
         let mut ready_outside = Ready::new();
         let mut current = OUTSIDE;
         let mut order = Vec::with_capacity(found.places.len());
         let mut entered = vec![0];
         loop {
             for place in entered.drain(..) {
-                let from = match head_of(place) {
-                    Some(turned) => parents[turned],
-                    None => within[place],
-                };
+                let from = nest.headed[place].map_or_else(|| within(place), around);
                 let ready = ready.get_mut(from).unwrap_or(&mut ready_outside);
                 ready.push(place_key(place));
             }
@@ -720,12 +711,12 @@ impl Runs {
                 if current == OUTSIDE {
                     break;
                 }
-                current = parents[current];
+                current = around(current);
                 continue;
             };
             order.push(place);
-            if let Some(turned) = head_of(place) {
-                current = turned;
+            if let Some(headed) = nest.headed[place] {
+                current = headed;
             }
             for into in &found.successors[place] {
                 if !back(place, *into) {
@@ -779,6 +770,18 @@ struct Walked<'weights> {
     most: u64,
 }
 
+impl Walked<'_> {
+    /// All there is.
+    fn whole() -> Self {
+        Walked {
+            start: 0,
+            within: None,
+            weights: None,
+            most: u64::MAX,
+        }
+    }
+}
+
 /// The places of a layout as they are found, numbered from the beginning.
 #[derive(Default)]
 struct Found {
@@ -809,12 +812,11 @@ impl Default for Ways {
 
 impl Ways {
     fn number(&mut self, path: &Path) -> WayId {
-        let way = SharingWay {
-            states: (path.iter())
+        let way = SharingWay::in_states(
+            (path.iter())
                 .map(|(scope, sharing)| (*scope, sharing.state))
                 .collect(),
-            dropped: Vec::new(),
-        };
+        );
         *self.numbers.entry(way).or_insert_with_key(|way| {
             self.ways.push(way.clone());
             WayId(u32::try_from(self.ways.len() - 1).expect("internal: the limit bounds the ways"))
@@ -838,6 +840,10 @@ mod tests {
         Choose(Box<Code>, Box<Code>),
         /// Left at its head.
         Repeat(Box<Code>),
+        /// The first left where it ends, and otherwise gone back to the
+        /// beginning of by the second: where the first is a scope inlined, the
+        /// loop's head is its entry.
+        While(Box<Code>, Box<Code>),
         /// A scope inlined here.
         Inline(Box<Code>),
         /// Ends the scope, wherever it stands.
@@ -849,7 +855,7 @@ mod tests {
         Case(Vec<Code>),
     }
 
-    use Code::{Case, Choose, End, Inline, Leave, Make, Repeat, Sequence, Steps};
+    use Code::{Case, Choose, End, Inline, Leave, Make, Repeat, Sequence, Steps, While};
 
     struct Writer {
         runs: Vec<Run>,
@@ -915,6 +921,20 @@ mod tests {
                         }
                     }
                     vec![head]
+                }
+                While(condition, body) => {
+                    let head = self.runs.len();
+                    let ends = self.write(condition, from);
+                    let turns = self.write(body, ends.clone());
+                    if self.scope == ScopeId::ROOT && !turns.is_empty() {
+                        self.heads.push(head);
+                    }
+                    for turn in turns {
+                        if !self.runs[turn].successors.contains(&head) {
+                            self.runs[turn].successors.push(head);
+                        }
+                    }
+                    ends
                 }
                 Inline(body) => {
                     let sender = self.scope;
@@ -1060,7 +1080,7 @@ mod tests {
         }
 
         fn code(&mut self, depth: u32) -> Code {
-            let kinds = if depth == 0 { 3 } else { 10 };
+            let kinds = if depth == 0 { 3 } else { 12 };
             let inner = |random: &mut Random| Box::new(random.code(depth - 1));
             match self.below(kinds) {
                 0 => Steps(1 + usize::try_from(self.below(4)).expect("small")),
@@ -1072,6 +1092,8 @@ mod tests {
                 5 => Choose(inner(self), inner(self)),
                 6 => Case(vec![Inline(inner(self)), Steps(1), Inline(inner(self))]),
                 7 => self.leaving(depth),
+                8 => While(Box::new(Inline(inner(self))), inner(self)),
+                9 => While(inner(self), inner(self)),
                 _ => Sequence((0..3).map(|_| self.code(depth - 1)).collect()),
             }
         }
@@ -1177,8 +1199,8 @@ mod tests {
 
     /// The steps of `runs` laid out once each, where a way leads to them.
     fn once(runs: &Runs) -> u64 {
-        let loops = Loops::find(&runs.runs).expect("each loop is entered at its head");
-        (runs.runs.iter().zip(&loops.reachable))
+        let loops = Loops::find(runs).expect("each loop is entered at its head");
+        (runs.runs.iter().zip(&loops.nest.reachable))
             .filter(|(_, reachable)| **reachable)
             .map(|(run, _)| run.steps as u64)
             .sum()
