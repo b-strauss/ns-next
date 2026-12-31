@@ -81,7 +81,8 @@ use super::Speculation;
 use super::graph::{
     Block, BlockId, ByCounter, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, FrameAt,
     Graph, GraphScope, HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, ScopeId,
-    SharingState, SharingWay, SizedKind, Split, Standing, StepStarts, ValueId, ValueKind, WayId,
+    SharingState, SharingWay, SizedKind, Split, Standing, StandingPlace, StepStarts, ValueId,
+    ValueKind, WayId,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
@@ -1210,13 +1211,11 @@ impl Flat<'_> {
         &self.ways[self.steps[step].way.0 as usize]
     }
 
-    /// The frame that is to run the step at `index`: before the instruction of
-    /// `stands_at`, on the step's way.
+    /// The frame that is to run the step at `index` (`stands_at`).
     fn frame_before(&self, index: usize) -> FrameAt<'_> {
         FrameAt::new(
-            &self.graph_scopes,
-            self.retaining,
-            self.way_of(index),
+            (&self.graph_scopes, self.retaining),
+            &self.ways,
             self.stands_at(index),
             Standing::Before,
         )
@@ -1368,7 +1367,12 @@ impl Flat<'_> {
             let run = match placed.holds {
                 Holds::Run(run) => run,
                 Holds::Fork { head } | Holds::Share { head, .. } => {
-                    let (_, program_counter) = self.stands_at(runs[head].0.start);
+                    let head = self.stands_at(runs[head].0.start);
+                    assert_eq!(
+                        head.scope(),
+                        ScopeId::ROOT,
+                        "internal: ways come together at a head of the body's own"
+                    );
                     let step = match placed.holds {
                         Holds::Share { state, .. } => Step::Share { state },
                         _ => Step::Fork {
@@ -1376,8 +1380,8 @@ impl Flat<'_> {
                         },
                     };
                     steps.push(FlatStep {
-                        scope: ScopeId::ROOT,
-                        program_counter,
+                        scope: head.scope(),
+                        program_counter: head.program_counter(),
                         step,
                         next: onward[0],
                         way: placed.way,
@@ -1595,7 +1599,7 @@ impl<'snapshot> Flat<'snapshot> {
                 // (`liveness::UnnamedThere`), with the stretches that have
                 // ended.
                 let held =
-                    (unnamed.len() as u64) * 4 + stretches[self.stands_at(step).0.0 as usize];
+                    (unnamed.len() as u64) * 4 + stretches[self.stands_at(step).scope().0 as usize];
                 left.take(held)
                     .then_some(unnamed)
                     .ok_or(Refusal::TooManyDeadRegisters)
@@ -1815,11 +1819,16 @@ impl<'snapshot> Flat<'snapshot> {
         Ok(flat)
     }
 
-    /// The scope and instruction whose leftover analysis holds before the
-    /// step at `index` (`Block::stands_at`): an inlined scope's entry's
-    /// is its sender's send, its frame not laid yet.
-    fn stands_at(&self, index: usize) -> (ScopeId, u32) {
-        stands_at_of(&self.graph_scopes, &self.steps[index])
+    /// Where a frame stands before the step at `index`: at the step's instruction,
+    /// but at an inlined scope's entry, whose frame is not laid yet, at its sender's
+    /// send; on the step's way. Every place of the graph comes from here.
+    fn stands_at(&self, index: usize) -> StandingPlace {
+        let step = &self.steps[index];
+        let instruction = match (&step.step, self.graph_scopes[step.scope.0 as usize].parent) {
+            (Step::Enter(_), Some(sent_at)) => sent_at,
+            _ => (step.scope, step.program_counter),
+        };
+        StandingPlace::before_a_step(instruction, step.way)
     }
 
     /// The instruction of a scope's body whose lowering begins at the step
@@ -1872,14 +1881,6 @@ impl<'snapshot> Flat<'snapshot> {
 /// The physical register `register` of a scope at `offset`.
 fn physical(offset: u16, register: u16) -> u16 {
     offset.checked_add(register).expect(FRAME_BOUND)
-}
-
-/// `Flat::stands_at` of `step`, among `scopes`.
-fn stands_at_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
-    match (&step.step, scopes[step.scope.0 as usize].parent) {
-        (Step::Enter(_), Some(sent_at)) => sent_at,
-        _ => (step.scope, step.program_counter),
-    }
 }
 
 /// How many stretches of inlined blocks each of `scopes` and the scopes it
@@ -3379,14 +3380,7 @@ impl<'flat> Builder<'flat> {
             graph.built_step_starts = self
                 .step_starts
                 .iter()
-                .filter_map(|&(block, start, index)| {
-                    let (step_scope, program_counter) = self.flat.stands_at(index);
-                    (step_scope == graph.blocks[block].scope).then_some((
-                        block,
-                        start,
-                        program_counter,
-                    ))
-                })
+                .map(|&(block, start, index)| (block, start, self.flat.stands_at(index)))
                 .collect();
         }
         graph.float_candidates = self.float_candidates;
@@ -3409,7 +3403,6 @@ impl<'flat> Builder<'flat> {
             self.blocks.push(Block {
                 scope: shape.scope,
                 stands_at: self.flat.stands_at(shape.top),
-                way: self.flat.steps[shape.top].way,
                 phis: Vec::new(),
                 nodes: Vec::new(),
                 end: End::Frame,
@@ -3494,15 +3487,18 @@ impl<'flat> Builder<'flat> {
                 "internal: every way into a loop drops what the way at its head dropped"
             );
             known.extend(&top);
-            let mut jumping = known.clone();
+            let mut jumping = None;
             for index in shape.instructions.clone() {
                 known.extend(self.dropped_before(index));
-                jumping.clone_from(&known);
+                if index + 1 == shape.instructions.end {
+                    jumping = Some(known.clone());
+                }
                 for register in &self.written[index] {
                     known.remove(register);
                 }
                 known.extend(self.dropped_past(block, index));
             }
+            let mut jumping = jumping.unwrap_or_else(|| known.clone());
             let mut end = Vec::new();
             if let [successor] = shape.successors()[..]
                 && self.blocks[successor].loop_head
@@ -3625,9 +3621,8 @@ impl<'flat> Builder<'flat> {
             .map(|(index, (block, shape))| {
                 // Where the head is an inlined callee's entry, the frame stands
                 // at the send of the body's own that enters it.
-                let (scope, program_counter) = block.stands_at;
-                let arrivals = (at_head.get(&program_counter))
-                    .filter(|_| block.loop_head && scope == ScopeId::ROOT);
+                let arrivals = (at_head.get(&block.stands_at.program_counter()))
+                    .filter(|_| block.loop_head && block.stands_at.scope() == ScopeId::ROOT);
                 let frame = self.flat.frame_before(shape.top);
                 let mut brought: HashMap<usize, Arrived> = (arrivals.into_iter())
                     .flat_map(|arrivals| &arrivals.registers)
@@ -3776,7 +3771,7 @@ impl<'flat> Builder<'flat> {
         // A class once computed, the root's among them, is that of the
         // scope's one activation here, which no loop inside the scope
         // changes.
-        let mut next = Some(self.blocks[block].stands_at.0);
+        let mut next = Some(self.blocks[block].stands_at.scope());
         while let Some(scope) = next {
             let scope = &self.flat.graph_scopes[scope.0 as usize];
             let class = usize::from(scope.header_register(HeaderBinding::CurrentClass));
@@ -5103,7 +5098,7 @@ fn shapes_of(
                     // An edge block holds nothing of the block it leads
                     // to: on the way into an inlined scope's entry it is
                     // still its sender's, at the send.
-                    let (scope, _) = flat.stands_at(runs[to_run].0.start);
+                    let scope = flat.stands_at(runs[to_run].0.start).scope();
                     edges.push(Shape {
                         scope,
                         instructions: range.end..range.end,
@@ -6217,6 +6212,7 @@ mod tests {
         assert_eq!(verify(&graph), Ok(()));
         let traps: Vec<u32> = (0..graph.blocks.len())
             .filter_map(|block| graph.end_trap(BlockId::of_index(block)))
+            .map(super::StandingPlace::program_counter)
             .collect();
         assert_eq!(traps, vec![1]);
         assert!(
@@ -6326,7 +6322,7 @@ mod tests {
 pub(crate) mod inlining_tests {
     use indoc::indoc;
 
-    use super::build_inlined;
+    use super::{StandingPlace, build_inlined};
     use crate::Symbol;
     use crate::bytecode::{CallSite, Instruction, Literal};
     use crate::heap::{CodeId, Immediate};
@@ -6936,7 +6932,12 @@ pub(crate) mod inlining_tests {
         };
         assert_eq!(arms.len(), 1);
         assert_eq!(*fall_through, None);
-        assert_eq!(graph.end_trap(BlockId::of_index(block)), Some(send));
+        assert_eq!(
+            graph
+                .end_trap(BlockId::of_index(block))
+                .map(StandingPlace::program_counter),
+            Some(send)
+        );
     }
 
     #[test]
@@ -7189,7 +7190,7 @@ pub(crate) mod inlining_tests {
             .map(BlockId::of_index)
             .filter(|block| {
                 let block = graph.block(*block);
-                block.scope == ScopeId(1) && block.stands_at.0 == ScopeId::ROOT
+                block.scope == ScopeId(1) && block.stands_at.scope() == ScopeId::ROOT
             })
             .collect();
         let [entry] = entries[..] else {
@@ -7210,7 +7211,7 @@ pub(crate) mod inlining_tests {
             FallThrough::Unguarded
         );
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 1));
+        assert_eq!(graph.block(entry).stands_at, StandingPlace::by_hand(1));
         let polls: Vec<BlockId> = (0..graph.blocks.len())
             .map(BlockId::of_index)
             .filter(|block| {
@@ -7231,13 +7232,13 @@ pub(crate) mod inlining_tests {
         let tree = an_unguarded_send_where_two_ways_meet();
         let (_, graph) = built(&tree);
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 2));
+        assert_eq!(graph.block(entry).stands_at, StandingPlace::by_hand(2));
         let edges: Vec<&crate::jit::optimizing::graph::Block> = graph
             .block(entry)
             .predecessors
             .iter()
             .map(|predecessor| graph.block(*predecessor))
-            .filter(|block| block.stands_at == (ScopeId::ROOT, 2))
+            .filter(|block| block.stands_at == StandingPlace::by_hand(2))
             .collect();
         assert!(!edges.is_empty(), "{graph:#?}");
         for edge in edges {

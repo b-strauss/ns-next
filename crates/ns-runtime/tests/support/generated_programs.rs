@@ -414,6 +414,24 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         j#:: j# + 1. f#:: self either: f# * 0.5 if: (self mostly: j# \\\\ 32 of: 1 or: passer)].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
     ),
+    // Callees in one another whose steps are dealt out for each program (`act`).
+    construct(
+        "callees in one another that make and read blocks",
+        5,
+        "fuel:: fuel - 12. k#:: [:x# | x# + a#]. j#:: 0. [j# < 18] whileTrue: [
+        j#:: j# + 1.
+        a#:: a# + (around act: k# at: j# round: log rare: (self mostly: j# of: 17 or: passer)) \\\\ 100003].
+      RAN. b#:: b# + NEXT.",
+    ),
+    construct(
+        "callees in one another given a block that returns",
+        3,
+        "fuel:: fuel - 12. j#:: 0. [j# < 18] whileTrue: [
+        j#:: j# + 1.
+        a#:: a# + (around act: [:x# | x# = 6 ifTrue: [RAN. ^self note: a# + j#]. x# + j#]
+          at: j# round: log rare: (self mostly: j# of: 13 or: passer)) \\\\ 100003].
+      RAN. b#:: b# + NEXT.",
+    ),
     construct(
         "a message not understood",
         3,
@@ -978,6 +996,116 @@ impl Generator<'_> {
         text + rest
     }
 
+    /// A condition of `Around` or `Within`: a Boolean many times and then none, by
+    /// the turn `index` or by what the callee was given.
+    fn rarely(&mut self, index: &str) -> String {
+        match self.dice.roll(4) {
+            0 => "rare".to_owned(),
+            kind => format!(
+                "({index} + round \\\\ {} = 3 ifTrue: [passer] ifFalse: [{index} \\\\ 2 = 0])",
+                [7, 13, 29][kind - 1]
+            ),
+        }
+    }
+
+    /// A loop of `Around` or `Within`, its condition a callee, a block or neither,
+    /// which carries a `Float` and, where the condition never ends it, is left by a
+    /// return.
+    fn acting_loop(&mut self, callee: Option<&str>) -> String {
+        // The callee's turns are the caller's times its own.
+        let longest = if callee.is_some() { 6 } else { 2 };
+        let most = [2, 3, longest][self.dice.roll(3)];
+        let (before, condition, is_endless) = match self.dice.roll(5) {
+            0 => ("", format!("self more: turn than: {most}"), false),
+            1 => (
+                "less:: [:x :y | x < y]. ",
+                format!("less value: turn value: {most}"),
+                false,
+            ),
+            2 => ("again:: [fixed >= 0]. ", "again value".to_owned(), true),
+            3 => ("", "self goes".to_owned(), true),
+            _ => ("", format!("turn < {most}"), false),
+        };
+        let steps: String = (0..2 + self.dice.roll(3))
+            .map(|_| self.act("turn", 1, callee))
+            .collect();
+        let left = if is_endless {
+            format!("turn >= {most} ifTrue: [turn:: 0. ^own + turn].")
+        } else {
+            String::new()
+        };
+        format!(
+            "turn:: 0. {before}[{condition}] whileTrue: [
+          turn:: turn + 1. sum:: sum * 0.5 + 1.25. {steps}{left}]. "
+        )
+    }
+
+    /// A step of `Around` or `Within` at the turn `index`: a making that is none
+    /// most times, a block read or made anew, a loop, an arm or a call of `callee`.
+    /// Two makings follow one another, and a `Float` boxed where ways meet lies
+    /// between them.
+    fn act(&mut self, index: &str, depth: usize, callee: Option<&str>) -> String {
+        const BLOCKS: [&str; 5] = [
+            "block",
+            "first",
+            "second",
+            "[:it | ^own + it]",
+            "[:it | it + own]",
+        ];
+        self.part("", |generator| {
+            let kind = generator.dice.roll(9);
+            let text = match (kind, callee) {
+                (0 | 1, _) => {
+                    let condition = generator.rarely(index);
+                    format!("{condition} ifTrue: [own:: own + 1].")
+                }
+                (2, _) => {
+                    let block = BLOCKS[generator.dice.roll(3)];
+                    format!("own:: own + ({block} value: {index}).")
+                }
+                (3, _) => {
+                    let turn = [7, 50, 1000][generator.dice.roll(3)];
+                    let block = BLOCKS[generator.dice.roll(3)];
+                    format!("{index} = {turn} ifTrue: [^{block} value: 1].")
+                }
+                (4, _) => {
+                    let block = BLOCKS[1 + generator.dice.roll(2)];
+                    let held = ["round", index, "fixed"][generator.dice.roll(3)];
+                    format!("{block}:: [:it | it + {held} + fixed].")
+                }
+                (5, _) if depth == 0 => generator.acting_loop(callee),
+                (6, _) if depth < 2 => {
+                    let turns = [2, 3, 5][generator.dice.roll(3)];
+                    let [first, second] = [(); 2].map(|()| {
+                        (0..2)
+                            .map(|_| generator.act(index, 2, callee))
+                            .collect::<String>()
+                    });
+                    format!("{index} \\\\ {turns} = 0 ifTrue: [{first}] ifFalse: [{second}].")
+                }
+                (7, Some(callee)) => {
+                    let turn = [format!("{index} = 5"), "fixed = 4".to_owned()];
+                    let turn = &turn[generator.dice.roll(2)];
+                    let block = BLOCKS[generator.dice.roll(BLOCKS.len())];
+                    let condition = generator.rarely(index);
+                    format!(
+                        "own:: own + (({turn} ifTrue: [reader] ifFalse: [{callee}])
+            act: {block} at: {index} round: round rare: {condition})."
+                    )
+                }
+                _ => format!("own:: own + {index}."),
+            };
+            text + " "
+        })
+    }
+
+    /// The steps of the method of `Within`, or of `Around`, which calls it.
+    fn acts(&mut self, callee: Option<&str>) -> String {
+        (0..3 + self.dice.roll(4))
+            .map(|_| self.act("at", 0, callee))
+            .collect()
+    }
+
     fn method(&mut self) -> String {
         // Too heavy to inline, or not.
         let heavy = "self yourself. ".repeat(if self.dice.roll(3) == 0 { 40 } else { 0 });
@@ -1046,12 +1174,15 @@ pub(crate) fn program(seed: u64, left_out: &LeftOut) -> Program {
         generator.method = method;
         text += &generator.method();
     }
+    let (within, around) = (generator.acts(None), generator.acts(Some("within")));
     let source = (FRAME.replace("DEPTH", &depth(seed).to_string()))
         .replace("FUEL", &fuel.to_string())
         .replace("COUNTED", &CONSTRUCTS.len().to_string())
         .replace("FOOT", &(FOOT + 1).to_string())
         .replace("ENDED", &(ENDED + 1).to_string())
         .replace("PUSHED", &"self yourself. ".repeat(40))
+        .replace("WITHIN", &ACTING.replace("STEPS", &within))
+        .replace("AROUND", &ACTING.replace("STEPS", &around))
         .replace("METHODS", &text);
     Program {
         source,
@@ -1069,6 +1200,19 @@ pub(crate) const VALUES: &str = "class Values = Value () (
   )
 )";
 
+/// What `Within` and `Around` of a program understand, around the steps
+/// `Generator::acts` deals out.
+const ACTING: &str = "
+      private more: x than: y = (^x < y)
+      private goes = (^true)
+      public act: block at: at round: round rare: rare = (
+        | own ::= 1. less again first second turn ::= 0. fixed = round \\\\ 5.
+          sum ::= round \\\\ 50 = 7 ifTrue: [3] ifFalse: [0.75]. |
+        first:: [:it | it + fixed]. second:: [:it | it + 2].
+        STEPS
+        ^own + (sum * 1000) truncated
+      )";
+
 /// The program every one of them is, around its methods. Its `Exception` is a
 /// class of its own, which `run:` handles, and `Told` is none of it: no handler
 /// is found, so that a step out of a method that signals one goes on in it,
@@ -1082,7 +1226,7 @@ const FRAME: &str = "
       leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. taken ::= 0.
       chooser = Chooser new. keeper = Keeper new. passer = Passer new. public values ::= nil.
-      turns ::= 0. |
+      turns ::= 0. reader = Reader new. within = Within new. around = Around new. |
   ) (
     class Answering = Object new (| public cull ::= nil. |) ()
     class Exception = everyException new () ()
@@ -1112,6 +1256,13 @@ const FRAME: &str = "
     class Passer = Object new () (
       public ifTrue: action = (^action value)
       public ifTrue: action ifFalse: other = (^action value)
+    )
+    class Reader = Object new () (
+      public act: block at: at round: round rare: rare = (^block value: at)
+    )
+    class Within = Object new () (WITHIN
+    )
+    class Around = Object new () (AROUND
     )
     class Keeper = Object new (| held ::= nil. |) (
       public ifTrue: action = (held:: action. ^action value)
@@ -1304,7 +1455,8 @@ METHODS
       taken ::= 0. platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
       leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. chooser = Chooser new.
-      keeper = Keeper new. passer = Passer new. public values ::= nil. turns ::= 0. |
+      keeper = Keeper new. passer = Passer new. public values ::= nil. turns ::= 0.
+      reader = Reader new. within = Within new. around = Around new. |
   )'.
       builder install.
       ^0

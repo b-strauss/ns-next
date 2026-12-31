@@ -26,11 +26,11 @@ use super::description::{
 };
 use super::evidence::BodyEvidence;
 use super::graph::{
-    BlockId, FrameAt, Graph, HeaderBinding, Node, OwnClass, Retention, ScopeId, Standing, ValueId,
-    ValueKind, WayId,
+    BlockId, Graph, HeaderBinding, Node, OwnClass, Retention, ScopeId, Standing, StandingPlace,
+    ValueId, ValueKind, WayId,
 };
 use super::liveness::{
-    Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target, way_at,
+    Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target,
 };
 use super::plan::EliminatedId;
 use super::tries::ValueSet;
@@ -64,8 +64,8 @@ pub(crate) struct ScopeAtPoint {
 /// chain of scopes it stops in, innermost first, the root last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InterruptPoint {
-    /// The way of the graph it stands on (`liveness::way_at`).
-    pub(crate) way: WayId,
+    /// Where the innermost of them stands (`liveness::point_of`).
+    pub(crate) stands_at: StandingPlace,
     pub(crate) scopes: Vec<ScopeAtPoint>,
 }
 
@@ -150,21 +150,20 @@ fn is_its_own_word(graph: &Graph, shared: &SortedRanges, register: u16) -> bool 
     shared.contains(register) || header.contains(&register)
 }
 
-/// The chain of scopes a point that stops in `scope` at `program_counter` and
-/// resumes as `resumes`, on the way `way`, describes (`ScopeAtPoint`), each with
-/// the registers the point names, all but `unnamed`, and where they are: the
-/// block the compile eliminated that one holds (`FrameAt::block_in`), its own frame word
-/// (`is_its_own_word`), or what `places`, ascending, says of it.
-fn chain_at(
+/// The point whose frame stands at `stands_at` and resumes as `resumes`, with
+/// each scope of its chain (`ScopeAtPoint`), the registers of it the point names,
+/// all but `unnamed`, and where they are: the block the compile eliminated that
+/// one holds (`FrameAt::block_in`), its own frame word (`is_its_own_word`), or
+/// what `places`, ascending, says of it.
+fn point_at(
     graph: &Graph,
-    way: WayId,
-    (scope, program_counter, resumes): (ScopeId, u32, Resumes),
+    (stands_at, resumes): (StandingPlace, Resumes),
     (unnamed, shared): (&SortedRanges, &SortedRanges),
     places: impl Fn(u16) -> Location,
-) -> Vec<ScopeAtPoint> {
-    let frame = graph.frame_at(way, (scope, program_counter), standing_of(resumes));
+) -> InterruptPoint {
+    let frame = graph.frame_at(stands_at, standing_of(resumes));
     let mut resumes = resumes;
-    let mut end = graph.scope(scope).top();
+    let mut end = graph.scope(stands_at.scope()).top();
     let mut chain = Vec::new();
     for there in frame.outward() {
         let owner = there.owner;
@@ -193,7 +192,10 @@ fn chain_at(
         end = owner.offset;
         resumes = Resumes::Deliver;
     }
-    chain
+    InterruptPoint {
+        stands_at,
+        scopes: chain,
+    }
 }
 
 /// How a frame stands at a point it goes on from as `resumes`.
@@ -202,20 +204,6 @@ fn standing_of(resumes: Resumes) -> Standing {
         Resumes::Reexecute => Standing::Before,
         Resumes::Deliver => Standing::InSend,
     }
-}
-
-/// The frame at the interrupt point `described`, `standing` as it goes on.
-fn frame_of<'graph>(
-    graph: &'graph Graph,
-    described: &InterruptPoint,
-    standing: Standing,
-) -> FrameAt<'graph> {
-    let innermost = &described.scopes[0];
-    graph.frame_at(
-        described.way,
-        (innermost.scope, innermost.program_counter),
-        standing,
-    )
 }
 
 /// Where the value of the call the point `kind` of `block` makes goes;
@@ -277,7 +265,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
         Some(_) => Standing::InSend,
         None => Standing::Before,
     };
-    let frame = frame_of(graph, point, standing);
+    let frame = graph.frame_at(point.stands_at, standing);
     let dead = frame.unneeded(None);
     // Outermost first, so that a caller's record numbers the blocks it
     // holds alike whatever its callee holds.
@@ -300,7 +288,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                     DescribedPlace::Tagged(FrameSlot(scope.offset + closure))
                 }),
             };
-            let retaining = noted_word(graph, point.way, stopped.scope)
+            let retaining = noted_word(graph, point.stands_at, stopped.scope)
                 .map(|noted| (noted, frame.unneeded(Some(stopped.scope))));
             let mut registers = Vec::with_capacity(stopped.locations.len());
             // Those only a block naming them by reference still reads, found
@@ -362,7 +350,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 registers,
                 retained,
                 retains: matches!(
-                    graph.retention(point.way, stopped.scope),
+                    graph.retention(point.stands_at, stopped.scope),
                     Retention::Made(_)
                 ),
             }
@@ -424,8 +412,8 @@ fn scope_number(scope: ScopeId) -> u16 {
 /// bit the scope's code clears before its first point and sets as it makes
 /// one (`Node::NoteRetained`, `closures::make_closure`), or that the
 /// body's own frame came in with.
-fn noted_word(graph: &Graph, way: WayId, scope: ScopeId) -> Option<NotedWord> {
-    if graph.retention(way, scope) != Retention::ByRun {
+fn noted_word(graph: &Graph, place: StandingPlace, scope: ScopeId) -> Option<NotedWord> {
+    if graph.retention(place, scope) != Retention::ByRun {
         return None;
     }
     let flags = (graph.words_of(scope).flags)
@@ -506,22 +494,18 @@ pub(crate) fn unlisted_words(
 /// fills as a push does (`ResultKind::Entered`).
 fn entry_point(graph: &Graph) -> InterruptPoint {
     let entry = graph.block(BlockId(0));
-    let ((_, program_counter), way) = (entry.stands_at, entry.way);
-    let unnamed = graph
-        .frame_at(way, (ScopeId::ROOT, program_counter), Standing::Before)
-        .unnamed();
-    let mut scopes = chain_at(
+    let unnamed = (graph.frame_at(entry.stands_at, Standing::Before)).unnamed();
+    let mut point = point_at(
         graph,
-        way,
-        (ScopeId::ROOT, program_counter, Resumes::Reexecute),
+        (entry.stands_at, Resumes::Reexecute),
         (&unnamed, graph.shared_in(BlockId(0))),
         |register| Location::Slot(FrameSlot(register)),
     );
     let first_filled = graph.scope(ScopeId::ROOT).argument_count + HEADER_REGISTERS;
-    for scope in &mut scopes {
+    for scope in &mut point.scopes {
         (scope.locations).retain(|(register, _)| *register < first_filled);
     }
-    InterruptPoint { way, scopes }
+    point
 }
 
 /// The descriptions of `points`, the interrupt points of `allocation`, and
@@ -555,7 +539,7 @@ fn descriptions(
     writer.finish()
 }
 
-/// The metadata of `allocation`'s interrupt points (`chain_at`).
+/// The metadata of `allocation`'s interrupt points (`point_at`).
 pub(crate) fn metadata(graph: &Graph, allocation: &Allocation) -> Metadata {
     let points = points(graph, allocation);
     Metadata {
@@ -568,12 +552,9 @@ fn points(graph: &Graph, allocation: &Allocation) -> Vec<InterruptPoint> {
     allocation
         .points
         .iter()
-        .map(|point| (point, way_at(graph, point.block, point.kind)))
-        .map(|(point, way)| InterruptPoint {
-            way,
-            scopes: chain_at(
+        .map(|point| {
+            point_at(
                 graph,
-                way,
                 point_of(graph, point.block, point.kind),
                 (&point.unnamed.on_every_way(), graph.shared_in(point.block)),
                 |register| {
@@ -587,7 +568,7 @@ fn points(graph: &Graph, allocation: &Allocation) -> Vec<InterruptPoint> {
                         });
                     point.registers[index].2
                 },
-            ),
+            )
         })
         .collect()
 }
@@ -1341,7 +1322,7 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 /// head's entry reads none of those otherwise
 /// (`r[vm.compiler.inlined-temporaries-fresh]`).
 fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
-    let nilled = &frame_of(graph, described, Standing::Before).nilled();
+    let nilled = &(graph.frame_at(described.stands_at, Standing::Before)).nilled();
     described
         .scopes
         .iter()
@@ -1367,7 +1348,7 @@ fn retained_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
     {
         return HashSet::new();
     }
-    let frame = frame_of(graph, described, Standing::Before);
+    let frame = graph.frame_at(described.stands_at, Standing::Before);
     let (nilled, lost) = (frame.nilled(), frame.lost());
     (described.scopes.iter())
         .flat_map(|scope| (scope.locations.iter()).map(|(own, _)| scope.offset + own))
@@ -1711,7 +1692,7 @@ pub(crate) fn entry_facts(
                 receiver,
                 entered,
                 class: graph.scope(stopped.scope).class,
-                retention: graph.retention(described.way, stopped.scope),
+                retention: graph.retention(described.stands_at, stopped.scope),
             }
         })
         .collect();
@@ -2062,10 +2043,14 @@ fn interrupt(
     if graph.scopes.is_empty() {
         return Ok(());
     }
-    let (scope, program_counter, mut resumes) = stopped_at(graph, point.block, point.kind)?;
+    let (stopped_at, mut resumes) = stopped_at(graph, point.block, point.kind)?;
+    let (scope, program_counter, _) = stopped_at;
     let disagrees = VerifyError::MetadataDisagrees { program_counter };
-    let way = way_at(graph, point.block, point.kind);
-    let frame = graph.frame_at(way, (scope, program_counter), standing_of(resumes));
+    let place = described.stands_at;
+    if (place.scope(), place.program_counter(), place.way()) != stopped_at {
+        return Err(disagrees);
+    }
+    let frame = graph.frame_at(place, standing_of(resumes));
     let mut end = graph.scope(scope).top();
     let unnamed = point.unnamed.on_every_way();
     if frame.outward().count() != described.scopes.len() {
@@ -2150,7 +2135,7 @@ fn noted_at_tops(graph: &Graph, order: &[BlockId]) -> Vec<NotedScopes> {
                 // lay over it meanwhile may have written it too. At its entry
                 // it does not stand yet.
                 let mut standing = NotedScopes::new();
-                let mut next = Some(graph.block(successor).stands_at.0);
+                let mut next = Some(graph.block(successor).stands_at.scope());
                 while let Some(scope) = next.filter(|_| !graph.scopes.is_empty()) {
                     if noted.contains(&scope) {
                         standing.insert(scope);
@@ -2245,7 +2230,7 @@ impl<'point> Needs<'point> {
                 depth > 0 || self.in_send,
                 self.retaining == Some(depth)
                     || matches!(
-                        self.graph.retention(self.described.way, here.scope),
+                        self.graph.retention(self.described.stands_at, here.scope),
                         Retention::Made(_)
                     ),
                 register,
@@ -2376,7 +2361,7 @@ fn description(
                 .makes
                 .iter()
                 .all(|made| evidence[depth].makes(&made.copied, made.retains));
-            let retention = graph.retention(described.way, here.scope);
+            let retention = graph.retention(described.stands_at, here.scope);
             let run_decides = retention == Retention::ByRun;
             let makes_own = graph.retaining && here.scope == ScopeId::ROOT;
             // A block made outside the code may name its registers too: one of
@@ -2630,18 +2615,21 @@ fn holds(
     !(in_a_register && way == Way::Delivered) && stopped.holds_register(location, register)
 }
 
-/// Where a frame stopped at an interrupt point stands, found from the
-/// graph's blocks and nodes alone, apart from the metadata's own reading
-/// (`point_of`): the scope of the point's block -- the frame laid there --
-/// at the frame node's or the trap's instruction, or, for a poll, at the
-/// loop head's, which is the send its scope is inlined at in that block's
-/// scope where the head begins an inlined scope.
+/// Where a frame stopped at an interrupt point stands -- its scope, the program
+/// counter there and the way --, found from the graph's blocks and nodes alone,
+/// apart from the metadata's own reading (`point_of`): the scope and the way of
+/// the point's block -- the frame laid there -- at the frame node's or the trap's
+/// instruction, or, for a poll, at the loop head's, on the head's way, which is
+/// the send its scope is inlined at in that block's scope where the head begins
+/// an inlined scope. A conversion before the first step of a block that begins
+/// one stands at that send too.
 fn stopped_at(
     graph: &Graph,
     block: BlockId,
     kind: PointKind,
-) -> Result<(ScopeId, u32, Resumes), VerifyError> {
+) -> Result<((ScopeId, u32, WayId), Resumes), VerifyError> {
     let here = graph.block(block);
+    let way = here.stands_at.way();
     match kind {
         PointKind::Frame { node } => match &here.nodes[node] {
             Node::Frame {
@@ -2649,8 +2637,7 @@ fn stopped_at(
                 instruction,
                 ..
             } => Ok((
-                here.scope,
-                *program_counter,
+                (here.scope, *program_counter, way),
                 if instruction.argument_slots().is_some() {
                     Resumes::Deliver
                 } else {
@@ -2661,21 +2648,35 @@ fn stopped_at(
         },
         PointKind::Poll => {
             let head = graph.block(poll_target(graph, block).ok_or(VerifyError::Unaligned)?);
-            let (mut scope, mut program_counter) = head.stands_at;
+            let mut scope = head.stands_at.scope();
+            let mut program_counter = head.stands_at.program_counter();
             while scope != here.scope {
                 let (sender, call) = graph.scope(scope).parent.ok_or(VerifyError::Unaligned)?;
                 scope = sender;
                 program_counter = call;
             }
-            Ok((scope, program_counter, Resumes::Reexecute))
+            let stands = (scope, program_counter, head.stands_at.way());
+            Ok((stands, Resumes::Reexecute))
         }
-        PointKind::Trap { node: Some(node) } => here.nodes[node]
-            .trap()
-            .map(|program_counter| (here.scope, program_counter, Resumes::Reexecute))
-            .ok_or(VerifyError::Unaligned),
+        PointKind::Trap { node: Some(node) } => {
+            let node = &here.nodes[node];
+            let program_counter = node.trap().ok_or(VerifyError::Unaligned)?;
+            let scope = match node {
+                Node::FloatToTagged { stands_at, .. } | Node::TaggedToFloat { stands_at, .. }
+                    if *stands_at == here.stands_at =>
+                {
+                    here.stands_at.scope()
+                }
+                _ => here.scope,
+            };
+            Ok(((scope, program_counter, way), Resumes::Reexecute))
+        }
         PointKind::Trap { node: None } => graph
             .end_trap(block)
-            .map(|program_counter| (here.scope, program_counter, Resumes::Reexecute))
+            .map(|place| {
+                let stands = (here.scope, place.program_counter(), way);
+                (stands, Resumes::Reexecute)
+            })
             .ok_or(VerifyError::Unaligned),
     }
 }

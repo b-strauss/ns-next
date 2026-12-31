@@ -20,6 +20,7 @@ pub(crate) mod internal_failures;
 pub(crate) mod liveness;
 #[cfg(ns_jit)]
 pub(crate) mod metadata;
+pub(crate) mod places;
 pub(crate) mod plan;
 pub(crate) mod represent;
 pub(crate) mod snapshot;

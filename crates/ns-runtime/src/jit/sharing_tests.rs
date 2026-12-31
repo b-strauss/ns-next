@@ -709,13 +709,17 @@ fn no_graph_leads_back_from_a_way_that_shares() {
                 .find(|block| {
                     let block = &graph.blocks[block.index()];
                     block.loop_head
-                        && shared(graph.ways[block.way.0 as usize].state_of(ScopeId::ROOT))
+                        && shared(
+                            graph.ways[block.stands_at.way().0 as usize].state_of(ScopeId::ROOT),
+                        )
                 })
                 .expect("a head past the making");
             let free = (graph.ways.iter())
                 .position(|way| way.state_of(ScopeId::ROOT) == Some(SharingState::Free))
                 .expect("a way before it");
-            graph.blocks[past.index()].way = WayId(u32::try_from(free).expect("few ways"));
+            let head = &mut graph.blocks[past.index()];
+            head.stands_at =
+                (head.stands_at).doctored(WayId(u32::try_from(free).expect("few ways")));
             let verdict = verify(&graph);
             assert!(
                 matches!(verdict, Err(VerifyError::WaysDisagree { .. })),
@@ -737,7 +741,7 @@ fn a_split_callee_does_not_split_its_caller() {
         assert_eq!(graph.ways.len() > 1, limit > 0);
         assert_eq!(graph.scope(ScopeId::ROOT).split, Split::Never);
         let stands = (graph.blocks.iter())
-            .filter(|block| block.stands_at.0 == ScopeId::ROOT)
+            .filter(|block| block.stands_at.scope() == ScopeId::ROOT)
             .count();
         (stands, graph.blocks.len())
     };

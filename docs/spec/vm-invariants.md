@@ -3071,6 +3071,8 @@ such variable is in its slot where that code begins. A register that held a
 block the compile eliminated, and that nothing before the making needed any
 more, holds a dropped variable's word from there on, whichever way led there:
 the code, what a point's description names and what an exit makes agree on it.
+An exit past the making of a block, for a `Float64` boxed on the way out among
+them, is described as past it: the register the making wrote holds the block.
 A scope whose steps past
 its makings are more than a compile may lay out once more has one copy, in which
 the variables a block it may make could name lie in their slots from the scope's

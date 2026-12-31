@@ -17898,3 +17898,112 @@ ns_runtime::for_each_lowering! {
         assert_eq!(run_compared(INTEGER_ROWS_AT_THE_EDGES, lowering, true), interpreted);
     }
 }
+
+/// Two makings one after another where what a loop carries turns from a `Float`
+/// into any object: `act:round:rare:` of `Deep` answers past what a
+/// `SmallFloat64` holds, so that every word made of `own` is an object of its own.
+const BOXED_PAST_A_MAKING: &str = indoc! {"
+    class BoxedPastAMaking = Object new (
+      |
+        passing = Passing new.
+        deep = Deep new.
+        outside = Outside new.
+        other = Other new.
+      |
+    ) (
+      class Passing = Object new () (
+        public ifTrue: action = (^action value)
+      )
+
+      class Other = Object new () ()
+
+      class Deep = Object new () (
+        public act: at round: round rare: rare = (
+          | own ::= 1. sum ::= round \\\\ 50 = 7 ifTrue: [3] ifFalse: [0.75]. |
+          own:: own + at.
+          ^own + (sum * 1.0e200)
+        )
+      )
+
+      class Outside = Object new () (
+        public act: at round: round rare: rare = (
+          | count ::= 0. own ::= 1. again index ::= 0. fixed = round \\\\ 5. |
+          own:: own + at.
+          again:: [fixed >= 0].
+          [again value] whileTrue: [
+            index:: index + 1.
+            index \\\\ 2 = 0 ifTrue: [own:: own + index] ifFalse: [
+              own:: own + ((index = 5 ifTrue: [other] ifFalse: [deep]) act: at round: round rare: rare).
+              rare ifTrue: [own:: own + 1. count:: count + 1].
+            ].
+            rare ifTrue: [own:: own + 1. count:: count + 1].
+            index >= 3 ifTrue: [index:: 0. ^own > 1.0e100 ifTrue: [count] ifFalse: [count + own]].
+          ].
+        )
+      )
+
+      turning: start round: round = (
+        | own ::= start. index ::= 0. rare |
+        [index < 40] whileTrue: [
+          index:: index + 1.
+          rare:: index + round \\\\ 17 = 3 ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
+          own:: own + (outside act: index round: round rare: rare).
+        ].
+        ^own
+      )
+
+      public run: rounds = (
+        | round ::= 0. total ::= 0. |
+        [round < rounds] whileTrue: [
+          round:: round + 1.
+          total:: total + (self turning: round \\\\ 10 round: round) \\\\ 1000003.
+        ].
+        ^total
+      )
+
+      public run = (^self run: ROUNDS)
+    ) : ()
+"};
+
+/// A word made for the loop past a making, where eden is full as it is made, leaves
+/// a frame that holds the block that making made, and not what its variable held
+/// before: a frame rebuilt there goes on right, as every one is here, and in any
+/// build where a debugger asked for the interpreter's meanwhile.
+// spec: vm.machine.exit-writes-every-scope
+// spec: vm.activation.registers-apart
+#[test]
+fn a_float_boxed_past_a_making_leaves_the_frame_the_making_left() {
+    // Without the threshold, which a debug build alone has, eden fills once in
+    // eight hundred of these.
+    let (rounds, runs) = if cfg!(debug_assertions) {
+        ("100", 2)
+    } else {
+        ("20000", 8)
+    };
+    let source = BOXED_PAST_A_MAKING.replace("ROUNDS", rounds);
+    let loaded = |compiles: bool| {
+        let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_jit_enabled(compiles);
+        (interpreter, class)
+    };
+    let (mut interpreter, class) = loaded(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = loaded(true);
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
+    }
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
+    interpreter.set_every_safepoint_exits(true);
+    #[cfg(debug_assertions)]
+    interpreter.set_scavenge_threshold(4096);
+    let mut exits = 0;
+    for _ in 0..runs {
+        let (answer, statistics) = run_measured(&mut interpreter, &class);
+        assert_eq!(answer, expected);
+        exits += statistics.eden_full_exits;
+    }
+    if !a_stress_mode_is_on() {
+        assert!(exits > 100, "{exits} rebuilt");
+    }
+}

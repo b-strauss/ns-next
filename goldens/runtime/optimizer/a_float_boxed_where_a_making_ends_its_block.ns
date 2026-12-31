@@ -1,0 +1,92 @@
+/// A loop carries a number that a callee's `Float` makes one, and one block of it
+/// ends where a block that reads the number is made for a receiver that is no
+/// Boolean. The `Float` is boxed there, for the way on, and a frame left at the
+/// full eden it finds is described as it stands: past the making where the making
+/// is done, before it where it runs again.
+class FloatBoxedWhereAMakingEndsItsBlock = Object new (
+  |
+    passing = Passing new.
+    deep = Deep new.
+    outside = Outside new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+  )
+
+  class Deep = Object new () (
+    public act: at round: round = (
+      |
+        own ::= 1.
+        sum ::= round \\ 50 = 7 ifTrue: [3] ifFalse: [0.75].
+      |
+      own:: own + at.
+      ^own + (sum * 1.0e200).
+    )
+  )
+
+  class Outside = Object new () (
+    public act: at round: round rare: rare = (
+      |
+        count ::= 0.
+        own ::= 1.
+        again
+        turn ::= 0.
+        fixed = round \\ 5.
+      |
+      own:: own + at.
+      again:: [fixed >= 0].
+      [again value] whileTrue: [
+        turn:: turn + 1.
+        turn \\ 2 = 0 ifTrue: [
+          own:: own + turn.
+        ] ifFalse: [
+          own:: own + (deep act: turn round: round).
+          rare ifTrue: [
+            own:: own + 1.
+            count:: count + 1.
+          ].
+        ].
+        rare ifTrue: [
+          own:: own + 1.
+          count:: count + 1.
+        ].
+        turn >= 3 ifTrue: [
+          turn:: 0.
+          ^own > 1.0e100 ifTrue: [count] ifFalse: [count + own].
+        ].
+      ].
+    )
+  )
+
+  turning: start round: round = (
+    |
+      own ::= start.
+      index ::= 0.
+      rare
+    |
+    [index < 40] whileTrue: [
+      index:: index + 1.
+      rare:: index + round \\ 17 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      own:: own + index + index.
+      own:: own + (outside act: index round: round rare: rare).
+    ].
+    ^own.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 300] whileTrue: [
+      round:: round + 1.
+      total:: total + (self turning: round \\ 10 round: round) \\ 1000003.
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

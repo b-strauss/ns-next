@@ -459,13 +459,10 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         }
         | Node::TrapIfNil {
             program_counter, ..
-        }
-        | Node::FloatToTagged {
-            program_counter, ..
-        }
-        | Node::TaggedToFloat {
-            program_counter, ..
         } => Some((scope, *program_counter)),
+        Node::FloatToTagged { stands_at, .. } | Node::TaggedToFloat { stands_at, .. } => {
+            Some((stands_at.scope(), stands_at.program_counter()))
+        }
         Node::FrameRead { .. }
         | Node::Constant { .. }
         | Node::Receiver { .. }
@@ -1442,19 +1439,18 @@ impl Emitter<'_> {
             // A `Float` alone: anything else traps, running the instruction
             // the conversion was placed for again.
             Node::TaggedToFloat {
-                program_counter,
+                stands_at,
                 value,
                 input,
             } => {
                 let input = self.register_of(*input, use_position);
-                let scope = self.graph.block(block_id).scope;
                 // A loop's entry rests on no site: the speculation is the
                 // phi's representation, which no cache records.
                 let declined = self.trap_out_of_line(
                     body,
                     use_position,
-                    *program_counter,
-                    scope,
+                    stands_at.program_counter(),
+                    stands_at.scope(),
                     Some(super::super::NO_SITE),
                 );
                 let target = match self.allocation.location_of(*value, definition) {
@@ -1478,16 +1474,15 @@ impl Emitter<'_> {
             // counted against the copy.
             // A word one of the ways here made is answered instead.
             Node::FloatToTagged {
-                program_counter,
+                stands_at,
                 value,
                 input,
                 cached,
             } => {
                 let float = self.float_register_of(*input, use_position);
                 let cached = cached.map(|cached| self.register_of(cached, use_position));
-                let scope = self.graph.block(block_id).scope;
-                let eden_full =
-                    self.eden_full_out_of_line(body, use_position, *program_counter, scope);
+                let (counter, scope) = (stands_at.program_counter(), stands_at.scope());
+                let eden_full = self.eden_full_out_of_line(body, use_position, counter, scope);
                 let macro_assembler = &mut body.macro_assembler;
                 let temporaries = macro_assembler.roles().integer_temporaries();
                 let (result, scratch) = (
@@ -2165,8 +2160,7 @@ impl Emitter<'_> {
             "internal: a back edge's places are its poll's"
         );
         debug_assert!(
-            self.metadata.points[point_index].scopes[0].program_counter
-                == self.graph.block(head).stands_at.1,
+            self.metadata.points[point_index].stands_at == self.graph.block(head).stands_at,
             "internal: a poll exits at its loop head"
         );
         let label = body.macro_assembler.assembler().label();

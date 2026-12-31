@@ -34,6 +34,7 @@ use crate::types::BuiltinClass;
 
 #[cfg(ns_jit)]
 use super::evidence::BodyEvidence;
+pub(crate) use super::places::StandingPlace;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::SnapshotInstruction;
 use super::ways::run_decides_retention;
@@ -157,7 +158,7 @@ pub(crate) struct Graph {
     /// (`Graph::place_step_starts`, `Block::step_starts`) only for a graph
     /// holding a `Float64`, the one whose passes read them: a graph without
     /// one makes no list of its own for each block.
-    pub(crate) built_step_starts: Vec<(usize, usize, u32)>,
+    pub(crate) built_step_starts: Vec<(usize, usize, StandingPlace)>,
     /// Whether the graph may hold a `Float64`: false only for a graph the
     /// builder made without a node that may define one -- a constant whose
     /// word is a `SmallFloat64`, a float operation answering a `Float` --
@@ -560,7 +561,7 @@ pub(crate) enum Definition<'graph> {
 }
 
 /// Where each step of a block begins, by its first node's position and
-/// its instruction's program counter (`Block::step_starts`): one thin
+/// where a frame stands before it (`Block::step_starts`): one thin
 /// pointer, allocated only for a block given a start, so that a block of
 /// a graph without a `Float64`, which is given none, pays a word for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -568,30 +569,30 @@ pub(crate) struct StepStarts(Option<Box<StepList>>);
 
 /// `StepStarts`' list, boxed so that the block holds one pointer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct StepList(Vec<(usize, u32)>);
+struct StepList(Vec<(usize, StandingPlace)>);
 
 impl StepStarts {
-    pub(crate) fn push(&mut self, start: (usize, u32)) {
+    pub(crate) fn push(&mut self, start: (usize, StandingPlace)) {
         self.0.get_or_insert_default().0.push(start);
     }
 }
 
-impl From<Vec<(usize, u32)>> for StepStarts {
-    fn from(starts: Vec<(usize, u32)>) -> Self {
+impl From<Vec<(usize, StandingPlace)>> for StepStarts {
+    fn from(starts: Vec<(usize, StandingPlace)>) -> Self {
         StepStarts((!starts.is_empty()).then(|| Box::new(StepList(starts))))
     }
 }
 
 impl std::ops::Deref for StepStarts {
-    type Target = [(usize, u32)];
+    type Target = [(usize, StandingPlace)];
 
-    fn deref(&self) -> &[(usize, u32)] {
+    fn deref(&self) -> &[(usize, StandingPlace)] {
         self.0.as_deref().map_or(&[], |list| list.0.as_slice())
     }
 }
 
 impl std::ops::DerefMut for StepStarts {
-    fn deref_mut(&mut self) -> &mut [(usize, u32)] {
+    fn deref_mut(&mut self) -> &mut [(usize, StandingPlace)] {
         self.0
             .as_deref_mut()
             .map_or(&mut [], |list| list.0.as_mut_slice())
@@ -599,8 +600,8 @@ impl std::ops::DerefMut for StepStarts {
 }
 
 impl<'a> IntoIterator for &'a mut StepStarts {
-    type Item = &'a mut (usize, u32);
-    type IntoIter = std::slice::IterMut<'a, (usize, u32)>;
+    type Item = &'a mut (usize, StandingPlace);
+    type IntoIter = std::slice::IterMut<'a, (usize, StandingPlace)>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter_mut()
@@ -613,15 +614,13 @@ pub(crate) struct Block {
     /// The scope the block's instructions belong to: a block holds one
     /// scope's alone.
     pub(crate) scope: ScopeId,
-    /// The scope and the instruction whose leftover analysis holds at the
-    /// block's top, which is also where a frame goes on that leaves at a
-    /// back edge to it: the block's own first instruction, but for the
-    /// block an inlined scope's entry begins -- the scope's frame is not
-    /// laid there yet -- whose point is its sender's send.
-    pub(crate) stands_at: (ScopeId, u32),
-    /// The way it belongs to, which holds from its top to its end but for
-    /// the block a last step makes, which only the blocks after it know of.
-    pub(crate) way: WayId,
+    /// Where a frame stands at the block's top, which is also where one goes on
+    /// that leaves at a back edge to it: at the block's own first instruction,
+    /// but for the block an inlined scope's entry begins -- the scope's frame is
+    /// not laid there yet -- at its sender's send. Its way is the block's, which
+    /// holds from the top to the end but for the block a last step makes, which
+    /// only the blocks after it know of.
+    pub(crate) stands_at: StandingPlace,
     pub(crate) phis: Vec<Phi>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) end: End,
@@ -632,13 +631,11 @@ pub(crate) struct Block {
     /// head of a loop, whose phis were made before their back edges were
     /// seen.
     pub(crate) loop_head: bool,
-    /// Each step of the block's own scope the builder lowered into it: the
-    /// index of the step's first node, and the instruction before which
-    /// the step's leftover analysis holds (`Block::stands_at`'s rule) --
-    /// the instruction an exit taken anywhere inside the step runs again,
-    /// since nothing of the step is done before its last node. In order;
-    /// empty for a block made by hand or by a pass, whose exits run its
-    /// first instruction again.
+    /// Each step the builder lowered into the block: the index of its first
+    /// node, and where a frame stands before it, at the instruction an exit
+    /// taken anywhere inside the step runs again, since nothing of the step
+    /// is done before its last node (`Block::step_at`). In order; empty for a
+    /// block made by hand or by a pass.
     pub(crate) step_starts: StepStarts,
     /// Whether the end is the last step's own -- a jump, a branch, a
     /// return, a trap, a type-case -- rather than the fall into the next
@@ -941,9 +938,8 @@ pub(crate) enum Node {
     /// that a loop tagging one unchanged value makes one box
     /// (`r[vm.machine.float-shadow]`). A box that finds eden
     /// without room under its limit takes the exit for a full eden, which
-    /// runs the instruction at `program_counter` -- the use's -- again, as a
-    /// float
-    /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
+    /// runs the instruction the frame `stands_at` -- the use's -- again, as a
+    /// float operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -952,7 +948,7 @@ pub(crate) enum Node {
         )
     )]
     FloatToTagged {
-        program_counter: u32,
+        stands_at: StandingPlace,
         value: ValueId,
         input: ValueId,
         cached: Option<ValueId>,
@@ -960,8 +956,8 @@ pub(crate) enum Node {
     /// The double of the tagged value `input`, on the edge into a loop
     /// whose phi it enters as a `Float64` (`docs/design/execution.md`,
     /// "Numbers", decision 3) -- or into a head whose back edges a fold
-    /// removed --: checked, a trap that runs the loop head's instruction
-    /// at `program_counter` again for anything but a `Float`, a
+    /// removed --: checked, a trap that runs the instruction the frame at the
+    /// loop's head `stands_at` again for anything but a `Float`, a
     /// `SmallInteger` included, since `1` and `1.0` are two objects of two
     /// classes.
     #[cfg_attr(
@@ -972,7 +968,7 @@ pub(crate) enum Node {
         )
     )]
     TaggedToFloat {
-        program_counter: u32,
+        stands_at: StandingPlace,
         value: ValueId,
         input: ValueId,
     },
@@ -1240,13 +1236,10 @@ impl Node {
             }
             | Node::TrapIfNil {
                 program_counter, ..
-            }
-            | Node::FloatToTagged {
-                program_counter, ..
-            }
-            | Node::TaggedToFloat {
-                program_counter, ..
             } => Some(*program_counter),
+            Node::FloatToTagged { stands_at, .. } | Node::TaggedToFloat { stands_at, .. } => {
+                Some(stands_at.program_counter())
+            }
             _ => None,
         }
     }
@@ -1554,9 +1547,8 @@ impl Block {
     /// block a body whose first instruction is a loop's head is given holds no
     /// instruction and answers 0 as well.
     pub(crate) fn first_instruction(&self) -> u32 {
-        let (scope, program_counter) = self.stands_at;
-        if scope == self.scope {
-            program_counter
+        if self.stands_at.scope() == self.scope {
+            self.stands_at.program_counter()
         } else {
             0
         }
@@ -1803,10 +1795,8 @@ impl Graph {
     /// Hands each step start the builder recorded to its block
     /// (`built_step_starts`).
     pub(crate) fn place_step_starts(&mut self) {
-        for (block, start, program_counter) in std::mem::take(&mut self.built_step_starts) {
-            self.blocks[block]
-                .step_starts
-                .push((start, program_counter));
+        for (block, start, place) in std::mem::take(&mut self.built_step_starts) {
+            self.blocks[block].step_starts.push((start, place));
         }
     }
 
@@ -1822,28 +1812,16 @@ impl Graph {
         &self.scopes[id.0 as usize]
     }
 
-    /// The frame that stands, in a block of `way`, at the instruction at
-    /// `program_counter` of `scope`, as `standing` says: what each of its
+    /// The frame that stands at `place` as `standing` says: what each of its
     /// registers holds there is asked of it.
-    pub(crate) fn frame_at(
-        &self,
-        way: WayId,
-        place: (ScopeId, u32),
-        standing: Standing,
-    ) -> FrameAt<'_> {
-        FrameAt::new(&self.scopes, self.retaining, self.way(way), place, standing)
+    pub(crate) fn frame_at(&self, place: StandingPlace, standing: Standing) -> FrameAt<'_> {
+        FrameAt::new((&self.scopes, self.retaining), &self.ways, place, standing)
     }
 
-    /// The way `way` numbers.
-    pub(crate) fn way(&self, way: WayId) -> &SharingWay {
-        &self.ways[way.0 as usize]
-    }
-
-    /// Whether the activation of `scope` retains its registers in a block of
-    /// `way`.
-    pub(crate) fn retention(&self, way: WayId, scope: ScopeId) -> Retention {
-        self.way(way)
-            .retention((&self.scopes, self.retaining), scope)
+    /// Whether the activation of `scope`, one of those a frame at `place` stands
+    /// in, retains its registers there.
+    pub(crate) fn retention(&self, place: StandingPlace, scope: ScopeId) -> Retention {
+        self.ways[place.way().0 as usize].retention((&self.scopes, self.retaining), scope)
     }
 
     /// The registers blocks share with the code in `block`, each in its own
@@ -1854,7 +1832,7 @@ impl Graph {
     }
 
     fn way_of(&self, block: BlockId) -> &SharingWay {
-        self.way(self.block(block).way)
+        &self.ways[self.block(block).stands_at.way().0 as usize]
     }
 
     /// The state of `scope` in `block`; `None` for one whose ways the graph
@@ -2022,30 +2000,6 @@ impl Graph {
         // A float-free graph answers without reading the value's
         // definition: the liveness and the allocation ask at every operand.
         !self.float_free && self.representation(value) == Representation::Float64
-    }
-
-    /// The program counter of the trap `block`'s end takes, if it takes
-    /// one: a send never executed, or a conditional with no third way
-    /// whose condition is not known to be a Boolean, which any other value
-    /// fails.
-    pub(crate) fn end_trap(&self, block: BlockId) -> Option<u32> {
-        match self.block(block).end {
-            End::Trap {
-                program_counter, ..
-            } => Some(program_counter),
-            End::Branch {
-                program_counter,
-                condition,
-                not_boolean: None,
-                ..
-            } if self.kind(condition) != ValueKind::Boolean => Some(program_counter),
-            End::TypeCase {
-                program_counter,
-                fall_through: None,
-                ..
-            } => Some(program_counter),
-            _ => None,
-        }
     }
 
     pub(crate) fn block(&self, block: BlockId) -> &Block {

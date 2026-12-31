@@ -19,6 +19,7 @@ use crate::bytecode::InlinedLifetime;
 use crate::bytecode::leftovers::{self, SortedRanges};
 
 use super::graph::{GraphScope, Split};
+use super::places::StandingPlace;
 use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::{DeadSets, Snapshot};
 
@@ -233,8 +234,7 @@ pub(crate) struct FrameAt<'graph> {
     /// `Graph::retaining`.
     retaining: bool,
     way: &'graph SharingWay,
-    scope: ScopeId,
-    program_counter: u32,
+    place: StandingPlace,
     standing: Standing,
 }
 
@@ -269,21 +269,19 @@ impl<'graph> StandsIn<'graph> {
 }
 
 impl<'graph> FrameAt<'graph> {
-    /// The frame of `scopes`, `retaining` being `Graph::retaining`, that stands
-    /// on `way` at the instruction at `program_counter` of `scope`.
+    /// The frame of `scopes`, `retaining` being `Graph::retaining`, that stands at
+    /// `place`, whose way is one of `ways`.
     pub(crate) fn new(
-        scopes: &'graph [GraphScope],
-        retaining: bool,
-        way: &'graph SharingWay,
-        (scope, program_counter): (ScopeId, u32),
+        (scopes, retaining): (&'graph [GraphScope], bool),
+        ways: &'graph [SharingWay],
+        place: StandingPlace,
         standing: Standing,
     ) -> FrameAt<'graph> {
         FrameAt {
             scopes,
             retaining,
-            way,
-            scope,
-            program_counter,
+            way: &ways[place.way().0 as usize],
+            place,
             standing,
         }
     }
@@ -299,7 +297,11 @@ impl<'graph> FrameAt<'graph> {
                 way: self.way,
             })
         };
-        let innermost = there(self.scope, self.program_counter, self.standing);
+        let innermost = there(
+            self.place.scope(),
+            self.place.program_counter(),
+            self.standing,
+        );
         std::iter::successors(innermost, move |inner| {
             let (sender, call) = inner.owner.parent?;
             there(sender, call, Standing::InSend)
@@ -327,12 +329,12 @@ impl<'graph> FrameAt<'graph> {
     }
 
     /// The physical registers whose words the collector's pre-pass may drop:
-    /// those nothing needs any more, the scope's own, and every register past the highest it names, where no frame
-    /// lies -- what a callee inlined there left, past the sender's own; for each
-    /// scope it is inlined into, that scope's own in the send it is inlined at,
-    /// among the registers below the slots the send lays it on, the rest being
-    /// the callee's; and the header words the exit writes of every inlined
-    /// scope of the chain, which no instruction reads.
+    /// those nothing needs any more, the scope's own, and every register past the
+    /// highest it names, where no frame lies -- what a callee inlined there left,
+    /// past the sender's own; for each scope it is inlined into, that scope's own
+    /// in the send it is inlined at, among the registers below the slots the send
+    /// lays it on, the rest being the callee's; and the header words the exit
+    /// writes of every inlined scope of the chain, which no instruction reads.
     ///
     /// An argument of an inlined scope is its sender's slot, one word, and so
     /// dead only where neither needs it. A register whose value a live
@@ -428,10 +430,9 @@ enum Asked<'asked> {
     /// whose stretches have ended, which `dead` leaves out since a stretch
     /// does not follow control flow
     /// (`r[vm.compiler.inlined-temporaries-fresh]`). A frame word `Nilled`
-    /// holds beside these is one only a block
-    /// reading the frame by reference may still read: the pre-pass keeps it
-    /// where the frame made such a block, and where it drops it, nobody
-    /// reads the word.
+    /// holds beside these is one only a block reading the frame by reference
+    /// may still read: the pre-pass keeps it where the frame made such a
+    /// block, and where it drops it, nobody reads the word.
     Lost,
     /// Those the collector's pre-pass may drop, and so no fewer: in a frame
     /// that made no block naming its registers by reference, all it needs

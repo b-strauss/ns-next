@@ -171,7 +171,10 @@ impl Drawn {
             for into in found.successors[from].iter().copied() {
                 let mut there = salts.clone();
                 let leaves_a_case = matches!(holds, Holds::Run(run) if runs.runs[*run].cases);
-                if !leaves_a_case {
+                // The way of a frame that arrives is its fork's alone, as the
+                // split's is, though it leads out of the loops around the fork.
+                let arrives = matches!(found.places[into].0, Holds::Share { .. });
+                if !leaves_a_case && !arrives {
                     let around = depth(nest.common(from, into));
                     there.retain(|(level, _)| *level <= around);
                     if let Some(back) = nest.goes_back(from, into) {

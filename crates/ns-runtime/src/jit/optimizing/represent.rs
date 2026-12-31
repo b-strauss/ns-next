@@ -28,8 +28,8 @@ use crate::jit::arrivals::Arrived;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, FloatClaim, FloatWord, Graph, Node, Place, Representation, StepStarts,
-    ValueDefinition, ValueId, ValueKind,
+    Block, BlockId, End, FloatClaim, FloatWord, Graph, Node, Place, Representation, StandingPlace,
+    StepStarts, ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::block_order;
 use super::verify::Stage;
@@ -351,8 +351,11 @@ fn converted_at_entry(
     let block = &graph.blocks[head];
     let trapped_before = graph
         .scopes
-        .get(block.stands_at.0.0 as usize)
-        .is_some_and(|scope| scope.entries_trapped.contains(&block.stands_at.1));
+        .get(block.stands_at.scope().0 as usize)
+        .is_some_and(|scope| {
+            let instruction = block.stands_at.program_counter();
+            scope.entries_trapped.contains(&instruction)
+        });
     speculation == Speculation::Traps
         && block.loop_head
         && !trapped_before
@@ -743,14 +746,12 @@ fn place_block_values(graph: &mut Graph, index: usize) {
 /// Converts, on each way into a loop from before it, every input a
 /// `Float64` phi of the loop's head takes tagged (`converted_at_entry`):
 /// a `Node::TaggedToFloat` trapping at the instruction a frame at the head
-/// stands at (`Block::stands_at`) for
-/// anything but a `Float`, at the end of the way's block where that block
-/// belongs to that instruction's scope and ends in a jump to the head alone, so
-/// that the trap's program counter is its own scope's and the block's
-/// steps are done; otherwise in a block of its own on
-/// the edge, laid out right before the head, so that its jump to the head
-/// is no back edge. The phi's register is bound to the conversion after
-/// it, as the head assumes the way brings it.
+/// stands at (`Block::stands_at`) for anything but a `Float`, at the end of the
+/// way's block where that `leads_to` it and ends in a jump to the head alone, so
+/// that the block's steps are done; otherwise in a block of its own on the edge,
+/// which stands where the head does, laid out right before the head, so that its
+/// jump to the head is no back edge. The phi's register is bound to the conversion
+/// after it, as the head assumes the way brings it.
 fn convert_loop_entries(graph: &mut Graph) {
     let reachable = reachable_blocks(graph);
     let heads: Vec<usize> = (0..graph.blocks.len())
@@ -785,13 +786,13 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         if conversions.is_empty() {
             continue;
         }
-        let (stands_in, program_counter) = graph.blocks[head].stands_at;
+        let stands_at = graph.blocks[head].stands_at;
         let mut nodes = Vec::with_capacity(conversions.len());
         for (phi_index, register, input) in conversions {
             let value = new_value(graph, Representation::Float64);
             graph.blocks[head].phis[phi_index].inputs[position] = value;
             nodes.push(Node::TaggedToFloat {
-                program_counter,
+                stands_at,
                 value,
                 input,
             });
@@ -808,11 +809,10 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         // instruction with nothing of the block left undone: a lazy
         // slot's return or a fast path's fallback to the head would
         // leave before the conversion, or run on past a test not made. Nor
-        // where the block's last step made a block that names the scope's
-        // registers: what an exit past it retains is what the head's way says.
+        // where the head is of another way than the block, whose last step made a
+        // block: what a register holds past it is what the head's way says.
         let source = &graph.blocks[predecessor.index()];
-        if source.scope == stands_in
-            && source.way == graph.blocks[head].way
+        if source.leads_to(stands_at)
             && source.end == End::Jump(head_id)
             && source.nodes.iter().all(|node| node.fallback().is_none())
         {
@@ -828,7 +828,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
     shift_blocks(graph, head, count);
     let moved_head = BlockId::of_index(head + count);
     // On the way into an inlined scope's entry a block still is its sender's.
-    let (stands_at, way) = (graph.blocks[head].stands_at, graph.blocks[head].way);
+    let stands_at = graph.blocks[head].stands_at;
     let mut inserted = Vec::with_capacity(count);
     for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
         let split = BlockId::of_index(head + offset);
@@ -837,9 +837,8 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
         graph.blocks.insert(
             head + offset,
             Block {
-                scope: stands_at.0,
+                scope: stands_at.scope(),
                 stands_at,
-                way,
                 phis: Vec::new(),
                 nodes,
                 end: End::Jump(moved_head),
@@ -953,11 +952,11 @@ fn constant_word(graph: &Graph, float: ValueId) -> Option<u64> {
 }
 
 /// The node that defines `value` as the tagged word of `float`.
-fn word_of(graph: &Graph, value: ValueId, float: ValueId, program_counter: u32) -> Node {
+fn word_of(graph: &Graph, value: ValueId, float: ValueId, stands_at: StandingPlace) -> Node {
     match constant_word(graph, float) {
         Some(word) => Node::Constant { value, word },
         None => Node::FloatToTagged {
-            program_counter,
+            stands_at,
             value,
             input: float,
             cached: None,
@@ -972,66 +971,12 @@ struct Planned {
     node: Node,
 }
 
-/// Where an exit at a point of `block` runs on, and where a conversion
-/// for a use there goes: the step the point lies in -- the instruction
-/// its leftover analysis holds before, which the step has not done yet,
-/// and the step's first node, before which the conversion is placed so
-/// that no part of the step is done when its exit is taken
-/// (`Block::step_starts`). A block made by hand or by a pass is one step,
-/// its first instruction's, beginning at its first node.
-///
-/// No point lies before a block's first step of its own scope but in an
-/// inlined scope's entry, whose standing point is its sender's send: no
-/// instruction of the block's scope runs there, its frame not laid yet.
-/// Nothing the entry lowers -- constants, and its bindings, which take a
-/// `Float64` as it is -- takes a value tagged, so no conversion is ever placed
-/// there.
-fn step_at(block: &Block, position: usize) -> (usize, u32) {
-    if let Some(found) = block
-        .step_starts
-        .iter()
-        .rev()
-        .find(|(start, _)| *start <= position)
-    {
-        return *found;
-    }
-    assert!(
-        block.step_starts.is_empty() && block.stands_at.0 == block.scope,
-        "internal: no conversion is placed in an inlined scope's entry, before its frame is laid"
-    );
-    (0, block.stands_at.1)
-}
-
-/// Where an exit at the end of `block` runs on, for a way out to
-/// `successor`, and where a conversion for it goes: the end's own step
-/// where the end is a step's -- a jump, a branch, a return, a type-case,
-/// none of which has done anything before control leaves -- and
-/// otherwise, past every node, the next instruction, the successor's
-/// first in the block's scope: the step the block ends with is done.
-///
-/// A block of no step of its own -- an inlined scope's entry alone, an
-/// edge block, a block made by a pass -- falls into its successor in its
-/// own scope, whose first instruction runs with the block's nodes done.
-fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usize, u32) {
-    let length = block.nodes.len();
-    if block.end_is_step {
-        return step_at(block, length);
-    }
-    match successor.map(|successor| graph.block(successor).stands_at) {
-        Some((scope, program_counter)) if scope == block.scope => (length, program_counter),
-        // A block falls into another scope's only where an inlined scope
-        // returns: its last step is the return, which has done nothing
-        // before control leaves.
-        _ => step_at(block, length),
-    }
-}
-
 /// Converts every `Float64` a use needs tagged: an operand of any node but a
 /// float operation, a binding or a conversion, a frame node's reads and the
 /// word of a register blocks share among them; an end's operand; and an input
 /// of a tagged phi, converted where its way leaves the predecessor. What a
 /// register is bound to stays the `Float64`, which a description names in its
-/// slot. Each conversion is made at the start of its use's step (`step_at`) --
+/// slot. Each conversion is made at the start of its use's step (`Block::step_at`) --
 /// or past the value's definition, where the step defines it -- whose
 /// instruction its eden-full exit runs again, never one already done; every
 /// use has its own, of which `cache_words` leaves those that make a word.
@@ -1047,12 +992,12 @@ fn tag_float_uses(graph: &mut Graph) {
         let block = graph.block(block_id).clone();
         let length = block.nodes.len();
         let mut planned: Vec<Planned> = Vec::new();
-        // The tagged value for a use of `float`, whose step begins at `start`
-        // and runs `program_counter` again.
+        // The tagged value for a use of `float`, whose step begins at `start`,
+        // where the frame `stands_at`.
         let tagged = |graph: &mut Graph,
                       planned: &mut Vec<Planned>,
                       float: ValueId,
-                      (start, program_counter): (usize, u32)|
+                      (start, stands_at): (usize, StandingPlace)|
          -> ValueId {
             let definition = graph.values[float.index()];
             let before = match definition.place {
@@ -1060,7 +1005,7 @@ fn tag_float_uses(graph: &mut Graph) {
                 Place::Node(_) | Place::Phi(_) => start,
             };
             let value = new_value(graph, Representation::Tagged);
-            let node = word_of(graph, value, float, program_counter);
+            let node = word_of(graph, value, float, stands_at);
             planned.push(Planned { before, node });
             value
         };
@@ -1089,9 +1034,9 @@ fn tag_float_uses(graph: &mut Graph) {
                 .collect();
             // The step whose instruction an exit on the way runs again.
             let step = if position == length {
-                exit_at_end(graph, &block, Some(successor))
+                block.exit_at_end(Some(graph.block(successor)))
             } else {
-                step_at(&block, position)
+                block.step_at(position)
             };
             for (phi_index, input) in inputs {
                 let value = tagged(graph, &mut planned, input, step);
@@ -1117,7 +1062,7 @@ fn tag_float_uses(graph: &mut Graph) {
                 *operand = match made {
                     Some((_, word)) => *word,
                     None => {
-                        let step = step_at(&block, position);
+                        let step = block.step_at(position);
                         let word = tagged(graph, &mut planned, float, step);
                         words.push((float, word));
                         word
@@ -1129,7 +1074,7 @@ fn tag_float_uses(graph: &mut Graph) {
         if let Some(operand) = end.uses_mut()
             && graph.is_float(*operand)
         {
-            let step = exit_at_end(graph, &block, None);
+            let step = block.exit_at_end(None);
             *operand = tagged(graph, &mut planned, *operand, step);
         }
         // The nodes with the conversions before the old nodes they were
@@ -1914,12 +1859,11 @@ mod tests {
     #[test]
     fn a_way_into_a_loop_that_returns_elsewhere_converts_in_a_block_of_its_own() {
         use crate::jit::float_operations::{FloatOperation, FloatReceiver};
-        use crate::jit::optimizing::graph::{Block, Phi, ScopeId};
+        use crate::jit::optimizing::graph::{Block, Phi, ScopeId, StandingPlace};
         use ns_assembler::FloatArithmetic;
         let block = |nodes: Vec<Node>, end: End, predecessors: Vec<u32>| Block {
             scope: ScopeId::ROOT,
-            stands_at: (ScopeId::ROOT, 0),
-            way: crate::jit::optimizing::graph::WayId::default(),
+            stands_at: StandingPlace::by_hand(0),
             phis: Vec::new(),
             nodes,
             end,
@@ -1930,7 +1874,7 @@ mod tests {
         };
         let mut head = block(vec![], End::Jump(BlockId(2)), vec![0, 2]);
         head.loop_head = true;
-        head.stands_at.1 = 1;
+        head.stands_at = StandingPlace::by_hand(1);
         head.phis.push(Phi {
             register: Some(1),
             value: ValueId(2),
@@ -1984,7 +1928,7 @@ mod tests {
                 split.nodes[..],
                 [
                     Node::TaggedToFloat {
-                        program_counter: 1,
+                        stands_at,
                         input: ValueId(0),
                         value,
                     },
@@ -1992,7 +1936,7 @@ mod tests {
                         destination_register: 1,
                         source,
                     },
-                ] if source == value
+                ] if source == value && stands_at == StandingPlace::by_hand(1)
             ),
             "{graph:#?}"
         );
@@ -2213,9 +2157,7 @@ mod tests {
         let speculating = represented(&tree);
         let program_counters: Vec<u32> = nodes(&speculating)
             .filter_map(|(_, node)| match node {
-                Node::TaggedToFloat {
-                    program_counter, ..
-                } => Some(*program_counter),
+                Node::TaggedToFloat { stands_at, .. } => Some(stands_at.program_counter()),
                 _ => None,
             })
             .collect();
@@ -2257,28 +2199,26 @@ mod tests {
         let speculating = represented(&tree);
         let (head, _) = the_loop(&speculating);
         assert_ne!(speculating.blocks[head].scope, ScopeId::ROOT);
-        let (scope, send) = speculating.blocks[head].stands_at;
-        assert_eq!(scope, ScopeId::ROOT);
+        let at_send = speculating.blocks[head].stands_at;
+        assert_eq!(at_send.scope(), ScopeId::ROOT);
         assert!(speculating.is_float(returned_phi(&speculating, head)));
         let checks = nodes(&speculating).filter_map(|(_, node)| match node {
-            Node::TaggedToFloat {
-                program_counter, ..
-            } => Some(*program_counter),
+            Node::TaggedToFloat { stands_at, .. } => Some(*stands_at),
             _ => None,
         });
-        assert_eq!(checks.collect::<Vec<_>>(), [send], "{speculating:#?}");
+        assert_eq!(checks.collect::<Vec<_>>(), [at_send], "{speculating:#?}");
 
         let is_tagged = |tree: &SnapshotTree| {
             let graph = represented(tree);
             let (head, _) = the_loop(&graph);
             !graph.is_float(returned_phi(&graph, head)) && tagged_to_float(&graph).is_empty()
         };
-        tree.root.entries_trapped = vec![send];
+        tree.root.entries_trapped = vec![at_send.program_counter()];
         assert!(is_tagged(&tree));
         tree.root.entries_trapped.clear();
         let registers = u16::try_from(tree.root.register_count()).expect("a frame");
         tree.root.arrivals = vec![LoopArrivals {
-            head: send,
+            head: at_send.program_counter(),
             reached: false,
             registers: (HEADER_REGISTERS..registers)
                 .map(|register| (register, Arrived::Any))
@@ -2321,9 +2261,9 @@ mod tests {
                     .iter()
                     .enumerate()
                     .filter_map(move |(position, node)| match node {
-                        Node::FloatToTagged {
-                            program_counter, ..
-                        } => Some((index, position, *program_counter)),
+                        Node::FloatToTagged { stands_at, .. } => {
+                            Some((index, position, stands_at.program_counter()))
+                        }
                         _ => None,
                     })
             })
@@ -2410,20 +2350,19 @@ mod tests {
         predecessors: Vec<u32>,
         step_starts: Vec<(usize, u32)>,
     ) -> crate::jit::optimizing::graph::Block {
-        use crate::jit::optimizing::graph::ScopeId;
+        use crate::jit::optimizing::graph::{ScopeId, StandingPlace};
+        let starts = (step_starts.into_iter())
+            .map(|(start, counter)| (start, StandingPlace::by_hand(counter)))
+            .collect::<Vec<_>>();
         crate::jit::optimizing::graph::Block {
             scope: ScopeId::ROOT,
-            stands_at: (
-                ScopeId::ROOT,
-                step_starts.first().map_or(0, |(_, counter)| *counter),
-            ),
-            way: crate::jit::optimizing::graph::WayId::default(),
+            stands_at: (starts.first()).map_or(StandingPlace::by_hand(0), |(_, place)| *place),
             phis: Vec::new(),
             nodes,
             end,
             predecessors: predecessors.into_iter().map(BlockId).collect(),
             loop_head: false,
-            step_starts: step_starts.into(),
+            step_starts: starts.into(),
             end_is_step: true,
         }
     }
@@ -2435,7 +2374,7 @@ mod tests {
     #[test]
     fn a_tagging_after_a_frame_node_restarts_at_its_use() {
         use crate::jit::float_operations::FloatOperation;
-        use crate::jit::optimizing::graph::ScopeId;
+        use crate::jit::optimizing::graph::{ScopeId, StandingPlace};
         use crate::jit::optimizing::snapshot::SnapshotInstruction;
         let mut graph = Graph::from_blocks(vec![stepped(
             vec![
@@ -2496,6 +2435,7 @@ mod tests {
         assert_eq!(
             *graph.blocks[0].step_starts,
             [(0, 0), (1, 1), (3, 2), (6, 3)]
+                .map(|(start, counter)| (start, StandingPlace::by_hand(counter)))
         );
         let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("a return: {graph:#?}");
@@ -2606,7 +2546,7 @@ mod tests {
             inputs: vec![ValueId(1), ValueId(4)],
             arrives: None,
         }];
-        join.stands_at = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
+        join.stands_at = crate::jit::optimizing::graph::StandingPlace::by_hand(3);
         let mut way_on = stepped(vec![], End::Jump(BlockId(3)), vec![0], vec![(0, 3)]);
         way_on.end_is_step = false;
         let graph = Graph::from_blocks(vec![fast_path, fallback, way_on, join]);
@@ -3214,7 +3154,7 @@ mod tests {
                     bits: 0.5_f64.to_bits(),
                 },
                 Node::TaggedToFloat {
-                    program_counter: 0,
+                    stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(0),
                     value: ValueId(1),
                     input: ValueId(0),
                 },

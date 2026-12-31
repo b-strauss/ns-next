@@ -15941,6 +15941,23 @@ in: which block a register holds (`block_in`), what is needed no more
 (`unneeded`, `unnamed`), what the pre-pass may drop (`nilled`). The builder, the
 liveness, the descriptions, their replay and so the exit ask the same value.
 
+**Where a frame stands is one value.** An instruction, the scope it is of and the
+way there say something of a frame only together. A `Float` boxed past a making
+for the block after it lies at that block's instruction; described on the way
+before the making, the register the making wrote reads as a dropped one, and an
+exit for a full eden puts `nil` where a block is. So the three are a
+`places::StandingPlace`, whose parts no other module can put together. The builder
+has one of each step it lays out (`Flat::stands_at`, which alone makes any); a block
+keeps that of its top (`Block::stands_at`, which says the block's way too) and of
+each of its steps (`Block::step_starts`), and a conversion that of the use it is
+for. Everything else is asked of the block: where an exit at a node stands
+(`place_of_node`), before the step a use lies in (`step_at`), at the end
+(`exit_at_end`, `Graph::end_trap`). Past its last step a block stands where the next
+begins only if that is of its own scope and way (`leads_to`); otherwise the
+conversion lies before the last step, which its exit runs again. The frame
+(`Graph::frame_at`), the points and their descriptions take the whole value, and
+the replay finds the place by a walk of its own and compares.
+
 **A way says which eliminated blocks it dropped.** The making of a block that
 names registers drops every variable nothing before it needs any more, as the
 interpreter's does where a collection finds it (`Builder::dropped_past`), a
@@ -15971,9 +15988,10 @@ the ways forget the stretches, so that each copy says of the real scopes what it
 says without them. In the second, ways part for nothing: each place is told by a
 number more for each loop around it, which any way within a turn may change and
 which ends with the turn, as what a scope shares does; so every loop keeps its one
-way in, and an arm of a type-case is still entered by its type-case alone. The
-first makes the shapes of real callees, the second many more merges, and parts
-compiles that make no block at all. Both lay out at most 1,500 steps beyond what
+way in, an arm of a type-case is still entered by its type-case alone, and the
+way of a frame that arrives at a loop's head stays its fork's own. The first makes
+the shapes of real callees, the second many more merges, and parts compiles that
+make no block at all. Both lay out at most 1,500 steps beyond what
 they would, but for those that bring the parted ways together. Generated programs
 run so, in every run of the suite and every night's.
 

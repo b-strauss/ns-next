@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
 
-use super::graph::{BlockId, End, Graph, Node, ScopeId, Standing, ValueId, WayId};
+use super::graph::{BlockId, End, Graph, Node, Standing, StandingPlace, ValueId};
 use super::tries::{BindingMap, BindingMaps, ValueSet, ValueSets};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
@@ -426,9 +426,7 @@ pub(crate) fn entry_bindings(
         // Elsewhere one stays bound, and no point names it.
         if positions.is_reached_again(graph, *block) {
             let head = graph.block(*block);
-            let unnamed = graph
-                .frame_at(head.way, head.stands_at, Standing::Before)
-                .unnamed();
+            let unnamed = graph.frame_at(head.stands_at, Standing::Before).unnamed();
             entry = maps.without(entry, &unnamed);
         }
         let shared = graph.shared_in(*block);
@@ -614,61 +612,40 @@ pub(crate) enum Resumes {
     Reexecute,
 }
 
-/// The scope an interrupt point stops in, the program counter it stores
-/// and how it resumes.
-pub(crate) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Resumes) {
-    let scope = graph.block(block).scope;
+/// Where the frame stands at the interrupt point `kind` of `block`, whose program
+/// counter it stores, and how it resumes: at a frame node and at a trap at the
+/// instruction the block says, and at a poll where the loop's head it goes on at
+/// does -- where that begins an inlined scope's entry, at the send the scope is
+/// inlined at, whose frame the poll's exit leaves before the callee's is laid.
+pub(crate) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (StandingPlace, Resumes) {
     match kind {
         PointKind::Frame { node } => {
-            let Node::Frame {
-                scope,
-                program_counter,
-                instruction,
-                ..
-            } = &graph.block(block).nodes[node]
-            else {
+            let Node::Frame { instruction, .. } = &graph.block(block).nodes[node] else {
                 panic!("internal: a frame point is a frame node");
             };
+            let place = (graph.block(block).place_of_node(node))
+                .expect("internal: a frame stands at a frame node");
             let resumes = if instruction.argument_slots().is_some() {
                 Resumes::Deliver
             } else {
                 Resumes::Reexecute
             };
-            (*scope, *program_counter, resumes)
+            (place, resumes)
         }
-        // The loop's head runs again: where its block begins an inlined
-        // scope's entry, the send that scope is inlined at, whose frame
-        // the poll's exit leaves before the callee's is laid.
         PointKind::Poll => {
-            let head = graph
-                .block(poll_target(graph, block).expect("internal: a poll's block jumps back"));
-            let (scope, program_counter) = head.stands_at;
-            (scope, program_counter, Resumes::Reexecute)
+            let head = poll_target(graph, block).expect("internal: a poll's block jumps back");
+            (graph.block(head).stands_at, Resumes::Reexecute)
         }
         // A trap runs its instruction again in the interpreter.
-        PointKind::Trap { node: Some(node) } => {
-            let program_counter = graph.block(block).nodes[node]
-                .trap()
-                .expect("internal: a trap point's node traps");
-            (scope, program_counter, Resumes::Reexecute)
-        }
-        PointKind::Trap { node: None } => {
-            let program_counter = graph
-                .end_trap(block)
-                .expect("internal: a trap point's end traps");
-            (scope, program_counter, Resumes::Reexecute)
+        PointKind::Trap { node } => {
+            let place = match node {
+                Some(node) => graph.block(block).place_of_node(node),
+                None => graph.end_trap(block),
+            };
+            let place = place.expect("internal: a trap point's node or end traps");
+            (place, Resumes::Reexecute)
         }
     }
-}
-
-/// The way the frame stands on at the interrupt point `kind` of `block`: its
-/// block's, or, at a poll, that of the loop's head it goes on at.
-pub(crate) fn way_at(graph: &Graph, block: BlockId, kind: PointKind) -> WayId {
-    let block = match kind {
-        PointKind::Frame { .. } | PointKind::Trap { .. } => block,
-        PointKind::Poll => poll_target(graph, block).expect("internal: a poll's block jumps back"),
-    };
-    graph.block(block).way
 }
 
 /// What an interrupt point leaves out where its instruction runs again and,
@@ -692,8 +669,7 @@ impl UnnamedThere {
 /// What the interrupt point `kind` of `block` leaves unnamed: what the
 /// liveness keeps no value for and the descriptions list none of.
 pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> UnnamedThere {
-    let (scope, program_counter, _) = point_of(graph, block, kind);
-    let way = way_at(graph, block, kind);
+    let (place, _) = point_of(graph, block, kind);
     let calls = match kind {
         PointKind::Frame { node } => match &graph.block(block).nodes[node] {
             Node::Frame { instruction, .. } => instruction.calls(),
@@ -702,7 +678,7 @@ pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> U
         PointKind::Poll | PointKind::Trap { .. } => false,
     };
     let unnamed = |standing| {
-        let frame = graph.frame_at(way, (scope, program_counter), standing);
+        let frame = graph.frame_at(place, standing);
         Unnamed {
             entirely: frame.unnamed(),
             unless_retained: frame.unneeded(None),
@@ -1777,8 +1753,7 @@ pub(crate) mod tests {
         let blocks = (0..).zip(ends).zip(predecessors);
         let blocks = blocks.map(|((number, end), predecessors)| Block {
             scope: ScopeId::ROOT,
-            stands_at: (ScopeId::ROOT, number),
-            way: crate::jit::optimizing::graph::WayId::default(),
+            stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(number),
             phis: Vec::new(),
             nodes: (0..values)
                 .filter(|_| number == 0)

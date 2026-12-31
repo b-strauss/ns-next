@@ -414,10 +414,9 @@ crate::for_each_lowering! {
     }
 }
 
-/// The seeds of the programs whose ways every run of the suite parts: with any of
-/// four defects put back, some of them fail -- a branch's ways left without blocks
-/// of their own, a dropped block still described, a loop taken for its head's
-/// scope's, and a check at a loop's entry placed in the scope its head enters.
+/// The seeds of the programs whose ways every run of the suite parts, chosen for
+/// nothing: what is known is pinned by a test of its own, and what is not is
+/// found by the many fresh seeds of the nights in time.
 const PARTED_SEEDS: std::ops::Range<u64> = 5100..5106;
 
 /// The program of a seed whose callee that never leaves its caller reads the

@@ -375,9 +375,9 @@ fn check_ways(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), Ve
         };
         for successor in block.successors() {
             let entered = graph.block(successor);
-            for (scope, state) in &graph.ways[entered.way.0 as usize].states {
+            for (scope, state) in &graph.ways[entered.stands_at.way().0 as usize].states {
                 // At an inlined scope's entry its frame is not laid yet.
-                let begins = entered.scope == *scope && entered.stands_at.0 != *scope;
+                let begins = entered.scope == *scope && entered.stands_at.scope() != *scope;
                 let left = graph.state_in(id, *scope).filter(|_| !begins);
                 let agrees = match left {
                     Some(left) => {
@@ -1138,11 +1138,7 @@ mod tests {
     fn block(program_counter: u32, nodes: Vec<Node>, end: End, predecessors: Vec<u32>) -> Block {
         Block {
             scope: crate::jit::optimizing::graph::ScopeId::ROOT,
-            stands_at: (
-                crate::jit::optimizing::graph::ScopeId::ROOT,
-                program_counter,
-            ),
-            way: crate::jit::optimizing::graph::WayId::default(),
+            stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(program_counter),
             phis: Vec::new(),
             nodes,
             end,
@@ -1513,7 +1509,7 @@ mod tests {
             Err(VerifyError::RepresentationDisagrees { value: ValueId(0) })
         );
         let tagged = Node::FloatToTagged {
-            program_counter: 0,
+            stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(0),
             value: ValueId(1),
             input: ValueId(0),
             cached: None,
@@ -1544,7 +1540,7 @@ mod tests {
     fn a_cached_word_of_another_value_is_refused() {
         use crate::jit::optimizing::graph::{FloatWord, Representation};
         let tagging = |value: u32, input: u32, cached| Node::FloatToTagged {
-            program_counter: 0,
+            stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(0),
             value: ValueId(value),
             input: ValueId(input),
             cached,
@@ -1610,7 +1606,7 @@ mod tests {
                     bits: 0.5_f64.to_bits(),
                 },
                 Node::FloatToTagged {
-                    program_counter: 0,
+                    stands_at: crate::jit::optimizing::graph::StandingPlace::by_hand(0),
                     value: ValueId(1),
                     input: ValueId(0),
                     cached: None,
