@@ -13618,6 +13618,9 @@ The shape was decided with the road step's design (2026-11-04 and
   same interface stays possible if a measurement shows linear scan
   limits the peak.
 
+Open: [issue 466](../issues/0466-whether-a-second-optimizing-tier-pays-is-undecided.md),
+whether a second optimizing tier pays.
+
 ### The budget
 
 Every body has a budget, a signed word per code id in a reservation of
