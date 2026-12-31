@@ -1430,8 +1430,9 @@ impl MacroAssembler {
         self.load_frame_slot(target, slot, register);
     }
 
-    /// `load_entering_register` of a word that is no value: a guard
-    /// or a level (`optimizing::metadata::head_scope_words`). Keeps the flags and every scratch register.
+    /// `load_entering_register` of a word that is no value: a guard or a level
+    /// (`optimizing::metadata::head_scope_words`). Keeps the flags and every
+    /// scratch register.
     pub(crate) fn load_entering_word(&mut self, target: Register, register: u16) {
         let slot = self.entering_slot(register);
         self.assembler.load(Width::Word64, target, slot);

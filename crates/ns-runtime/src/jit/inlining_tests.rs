@@ -5531,10 +5531,10 @@ mod polls {
         hold_an_array(mutator, stopped);
     }
 
-    /// A frame that made a block reading its registers by reference is
-    /// folded into no copy: the copy's code keeps an inlined scope's registers
-    /// for itself, and would not see what the block writes. One that made none is folded,
-    /// and its variable let go.
+    /// A frame that made a block reading its registers by reference is folded
+    /// into no copy: the copy's code keeps an inlined scope's registers for
+    /// itself, and would not see what the block writes. One that made none is
+    /// folded, and its variable let go.
     // spec: vm.machine.switch-into-optimized-code
     // spec: runtime.memory.variable-lifetime
     #[test]

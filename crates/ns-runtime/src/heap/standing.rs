@@ -282,9 +282,10 @@ impl StandingFrames {
     /// Drops each word a frame has no use for and none needs, once all have
     /// said what they need, since a callee's arguments are its sender's slots:
     /// it is written over with the word the collector's pre-pass drops a
-    /// register by. One a block may still read is the block's. The entry's arguments are the frame's below as well, and
-    /// those of the frame above that one's, whose needs the trace knows
-    /// (`arguments`, `take_arguments_above`).
+    /// register by. One a block may still read is the block's. The entry's
+    /// arguments are the frame's below as well, and those of the frame above
+    /// that one's, whose needs the trace knows (`arguments`,
+    /// `take_arguments_above`).
     fn drop_unneeded(&self, stack: &mut ActivationStack) {
         let first = self.entry.registers.words();
         let arguments = usize::from(self.entry.argument_count);

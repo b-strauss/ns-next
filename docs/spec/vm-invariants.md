@@ -1101,17 +1101,17 @@ is not overwritten where the activation is marked to retain its registers: it is
 the blocks'
 ([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)).
 
-Needed although no instruction reads them are the receiver and the header,
-what the unwinder, the handler search and `retry` read of an activation with
-an unwind marker, the factory's arguments until its instance is initialized,
-what an overrun of the depth limit's reserve reads, and the values an eliminated block copied while its frame waits at a
-poll. The analysis is answered only for a body that passed the body check,
-since an answer for a malformed one would drop live registers; past its
-bounds, from the moment a debugger is attached to the end of the run in which
-it is detached, and while an evaluation runs, only a leftover and an ended
-evaluation's temporary is dropped. Whoever reads another frame's register
-without an instruction of that frame's asks first whether it was dropped.
-Of a compiled frame that stands through a collection
+Needed although no instruction reads them are the receiver and the header, what
+the unwinder, the handler search and `retry` read of an activation with an
+unwind marker, the factory's arguments until its instance is initialized, what
+an overrun of the depth limit's reserve reads, and the values an eliminated
+block copied while its frame waits at a poll. The analysis is answered only for
+a body that passed the body check, since an answer for a malformed one would
+drop live registers; past its bounds, from the moment a debugger is attached to
+the end of the run in which it is detached, and while an evaluation runs, only a
+leftover and an ended evaluation's temporary is dropped. Whoever reads another
+frame's register without an instruction of that frame's asks first whether it
+was dropped. Of a compiled frame that stands through a collection
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) the same
 registers of baseline code are overwritten, and of optimized code the arguments
 neither it nor its sender needs; its other words that no map names are neither
@@ -1315,18 +1315,17 @@ Protects:
 [`bytecode.instruction.store-outer-local`](bytecode.md#r-bytecode.instruction.store-outer-local)
 
 r[vm.activation.divorce-on-pop]
-Popping a reified activation divorces its frame object: the object takes
-the activation's last stored program counter, becomes uncontinuable,
-loses its sender, and keeps, only when the frame asked to retain its
-registers, those the blocks of its body name by reference, which are the blocks'
-from then on
+Popping a reified activation divorces its frame object: the object takes the
+activation's last stored program counter, becomes uncontinuable, loses its
+sender, and keeps, only when the frame asked to retain its registers, those the
+blocks of its body name by reference, which are the blocks' from then on
 ([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)),
-every other register dropped; while a debugger keeps every variable it keeps all below
-the body's named locals but an inlined block's. They are kept in the frame
+every other register dropped; while a debugger keeps every variable it keeps all
+below the body's named locals but an inlined block's. They are kept in the frame
 object's own fields where it was made with them, and otherwise in a register
 array made at the pop, which collects nothing; registers that lay apart are
-written back into the frame first, and their row is freed. A
-divorced frame is married to nothing afterwards.
+written back into the frame first, and their row is freed. A divorced frame is
+married to nothing afterwards.
 
 Protects:
 [`semantics.block.cannot-return`](language/semantics.md#r-semantics.block.cannot-return),

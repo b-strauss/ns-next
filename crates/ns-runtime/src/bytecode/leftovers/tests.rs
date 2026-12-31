@@ -3199,9 +3199,8 @@ pub(crate) fn dead_in_stripes(kind: CodeKind, stripes: u16) -> CompiledCode {
 }
 
 /// `dead_in_stripes`' block, which first makes a block that reads one of its
-/// registers by reference, so that it asks for its registers both as an
-/// activation that made that block and as one that has not
-/// (`Snapshot::nilled`).
+/// registers by reference, so that an activation of it may share them
+/// (`Asked`'s `retaining`).
 pub(crate) fn retaining_in_stripes(stripes: u16) -> CompiledCode {
     let first = first_named(0);
     let reading = block(vec![

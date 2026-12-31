@@ -117,14 +117,15 @@ impl Block {
     /// Where an exit at the block's end runs on, on the way out to `successor`,
     /// and where a conversion for it goes.
     ///
-    /// Where the end is a step's own -- a jump, a branch, a return, a type-case,
-    /// none of which has done anything before control leaves -- that is the step.
-    /// Otherwise the last step is done, and past every node the frame stands where
-    /// the successor begins, if that is of the block's scope and way. On another
-    /// way the block's end is not where that begins: a register the last step
-    /// wrote is what it wrote there, and here lies in its own word. And another scope's begins
-    /// only where an inlined scope returns or is entered. The conversion is then
-    /// made before the last step, whose exit runs that step again.
+    /// Where the end is a step's own -- a jump, a branch, a return, a
+    /// type-case, none of which has done anything before control leaves -- that
+    /// is the step. Otherwise the last step is done, and past every node the
+    /// frame stands where the successor begins, if that is of the block's scope
+    /// and way. On another way the block's end is not where that begins: a
+    /// register the last step wrote is what it wrote there, and here lies in
+    /// its own word. And another scope's begins only where an inlined scope
+    /// returns or is entered. The conversion is then made before the last step,
+    /// whose exit runs that step again.
     pub(crate) fn exit_at_end(&self, successor: Option<&Block>) -> (usize, StandingPlace) {
         let length = self.nodes.len();
         (successor.map(|successor| successor.stands_at))

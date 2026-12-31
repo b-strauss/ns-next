@@ -13746,7 +13746,7 @@ its own frame's object"): every assignment stores it into its own frame word
 block whatever its word holds (`Builder::read`).
 
 **A register takes a phi where two ways disagree on it** and a description past
-the merge may name it (`ways::FrameAt::unnamed`). A read past the merge is of a
+the merge may name it (`ways::FrameAt::unneeded`). A read past the merge is of a
 register some description names, so a phi for any other would have no reader. A
 loop's head is built before its back edges are, so it takes a phi for each such
 register an instruction of the loop writes (`Builder::loops`, one pass over the

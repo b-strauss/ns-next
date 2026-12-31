@@ -49,7 +49,7 @@ use crate::jit::macro_assembler::Roles;
 /// slots of the send it is inlined at, and the header words the exit writes
 /// are not among them. A block scope's
 /// activation's closure is no register: the exit writes it into the
-/// header of the scope that runs the block (`jit::InlinedScope::block`).
+/// header of the scope that runs the block (`emit::LaidOutScope::block`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeAtPoint {
     pub(crate) scope: ScopeId,
@@ -1104,8 +1104,8 @@ fn operands(
 
 /// Takes the replay past the frame node at `point`, whose code goes on at
 /// `definition`: no machine register holds anything, and no word of the frame
-/// does but those the point names to the collector. Every tagged value that lives on must lie in one of them, and every `Float64` in
-/// its slot.
+/// does but those the point names to the collector. Every tagged value that
+/// lives on must lie in one of them, and every `Float64` in its slot.
 fn past_frame_node(
     replay: &mut Replay<'_>,
     lives: &Intervals,
@@ -1407,8 +1407,8 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
 /// brought only where a collection may have dropped that word
 /// (`Heap::trace_stack`), and a constant only into a register. A `Float64` is
 /// decoded from its `Float`, and its cached word is that `Float`, or `nil`
-/// where the code makes another. `None` where a value the code goes on with is in no such word
-/// and no constant: no frame enters there.
+/// where the code makes another. `None` where a value the code goes on with is
+/// in no such word and no constant: no frame enters there.
 pub(crate) fn head_restores(
     graph: &Graph,
     allocation: &Allocation,

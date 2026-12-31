@@ -2900,7 +2900,7 @@ and it keeps only those the body's blocks name; every other place holds
 
 **No program reaches a register `Array`**
 (`r[vm.activation.register-array-unreachable]`). Bit 32 of its header, which
-no other `Array` uses, marks it (`Header::holds_registers`). By that mark
+no other `Array` uses, marks it (`Heap::holds_registers`). By that mark
 `Heap::each_object` hands it to nobody, so the memory view neither counts nor
 lists it and an install meets none; `Heap::refers_to` takes what it names for
 named by its frame object, which so stays the referrer the memory view
