@@ -1,0 +1,81 @@
+/// A block made at each turn of a loop and evaluated at the turn's end answers
+/// with what its variables held where it was made: an integer, a `Float` the
+/// loop goes on computing with, another such block. In `sharing:` a condition
+/// that is no Boolean at one turn keeps a block that names `sum` and `scale`,
+/// which the loop assigns afterwards.
+class BlockMadeLate = Object new (
+  |
+    keeping = Keeping new.
+  |
+) (
+  class Keeping = Object new (
+    |
+      public held ::= nil.
+    |
+  ) (
+    public ifTrue: action = (
+      held:: action.
+      ^0.
+    )
+  )
+
+  turning: count = (
+    |
+      sum ::= 0.
+      index ::= 0.
+    |
+    [index < count] whileTrue: [
+      |
+        kept = index * 2.
+        inner = [:add | kept + add].
+        late = [:add | (inner value: add) + 1].
+      |
+      index:: index + 1.
+      sum:: sum + (late value: index).
+    ].
+    ^sum.
+  )
+
+  sharing: count = (
+    |
+      sum ::= 0.
+      index ::= 0.
+      scale ::= 0.5.
+      condition
+    |
+    [index < count] whileTrue: [
+      |
+        kept = scale * 2.0.
+        late = [:add | kept + add].
+      |
+      condition:: index = 700 ifTrue: [keeping] ifFalse: [index = 2].
+      condition ifTrue: [
+        sum:: sum + 1000.
+        scale:: scale + 1.0.
+      ].
+      scale:: scale + 0.5.
+      (late value: scale) > 1000.0 ifTrue: [sum:: sum + 1].
+      index:: index + 1.
+    ].
+    keeping held value.
+    ^{sum. scale}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      shared
+    |
+    3 timesRepeat: [
+      transcript
+          show: (self turning: 1000) printString;
+          newLine.
+      shared:: self sharing: 1000.
+      transcript
+          show: (shared at: 1) printString;
+          show: ' ';
+          show: (shared at: 2) printString;
+          newLine.
+    ].
+  )
+)

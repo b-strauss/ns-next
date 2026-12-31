@@ -80,10 +80,10 @@ use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, ByCounter, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, FrameAt,
-    Graph, GraphScope, HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node, Phi, ScopeId,
-    SharingState, SharingWay, SizedKind, Split, Standing, StandingPlace, StepStarts, ValueId,
-    ValueKind,
+    Block, BlockId, ByCounter, CapturedValue, ClassRecipe, ClassStart, End, EnteredLevel,
+    FRAME_BOUND, FrameAt, Graph, GraphScope, HeaderBinding, IndexedKind, LoadKind, MadeBlock, Node,
+    Phi, ScopeId, SharingState, SharingWay, SizedKind, Split, Standing, StandingPlace, StepStarts,
+    ValueId, ValueKind,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
@@ -315,18 +315,15 @@ fn own_blocks(tree: &SnapshotTree, plan: &InliningPlan, speculation: Speculation
 /// Whether a frame that keeps its registers for a block made outside the
 /// code of `graph` may go on where the code shares `named` with such a block,
 /// every register it names. A block the compile eliminated must lie in none of
-/// them, and copy the value of none: the plan held it to the blocks the code
-/// makes alone, so that another could write the register the code takes for
-/// the eliminated block's, or its value's, at any send. One walk over what the
-/// plan says the body's registers hold.
+/// them: the plan held it to the blocks the code makes alone, so that another
+/// could write the register the code takes for the eliminated block's at any
+/// send. What it copied lies in none, but in registers of its own
+/// (`graph::CapturedValue`). One walk over what the plan says the body's
+/// registers hold.
 fn takes_kept_blocks(graph: &Graph, named: &SortedRanges) -> bool {
     let root = graph.scope(ScopeId::ROOT);
-    let held = root.by_counter.ever_holding_a_block();
-    let copied = root
-        .makes
-        .iter()
-        .flat_map(|made| made.copied.iter().copied());
-    held.chain(copied).all(|register| !named.contains(register))
+    let mut held = root.by_counter.ever_holding_a_block();
+    held.all(|register| !named.contains(register))
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -1049,6 +1046,9 @@ enum Step {
     Eliminated {
         destination: u16,
         block: EliminatedId,
+        /// The register each value it captures is bound to, and the one it is
+        /// read from.
+        captures: Box<[(u16, u16)]>,
     },
     /// Before a loop's head at which a frame arrives on a way no block of this
     /// code leads to (`split::Holds::Fork`): on at the head, always, and as if
@@ -1496,25 +1496,50 @@ impl<'snapshot> Flat<'snapshot> {
                 )
             })
             .collect();
-        for ((home, program_counter), planned) in &plan.blocks {
-            let BlockPlan::Eliminated(block) = planned else {
-                continue;
-            };
-            let home = home.0 as usize;
+        let frame_registers = graph_scopes.iter().map(GraphScope::top).max();
+        let frame_registers = usize::from(frame_registers.unwrap_or(0));
+        let mut register_count = frame_registers;
+        let mut eliminated: Vec<(EliminatedId, usize, u32)> = (plan.blocks.iter())
+            .filter_map(|((home, program_counter), planned)| match planned {
+                BlockPlan::Eliminated(block) => Some((*block, home.0 as usize, *program_counter)),
+                BlockPlan::Created => None,
+            })
+            .collect();
+        // The registers of what they captured are numbered alike in each compile
+        // of the plan.
+        eliminated.sort_unstable();
+        for (block, home, program_counter) in eliminated {
             let SnapshotInstruction::MakeClosure {
                 block: code_id,
                 copied,
                 retains,
                 named,
                 ..
-            } = &snapshots[home].instructions[*program_counter as usize]
+            } = &snapshots[home].instructions[program_counter as usize]
             else {
                 unreachable!("internal: an eliminated block is a `MakeClosure`'s");
             };
+            let held = &plan.scopes[home].eliminated_before[program_counter as usize];
+            let captured = copied
+                .iter()
+                .map(|source| {
+                    let register = u16::try_from(register_count)
+                        .ok()
+                        .filter(|register| *register < u16::MAX)
+                        .ok_or(Refusal::TooManyRegisters)?;
+                    register_count += 1;
+                    let block = held.iter().find(|(register, _)| register == source);
+                    Ok(CapturedValue {
+                        register,
+                        block: block.map(|(_, block)| *block),
+                    })
+                })
+                .collect::<Result<_, _>>()?;
             graph_scopes[home].makes.push(MadeBlock {
-                block: *block,
+                block,
                 code_id: *code_id,
                 copied: copied.clone(),
+                captured,
                 retains: *retains,
                 named: Arc::clone(named),
             });
@@ -1545,11 +1570,6 @@ impl<'snapshot> Flat<'snapshot> {
             inlined_sites,
             ..
         } = laying;
-        let register_count = graph_scopes
-            .iter()
-            .map(|scope| usize::from(scope.top()))
-            .max()
-            .unwrap_or(0);
         if (register_count as u64).saturating_mul(steps.len() as u64) > REGISTER_STEPS_LIMIT {
             return Err(Refusal::TooManyRegisters);
         }
@@ -1614,9 +1634,15 @@ impl<'snapshot> Flat<'snapshot> {
                         next = steps_of[scope.0 as usize][program_counter as usize + 1];
                         Step::Always(always)
                     }
-                    Pending::Eliminated { destination, block } => {
-                        Step::Eliminated { destination, block }
-                    }
+                    Pending::Eliminated {
+                        destination,
+                        block,
+                        captures,
+                    } => Step::Eliminated {
+                        destination,
+                        block,
+                        captures,
+                    },
                 };
                 FlatStep {
                     scope,
@@ -1808,6 +1834,9 @@ enum Pending {
     Eliminated {
         destination: u16,
         block: EliminatedId,
+        /// The register each value it captures is bound to, and the one it is
+        /// read from.
+        captures: Box<[(u16, u16)]>,
     },
 }
 
@@ -2236,9 +2265,15 @@ impl Laying<'_, '_> {
             && let Some(BlockPlan::Eliminated(block)) =
                 self.plan.blocks.get(&(scope, program_counter))
         {
+            let made = (owner.makes.iter())
+                .find(|made| made.block == *block)
+                .expect("internal: a scope knows the blocks it makes");
             return Pending::Eliminated {
                 destination: physical(owner.offset, destination),
                 block: *block,
+                captures: (made.captured.iter().zip(&made.copied))
+                    .map(|(captured, source)| (captured.register, physical(owner.offset, *source)))
+                    .collect(),
             };
         }
         if owner.parent.is_some() {
@@ -2415,10 +2450,8 @@ impl Laying<'_, '_> {
     /// The entry of the block scope `scope`, whose block `home` made: as
     /// the interpreter's push of a closure lays it -- its parameters bound
     /// to the `value` send's arguments, its receiver and current class to
-    /// its home's, its copied values to what the registers they were
-    /// copied from hold, which the plan keeps unwritten while the block
-    /// lives (`Planner::copied_source_written`), and its other named
-    /// temporaries to `nil`.
+    /// its home's, its copied values to what it captured where it was made
+    /// (`graph::CapturedValue`), and its other named temporaries to `nil`.
     fn block_entry(&self, scope: ScopeId, home: ScopeId) -> Entry {
         let callee = &self.graph_scopes[scope.0 as usize];
         let planned = &self.plan.scopes[scope.0 as usize];
@@ -2434,18 +2467,9 @@ impl Laying<'_, '_> {
         let block = planned
             .block
             .expect("internal: a block's scope runs an eliminated block");
-        let made_at = self
-            .plan
-            .blocks
-            .iter()
-            .find(|(_, planned)| **planned == BlockPlan::Eliminated(block))
-            .map(|((_, program_counter), _)| *program_counter)
+        let made = (home_scope.makes.iter())
+            .find(|made| made.block == block)
             .expect("internal: an eliminated block is made in its home");
-        let SnapshotInstruction::MakeClosure { copied, .. } =
-            &self.snapshots[home.0 as usize].instructions[made_at as usize]
-        else {
-            panic!("internal: a block is made by a `MakeClosure`");
-        };
         let copied_start = physical(callee.argument_count, crate::bytecode::HEADER_REGISTERS);
         let mut arguments: Vec<(u16, u16)> = (0_u16..)
             .zip(sources)
@@ -2456,10 +2480,10 @@ impl Laying<'_, '_> {
                 )
             })
             .collect();
-        arguments.extend((0_u16..).zip(copied).map(|(position, source)| {
+        arguments.extend((0_u16..).zip(&made.captured).map(|(position, captured)| {
             (
                 physical(callee.offset, physical(copied_start, position)),
-                physical(home_scope.offset, *source),
+                captured.register,
             )
         }));
         let facts = &self.snapshots[scope.0 as usize].facts;
@@ -3176,7 +3200,9 @@ impl<'flat> Builder<'flat> {
             Step::Enter(_) => Kind::Enter,
             Step::Return { .. } => Kind::InlinedReturn,
             Step::Always(_) => Kind::Always,
-            Step::Eliminated { destination, block } => Kind::EliminatedBlock {
+            Step::Eliminated {
+                destination, block, ..
+            } => Kind::EliminatedBlock {
                 destination: *destination,
                 block: *block,
             },
@@ -3988,6 +4014,19 @@ impl<'flat> Builder<'flat> {
                 destination,
                 block: eliminated,
             } => {
+                let Step::Eliminated { captures, .. } = &step.step else {
+                    unreachable!("internal: an eliminated block's kind is its step's");
+                };
+                // What the closure would keep, whatever is written into the
+                // registers it is copied from while the block lives.
+                for (register, source) in captures {
+                    let value = self.read(block, state, *source);
+                    self.blocks[block].nodes.push(Node::Copy {
+                        destination_register: *register,
+                        source: value,
+                    });
+                    self.bind(block, state, *register, value);
+                }
                 let value = self.new_value();
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::EliminatedBlock {
@@ -4363,8 +4402,8 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, choice: Choice) -> Vec<u16> {
             reads.extend(always.arguments.iter().map(|(_, source)| *source));
             reads
         }
-        // Its copied values are read where its scope is entered.
-        Step::Eliminated { .. } | Step::Fork { .. } | Step::Share => Vec::new(),
+        Step::Eliminated { captures, .. } => captures.iter().map(|(_, source)| *source).collect(),
+        Step::Fork { .. } | Step::Share => Vec::new(),
     }
 }
 
@@ -4411,9 +4450,14 @@ fn step_writes(step: &FlatStep, choice: Choice) -> Vec<u16> {
             written.extend(entry.temporaries.clone());
             written
         }
-        Step::Return { destination, .. } | Step::Eliminated { destination, .. } => {
-            vec![*destination]
-        }
+        Step::Return { destination, .. } => vec![*destination],
+        Step::Eliminated {
+            destination,
+            captures,
+            ..
+        } => (captures.iter().map(|(register, _)| *register))
+            .chain([*destination])
+            .collect(),
         Step::Always(always) => always
             .arguments
             .iter()

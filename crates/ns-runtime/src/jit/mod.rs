@@ -26,6 +26,8 @@ pub(crate) mod arrivals;
 pub(crate) mod baseline;
 #[cfg(ns_jit)]
 pub(crate) mod budgets;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod capturing_tests;
 #[cfg(ns_jit)]
 pub(crate) mod closures;
 #[cfg(ns_jit)]

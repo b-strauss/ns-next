@@ -20,9 +20,9 @@
 //! holds it, through moves and into inlined parameters and copied values,
 //! is a `value`-family send the plan inlines as that block's scope, a
 //! move, its copy into a block eliminated too, or an argument of a send
-//! every path of which inlines its callee; and only if the registers its
-//! values were copied from stay unwritten while it lives, since an exit
-//! that materializes it reads them there. A value send of a block that is
+//! every path of which inlines its callee. What it copied is the block's own
+//! from its making on, whatever is written into the registers it was copied
+//! from (`graph::CapturedValue`). A value send of a block that is
 //! created after all is sent: its inlined scope is dropped, with every
 //! scope below it, and the decision made again until nothing changes.
 
@@ -717,8 +717,6 @@ struct Scope<'tree> {
     block: Option<BlockKey>,
     /// The blocks each register may hold before each instruction.
     holdings: Vec<Holdings>,
-    /// The registers a block the body makes copies (`copied_registers`).
-    copied: BTreeSet<u16>,
     /// Each instruction's number of enclosing loops.
     loop_depths: Vec<u32>,
     /// What the graph makes of each instruction: a way the feedback says
@@ -986,7 +984,6 @@ enum MixedAt {
 /// blocks would take *n* times the instructions after them.
 struct Holding<'planner> {
     snapshot: &'planner Snapshot,
-    copied: &'planner BTreeSet<u16>,
     scope: ScopeId,
     mixtures: &'planner mut Vec<Vec<Held>>,
     mixed: HashMap<(MixedAt, u16), usize>,
@@ -1169,7 +1166,7 @@ impl Holding<'_> {
                         if held.is_none() && passed.is_none() {
                             continue;
                         }
-                        let known = if dead_at(snapshot, self.copied, program_counter + 1, slot) {
+                        let known = if dead_at(snapshot, program_counter + 1, slot) {
                             None
                         } else if held == passed {
                             held
@@ -1225,34 +1222,12 @@ pub(super) fn callee_covers_from(
     }
 }
 
-/// The registers of `snapshot`'s body a block it makes copies: found once
-/// for a body, since `dead_at` asks for them at every instruction.
-fn copied_registers(snapshot: &Snapshot) -> BTreeSet<u16> {
-    snapshot
-        .instructions
-        .iter()
-        .filter_map(|instruction| match instruction {
-            SnapshotInstruction::MakeClosure { copied, .. } => Some(copied),
-            _ => None,
-        })
-        .flatten()
-        .copied()
-        .collect()
-}
-
 /// Whether nothing needs `register` of `snapshot`'s body before its
 /// instruction at `program_counter`, whose word an exit leaves to the
-/// collector's pre-pass (`graph::dead_at`): not one among `copied`, those
-/// a block of the body copies (`copied_registers`), which are needed as
-/// long as that block lives where the compile eliminates it.
-fn dead_at(
-    snapshot: &Snapshot,
-    copied: &BTreeSet<u16>,
-    program_counter: usize,
-    register: u16,
-) -> bool {
+/// collector's pre-pass (`Snapshot::dead`).
+fn dead_at(snapshot: &Snapshot, program_counter: usize, register: u16) -> bool {
     let dead = snapshot.dead.before(program_counter_u32(program_counter));
-    leftovers::holds(dead, register) && !copied.contains(&register)
+    leftovers::holds(dead, register)
 }
 
 fn program_counter_u32(program_counter: usize) -> u32 {
@@ -1566,13 +1541,11 @@ impl<'tree> Planner<'tree> {
     fn holdings_of(
         &mut self,
         snapshot: &Snapshot,
-        copied: &BTreeSet<u16>,
         scope: ScopeId,
         entry: Holdings,
     ) -> Vec<Holdings> {
         let holding = Holding {
             snapshot,
-            copied,
             scope,
             mixtures: &mut self.mixtures,
             mixed: HashMap::new(),
@@ -1612,8 +1585,7 @@ impl<'tree> Planner<'tree> {
         let depth = plan
             .parent
             .map_or(0, |(parent, _)| self.scopes[parent.index()].depth + 1);
-        let copied = copied_registers(snapshot);
-        let holdings = self.holdings_of(snapshot, &copied, id, entry);
+        let holdings = self.holdings_of(snapshot, id, entry);
         if let Some((parent, _)) = plan.parent {
             self.scopes[parent.index()].callees.push(id);
         }
@@ -1642,7 +1614,6 @@ impl<'tree> Planner<'tree> {
             callees: Vec::new(),
             block,
             holdings,
-            copied,
             loop_depths: loop_depths(&snapshot.instructions),
             ways,
             reached_by,
@@ -2659,7 +2630,7 @@ impl<'tree> Planner<'tree> {
                     // register's word, which the exit leaves to the frame, is
                     // the interpreter's on every one.
                     let is_mixed = matches!(value, Held::Mixture(_))
-                        && !dead_at(scope.snapshot, &scope.copied, program_counter, *register);
+                        && !dead_at(scope.snapshot, program_counter, *register);
                     let is_reached = accessed
                         .as_ref()
                         .is_none_or(|accessed| accessed.contains(register));
@@ -2698,11 +2669,6 @@ impl<'tree> Planner<'tree> {
                             escaping.push(Held::Block(block));
                         }
                     }
-                }
-            }
-            for block in uses.made_in.get(&id).into_iter().flatten() {
-                if self.copied_source_written(*block, accessed.as_ref()) {
-                    escaping.push(Held::Block(*block));
                 }
             }
         }
@@ -2782,108 +2748,6 @@ impl<'tree> Planner<'tree> {
                 .copied()
                 .flatten()
                 .is_none_or(|facts| facts.trapped)
-    }
-
-    /// Whether a register `block` copied a value from may be written while
-    /// the block lives in its home: on a way from its `MakeClosure` to a
-    /// use of it there -- its own, or that of a block it is copied into --
-    /// an instruction writes it, or a callee's frame laid on slots at or
-    /// below it covers it; or a nested block writes it by reference
-    /// (`accessed`, `None` for any).
-    fn copied_source_written(&self, block: BlockKey, accessed: Option<&HashSet<u16>>) -> bool {
-        let (home, made_at) = block;
-        let scope = &self.scopes[home.index()];
-        let instructions = &scope.snapshot.instructions;
-        let Some(SnapshotInstruction::MakeClosure { copied, .. }) =
-            instructions.get(made_at as usize)
-        else {
-            return false;
-        };
-        if copied.is_empty() {
-            return false;
-        }
-        if accessed.is_none_or(|accessed| copied.iter().any(|source| accessed.contains(source))) {
-            return true;
-        }
-        let uses = self.uses_in_home(block);
-        if uses.is_empty() {
-            return false;
-        }
-        let made_at = made_at as usize;
-        // The instructions a way from the block's making reaches before
-        // it is made again, and those from which a way reaches a use.
-        let reached = reach(instructions, &successors(instructions, made_at), made_at);
-        let predecessors = predecessors(instructions);
-        let starts: Vec<usize> = uses.iter().copied().collect();
-        let reaching = reach_backward(&predecessors, &starts, made_at);
-        for (index, instruction) in instructions.iter().enumerate() {
-            if !reached[index] {
-                continue;
-            }
-            let before_a_use = successors(instructions, index)
-                .iter()
-                .any(|successor| reaching[*successor]);
-            let at_a_use = uses.contains(&index);
-            let writes = instruction
-                .register_written()
-                .is_some_and(|written| copied.contains(&written));
-            let frame_start = match instruction {
-                SnapshotInstruction::InitializeInstance { .. }
-                | SnapshotInstruction::ResolveFuture { .. } => {
-                    Some(scope.snapshot.facts.window_end())
-                }
-                _ => instruction.argument_slots().map(|(base, _)| base),
-            };
-            let covers =
-                frame_start.is_some_and(|start| copied.iter().any(|source| *source >= start));
-            if (writes && before_a_use) || (covers && (before_a_use || at_a_use)) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Whether what a register holds may be `block`.
-    fn may_be(&self, value: Held, block: BlockKey) -> bool {
-        let mut work = vec![value];
-        let mut followed = HashSet::new();
-        while let Some(value) = work.pop() {
-            match value {
-                Held::Block(held) if held == block => return true,
-                Held::Block(_) => {}
-                Held::Mixture(mixture) => {
-                    if followed.insert(mixture) {
-                        work.extend(&self.mixtures[mixture]);
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// The instructions of `block`'s home that read a register holding
-    /// it, or holding a block it is copied into there.
-    fn uses_in_home(&self, block: BlockKey) -> BTreeSet<usize> {
-        let (home, _) = block;
-        let scope = &self.scopes[home.index()];
-        let mut uses = BTreeSet::new();
-        let mut work = vec![block];
-        let mut seen = HashSet::from([block]);
-        while let Some(held_block) = work.pop() {
-            for (index, instruction) in scope.snapshot.instructions.iter().enumerate() {
-                let held = &scope.holdings[index];
-                for (register, used) in uses_of(instruction) {
-                    if held_in(held, register).is_some_and(|value| self.may_be(value, held_block)) {
-                        uses.insert(index);
-                        let made = (home, program_counter_u32(index));
-                        if used == Use::Copied && seen.insert(made) {
-                            work.push(made);
-                        }
-                    }
-                }
-            }
-        }
-        uses
     }
 
     /// The plan: the live scopes renumbered in order, their sites and
@@ -3049,47 +2913,6 @@ struct ScopeFacts {
     own_slot_base: Option<u32>,
     level: Option<u16>,
     block: Option<BlockKey>,
-}
-
-/// The instructions reachable from `starts`, never passing through
-/// `barrier`, where the block is made again.
-fn reach(instructions: &[SnapshotInstruction], starts: &[usize], barrier: usize) -> Vec<bool> {
-    let mut reached = vec![false; instructions.len()];
-    let mut work: Vec<usize> = starts.to_vec();
-    while let Some(index) = work.pop() {
-        if index == barrier || reached[index] {
-            continue;
-        }
-        reached[index] = true;
-        work.extend(successors(instructions, index));
-    }
-    reached
-}
-
-/// Each instruction's predecessors.
-fn predecessors(instructions: &[SnapshotInstruction]) -> Vec<Vec<usize>> {
-    let mut predecessors = vec![Vec::new(); instructions.len()];
-    for index in 0..instructions.len() {
-        for successor in successors(instructions, index) {
-            predecessors[successor].push(index);
-        }
-    }
-    predecessors
-}
-
-/// The instructions from which a way reaches one of `starts`, never
-/// passing through `barrier`.
-fn reach_backward(predecessors: &[Vec<usize>], starts: &[usize], barrier: usize) -> Vec<bool> {
-    let mut reached = vec![false; predecessors.len()];
-    let mut work: Vec<usize> = starts.to_vec();
-    while let Some(index) = work.pop() {
-        if index == barrier || reached[index] {
-            continue;
-        }
-        reached[index] = true;
-        work.extend(predecessors[index].iter().copied());
-    }
-    reached
 }
 
 #[cfg(test)]
@@ -4344,7 +4167,10 @@ mod tests {
             ^aBlock value
           )
           public go: captured = (
-            ^self apply: [captured] with: 7
+            | block written |
+            block:: [captured].
+            written:: 99.
+            ^self apply: block with: 7
           )
           public run = (
             ^self go: 5
@@ -4353,7 +4179,7 @@ mod tests {
     "};
 
     #[test]
-    fn a_block_whose_copied_source_is_written_while_it_lives_is_created() {
+    fn a_block_whose_copied_source_is_written_while_it_lives_is_eliminated() {
         let (mut interpreter, class) = run(COPIES);
         let mut tree = tree_of(&mut interpreter, &class, "go:", &Limits::STANDARD);
         let closure = closure_of(&tree.root);
@@ -4370,9 +4196,9 @@ mod tests {
         let [source] = copied[..] else {
             panic!("the block copies the parameter: {copied:?}");
         };
-        // The literal argument loaded after the block is made writes the
-        // copied source instead: an exit in `apply:with:` that
-        // materialized the block would read the literal there.
+        // `written:: 99` writes the copied source instead: the block has the
+        // value it captured of its own, for `value` and for an exit in
+        // `apply:with:` alike.
         let send = send_of(&tree.root, "apply:with:");
         let literal = (closure as usize + 1..send as usize)
             .find(|index| {
@@ -4381,7 +4207,7 @@ mod tests {
                     SnapshotInstruction::LoadLiteral { .. }
                 )
             })
-            .expect("the literal's load lies between the block and the send");
+            .expect("the assignment lies between the block and the send");
         if let SnapshotInstruction::LoadLiteral { destination, .. } =
             &mut tree.root.instructions[literal]
         {
@@ -4389,7 +4215,12 @@ mod tests {
         }
         let plan = plan(&tree, Speculation::Traps);
         inlined_at(&plan, ScopeId::ROOT, send);
-        assert_eq!(plan.blocks[&(ScopeId::ROOT, closure)], BlockPlan::Created);
+        let made = (ScopeId::ROOT, closure);
+        assert_eq!(plan.blocks[&made], BlockPlan::Eliminated(EliminatedId(0)));
+        let graph = crate::jit::optimizing::build::build_inlined(&tree, &plan, Speculation::Traps);
+        let captured = graph.captured_registers();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(graph.captured_from(captured.start), Some(source));
     }
 
     const SUPERS: &str = indoc! {"

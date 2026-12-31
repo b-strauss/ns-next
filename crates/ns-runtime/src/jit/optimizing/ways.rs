@@ -3,7 +3,7 @@
 //! variables").
 //!
 //! The program counter alone does not say it. A frame inlined into others keeps
-//! what they need, an eliminated block keeps what it copied and what it names,
+//! what they need, an eliminated block keeps what it captured and what it names,
 //! and a graph that keeps the ways of the body apart comes by one instruction
 //! more than once, on one way with registers a block shares, on another with
 //! none. So the tables that go by the instruction (`ByCounter`) are nobody's but
@@ -212,10 +212,11 @@ impl<'graph> FrameAt<'graph> {
     /// writes of every inlined scope of the chain, which no instruction reads.
     ///
     /// An argument of an inlined scope is its sender's slot, one word, and so
-    /// dead only where neither needs it. A register whose value a live
-    /// eliminated block copied, or that it names, is not dead, whatever its
-    /// home's instructions still read: the exit makes the closure from it, and a
-    /// block that runs keeps every value it captured
+    /// dead only where neither needs it. A register a live eliminated block
+    /// names is not dead, whatever its home's instructions still read, and of the
+    /// registers past the highest neither are those bound to what one captured
+    /// (`graph::CapturedValue`): the exit makes the closure from them, and a block
+    /// that runs keeps every value it captured
     /// (`r[runtime.memory.variable-lifetime]`). What a block that was made names
     /// is the block's (`FrameAt::shared`).
     ///
@@ -229,7 +230,7 @@ impl<'graph> FrameAt<'graph> {
             return SortedRanges::default();
         }
         // The eliminated blocks found live, and what their homes keep for them:
-        // each may hold another in a register it copied.
+        // each may have captured another.
         let mut live: Vec<EliminatedId> = Vec::new();
         loop {
             let mut found = chain_registers_at(&chain, &live);
@@ -247,6 +248,17 @@ impl<'graph> FrameAt<'graph> {
                     }
                 }
             }
+            let mut captured: Vec<u16> = Vec::new();
+            for made in chain.iter().flat_map(|each| &each.owner.makes) {
+                if live.contains(&made.block) {
+                    captured.extend(made.captured.iter().map(|captured| captured.register));
+                    for block in made.captured.iter().filter_map(|captured| captured.block) {
+                        if !live.contains(&block) {
+                            live.push(block);
+                        }
+                    }
+                }
+            }
             if live.len() > known {
                 continue;
             }
@@ -259,7 +271,9 @@ impl<'graph> FrameAt<'graph> {
                 limit = each.owner.offset;
             }
             let mut registers = found.ranges;
-            registers.push(chain[0].owner.top()..u16::MAX);
+            captured.sort_unstable();
+            let past_every_scope = chain[0].owner.top()..u16::MAX;
+            registers.extend(leftovers::ranges_without(&[past_every_scope], &captured));
             registers.extend(chain.iter().flat_map(|each| each.owner.exit_words()));
             return SortedRanges::from_ranges(registers);
         }
@@ -348,21 +362,13 @@ fn chain_registers_at(chain: &[StandsIn<'_>], live: &[EliminatedId]) -> ChainReg
             own = Cow::Owned(leftovers::ranges_beside(&own, named.iter().cloned()));
         }
         // A stretch that has ended takes its register from a block that names
-        // it, as it does in the interpreter's frame, though not the value a
-        // block copied.
+        // it, as it does in the interpreter's frame.
         if !tables.inlined_lifetimes.is_empty() {
             own = Cow::Owned(leftovers::with_ended_temporaries(
                 own.into_owned(),
                 &tables.inlined_lifetimes,
                 program_counter,
             ));
-        }
-        let mut kept: Vec<u16> = made()
-            .flat_map(|made| made.copied.iter().copied())
-            .collect();
-        if !kept.is_empty() {
-            kept.sort_unstable();
-            own = Cow::Owned(leftovers::ranges_without(&own, &kept));
         }
         let own = own.iter().map(|range| {
             range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)

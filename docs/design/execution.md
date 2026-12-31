@@ -13948,19 +13948,20 @@ take over 8 GiB to compile. So `Flat::of_plan` refuses a graph whose highest
 register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as the
 steps are laid out and before a pass over the graph keeps anything of a register
 (`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the body
-stays in baseline code. The highest register counts at every step, whatever
-scope the step lies in, the most there can be, asked before any is kept: a small
-method that inlines one callee of 60,000 locals is refused for the callee's. A
-unit took at most 40 bytes in the bodies measured, a float operation's among
-many live registers, so a compile holds at most about 320 MiB of them. The most
-any body of the suites and the benchmark programs comes to is 264,384, about a
-thirty-second of the limit. The plan is made before the steps are laid out, so
-that limit does not cover it. For each instruction it keeps the registers that
-hold a block made in the compile (`plan::Holding`), up to as many over the whole
-compile as the limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and eight more in
-the plan: a body with more is refused alike, before they are kept. A register
-that holds one of several blocks holds a mixture, which lists them where the
-ways to it meet and nowhere after.
+stays in baseline code. The registers of what eliminated blocks captured are
+numbered past every frame's and count with them. The highest register counts at
+every step, whatever scope the step lies in, the most there can be, asked before
+any is kept: a small method that inlines one callee of 60,000 locals is refused
+for the callee's. A unit took at most 40 bytes in the bodies measured, a float
+operation's among many live registers, so a compile holds at most about 320 MiB
+of them. The most any body of the suites and the benchmark programs comes to is
+264,384, about a thirty-second of the limit. The plan is made before the steps
+are laid out, so that limit does not cover it. For each instruction it keeps the
+registers that hold a block made in the compile (`plan::Holding`), up to as many
+over the whole compile as the limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and
+eight more in the plan: a body with more is refused alike, before they are kept.
+A register that holds one of several blocks holds a mixture, which lists them
+where the ways to it meet and nowhere after.
 
 **An internal failure refuses the copy in a release build** (decided with the
 user on 2026-12-08). A check the optimizing pipeline makes of itself -- the
@@ -14857,42 +14858,40 @@ exit wherever it would pop or return into an inlined scope.
 ### Blocks with their home
 
 A `value`-family send of a block the compile creates is inlined as the block's
-scope, its receiver and current class the home's, its copied values the home's
-source registers, an outer local a move of the reached home's register and its
-`^` the return of its first home that is no block; so customized, its own slots
-are read at the home's base. **A block that nothing lets escape is eliminated**
-(decided with the user on 2026-11-07): created in the compile, every use an
-inlined `value`-family send, a move, a copy into a block that is eliminated too,
-or an argument of a site every way of which inlines its callee. The escape
-analysis (`Planner::decide_blocks`, one pass over the instructions for all
-blocks together, which notes what each block hangs on, so that one dropped asks
-about those that hung on it alone) also refuses a block a nested block reaches
-by reference, one whose copied values' source registers may be written while it
-lives, one a register holds beside something else on some way -- so that where
-an eliminated block lies is a fact of every instruction -- and one whose body
-reaches past the compile (`reaches_past_the_compile`). Where a register holds a
-block is followed through a send as the leftover analysis follows it
-([compiler.md](compiler.md), "What a callee leaves"): the callee's frame covers
-what lies past the argument slots, while a slot keeps its argument, but for an
-initializer's invocation, whose slots it may cover too
-(`plan::Holding::transfer`). An assignment through a setter reads its value
-there past the send, so that `^keep:: [1]` lets the block escape though `keep:`
-is inlined, and a frame a debugger has keep every variable still needs the slot,
-whose block an exit then makes. A slot nothing needs past the send holds nothing
-there (`plan::dead_at`): the sends of a body share their slots, and one kept
-would gather every block any of them was passed, asked about at every
-instruction after them, so that a body handing on 800 blocks took minutes to
-plan. The analysis looks only at the ways the graph builds
+scope, its receiver and current class the home's, its copied values what it
+captured where it was made ("What an eliminated block captured" below), an outer
+local a move of the reached home's register and its `^` the return of its first
+home that is no block; so customized, its own slots are read at the home's base.
+**A block that nothing lets escape is eliminated** (decided with the user on
+2026-11-07): created in the compile, every use an inlined `value`-family send, a
+move, a copy into a block that is eliminated too, or an argument of a site every
+way of which inlines its callee. The escape analysis (`Planner::decide_blocks`,
+one pass over the instructions for all blocks together, which notes what each
+block hangs on, so that one dropped asks about those that hung on it alone) also
+refuses a block a nested block reaches by reference, one a register holds beside
+something else on some way -- so that where an eliminated block lies is a fact
+of every instruction -- and one whose body reaches past the compile
+(`reaches_past_the_compile`). Where a register holds a block is followed through
+a send as the leftover analysis follows it ([compiler.md](compiler.md), "What a
+callee leaves"): the callee's frame covers what lies past the argument slots,
+while a slot keeps its argument, but for an initializer's invocation, whose
+slots it may cover too (`plan::Holding::transfer`). An assignment through a
+setter reads its value there past the send, so that `^keep:: [1]` lets the block
+escape though `keep:` is inlined, and a frame a debugger has keep every variable
+still needs the slot, whose block an exit then makes. A slot nothing needs past
+the send holds nothing there (`plan::dead_at`): the sends of a body share their
+slots, and one kept would gather every block any of them was passed, asked about
+at every instruction after them, so that a body handing on 800 blocks took
+minutes to plan. The analysis looks only at the ways the graph builds
 (`build::compiled_ways`): a way the feedback says never ran ends in a trap, and
 a use there lets nothing escape -- the trap's exit makes the block -- as C2
 reallocates an object that escapes only through an uncommon trap; so a block
 handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is eliminated,
 their ways for a receiver that is not what they expect being traps. Nor does the
-plan inline anything at a send that only ways past a trap lead
-to (`plan::Planner::gather`), though that send may have run: one no cache
-records, a `super` send a slot handler answers, reads as never run, and the
-sends after it as run. The trap may be an inlined callee's as well as the body's
-own.
+plan inline anything at a send that only ways past a trap lead to
+(`plan::Planner::gather`), though that send may have run: one no cache records,
+a `super` send a slot handler answers, reads as never run, and the sends after
+it as run. The trap may be an inlined callee's as well as the body's own.
 
 **The plan stops where a callee it inlines never comes back.** A callee none of
 whose returns the graph builds, and none of whose blocks holds a `^`, ends in a
@@ -14914,6 +14913,27 @@ constant's application is. The program sees nothing of one, since the plan and
 the graph's builder read the same ways of the sender, a block's `MakeClosure`
 among them, and the copy's dependencies and metadata name only the scopes laid
 out; it costs the compile the room it is planned in.
+
+**What an eliminated block captured is a value of its own.** A closure keeps
+what its variables held where it was made. An eliminated block has no closure to
+keep it, and the register it was copied from may be written while the block
+lives. The compiler writes none so, since a variable written past its capture
+lies in a vector ("Closure conversion"), but an image's code may. So the making
+copies each captured value into a register past every one a frame of the compile
+has (`graph::CapturedValue`): one more name for the same value, which the
+allocation gives a machine register, a slot or a word of the raw area as it does
+any other, and which costs no instruction where nothing separates the two. The
+block's scope reads these registers at its entry, and the description of a point
+where the block is live names their places for the exit that makes it. No frame
+holds such a register, no exit writes one, and past the block it is dead. One
+register for each captured value of a block is enough: the making stands before
+every point at which a register certainly holds the block, and what a loop's
+last turn made is at the head a mixture, so that no two of one making live at
+once. In a graph whose ways lie apart each way's making binds the same register
+to its own value. A compile has as many of them as its eliminated blocks capture
+values, and they count among its registers ("The registers and steps of a
+compile"). The verifier holds each to what the home's register is bound to at
+the making (`VerifyError::CapturedElsewhere`).
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's
@@ -15008,7 +15028,7 @@ named is the rule of the collector's pre-pass
 tagged word of the frame, a word of its raw area, a constant, a machine
 register, a float register, or a block the compile eliminated, which the point
 lists with its body, its home and, for each value it copied, the home's register
-it was copied from and its place (`VirtualObject`). A register's place is where
+it was copied from and the place of the value it captured (`VirtualObject`). A register's place is where
 its value lies ("The allocation and the slots"): its slot, for an argument the
 word the caller left it in, a constant, for a register blocks share its own
 word, and where the frame's instruction runs again also a machine register. The
@@ -15024,10 +15044,11 @@ forward and a move take them for the frame's, a marking leaves them to the
 closures it marks, and an exit writes them back as they lie. The point says that
 the frame is marked to retain its registers (`ScopeDescription::retains`). A
 block the code eliminated is no reader of a word. While it is live its home
-needs what it copied and what it names among the registers it lists with a place
-(`graph::MadeBlock::named`), and an exit that finds it live makes it, from which
-moment the closure keeps them. Once nothing needs the block, nothing is kept for
-it. An inlined scope lists none for a block: the code makes none of its blocks.
+needs what it names among the registers it lists with a place
+(`graph::MadeBlock::named`), what it captured has places of the block's own, and
+an exit that finds it live makes it, from which moment the closure keeps them.
+Once nothing needs the block, nothing is kept for it. An inlined scope lists
+none for a block: the code makes none of its blocks.
 
 `Descriptions::tagged_slots` answers which words of the frame are tagged there,
 a bit a word from register 0: every tagged word a place names, and of the header

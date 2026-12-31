@@ -35,6 +35,9 @@ pub(crate) enum VerifyError {
     /// The phi defining `value` in `block` has not one input per
     /// predecessor.
     PhiInputs { block: BlockId, value: ValueId },
+    /// What an eliminated block captures is not what its home's `register`
+    /// holds where the block is made.
+    CapturedElsewhere { register: u16 },
     /// `register`, which a description may name at the top of `block`, is
     /// bound to one value there and to another on a way in, or a way brings a
     /// phi of it other than what the register holds on that way: the compile

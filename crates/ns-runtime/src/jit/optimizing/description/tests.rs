@@ -662,12 +662,12 @@ const CAPTURES: &str = indoc! {"
     )
 "};
 
-/// `apply:` inlined, and the block it is handed, which is never made:
-/// while the block runs, its home keeps `offset`, which no instruction of
-/// the home reads any more, and the block is an object over that register.
+/// `apply:` inlined, and the block it is handed, which is never made: while the
+/// block runs, it is an object over the value it captured, whose place its home
+/// lists no more, since no instruction of the home reads `offset` again.
 // spec: vm.machine.eliminated-block-made-once
 #[test]
-fn a_running_block_s_captured_values_are_listed_at_its_home() {
+fn a_running_block_s_captured_values_are_listed_with_it_alone() {
     let tree = crate::jit::optimizing::tree_of_run(CAPTURES, "run");
     let optimized = compiled(&tree, Abi::host(), Speculation::Traps).expect("compiles");
     assert_eq!(optimized.eliminated.len(), 2);
@@ -714,12 +714,8 @@ fn a_running_block_s_captured_values_are_listed_at_its_home() {
             leftovers::holds(dead, captured),
             "the home reads it no more: {dead:?}"
         );
-        let (_, place) = at_home
-            .registers
-            .iter()
-            .find(|(register, _)| *register == captured)
-            .expect("the captured value is listed");
-        assert_eq!((captured, *place), copied[0]);
+        assert!((at_home.registers.iter()).all(|(register, _)| *register != captured));
+        assert_eq!(copied[0].0, captured);
         found += 1;
     }
     assert!(found > 0, "no point inside the block");

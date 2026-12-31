@@ -169,6 +169,9 @@ pub(crate) struct Graph {
     /// Each conversion a word stands for, for the verifier alone, so listed
     /// only in a build with debug assertions.
     pub(crate) float_claims: Vec<FloatClaim>,
+    /// What each register an eliminated block's captured value is bound to
+    /// (`CapturedValue`) is of, by its number from the first.
+    captures: Vec<Capture>,
     /// Where the words of the copy's frame the allocation gives to values
     /// begin: past the arguments, the return address and the receiver
     /// (`lay_out`). 0 for a graph made by hand, whose frame nobody describes.
@@ -180,6 +183,14 @@ pub(crate) struct Graph {
     pub(crate) fixed: FixedWords,
     /// Where the current class of the body's own scope is (`lay_out`).
     pub(crate) own_class: OwnClass,
+}
+
+/// Whose value a register of `Graph::captures` is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Capture {
+    captured: CapturedValue,
+    /// The physical register of the home it was copied from.
+    source: u16,
 }
 
 /// Where the current class of a frame's own body is found while optimized code
@@ -316,12 +327,26 @@ pub(crate) struct MadeBlock {
     pub(crate) code_id: CodeId,
     /// The home's registers whose values it copies.
     pub(crate) copied: Box<[u16]>,
+    /// The value each held where the block was made.
+    pub(crate) captured: Box<[CapturedValue]>,
     /// Whether it names registers of frames by reference, so that its
     /// home's `retains_registers` flag is set where an exit makes it.
     pub(crate) retains: bool,
     /// Which of its home's, itself or through a block inside it: what the
     /// home keeps while the block is live, as a closure of it would.
     pub(crate) named: Arc<SortedRanges>,
+}
+
+/// A value an eliminated block copied, as the closure would keep it: the home's
+/// register may be written while the block lives, so that the value is bound to
+/// a register of its own, past every one a frame of the compile has. No frame
+/// holds the register, no exit writes it, and a description names it alone where
+/// it names the block (`FrameAt::unneeded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CapturedValue {
+    pub(crate) register: u16,
+    /// The eliminated block the value is, if it is one.
+    pub(crate) block: Option<EliminatedId>,
 }
 
 /// How an inlined scope's current class is found: `steps` superclass
@@ -1629,6 +1654,7 @@ impl Graph {
             float_candidates: true,
             float_words: BTreeMap::new(),
             float_claims: Vec::new(),
+            captures: Vec::new(),
             raw_start: 0,
             rebuilt: 0,
             fixed: FixedWords::default(),
@@ -1636,6 +1662,32 @@ impl Graph {
         };
         graph.find_phi_kinds();
         graph
+    }
+
+    /// The registers bound to what eliminated blocks captured.
+    pub(crate) fn captured_registers(&self) -> Range<u16> {
+        match (self.captures.first(), self.captures.last()) {
+            (Some(first), Some(last)) => first.captured.register..last.captured.register + 1,
+            _ => 0..0,
+        }
+    }
+
+    fn capture_of(&self, register: u16) -> Option<Capture> {
+        let first = self.captures.first()?.captured.register;
+        let position = register.checked_sub(first)?;
+        self.captures.get(usize::from(position)).copied()
+    }
+
+    /// The eliminated block that `register`, one of `captured_registers`, is
+    /// bound to, if its value is one.
+    pub(crate) fn captured_block(&self, register: u16) -> Option<EliminatedId> {
+        self.capture_of(register)?.captured.block
+    }
+
+    /// The home's physical register whose value `register` is bound to, for one
+    /// of `captured_registers`.
+    pub(crate) fn captured_from(&self, register: u16) -> Option<u16> {
+        Some(self.capture_of(register)?.source)
     }
 
     /// The words of the interpreter's header the frame holds while the code
@@ -1764,6 +1816,16 @@ impl Graph {
     /// `from_blocks`, its blocks belonging to `scopes`.
     pub(crate) fn with_scopes(blocks: Vec<Block>, scopes: Vec<GraphScope>) -> Graph {
         let mut graph = Graph::from_blocks(blocks);
+        graph.captures = (scopes.iter())
+            .flat_map(|scope| scope.makes.iter().map(move |made| (scope.offset, made)))
+            .flat_map(|(offset, made)| {
+                (made.captured.iter().zip(&made.copied)).map(move |(captured, source)| Capture {
+                    captured: *captured,
+                    source: offset.checked_add(*source).expect(FRAME_BOUND),
+                })
+            })
+            .collect();
+        (graph.captures).sort_unstable_by_key(|capture| capture.captured.register);
         graph.scopes = scopes;
         graph
     }

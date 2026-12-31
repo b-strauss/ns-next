@@ -79,8 +79,7 @@ pub(crate) enum ResultKind {
 pub(crate) enum VirtualObject {
     /// The block of the body `code_id` whose `MakeClosure` the scope `home`
     /// runs, over the values at `copied`, each with the register of `home`
-    /// it was copied from, which keeps the value while the block is not
-    /// made.
+    /// it was copied from, which may hold another by now.
     Block {
         code_id: CodeId,
         home: u16,

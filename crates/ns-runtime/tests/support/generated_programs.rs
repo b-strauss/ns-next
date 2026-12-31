@@ -289,6 +289,18 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         (self mostly: j# of: 33) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT]].
       self noteFloat: f#.",
     ),
+    // Nothing makes the block of a turn, and the loop computes on with the
+    // variable whose value it captured, which another block may name.
+    construct(
+        "a block that a loop's turn evaluates at its end",
+        3,
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
+        | w# = f# * 0.5. t# = [:x# | x# + w#]. |
+        j#:: j# + 1. f#:: w# + 0.25.
+        (self mostly: j# of: 33) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT].
+        f#:: (t# value: f#) * 0.5].
+      self noteFloat: f#.",
+    ),
     construct(
         "no Boolean after many, in a loop in a loop",
         3,

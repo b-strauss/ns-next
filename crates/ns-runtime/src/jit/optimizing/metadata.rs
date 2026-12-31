@@ -67,6 +67,10 @@ pub(crate) struct InterruptPoint {
     /// Where the innermost of them stands (`liveness::point_of`).
     pub(crate) stands_at: StandingPlace,
     pub(crate) scopes: Vec<ScopeAtPoint>,
+    /// Where each value is that an eliminated block live there captured, by the
+    /// register it is bound to (`graph::CapturedValue`), ascending: no scope's,
+    /// and written by no exit but into the closure it makes.
+    pub(crate) captured: Vec<(u16, Location)>,
 }
 
 impl InterruptPoint {
@@ -192,9 +196,19 @@ fn point_at(
         end = owner.offset;
         resumes = Resumes::Deliver;
     }
+    let captured = (unnamed.outside(graph.captured_registers()))
+        .map(|register| {
+            let location = match graph.captured_block(register) {
+                Some(block) => Location::EliminatedBlock(block),
+                None => places(register),
+            };
+            (register, location)
+        })
+        .collect();
     InterruptPoint {
         stands_at,
         scopes: chain,
+        captured,
     }
 }
 
@@ -320,17 +334,16 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
         })
         .collect();
     scopes.reverse();
-    // A block may hold another among the values it copied, which is
-    // numbered as it is found.
+    // A block may have captured another, which is numbered as it is found.
     let mut made = Vec::new();
     while let Some(block) = objects.get(made.len()).copied() {
-        let (home, stopped, made_block) = point
+        let (home, made_block) = point
             .scopes
             .iter()
             .find_map(|stopped| {
                 let makes = &graph.scope(stopped.scope).makes;
                 let made_block = makes.iter().find(|made| made.block == block)?;
-                Some((stopped.scope, stopped, made_block))
+                Some((stopped.scope, made_block))
             })
             .expect("internal: a live eliminated block's home stands at the point");
         if made_block.retains {
@@ -342,13 +355,11 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
         made.push(VirtualObject::Block {
             code_id: made_block.code_id,
             home: scope_number(home),
-            copied: made_block
-                .copied
-                .iter()
-                .map(|register| {
-                    let place = place_of(located(stopped, *register), &mut |block| {
-                        numbered(&mut objects, block)
-                    });
+            copied: (made_block.copied.iter().zip(&made_block.captured))
+                .map(|(register, captured)| {
+                    let location = captured_at(point, captured.register)
+                        .expect("internal: the metadata names what a live block captured");
+                    let place = place_of(location, &mut |block| numbered(&mut objects, block));
                     (*register, place)
                 })
                 .collect(),
@@ -369,6 +380,14 @@ fn located(stopped: &ScopeAtPoint, register: u16) -> Location {
         .binary_search_by_key(&register, |(listed, _)| *listed)
         .expect("internal: the metadata names every register the frame needs");
     stopped.locations[index].1
+}
+
+/// Where `point` finds the captured value bound to `register`.
+fn captured_at(point: &InterruptPoint, register: u16) -> Option<Location> {
+    let index = (point.captured)
+        .binary_search_by_key(&register, |(listed, _)| *listed)
+        .ok()?;
+    Some(point.captured[index].1)
 }
 
 fn scope_number(scope: ScopeId) -> u16 {
@@ -831,6 +850,20 @@ fn replay(
                 for operand in node.uses() {
                     in_register(&replay, allocation, operand, use_position)?;
                 }
+            }
+            // Unless a register blocks share, whose word says it, the register
+            // it is copied from is bound to what the block captures.
+            if let Node::Copy {
+                destination_register,
+                source,
+            } = node
+                && let Some(from) = graph.captured_from(*destination_register)
+                && !(replay.interpreter[usize::from(from)])
+                    .map_or(replay.shared.contains(from), |bound| {
+                        replay.is_read_as(bound, *source)
+                    })
+            {
+                return Err(VerifyError::CapturedElsewhere { register: from });
             }
             if let Node::FrameRead { register, .. } = node
                 && !replay.reads_own_word(*register)
@@ -2004,6 +2037,26 @@ fn interrupt(
         end = owner.offset;
         resumes = Resumes::Deliver;
     }
+    let named = unnamed.outside(graph.captured_registers());
+    if !(described.captured.iter())
+        .map(|(register, _)| *register)
+        .eq(named)
+    {
+        return Err(disagrees);
+    }
+    for (register, location) in &described.captured {
+        let held = graph.captured_block(*register);
+        let found = match location {
+            Location::EliminatedBlock(block) => held == Some(*block),
+            location => held.is_none() && stopped.holds_register(*location, *register),
+        };
+        if !found {
+            return Err(VerifyError::Unplaced {
+                register: *register,
+                program_counter,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -2015,8 +2068,7 @@ struct Needs<'point> {
     described: &'point InterruptPoint,
     evidence: &'point [&'point BodyEvidence],
     in_send: bool,
-    /// The eliminated blocks the frame needs, whose homes keep what they
-    /// copied and what they name.
+    /// The eliminated blocks the frame needs, whose homes keep what they name.
     live: Vec<EliminatedId>,
 }
 
@@ -2038,8 +2090,16 @@ impl<'point> Needs<'point> {
                 .filter_map(|here| graph.scope(here.scope).block)
                 .collect(),
         };
-        // A block may be kept only by what another copied.
+        // A block may be kept only by another that captured it.
         loop {
+            let captured = (described.scopes.iter())
+                .flat_map(|here| &graph.scope(here.scope).makes)
+                .filter(|made| needs.live.contains(&made.block))
+                .flat_map(|made| &made.captured)
+                .filter_map(|captured| match captured_at(described, captured.register) {
+                    Some(Location::EliminatedBlock(block)) => Some(block),
+                    _ => None,
+                });
             let found: Vec<EliminatedId> = described
                 .scopes
                 .iter()
@@ -2051,6 +2111,7 @@ impl<'point> Needs<'point> {
                 })
                 .filter(|(depth, _, register)| needs.keeps(*depth, *register))
                 .filter_map(|(_, here, register)| eliminated_in(here, register))
+                .chain(captured)
                 .filter(|block| !needs.live.contains(block))
                 .collect();
             if found.is_empty() {
@@ -2069,9 +2130,8 @@ impl<'point> Needs<'point> {
         let for_a_block = (owner.makes.iter())
             .filter(|made| self.live.contains(&made.block))
             .any(|made| {
-                made.copied.contains(&register)
-                    || made.named.iter().any(|named| named.contains(&register))
-                        && !evidence.has_ended(here.program_counter, register)
+                made.named.iter().any(|named| named.contains(&register))
+                    && !evidence.has_ended(here.program_counter, register)
             });
         for_a_block
             || evidence.keeps(here.program_counter, depth > 0 || self.in_send, register)
@@ -2275,7 +2335,7 @@ fn tagged_reached(point: &Point, places: &[DescribedPlace]) -> Vec<FrameSlot> {
 }
 
 /// Whether `object` is a block a scope of the point `described` makes,
-/// over places that hold what it copied.
+/// over places that hold what it captured.
 fn describes_its_block(
     stopped: &Replay<'_>,
     (point, way): (&Point, Way),
@@ -2293,19 +2353,16 @@ fn describes_its_block(
             let made = makes
                 .iter()
                 .find(|made| is_block(graph, object, made.block))?;
-            Some((here, made))
+            Some(made)
         });
-    found.is_some_and(|(here, made)| {
+    found.is_some_and(|made| {
         copied.len() == made.copied.len()
-            && made
-                .copied
-                .iter()
-                .zip(copied)
-                .all(|(register, (named, place))| {
-                    let block = eliminated_in(here, *register);
-                    let physical = here.offset + register;
-                    named == register && holds(stopped, point, (*place, way), (physical, block))
-                })
+            && (made.copied.iter().zip(&made.captured).zip(copied)).all(
+                |((register, captured), (named, place))| {
+                    let held = (captured.register, captured.block);
+                    named == register && holds(stopped, point, (*place, way), held)
+                },
+            )
     })
 }
 
