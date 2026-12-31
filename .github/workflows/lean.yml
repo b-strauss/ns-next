@@ -208,7 +208,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: ${{ steps.extent.outputs.group != 'lean-sources' }}
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.150
 
       - name: Build the tasks
         run: cargo build --package xtask

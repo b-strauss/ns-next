@@ -1,11 +1,22 @@
 [package]
 name = "test-guard"
 version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
 description = "Runs one test for cargo-nextest and ends it, with everything it started, once nextest is gone"
 publish = false
 
-[lints]
-workspace = true
+# A workspace of its own: every job that runs tests builds it, those from an
+# archive too, and as a member of the repository's it would first resolve that
+# one, for which cargo fetches the index and a git dependency. The lints are the
+# ones of the repository's `Cargo.toml` that a program without `unsafe` meets.
+[workspace]
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+cloned_instead_of_copied = "warn"
+trivially_copy_pass_by_ref = "warn"
+min_ident_chars = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"

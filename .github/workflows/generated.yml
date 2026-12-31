@@ -102,7 +102,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: ${{ inputs.group == 'generated-release' }}
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.150
       - name: Build the tasks
         if: ${{ inputs.group == 'generated-release' }}
         run: cargo build --package xtask

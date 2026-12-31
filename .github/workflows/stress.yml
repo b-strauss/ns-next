@@ -431,7 +431,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.150
       - name: Clear the tests' scratch directory
         run: rm -rf target/tmp
       - name: Restore the shipped code

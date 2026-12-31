@@ -89,7 +89,7 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.150
 
       # The tests' scratch directory comes back from the cache pruned to
       # half-written state, which a test must never inherit.

@@ -68,7 +68,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask grammar-blocks
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
-  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
+  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the lint and the tests of the test guard, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
   commit-full          the commit group with nothing left out, as the CI runs it on Linux x64
   commit-platform      the commit-full group without what cannot differ on this platform, as the CI runs it on every other: formatting, the specification's book, the issue files, the corpus parse, the tests of ns-syntax and ns-analyzer's integration tests listed as reaching nothing the reach record knows, and on Linux on AArch64 the plugin's tests that read no machine code
   commit-full-front-end, commit-full-runtime
@@ -516,11 +516,47 @@ fn shipped_code_step() -> Step {
     )
 }
 
+/// The steps of `xtask/test-guard`, through which nextest runs every test: a
+/// workspace of its own, so no other step lints or tests it. Its tests run
+/// natively, as the guard does whatever target a run's tests are built for, and
+/// outside nextest, one of which they kill.
+fn guard_steps() -> [Step; 2] {
+    let step = |label, before: &[&str], after: &[&str]| {
+        let own = [
+            "--offline",
+            "--manifest-path",
+            "xtask/test-guard/Cargo.toml",
+            "--target-dir",
+            "target/test-guard",
+        ];
+        Step::cargo(label, &[before, &own, after].concat())
+    };
+    [
+        step(
+            archive::GUARD_STEPS[0],
+            &["clippy"],
+            &["--all-targets", "--", "-D", "warnings"],
+        ),
+        step(archive::GUARD_STEPS[1], &["test"], &[]),
+    ]
+}
+
 /// The commit gate's parts: what `commit` and `commit-full` share, around
 /// the three in which they differ.
 fn commit_gate(suite: Part, corpus_parse: Part, plugin: Part) -> Vec<Part> {
+    let [guard_lint, guard_tests] = guard_steps();
     vec![
-        Part::Steps(vec![Step::cargo("format", &["fmt", "--all"])]),
+        // The guard's files are no member's, so they are named.
+        Part::Steps(vec![Step::cargo(
+            "format",
+            &[
+                "fmt",
+                "--all",
+                "--",
+                "xtask/test-guard/src/main.rs",
+                "xtask/test-guard/tests/guard.rs",
+            ],
+        )]),
         Part::ShippedCode,
         Part::Steps(vec![Step::cargo(
             "lint",
@@ -552,6 +588,8 @@ fn commit_gate(suite: Part, corpus_parse: Part, plugin: Part) -> Vec<Part> {
             "doctests",
             &["test", "--workspace", "--doc"],
         )]),
+        Part::Steps(vec![guard_lint]),
+        Part::Steps(vec![guard_tests]),
         Part::Spec,
         Part::Issues,
         corpus_parse,
@@ -3065,6 +3103,42 @@ jobs:
         crate::checkout::text(repository_root().join(".github/workflows").join(name))
     }
 
+    /// The CI installs the nextest the gates' image has, named wherever it is: what
+    /// starts a test through the guard is experimental there, and another version
+    /// may refuse the settings, in every job at once.
+    #[test]
+    fn every_job_installs_the_nextest_of_the_image() {
+        let root = repository_root();
+        let image = crate::checkout::text(root.join("xtask/docker/Dockerfile"));
+        let version = image
+            .lines()
+            .find_map(|line| line.strip_prefix("ARG NEXTEST_VERSION="))
+            .expect("the image names its nextest");
+        let installed = format!("cargo-nextest@{version}");
+        let mut files = vec![root.join(".github/actions/from-archive/action.yml")];
+        let workflows = std::fs::read_dir(root.join(".github/workflows")).expect("workflows");
+        files.extend(workflows.map(|entry| entry.expect("a workflow").path()));
+        let mut found = 0;
+        for file in files {
+            let text = crate::checkout::text(&file);
+            for line in text.lines().map(str::trim) {
+                let tools = line
+                    .strip_prefix("tool: ")
+                    .or_else(|| line.strip_prefix("tools: "));
+                let nextest = tools
+                    .into_iter()
+                    .flat_map(|tools| tools.split(','))
+                    .map(str::trim)
+                    .filter(|tool| tool.starts_with("cargo-nextest"));
+                for tool in nextest {
+                    assert_eq!(tool, installed, "{}", file.display());
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 0, "no job installs nextest");
+    }
+
     /// The two halves of a gate together are the gate, and share nothing but the
     /// shipped code each builds against: every step runs in one of them, as it
     /// would in the whole, and is named left out in the other, and the suite's
@@ -3772,7 +3846,7 @@ jobs:
     fn the_commit_group_builds_the_specification() {
         let labels = labels_of(&group("commit").expect("a group")).join(",");
         assert!(
-            labels.contains("doctests,spec book,issues,corpus parse"),
+            labels.contains("doctests,guard lint,guard tests,spec book,issues,corpus parse"),
             "{labels}"
         );
     }

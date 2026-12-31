@@ -104,7 +104,7 @@ fn watch(test: u32) {
 
 #[cfg(windows)]
 mod waiting {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Read};
     use std::process::{Child, Command, Stdio};
     use std::sync::{Mutex, PoisonError};
 
@@ -114,27 +114,72 @@ mod waiting {
     enum Waiter {
         None,
         Runs(Child),
+        /// The parent is gone, and it ends what the test left.
+        Ends(Child),
         Over,
     }
 
     static WAITER: Mutex<Waiter> = Mutex::new(Waiter::None);
 
-    /// Waits for the end of this process's parent. `false` where that could not
-    /// be waited for.
+    /// Waits for the parent of the process `OWN`, says so, then ends what the test
+    /// left.
+    ///
+    /// A process that started after `OWN` has only taken the parent's id. A program
+    /// whose own parent ended hangs from no process any more that leads to the test,
+    /// but it stays in the job nextest made for `OWN`, whose members the system
+    /// lists to a process in it, the PowerShell itself. A job with a process in it
+    /// that is older than `OWN` is another, which holds what is not the test's, and
+    /// nothing is ended by it. The pause lets the guard read the line before the
+    /// first process ends, the console's own host is left to end with the last.
+    const SCRIPT: &str = r#"
+        $ErrorActionPreference = 'Stop'
+        $own = Get-Process -Id OWN
+        $id = (Get-CimInstance Win32_Process -Filter 'ProcessId=OWN').ParentProcessId
+        $parent = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($parent -and $parent.StartTime -gt $own.StartTime) { $parent = $null }
+        function Get-Member {
+            $list = New-Object IntPtr[] 4096
+            $size = $list.Length * [IntPtr]::Size
+            # 3: JobObjectBasicProcessIdList, two counts of 32 bits and the ids.
+            $null = $job::QueryInformationJobObject([IntPtr]::Zero, 3, $list, $size, [IntPtr]::Zero)
+            $count = [int]($list[0].ToInt64() -shr 32)
+            if ($count) {
+                $list[1..$count] | ForEach-Object {
+                    Get-Process -Id $_.ToInt64() -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        $jobs = $false
+        try {
+            $job = Add-Type -PassThru -Namespace TestGuard -Name Job -MemberDefinition '
+                [DllImport("kernel32.dll")] public static extern bool QueryInformationJobObject(
+                    IntPtr job, int kind, [Out] IntPtr[] list, int size, IntPtr needed);'
+            $members = @(Get-Member)
+            $older = @($members | Where-Object { $_.StartTime -lt $own.StartTime })
+            $jobs = $members.Id -contains OWN -and -not $older
+        } catch { }
+        if ($parent) { $parent.WaitForExit() }
+        [Console]::Out.WriteLine('gone')
+        Start-Sleep -Milliseconds 200
+        for ($round = 0; $jobs -and $round -lt 10; $round++) {
+            $left = @(Get-Member | Where-Object {
+                $_.Id -ne $PID -and $_.Id -ne OWN -and $_.ProcessName -ne 'conhost'
+            })
+            if (-not $left) { break }
+            $left | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+    "#;
+
+    fn waiter() -> std::sync::MutexGuard<'static, Waiter> {
+        WAITER.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the end of this process's parent, and then ends what is left in
+    /// the test's job. `false` where the parent could not be waited for.
     pub(super) fn for_the_parent() -> bool {
-        let own = std::process::id();
-        // A process that started after this one has only taken the parent's id.
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'
-            $own = Get-Process -Id {own}
-            $id = (Get-CimInstance Win32_Process -Filter 'ProcessId={own}').ParentProcessId
-            $parent = Get-Process -Id $id -ErrorAction SilentlyContinue
-            if ($parent -and $parent.StartTime -le $own.StartTime) {{ $parent.WaitForExit() }}
-            'ended'"
-        );
-        let mut said = String::new();
+        let script = SCRIPT.replace("OWN", &std::process::id().to_string());
         let output = {
-            let mut waiter = WAITER.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut waiter = waiter();
             if matches!(*waiter, Waiter::Over) {
                 return false;
             }
@@ -151,16 +196,39 @@ mod waiting {
             *waiter = Waiter::Runs(started);
             output
         };
-        output.is_some_and(|mut output| output.read_to_string(&mut said).is_ok())
-            && said.starts_with("ended")
+        let Some(output) = output else {
+            return false;
+        };
+        let mut output = BufReader::new(output);
+        let mut said = String::new();
+        if output.read_line(&mut said).is_err() || !said.starts_with("gone") {
+            return false;
+        }
+        {
+            let mut waiter = waiter();
+            *waiter = match std::mem::replace(&mut *waiter, Waiter::Over) {
+                Waiter::Runs(child) => Waiter::Ends(child),
+                other => other,
+            };
+        }
+        // It closes its output as it ends.
+        let _ = output.read_to_string(&mut said);
+        true
     }
 
-    /// Ends the waiting: the test is over.
+    /// Ends the waiting, since the test is over; what is ending the rest of it is
+    /// let finish.
     pub(super) fn end() {
-        let mut waiter = WAITER.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Waiter::Runs(mut child) = std::mem::replace(&mut *waiter, Waiter::Over) {
-            let _ = child.kill();
-            let _ = child.wait();
+        let ended = std::mem::replace(&mut *waiter(), Waiter::Over);
+        match ended {
+            Waiter::Runs(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Waiter::Ends(mut child) => {
+                let _ = child.wait();
+            }
+            Waiter::None | Waiter::Over => {}
         }
     }
 }

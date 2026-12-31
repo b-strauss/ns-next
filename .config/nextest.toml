@@ -49,12 +49,18 @@
 # long, but nothing else would end one whose nextest was killed. A run builds
 # it first, up to date in a fraction of a second, natively and in a directory
 # of its own, so that a run for another target, one from an archive and a bare
-# `cargo nextest run` have it alike. nextest calls both kinds of script
-# experimental.
+# `cargo nextest run` have it alike. The guard is a workspace of its own and
+# depends on nothing, so that its build asks the network for nothing.
+#
+# nextest calls both kinds of script experimental, so a later version may take
+# them otherwise and refuse this file: the CI and the gates' image install one
+# version, the same (`xtask/docker/Dockerfile`, `NEXTEST_VERSION`), and an older
+# one than the least that was tried with them is refused by name.
+nextest-version = "0.9.146"
 experimental = ["setup-scripts", "wrapper-scripts"]
 
 [scripts.setup.build-test-guard]
-command = "cargo build --quiet --package test-guard --target-dir target/test-guard"
+command = "cargo build --quiet --offline --manifest-path xtask/test-guard/Cargo.toml --target-dir target/test-guard"
 
 [scripts.wrapper.test-guard]
 command = { command-line = "target/test-guard/debug/test-guard", relative-to = "workspace-root" }

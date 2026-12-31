@@ -1,5 +1,7 @@
 //! What a run relies on: a test ends with its nextest, and is otherwise what it
-//! is without the guard.
+//! is without the guard. They run natively only, as the guard does whatever
+//! target a run's tests are built for: `cargo xtask gates commit`, the step
+//! "guard tests". `cargo-nextest` has to be on the `PATH`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,9 @@ const GUARD: &str = env!("CARGO_BIN_EXE_test-guard");
 
 /// Names the directory of the marks the processes below hold.
 const MARKS: &str = "TEST_GUARD_MARKS";
+
+/// Names the mark `hangs` holds.
+const MARK: &str = "TEST_GUARD_MARK";
 
 /// How long a wait may take on a busy machine; none is this long otherwise.
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -60,25 +65,37 @@ fn wait_until(what: &str, reached: impl Fn() -> bool) {
     }
 }
 
-#[test]
-#[ignore = "a part of the tests below"]
-fn stands_for_nextest() {
-    let _ = guarded("hangs_with_a_child").status();
+/// The process of the role `hangs` that holds `mark`.
+fn hanging(mark: &str) -> Command {
+    let [program, arguments @ ..] = role("hangs");
+    let mut command = Command::new(program);
+    command.args(arguments).env(MARK, mark);
+    command
 }
 
 #[test]
 #[ignore = "a part of the tests below"]
-fn hangs_with_a_child() {
+fn hangs_with_children() {
     let _held = mark("test");
-    let [program, arguments @ ..] = role("hangs");
-    let _ = Command::new(program).args(arguments).status();
+    let [program, arguments @ ..] = role("leaves_an_orphan");
+    let left = Command::new(program).args(arguments).status();
+    assert!(left.expect("started").success());
+    let _ = hanging("child").status();
     thread::sleep(PATIENCE * 4);
 }
 
 #[test]
 #[ignore = "a part of the tests below"]
+fn leaves_an_orphan() {
+    // Never waited for: it is to outlive this process.
+    #[expect(clippy::zombie_processes, reason = "an orphan is what is asked for")]
+    let _ = hanging("orphan").spawn().expect("started");
+}
+
+#[test]
+#[ignore = "a part of the tests below"]
 fn hangs() {
-    let _held = mark("child");
+    let _held = mark(&std::env::var(MARK).expect("its parent names it"));
     thread::sleep(PATIENCE * 4);
 }
 
@@ -96,30 +113,63 @@ fn aborts() {
     std::process::abort();
 }
 
-/// A nextest killed alone leaves nothing of a test that hangs, nor of what the
-/// test started.
-#[test]
-fn a_test_that_hangs_ends_with_its_nextest() {
-    let marks = std::env::temp_dir().join(format!("test-guard-{}", std::process::id()));
+/// A nextest that starts `hangs_with_children` through the guard, killed alone
+/// after `later` leaves nothing of the test, of what it started, nor of a process
+/// whose own parent has ended.
+fn a_killed_nextest_leaves_nothing(name: &str, later: Duration) {
+    let marks = std::env::temp_dir().join(format!("test-guard-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&marks).expect("created");
-    let [program, arguments @ ..] = role("stands_for_nextest");
-    let mut nextest = Command::new(program)
-        .args(arguments)
+    let configuration = marks.join("nextest.toml");
+    let text = format!(
+        "experimental = [\"wrapper-scripts\"]\n\
+         [scripts.wrapper.guard]\n\
+         command = ['{GUARD}']\n\
+         [[profile.default.scripts]]\n\
+         filter = 'all()'\n\
+         run-wrapper = 'guard'\n"
+    );
+    std::fs::write(&configuration, text).expect("written");
+    // The binary's directory is `<target>/debug`, and it is built already.
+    let target = Path::new(GUARD).ancestors().nth(2).expect("a target");
+    let mut nextest = Command::new("cargo-nextest")
+        .args(["nextest", "run", "--offline", "--run-ignored", "only"])
+        .args(["-E", "test(=hangs_with_children)", "--manifest-path"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(target)
+        .arg("--config-file")
+        .arg(&configuration)
         .env(MARKS, &marks)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("started");
-    wait_until("running", || {
-        is_held(&marks, "test") && is_held(&marks, "child")
-    });
+        .expect("cargo-nextest starts");
+    let all = ["test", "child", "orphan"];
+    wait_until("running", || all.iter().all(|name| is_held(&marks, name)));
+    thread::sleep(later);
+    assert!(
+        all.iter().all(|name| is_held(&marks, name)),
+        "all still run"
+    );
     nextest.kill().expect("killed");
     nextest.wait().expect("ended");
-    wait_until("ended", || {
-        !is_held(&marks, "test") && !is_held(&marks, "child")
-    });
+    for name in all {
+        wait_until(&format!("{name}: ended"), || !is_held(&marks, name));
+    }
     std::fs::remove_dir_all(&marks).expect("removed");
+}
+
+/// Before the guard first looks for its parent.
+#[test]
+fn a_test_that_hangs_ends_with_its_nextest() {
+    a_killed_nextest_leaves_nothing("soon", Duration::ZERO);
+}
+
+/// While the guard waits for it.
+#[test]
+fn a_test_that_hangs_ends_with_a_nextest_killed_later() {
+    a_killed_nextest_leaves_nothing("later", Duration::from_secs(9));
 }
 
 /// How a test ends and what it says is what it is without the guard.

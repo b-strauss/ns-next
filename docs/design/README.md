@@ -782,14 +782,24 @@ longest test of any profile on the slowest platform, so that it ends only what
 hangs; the editor's work sweep and the checks of generated programs, whose
 length is what they are asked for, have longer ones of their own. It is nextest
 that ends the test there. Where nextest itself is killed, the guard does, a
-program of the workspace's own (`xtask/test-guard`) that every test runs
+program of the repository's own (`xtask/test-guard`) that every test runs
 through: it starts the test, passes on what it answers, and ends it with every
 process it started once its own parent is gone, within a second where a process
 learns its parent's id anew, and on Windows by a PowerShell that waits for the
-parent, started only for a test that runs longer than five seconds. A run builds
-the guard first, for the machine it runs on and in a directory of its own
-(`target/test-guard`), so that a bare `cargo nextest run`, a run from an archive
-and one through QEMU, which stands inside the guard, have it alike.
+parent, started only for a test that runs longer than five seconds. A process
+whose own parent has ended is among them, by the process group nextest gives a
+test and on Windows by its job, whose members the PowerShell asks for. Where the
+guard itself is killed, nothing but a watch of the test's own ends the test.
+
+A run builds the guard first, for the machine it runs on and in a directory of
+its own (`target/test-guard`), so that a bare `cargo nextest run`, a run from an
+archive and one through QEMU, which stands inside the guard, have it alike. It
+is a workspace of its own that depends on nothing, so that the build asks the
+network for nothing. No other step reaches it there, so the commit gate has two
+for it, `guard lint` and `guard tests`, which run natively, start a nextest and
+kill it. What starts a test through a program is experimental in nextest:
+`.config/nextest.toml` names the least version, and the CI installs the one the
+gates' image has.
 
 What makes a debugger test hang is that a debugger attached stops the program at
 every error it does not handle and waits there: a test whose agent does not
@@ -907,6 +917,7 @@ once, and a broken build reached `master`.
   | the lint, the type check without debug assertions | whole: only this platform compiles its own `cfg` code, in either profile |
   | the suite | without the tests of `ns-syntax`, and `ns-analyzer`'s integration tests, that `xtask/unreached-tests.txt` lists under `[nothing]`: the front end chooses nothing by platform (the generated profile `platform-ci`; "The tests a gate leaves out"). With the reach record on, so that a listed test that reaches more there fails the gate |
   | the doctests | whole: `Interpreter::enter`'s boot an interpreter, seconds in all |
+  | the test guard's lint and tests | whole: it learns that its parent is gone otherwise on every system |
   | the plugin's tests | Windows and macOS all six tasks: the ones that start no binary read the system's paths and the line ends of its checkout, the others start `ns-next` or the analyzer. Linux on AArch64 `debugProcessTest` and `traceFileTest`, which read its machine code: a stopped frame's and the trace's listings. The lexers, the protocol and the breakpoints of the other four do not depend on the processor |
 - **By hand, macOS on Apple silicon**: `gh workflow run tests.yml --ref
   <branch> -f os=macos-latest`, or "Run workflow" on the workflow's page,

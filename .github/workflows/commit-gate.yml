@@ -180,6 +180,14 @@ jobs:
         if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
         run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only doctests
 
+      - name: Lint of the test guard
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "guard lint"
+
+      - name: Tests of the test guard
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "guard tests"
+
       - name: Specification
         if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
         run: tasks/xtask gates ${{ env.GATE }} --archive suite.tar.zst --only "spec book"

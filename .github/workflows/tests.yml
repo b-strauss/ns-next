@@ -303,11 +303,11 @@ jobs:
         include:
           - group: release-checks-syntax
             cache: release-checks
-            tools: cargo-nextest
+            tools: cargo-nextest@0.9.150
           - group: release-checks-rest
             cache: release-checks
             targets: aarch64-pc-windows-msvc aarch64-apple-darwin
-            tools: cargo-nextest
+            tools: cargo-nextest@0.9.150
           - group: codegen
             cache: codegen
             targets: x86_64-pc-windows-msvc

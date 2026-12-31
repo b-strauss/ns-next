@@ -270,6 +270,10 @@ fn narrowed_by_filters(arguments: &[&str]) -> Result<Vec<String>, String> {
 /// archive does not hold, and none runs or writes a binary it does.
 const COMPILED_FOR_THEMSELVES: [&str; 4] = ["format", "lint", "release type check", "doctests"];
 
+/// The steps of the test guard, which a call from an archive runs as they are
+/// too: they build it alone, in its own directory, against no shipped code.
+pub(crate) const GUARD_STEPS: [&str; 2] = ["guard lint", "guard tests"];
+
 /// Whether `step` compiles for itself beside the archive, and so against the
 /// shipped code of its checkout.
 pub(crate) fn compiles_for_itself(step: &Step) -> bool {
@@ -284,7 +288,8 @@ const PLUGIN_BINARIES_VARIABLE: &str = "NS_NEXT_BINARIES_ARE_BUILT";
 /// `cargo nextest list` takes the archive's metadata instead of building,
 /// `cargo run -p ns-cli --` becomes the archived `ns-next` and `-p
 /// ns-analyzer` the archived `ns-next-analyzer`, and the plugin's tests are
-/// told to build none. A step of `COMPILED_FOR_THEMSELVES` stays as it is.
+/// told to build none. A step of `COMPILED_FOR_THEMSELVES` or of `GUARD_STEPS` stays
+/// as it is.
 /// Every other cargo step, and a nextest run in another cargo profile, is
 /// refused.
 pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
@@ -294,7 +299,7 @@ pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
             step.label
         )
     };
-    if compiles_for_itself(step) {
+    if compiles_for_itself(step) || GUARD_STEPS.contains(&step.label.as_str()) {
         return Ok(step.clone());
     }
     match step.program {
@@ -482,7 +487,7 @@ mod tests {
     /// archive, as they are.
     #[test]
     fn what_compiles_for_itself_runs_beside_an_archive() {
-        for label in COMPILED_FOR_THEMSELVES {
+        for label in COMPILED_FOR_THEMSELVES.into_iter().chain(GUARD_STEPS) {
             let step = Step::cargo(label, &["clippy", "--workspace"]);
             assert_eq!(from_archive(&step, Path::new("checkout")), Ok(step));
         }
