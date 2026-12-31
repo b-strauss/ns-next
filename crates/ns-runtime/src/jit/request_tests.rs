@@ -158,6 +158,9 @@ struct Heard {
 fn heard(source: &str, lowering: Lowering, count: i64, hook: AtSafepoint) -> (Heard, Vec<u64>) {
     let mut subject = Subject::new(source, lowering, true);
     let (control, events) = subject.interpreter.attach_debugger().into_parts();
+    // The agent serves only the run below: an error before it, or in it, is to
+    // fail the test and not to stop where nobody answers.
+    leave_unattended(|command| control.send(command));
     subject.warm("run:", 20, answer_for(20));
     let turns = expect_ok(
         subject

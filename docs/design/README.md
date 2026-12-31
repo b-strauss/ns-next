@@ -779,13 +779,22 @@ every nextest profile, the generated ones included (`slow-timeout` in
 `.config/nextest.toml`): in the CI a job's timeout ends it, on a machine nothing
 else does, and a process ran for a day there once. The limit is three times the
 longest test of any profile on the slowest platform, so that it ends only what
-hangs; the editor's work sweep and the checks of generated programs, whose length
-is what they are asked for, have longer ones of their own. It is nextest
-that ends the test, so a nextest killed alone leaves the test running. What makes a debugger
-test hang is that a debugger attached stops the program at every error it does
-not handle and waits there: a test whose agent does not answer every stop until
-the run ended leaves it through `crates/ns-runtime/tests/support/unattended.rs`,
-which asks for no such stop.
+hangs; the editor's work sweep and the checks of generated programs, whose
+length is what they are asked for, have longer ones of their own. It is nextest
+that ends the test there. Where nextest itself is killed, the guard does, a
+program of the workspace's own (`xtask/test-guard`) that every test runs
+through: it starts the test, passes on what it answers, and ends it with every
+process it started once its own parent is gone, within a second where a process
+learns its parent's id anew, and on Windows by a PowerShell that waits for the
+parent, started only for a test that runs longer than five seconds. A run builds
+the guard first, for the machine it runs on and in a directory of its own
+(`target/test-guard`), so that a bare `cargo nextest run`, a run from an archive
+and one through QEMU, which stands inside the guard, have it alike.
+
+What makes a debugger test hang is that a debugger attached stops the program at
+every error it does not handle and waits there: a test whose agent does not
+answer every stop until the run ended leaves it through
+`crates/ns-runtime/tests/support/unattended.rs`, which asks for no such stop.
 
 Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
 the stress gate's time on the development machine;

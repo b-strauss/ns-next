@@ -2623,6 +2623,8 @@ ns-tooling processor::tests::a_leaf_lacking_one_bit_names_exactly_that_feature
 ns-tooling processor::tests::a_leaf_with_every_bit_set_lacks_nothing
 ns-tooling processor::tests::an_empty_leaf_lacks_every_feature
 ns-tooling processor::tests::the_refusal_names_the_program_and_every_missing_feature
+test-guard::guard a_test_that_hangs_ends_with_its_nextest
+test-guard::guard the_guard_changes_neither_status_nor_output
 xtask::bin/xtask archive::tests::a_binary_built_after_the_extraction_is_refused
 xtask::bin/xtask archive::tests::a_corpus_run_takes_the_archived_binary
 xtask::bin/xtask archive::tests::a_nextest_run_takes_the_archives_metadata

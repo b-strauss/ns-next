@@ -44,6 +44,27 @@
 # comments beside code, held to the whole module's attachment, a few seconds
 # a module, which only an analyzer change can make fail.
 
+# Every test runs through `xtask/test-guard`, which ends it, with all it
+# started, once nextest itself is gone: nextest ends a test that takes too
+# long, but nothing else would end one whose nextest was killed. A run builds
+# it first, up to date in a fraction of a second, natively and in a directory
+# of its own, so that a run for another target, one from an archive and a bare
+# `cargo nextest run` have it alike. nextest calls both kinds of script
+# experimental.
+experimental = ["setup-scripts", "wrapper-scripts"]
+
+[scripts.setup.build-test-guard]
+command = "cargo build --quiet --package test-guard --target-dir target/test-guard"
+
+[scripts.wrapper.test-guard]
+command = { command-line = "target/test-guard/debug/test-guard", relative-to = "workspace-root" }
+target-runner = "within-wrapper"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "build-test-guard"
+run-wrapper = "test-guard"
+
 [profile.default]
 # Eighteen of this machine's 24 cores, so that a run leaves the rest to the
 # rest of the machine; every other profile inherits it.
