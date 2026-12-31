@@ -127,46 +127,66 @@ mod waiting {
     /// A process that started after `OWN` has only taken the parent's id. A program
     /// whose own parent ended hangs from no process any more that leads to the test,
     /// but it stays in the job nextest made for `OWN`, whose members the system
-    /// lists to a process in it, the PowerShell itself. A job with a process in it
-    /// that is older than `OWN` is another, which holds what is not the test's, and
-    /// nothing is ended by it. The pause lets the guard read the line before the
-    /// first process ends, the console's own host is left to end with the last.
+    /// lists to a process in it, the PowerShell itself. Only nextest makes one, so
+    /// without `NEXTEST`, which it sets for a test, the job is left alone, and so is
+    /// one with a process in it that is older than `OWN`. What remains is a nextest
+    /// that failed to give the test a job, inside a job of someone else's of which
+    /// everything older has ended.
+    ///
+    /// The function that lists them is declared without `Add-Type`, which starts a
+    /// compiler and leaves a directory behind where the PowerShell is killed, as it
+    /// is after every test. An id can be taken anew once its process ended, so each
+    /// process is ended by the handle held since before the second listing. The
+    /// pause lets the guard read the line before the first process ends; the
+    /// console's own host is left to end with the last.
     const SCRIPT: &str = r#"
         $ErrorActionPreference = 'Stop'
         $own = Get-Process -Id OWN
         $id = (Get-CimInstance Win32_Process -Filter 'ProcessId=OWN').ParentProcessId
         $parent = Get-Process -Id $id -ErrorAction SilentlyContinue
         if ($parent -and $parent.StartTime -gt $own.StartTime) { $parent = $null }
-        function Get-Member {
+        function Get-MemberId {
             $list = New-Object IntPtr[] 4096
             $size = $list.Length * [IntPtr]::Size
             # 3: JobObjectBasicProcessIdList, two counts of 32 bits and the ids.
             $null = $job::QueryInformationJobObject([IntPtr]::Zero, 3, $list, $size, [IntPtr]::Zero)
             $count = [int]($list[0].ToInt64() -shr 32)
-            if ($count) {
-                $list[1..$count] | ForEach-Object {
-                    Get-Process -Id $_.ToInt64() -ErrorAction SilentlyContinue
-                }
-            }
+            if ($count) { $list[1..$count] | ForEach-Object { $_.ToInt64() } }
+        }
+        function Get-MemberProcess {
+            Get-MemberId | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
         }
         $jobs = $false
-        try {
-            $job = Add-Type -PassThru -Namespace TestGuard -Name Job -MemberDefinition '
-                [DllImport("kernel32.dll")] public static extern bool QueryInformationJobObject(
-                    IntPtr job, int kind, [Out] IntPtr[] list, int size, IntPtr needed);'
-            $members = @(Get-Member)
-            $older = @($members | Where-Object { $_.StartTime -lt $own.StartTime })
-            $jobs = $members.Id -contains OWN -and -not $older
-        } catch { }
+        if ($env:NEXTEST) {
+            try {
+                $name = New-Object Reflection.AssemblyName 'TestGuard'
+                $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly($name, 'Run')
+                $type = $assembly.DefineDynamicModule('TestGuard').DefineType('Job', 'Public')
+                $function = $type.DefinePInvokeMethod(
+                    'QueryInformationJobObject', 'kernel32.dll', 'Public, Static, PinvokeImpl',
+                    'Standard', [bool], @([IntPtr], [int], [IntPtr[]], [int], [IntPtr]),
+                    'Winapi', 'Auto')
+                $function.SetImplementationFlags('PreserveSig')
+                $null = $function.DefineParameter(3, 'Out', 'list')
+                $job = $type.CreateType()
+                $members = @(Get-MemberProcess)
+                $older = @($members | Where-Object { $_.StartTime -lt $own.StartTime })
+                $jobs = $members.Id -contains OWN -and -not $older
+            } catch { }
+        }
         if ($parent) { $parent.WaitForExit() }
         [Console]::Out.WriteLine('gone')
         Start-Sleep -Milliseconds 200
         for ($round = 0; $jobs -and $round -lt 10; $round++) {
-            $left = @(Get-Member | Where-Object {
+            $left = @(Get-MemberProcess | Where-Object {
                 $_.Id -ne $PID -and $_.Id -ne OWN -and $_.ProcessName -ne 'conhost'
             })
             if (-not $left) { break }
-            $left | Stop-Process -Force -ErrorAction SilentlyContinue
+            $held = @($left | Where-Object { try { $_.Handle } catch { } })
+            $listed = @(Get-MemberId)
+            foreach ($process in $held) {
+                if ($listed -contains $process.Id) { try { $process.Kill() } catch { } }
+            }
         }
     "#;
 

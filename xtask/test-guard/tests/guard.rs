@@ -107,6 +107,14 @@ fn ends_with_a_code() {
     std::process::exit(7);
 }
 
+/// Longer than the guard's first look and what its waiting declares after it.
+#[cfg(windows)]
+#[test]
+#[ignore = "a part of the tests below"]
+fn takes_long() {
+    thread::sleep(Duration::from_secs(8));
+}
+
 #[test]
 #[ignore = "a part of the tests below"]
 fn aborts() {
@@ -170,6 +178,27 @@ fn a_test_that_hangs_ends_with_its_nextest() {
 #[test]
 fn a_test_that_hangs_ends_with_a_nextest_killed_later() {
     a_killed_nextest_leaves_nothing("later", Duration::from_secs(9));
+}
+
+/// A test long enough that the guard waits for its parent leaves no file or
+/// directory behind for that, though the waiting is killed with it.
+#[cfg(windows)]
+#[test]
+fn a_long_test_leaves_nothing_in_the_temporary_directory() {
+    let own = std::env::temp_dir().join(format!("test-guard-long-{}", std::process::id()));
+    std::fs::create_dir_all(&own).expect("created");
+    let guarded = guarded("takes_long")
+        .env("NEXTEST", "1")
+        .env("TEMP", &own)
+        .env("TMP", &own)
+        .output()
+        .expect("it runs");
+    assert!(guarded.status.success());
+    let left: Vec<_> = (std::fs::read_dir(&own).expect("read"))
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    std::fs::remove_dir(&own).expect("removed");
 }
 
 /// How a test ends and what it says is what it is without the guard.
