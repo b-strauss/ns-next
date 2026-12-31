@@ -14908,10 +14908,10 @@ impl<'gc> Heap<'gc> {
         frame_address: u64,
         argument_count: u16,
     ) -> Option<(Value<'gc>, Option<ClassReference<'gc>>)> {
-        let receiver =
-            self.machine_frame_word(frame_address, Self::receiver_register(argument_count))?;
-        let current_class =
-            self.machine_frame_word(frame_address, Self::current_class_register(argument_count))?;
+        let header_word =
+            |field| self.machine_frame_header_word(frame_address, argument_count, field);
+        let receiver = header_word(frame_header::RECEIVER)?;
+        let current_class = header_word(frame_header::CURRENT_CLASS)?;
         Some((
             self.load(receiver),
             current_class
@@ -14931,10 +14931,7 @@ impl<'gc> Heap<'gc> {
     /// committed words.
     #[cfg(ns_jit)]
     pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
-        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
-            unreachable!("internal: the header's words are numbered from 0 to 13");
-        };
-        self.machine_frame_word(frame_address, argument_count + reified)
+        self.machine_frame_header_word(frame_address, argument_count, frame_header::REIFIED)
             .is_some_and(|word| word.object_offset().is_some())
     }
 
@@ -14946,12 +14943,32 @@ impl<'gc> Heap<'gc> {
         frame_address: u64,
         argument_count: u16,
     ) -> bool {
-        self.machine_frame_word(frame_address, argument_count + Self::flags_register())
+        self.machine_frame_header_word(frame_address, argument_count, frame_header::FLAGS)
             .is_some_and(|word| FrameFlags::of_word(word).retains_registers)
     }
 
-    /// The word of `register` of the frame whose register 0 lies at
-    /// `frame_address`, `None` outside the stack's committed words.
+    /// Header word `field` of the frame whose register 0 lies at
+    /// `frame_address`, of a body taking `argument_count` arguments: one of
+    /// baseline code, which holds its whole header itself. `None` outside the
+    /// stack's committed words.
+    #[cfg(ns_jit)]
+    fn machine_frame_header_word(
+        &self,
+        frame_address: u64,
+        argument_count: u16,
+        field: usize,
+    ) -> Option<Word> {
+        let frames = &self.stack.frames;
+        let offset = (frames.position_at(frame_address)?).checked_add(argument_count.into())?;
+        if offset.checked_add(field)? >= frames.committed_words() {
+            return None;
+        }
+        let offset = u32::try_from(offset).ok()?;
+        Some(self.stack.own(offset).machine_header_word(field))
+    }
+
+    /// The word of `register`, an argument, of the frame whose register 0 lies
+    /// at `frame_address`, `None` outside the stack's committed words.
     #[cfg(ns_jit)]
     fn machine_frame_word(&self, frame_address: u64, register: u16) -> Option<Word> {
         let index = self

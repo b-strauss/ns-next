@@ -19675,12 +19675,16 @@ frames" says, decision 3.
   the collector traces the values that wait; an exit gives them back
   (`Heap::give_header_back`), and a return drops them (`Heap::end_taken_over`).
   A frame a call made has none, since its description says what the header would
-  (`r[vm.machine.taken-over-header]`). A header in the stack is read through
-  `ActivationStack::own` alone, by the writers of a frame an exit leaves
-  (`Heap::write_machine_frame`) too, whose name says what the caller claims: that
-  the frame holds its header itself. An `ActivationReference` made afresh claims the
-  same, so that code which may run above a frame taken over -- a leaf, an exit
-  before it wrote its frames -- names the innermost one by its place
+  (`r[vm.machine.taken-over-header]`). Whoever else reads a header in the
+  stack reads it through `ActivationStack::own`, whose name says what the caller
+  claims: that the frame holds its header itself. The writers of a frame an exit
+  leaves (`Heap::write_machine_frame`) and the leaf a spent budget calls, on a
+  frame of baseline code (`Heap::machine_frame_header_word`), do too. Read by
+  its place alone (`Heap::walked_word`) is what the code itself says lies there:
+  the return address, which every frame of machine code holds, and the words a
+  description of optimized code names. An `ActivationReference` made afresh
+  claims the same as `own`, so that code which may run above a frame taken over
+  -- a leaf, an exit before it wrote its frames -- names the innermost one by its place
   (`Heap::innermost_frame`, a `PhysicalFrame`), which only the walks' readers
   take; `jit::innermost_of_the_interpreter` is the one function of the JIT that
   asks for the activation on top, held by `tests/frame_walk_split.rs`. A debug
