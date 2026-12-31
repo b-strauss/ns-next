@@ -29,6 +29,9 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::graph::{ScopeId, SharingState, SharingWay, Split, WayId};
 
+#[cfg(all(test, ns_jit, debug_assertions))]
+pub(crate) mod random_ways;
+
 /// A run of steps with one way in at its top and its ways out at its end.
 #[derive(Debug, Clone)]
 pub(super) struct Run {
@@ -810,6 +813,7 @@ impl Ways {
             states: (path.iter())
                 .map(|(scope, sharing)| (*scope, sharing.state))
                 .collect(),
+            dropped: Vec::new(),
         };
         *self.numbers.entry(way).or_insert_with_key(|way| {
             self.ways.push(way.clone());

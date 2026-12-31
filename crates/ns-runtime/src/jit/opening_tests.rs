@@ -4,6 +4,7 @@
 //! alone gives.
 
 use super::leaving_tests::body;
+use super::optimizing::split::random_ways::RandomWays;
 use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
 use crate::debugger::{evaluation, stack::StackFrame};
 use crate::heap::walk::{RunningScope, ScopeCursor};
@@ -374,6 +375,103 @@ crate::for_each_lowering! {
         assert!(written >= 3, "{written}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(stood > 0);
+        }
+    }
+}
+
+/// The seeds of the programs whose ways every run of the suite parts: with either
+/// of two defects put back, a branch's ways left without blocks of their own and a
+/// dropped block still described, some of them fail.
+const PARTED_SEEDS: std::ops::Range<u64> = 5080..5086;
+
+/// The program of a seed whose callee that never leaves its caller reads the
+/// block it is given before it makes one of its own, where the condition is no
+/// Boolean, and not after: what the block copied is dropped there.
+fn reading_a_block_before_a_making(seed: u64, left_out: &LeftOut) -> String {
+    let replaced = |source: String, written: &str, instead: &str| {
+        assert_eq!(source.matches(written).count(), 1, "{written}");
+        source.replace(written, instead)
+    };
+    let source = program(seed, left_out).source;
+    let source = replaced(
+        source,
+        "with: first with: second = (^second)",
+        "with: first with: second = (
+          | own ::= 1. |
+          condition = 7 ifTrue: [^action value: 0].
+          condition ifTrue: [own:: own + 1].
+          ^second + own)",
+    );
+    replaced(
+        source,
+        "with: condition with: 7 with: sum]",
+        "with: (self mostly: i of: turn or: passing) with: 7 with: sum]",
+    )
+}
+
+/// What `source`'s program answers without a debugger, under which every variable
+/// is kept: once, and then in the code that made optimized.
+fn answers_of(source: &str, depth: u64, lowering: Lowering, run_by: RunBy) -> Vec<i64> {
+    let depth = i64::try_from(depth).expect("it is small");
+    let mut subject = Subject::new(source, lowering, run_by == RunBy::Optimized);
+    (subject.interpreter).set_jit_enabled(run_by != RunBy::Interpreter);
+    let plain = subject.send("runAfresh:", depth).answer;
+    subject.warm("runAfresh:", depth, plain);
+    let again = (0..3).map(|_| subject.send("runAfresh:", depth).answer);
+    std::iter::once(plain)
+        .chain(again.collect::<Vec<_>>())
+        .collect()
+}
+
+crate::for_each_lowering! {
+    /// Programs whose compiles part ways and bring them together at random, as if
+    /// for callees inlined there (`split::random_ways`), answer what they do
+    /// interpreted, and every fourth shows the same of its frames where a debugger
+    /// opens them;
+    /// a debug build verifies each graph and each allocation besides.
+    // spec: vm.machine.shared-variable-in-its-slot
+    // spec: vm.activation.registers-apart
+    // spec: runtime.memory.variable-lifetime
+    fn a_generated_program_with_ways_parted_at_random_answers_as_interpreted(lowering) {
+        let test: &'static str = match lowering {
+            Lowering::Optimized => {
+                "a_generated_program_with_ways_parted_at_random_answers_as_interpreted::optimized"
+            }
+            Lowering::Reference => {
+                "a_generated_program_with_ways_parted_at_random_answers_as_interpreted::reference"
+            }
+        };
+        let seeds = Seeds::chosen_or(PARTED_SEEDS);
+        let altered = check_each(test, &seeds, |seed, left_out| {
+            let source = reading_a_block_before_a_making(seed, left_out);
+            let depth = depth(seed);
+            let expected = answers_of(&source, depth, lowering, RunBy::Interpreter);
+            let ways = RandomWays::new(seed);
+            let answers = answers_of(&source, depth, lowering, RunBy::Optimized);
+            if answers != expected {
+                return Err(format!("answered {answers:?}, expected {expected:?}"));
+            }
+            if seed % 4 == 0 {
+                let program = (seed, left_out);
+                let expected = run_opened(program, lowering, (RunBy::Interpreter, None, false));
+                let opened = run_opened(program, lowering, (RunBy::Optimized, None, seed % 8 == 0));
+                if (&opened.answers, &opened.log) != (&expected.answers, &expected.log) {
+                    return Err(format!(
+                        "opened: answered {:?}, expected {:?}, shown the same: {}",
+                        opened.answers,
+                        expected.answers,
+                        opened.log == expected.log
+                    ));
+                }
+            }
+            Ok(Passed {
+                reached: u64::try_from(ways.altered()).expect("few"),
+                ..Passed::default()
+            })
+        });
+        println!("{altered} compiles altered");
+        if !seeds.is_asked_for && !a_stress_mode_is_on() {
+            assert!(altered > 0);
         }
     }
 }

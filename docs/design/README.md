@@ -797,8 +797,9 @@ constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
 slots, blocks that answer, keep and are given blocks, handlers that resume,
 retry, pass and return, mixins and `super`, value classes, numbers of every
 kind, conditionals whose receiver is a Boolean many times and then none, in a
-loop an inlined arm leaves among them, and the program edited while it runs. It always ends, by a budget of calls, and
-answers one number that every value went into.
+loop an inlined arm leaves among them, and the program edited while it runs. It
+always ends, by a budget of calls, and answers one number that every value went
+into.
 
 | Check | Compares |
 |---|---|
@@ -806,9 +807,10 @@ answers one number that every value went into.
 | `a_generated_program_debugged_is_as_interpreted` | what a debugger was told at each stop, in machine code against interpreted, a lowering a test: steps, breakpoints, evaluations, blocks made over frames, variables set, frames restarted and returned from, installs and aborts |
 | `a_generated_program_debugged_is_alike_under_both_lowerings` | the same between the lowerings, by commands that both answer alike |
 | `a_generated_program_opened_at_every_depth_answers_as_interpreted`, in a debug build | the frames read, and blocks made over them, at each signal and any depth, a lowering a test |
+| `a_generated_program_with_ways_parted_at_random_answers_as_interpreted`, in a debug build | the answers, and the frames opened, of optimized code whose ways are parted and brought together at random ([execution.md](execution.md), "The graph splits where a block shares its variables"), a lowering a test |
 
 A program is one seed, and every check of its build runs it. The suite runs them
-over a few fixed seeds, about 20 seconds of one processor. `generated` runs
+over a few fixed seeds, about 30 seconds of one processor. `generated` runs
 4,000 programs, 2,000 in each build, each half of seeds of its own, so that it
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): on that

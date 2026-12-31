@@ -23,7 +23,7 @@ pub(crate) mod metadata;
 pub(crate) mod plan;
 pub(crate) mod represent;
 pub(crate) mod snapshot;
-mod split;
+pub(crate) mod split;
 pub(crate) mod tree;
 pub(crate) mod tries;
 pub(crate) mod verify;

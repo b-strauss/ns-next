@@ -14861,7 +14861,8 @@ The escape analysis (`Planner::decide_blocks`) also refuses a block a
 nested block reaches by reference, one whose copied values' source
 registers may be written while it lives, one a register holds beside
 something else on some way -- so that where an eliminated block lies
-is a fact of every instruction -- and one whose body reaches past the
+is a fact of every instruction, but for what a way dropped ("The graph
+splits where a block shares its variables") -- and one whose body reaches past the
 compile (`reaches_past_the_compile`). Where a register holds a block is
 followed through a send as the leftover analysis follows it
 ([compiler.md](compiler.md), "What a callee leaves"): the callee's frame
@@ -15917,6 +15918,36 @@ for a promise about the graph's. Whatever a way owes the block it enters stands
 in a block of its own where the end of the block before has no room for it
 (`build::shapes_of`), which `verify` holds every graph of a debug build to
 (`Block::may_enter_a_merge`; `r[vm.machine.way-into-merge-has-room]`).
+
+**A way says which eliminated blocks it dropped.** The making of a block that
+names registers drops every variable nothing before it needs any more, as the
+interpreter's does where a collection finds it (`Builder::drop_what_was_dropped`),
+a register that held an eliminated block among them. Where such a block lies is
+otherwise a fact of the instruction (`plan::ScopePlan::eliminated_before`), which
+the copy of the steps past the making shares with the one that never made any.
+So a way carries the registers dropped on it (`SharingWay::dropped`,
+`Flat::find_dropped`), and what a register holds at a point is asked of the way
+alone (`SharingWay::blocks_in`), by the builder, the descriptions, their replay
+and so the exit: a block still named there would be made by an exit though no
+code reads it, and would keep what it copied
+(`r[runtime.memory.variable-lifetime]`). Where a way that dropped a register
+meets one that did not, it is dropped from there on, which loses nothing: were it
+read past there, it would have been needed before the making. Ending the fact at
+the variable's last read instead, on every way, would drop a block earlier than
+the interpreter does where one is made before that read.
+
+**Merges are tested where no program has them.** What comes after the split --
+the representation, the allocation, the descriptions -- takes any graph the split
+could make, and most of those need a program of the right shape. So a test build
+can have a compile's ways parted and brought together at random
+(`split::random_ways`): stretches of the code are given out for callees inlined
+there that make blocks, and `Runs::split` lays them out by its own rules. A
+stretch is what a callee's code is: runs of one scope entered at the first alone,
+which heads no loop, with every loop, every arm of a type-case and every inlined
+callee it reaches whole, and a making is a step that falls through. Afterwards
+the ways forget the stretches, so that each copy says of the real scopes what it
+says without them. Generated programs run so, in every run of the suite and every
+night's.
 
 **A frame comes in on its own way** ("On-stack replacement into optimized
 code"). One that retains no registers enters a head that is `Free`; one that

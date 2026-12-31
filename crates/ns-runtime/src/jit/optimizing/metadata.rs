@@ -8,8 +8,8 @@
 //! constant, or, where its instruction runs again, in a machine register,
 //! which the exit reads (`allocate::PointPlaces`). A register blocks share
 //! (`Graph::shared`) is its own frame word, and one that holds a block the
-//! compile eliminated on every way there (`plan::ScopePlan::eliminated_before`)
-//! is that block, which the exit makes (`jit::materialize`).
+//! compile eliminated on the way the point lies on (`SharingWay::blocks_in`) is
+//! that block, which the exit makes (`jit::materialize`).
 //! `verify_allocation` holds the allocation to it by replaying every move.
 //! Each point is also written as a description (`description`), the compact
 //! form every copy keeps, which the replay reads back and holds to the same
@@ -26,8 +26,8 @@ use super::description::{
 };
 use super::evidence::BodyEvidence;
 use super::graph::{
-    BlockId, Graph, GraphScope, HeaderBinding, Node, OwnClass, Retention, ScopeId, Standing,
-    ValueId, ValueKind, WayId,
+    BlockId, Graph, HeaderBinding, Node, OwnClass, Retention, ScopeId, Standing, ValueId,
+    ValueKind, WayId,
 };
 use super::liveness::{
     Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target, way_at,
@@ -141,14 +141,6 @@ pub(crate) fn replayed(
     }
 }
 
-/// The block the compile eliminated that `register` of `scope`, stopped before
-/// its instruction at `program_counter`, holds on every way there.
-fn eliminated_at(scope: &GraphScope, program_counter: u32, register: u16) -> Option<EliminatedId> {
-    let held = scope.eliminated_before.get(program_counter as usize)?;
-    let (_, block) = held.iter().find(|(holder, _)| *holder == register)?;
-    Some(*block)
-}
-
 /// Whether the physical `register` is described by its own frame word,
 /// whatever value is bound to it: one of `shared`, those blocks share there,
 /// and a word of the body's own header.
@@ -159,12 +151,13 @@ fn is_its_own_word(graph: &Graph, shared: &SortedRanges, register: u16) -> bool 
 }
 
 /// The chain of scopes a point that stops in `scope` at `program_counter` and
-/// resumes as `resumes` describes (`ScopeAtPoint`), each with the registers the
-/// point names, all but `unnamed`, and where they are: the block the compile
-/// eliminated that one holds (`eliminated_at`), its own frame word
+/// resumes as `resumes`, on the way `way`, describes (`ScopeAtPoint`), each with
+/// the registers the point names, all but `unnamed`, and where they are: the
+/// block the compile eliminated that one holds (`SharingWay::block_in`), its own frame word
 /// (`is_its_own_word`), or what `places`, ascending, says of it.
 fn chain_at(
     graph: &Graph,
+    way: WayId,
     (scope, program_counter, resumes): (ScopeId, u32, Resumes),
     (unnamed, shared): (&SortedRanges, &SortedRanges),
     places: impl Fn(u16) -> Location,
@@ -180,7 +173,7 @@ fn chain_at(
         let mut locations = Vec::with_capacity(usize::from(end.saturating_sub(owner.offset)));
         locations.extend(unnamed.outside(owner.offset..end).map(|register| {
             let own = register - owner.offset;
-            let location = match eliminated_at(owner, program_counter, own) {
+            let location = match graph.way(way).block_in(owner, program_counter, own) {
                 Some(block) => Location::EliminatedBlock(block),
                 None if is_its_own_word(graph, shared, register) => {
                     Location::Slot(FrameSlot(register))
@@ -501,6 +494,7 @@ fn entry_point(graph: &Graph) -> InterruptPoint {
     let unnamed = graph.unnamed_at(way, (ScopeId::ROOT, program_counter), Standing::Before);
     let mut scopes = chain_at(
         graph,
+        way,
         (ScopeId::ROOT, program_counter, Resumes::Reexecute),
         (&unnamed, graph.shared_in(BlockId(0))),
         |register| Location::Slot(FrameSlot(register)),
@@ -556,10 +550,12 @@ fn points(graph: &Graph, allocation: &Allocation) -> Vec<InterruptPoint> {
     allocation
         .points
         .iter()
-        .map(|point| InterruptPoint {
-            way: way_at(graph, point.block, point.kind),
+        .map(|point| (point, way_at(graph, point.block, point.kind)))
+        .map(|(point, way)| InterruptPoint {
+            way,
             scopes: chain_at(
                 graph,
+                way,
                 point_of(graph, point.block, point.kind),
                 (&point.unnamed.on_every_way(), graph.shared_in(point.block)),
                 |register| {
@@ -1328,7 +1324,8 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 /// (`r[vm.compiler.inlined-temporaries-fresh]`).
 fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
     let innermost = &described.scopes[0];
-    let nilled = &graph.nilled_at(innermost.scope, innermost.program_counter, Standing::Before);
+    let place = (innermost.scope, innermost.program_counter);
+    let nilled = &graph.nilled_at(described.way, place, Standing::Before);
     described
         .scopes
         .iter()
@@ -1357,9 +1354,9 @@ fn retained_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
     {
         return HashSet::new();
     }
-    let (scope, program_counter) = (innermost.scope, innermost.program_counter);
-    let nilled = graph.nilled_at(scope, program_counter, Standing::Before);
-    let lost = graph.lost_at(scope, program_counter, Standing::Before);
+    let place = (innermost.scope, innermost.program_counter);
+    let nilled = graph.nilled_at(described.way, place, Standing::Before);
+    let lost = graph.lost_at(described.way, place, Standing::Before);
     (described.scopes.iter())
         .flat_map(|scope| (scope.locations.iter()).map(|(own, _)| scope.offset + own))
         .filter(|register| nilled.contains(*register) && !lost.contains(*register))
@@ -2058,6 +2055,7 @@ fn interrupt(
     let mut expected = Some((scope, program_counter, resumes));
     let mut end = graph.scope(scope).top();
     let unnamed = point.unnamed.on_every_way();
+    let way = graph.way(way_at(graph, point.block, point.kind));
     for scope in &described.scopes {
         let Some((id, counter, resumes)) = expected else {
             return Err(disagrees);
@@ -2080,16 +2078,12 @@ fn interrupt(
         }
         for (own, location) in &scope.locations {
             let register = owner.offset + own;
+            let held = way.block_in(owner, counter, *own);
             let found = match location {
                 // Every register an eliminated block is bound to holds its
                 // `nil`, which the exit writes over with the block it makes.
-                Location::EliminatedBlock(block) => {
-                    eliminated_at(owner, counter, *own) == Some(*block)
-                }
-                location => {
-                    eliminated_at(owner, counter, *own).is_none()
-                        && stopped.holds_register(*location, register)
-                }
+                Location::EliminatedBlock(block) => held == Some(*block),
+                location => held.is_none() && stopped.holds_register(*location, register),
             };
             if !found {
                 return Err(VerifyError::Unplaced {

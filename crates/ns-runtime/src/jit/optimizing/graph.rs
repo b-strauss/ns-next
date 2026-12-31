@@ -83,11 +83,17 @@ pub(crate) enum SharingState {
     Open,
 }
 
-/// The state of each scope whose ways the graph keeps apart, of those a block
-/// stands in, outermost first.
+/// What the way to a block of the graph says of the frame there: the state of
+/// each scope whose ways the graph keeps apart, of those the block stands in,
+/// outermost first; and which registers it dropped an eliminated block in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct SharingWay {
     pub(crate) states: Vec<(ScopeId, SharingState)>,
+    /// The physical registers, ascending, whose variable a making on some way
+    /// to the block found needed no more, and that nothing has written since:
+    /// they hold the word of a dropped one, whatever the plan found in them
+    /// (`SharingWay::block_in`, `Flat::find_dropped`).
+    pub(crate) dropped: Vec<u16>,
 }
 
 impl SharingWay {
@@ -97,6 +103,39 @@ impl SharingWay {
         (self.states.iter())
             .find(|(id, _)| *id == scope)
             .map(|(_, state)| *state)
+    }
+
+    /// The eliminated block the register `register` of `owner` holds on the way
+    /// where a frame stands before `owner`'s instruction at `program_counter`.
+    ///
+    /// The one place that says so: the builder binds by it, the liveness keeps
+    /// what the block copied by it, the descriptions name the block by it, so
+    /// that an exit makes it, and the replay checks by it. The plan's own answer
+    /// (`GraphScope::eliminated_before`) is by the program counter alone, which
+    /// a way that dropped the variable passes too.
+    pub(crate) fn block_in(
+        &self,
+        owner: &GraphScope,
+        program_counter: u32,
+        register: u16,
+    ) -> Option<EliminatedId> {
+        (self.blocks_in(owner, program_counter))
+            .find(|(holder, _)| *holder == register)
+            .map(|(_, block)| block)
+    }
+
+    /// Every register of `owner` that holds an eliminated block there, and the
+    /// block (`block_in`).
+    pub(crate) fn blocks_in<'owner>(
+        &'owner self,
+        owner: &'owner GraphScope,
+        program_counter: u32,
+    ) -> impl Iterator<Item = (u16, EliminatedId)> + 'owner {
+        let planned = owner.eliminated_before.get(program_counter as usize);
+        (planned.into_iter().flatten().copied()).filter(|(register, _)| {
+            let physical = owner.offset.saturating_add(*register);
+            self.dropped.binary_search(&physical).is_err()
+        })
     }
 
     /// Whether `scope` retains its registers on the way, `run_decides` saying it
@@ -402,10 +441,10 @@ pub(crate) struct GraphScope {
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
-    /// The registers that hold an eliminated block before each of the
+    /// The registers the plan found an eliminated block in before each of the
     /// body's instructions, in its own numbering, and the block
-    /// (`plan::ScopePlan::eliminated_before`): where an exit stopped there
-    /// writes the closure it makes of it.
+    /// (`plan::ScopePlan::eliminated_before`). It knows no way, so that what a
+    /// register holds is asked of `SharingWay::block_in`.
     pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
@@ -1925,36 +1964,36 @@ impl Graph {
     }
 
     /// The physical registers whose words the collector's pre-pass may drop
-    /// while a frame stands before the instruction at `program_counter` of
-    /// `scope`, or in the send it is (`Standing`); none for a graph that
-    /// knows no scope.
+    /// while a frame stands, in a block of `way`, before the instruction at
+    /// `program_counter` of `scope`, or in the send it is (`Standing`); none for
+    /// a graph that knows no scope.
     pub(crate) fn nilled_at(
         &self,
-        scope: ScopeId,
-        program_counter: u32,
+        way: WayId,
+        place: (ScopeId, u32),
         standing: Standing,
     ) -> SortedRanges {
         if self.scopes.is_empty() {
             return SortedRanges::default();
         }
-        nilled_at(&self.scopes, scope, program_counter, standing)
+        nilled_at(&self.scopes, self.way(way), place, standing)
     }
 
     /// The physical registers whose words hold nothing of a value any more
-    /// for optimized code that goes on from before the instruction at
-    /// `program_counter` of `scope`, or from the send it is: those dead
+    /// for optimized code that goes on, in a block of `way`, from before the
+    /// instruction at `program_counter` of `scope`, or from the send it is: those dead
     /// there and those of the inlined blocks whose stretches have ended
     /// (`Asked::Lost`).
     pub(crate) fn lost_at(
         &self,
-        scope: ScopeId,
-        program_counter: u32,
+        way: WayId,
+        place: (ScopeId, u32),
         standing: Standing,
     ) -> SortedRanges {
         if self.scopes.is_empty() {
             return SortedRanges::default();
         }
-        registers_at(&self.scopes, scope, program_counter, standing, Asked::Lost)
+        registers_at(&self.scopes, self.way(way), place, standing, Asked::Lost)
     }
 
     /// The physical registers a frame needs no more in a block of `way`
@@ -1975,17 +2014,23 @@ impl Graph {
             |id| retaining == Some(id) || matches!(self.retention(way, id), Retention::Made(_));
         registers_at(
             &self.scopes,
-            scope,
-            program_counter,
+            self.way(way),
+            (scope, program_counter),
             standing,
             Asked::Unneeded { retains: &retains },
         )
     }
 
+    /// The way `way` numbers.
+    pub(crate) fn way(&self, way: WayId) -> &SharingWay {
+        &self.ways[way.0 as usize]
+    }
+
     /// Whether the activation of `scope` retains its registers in a block of
     /// `way`.
     pub(crate) fn retention(&self, way: WayId, scope: ScopeId) -> Retention {
-        self.ways[way.0 as usize].retention(scope, || self.run_decides_retention(scope))
+        self.way(way)
+            .retention(scope, || self.run_decides_retention(scope))
     }
 
     /// The registers blocks share with the code in `block`, each in its own
@@ -1996,7 +2041,7 @@ impl Graph {
     }
 
     fn way_of(&self, block: BlockId) -> &SharingWay {
-        &self.ways[self.block(block).way.0 as usize]
+        self.way(self.block(block).way)
     }
 
     /// The state of `scope` in `block`; `None` for one whose ways the graph
@@ -2019,6 +2064,7 @@ impl Graph {
         }
         unnamed_at(
             &self.scopes,
+            self.way(way),
             &|id| self.retention(way, id),
             (scope, program_counter),
             standing,
@@ -2328,24 +2374,25 @@ enum Asked<'asked> {
 /// keeps every value it captured (`r[runtime.memory.variable-lifetime]`).
 pub(crate) fn nilled_at(
     scopes: &[GraphScope],
-    scope: ScopeId,
-    program_counter: u32,
+    way: &SharingWay,
+    place: (ScopeId, u32),
     standing: Standing,
 ) -> SortedRanges {
-    registers_at(scopes, scope, program_counter, standing, Asked::Nilled)
+    registers_at(scopes, way, place, standing, Asked::Nilled)
 }
 
 /// The physical registers no description names where a frame of `scopes`
 /// stands at the instruction at `program_counter` of `scope`: those it
 /// needs no more whichever of its scopes made a block naming registers by
 /// reference, where the run of the code decides it, and with those that did
-/// where the way does (`Graph::retention`). The
+/// where `way` does (`Graph::retention`). The
 /// builder, the liveness and the descriptions ask this one function, so that
 /// a register has a value wherever a description names it, and a value lives
 /// no longer than something names or reads it
 /// (`r[runtime.memory.variable-lifetime]`).
 pub(crate) fn unnamed_at(
     scopes: &[GraphScope],
+    way: &SharingWay,
     retention: &dyn Fn(ScopeId) -> Retention,
     (scope, program_counter): (ScopeId, u32),
     standing: Standing,
@@ -2353,7 +2400,7 @@ pub(crate) fn unnamed_at(
     let unneeded = |retaining: Option<ScopeId>| {
         let retains = |id| retaining == Some(id) || matches!(retention(id), Retention::Made(_));
         let asked = Asked::Unneeded { retains: &retains };
-        registers_at(scopes, scope, program_counter, standing, asked)
+        registers_at(scopes, way, (scope, program_counter), standing, asked)
     };
     let mut unnamed = unneeded(None);
     let mut next = Some(scope);
@@ -2369,8 +2416,8 @@ pub(crate) fn unnamed_at(
 /// `lost_at`, `nilled_at` and `unneeded_at`.
 fn registers_at(
     scopes: &[GraphScope],
-    scope: ScopeId,
-    program_counter: u32,
+    way: &SharingWay,
+    (scope, program_counter): (ScopeId, u32),
     standing: Standing,
     asked: Asked<'_>,
 ) -> SortedRanges {
@@ -2387,16 +2434,12 @@ fn registers_at(
         let known = live.len();
         for ((id, program_counter, _), dead) in chain.iter().zip(found.each()) {
             let owner = &scopes[id.0 as usize];
-            let held = owner
-                .eliminated_before
-                .get(*program_counter as usize)
-                .into_iter()
-                .flatten()
+            let held = (way.blocks_in(owner, *program_counter))
                 .filter(|(register, _)| {
                     let physical = owner.offset.saturating_add(*register);
                     !leftovers::holds(dead, physical)
                 })
-                .map(|(_, block)| *block);
+                .map(|(_, block)| block);
             for block in owner.block.into_iter().chain(held) {
                 if !live.contains(&block) {
                     live.push(block);

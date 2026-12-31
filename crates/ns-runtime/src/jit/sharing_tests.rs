@@ -358,6 +358,93 @@ crate::for_each_lowering! {
     }
 }
 
+/// `turning:` hands an inlined method a block over an object nothing else
+/// reaches, and the method makes a block of its own at every seventh turn.
+/// `reading:with:odd:watched:` reads the given one before that alone,
+/// `parting:with:odd:watched:` past it on one of two ways that both make one and
+/// come together. `turning: 1` answers whether the object is gone at such a turn
+/// once a collection ran.
+const READ_BEFORE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        passing = Passing new.
+        reader = Reader new.
+        weak = platform kernel WeakArray new: 1.
+      |
+    ) (
+      class Passing = Object new () (
+        public ifTrue: action = (
+          ^action value
+        )
+      )
+
+      class Reader = Object new () (
+        public reading: block with: condition odd: odd watched: watched = (
+          | own ::= 1. |
+          condition = 7 ifTrue: [^block value].
+          condition ifTrue: [own:: own + 1].
+          ^own + (gone: watched)
+        )
+
+        public parting: block with: condition odd: odd watched: watched = (
+          | own ::= 1. |
+          condition = 7 ifTrue: [^block value].
+          odd ifTrue: [
+            condition ifTrue: [own:: own + 1].
+          ] ifFalse: [
+            condition ifTrue: [own:: own + 1].
+            own:: own + block value.
+          ].
+          ^own + (gone: watched)
+        )
+      )
+
+      gone: watched = (
+        | index ::= 0. last |
+        watched ifFalse: [^0].
+        last:: (Array new: 400000) size.
+        [index < 20] whileTrue: [
+          last:: {index. index. index. index}.
+          index:: index + 1.
+        ].
+        ^(weak at: 1) isNil ifTrue: [1000] ifFalse: [0]
+      )
+
+      watch: held = (
+        weak at: 1 put: held.
+        ^held
+      )
+
+      public turning: value = (
+        | index ::= 0. answer ::= 0. |
+        [index < 500] whileTrue: [
+          | held condition |
+          index:: index + 1.
+          held:: watch: {index}.
+          condition:: index \\\\ 7 = 3 ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
+          answer:: answer + ((reader CALLED: [held at: 1] with: condition odd: index \\\\ 2 = 1 watched: index = (493 * value)) // 1000).
+        ].
+        ^answer
+      )
+    ) : ()
+"};
+
+/// A block the compile eliminated goes with the variable that held it: past the
+/// making of another block, which found it read for the last time, no
+/// description names it on whichever way a frame came, so that a collection
+/// takes what it copied.
+// spec: runtime.memory.variable-lifetime
+// spec: vm.machine.shared-variable-in-its-slot
+#[test]
+fn a_block_read_before_another_is_made_keeps_nothing() {
+    for called in ["reading", "parting"] {
+        let source = READ_BEFORE.replace("CALLED", called);
+        let mut subject = Subject::new(&source, Lowering::Optimized, true);
+        subject.warm("turning:", 0, 0);
+        assert_eq!(subject.send("turning:", 1).answer, 1, "{called}");
+    }
+}
+
 crate::for_each_lowering! {
     /// One step more or less decides whether a scope's ways are kept apart, and
     /// nothing a program answers.

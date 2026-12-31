@@ -3065,7 +3065,11 @@ makes such a block, and past the making of one the compile eliminated, the
 variable is a value like any other. Where the code past the making is another
 copy of the same steps, no way leads from it back into the code before the
 making while the scope's activation runs, a loop's next turn included, and every
-such variable is in its slot where that code begins. A scope whose steps past
+such variable is in its slot where that code begins. A register that held a
+block the compile eliminated, and that nothing before the making needed any
+more, holds a dropped variable's word from there on, whichever way led there:
+the code, what a point's description names and what an exit makes agree on it.
+A scope whose steps past
 its makings are more than a compile may lay out once more has one copy, in which
 the variables a block it may make could name lie in their slots from the scope's
 entry on.
