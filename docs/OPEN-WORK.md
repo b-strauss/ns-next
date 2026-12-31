@@ -50,6 +50,19 @@ does not keep alike bodies from lying 2,048, 3,072 or 4,096 bytes apart,
 where they run far slower, and can put them there. The design is amended for
 that and put to the user before a plan is written.
 
+**A design for fast ordinary blocks**, right after that placement (the user,
+2026-12-31): blocks that leave optimized code, and those no conditional inlines.
+One design covers three issues that decide each other: allocations that start
+virtual and are made only where they escape, closures and indirection vectors
+among them ([issue
+49](issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)), a block
+that needs nothing of its surroundings made once ([issue
+114](issues/0114-clean-block-is-made-afresh-with-reified-frame.md)), and where
+the variables that blocks share and write lie, for speed and memory alike
+([issue
+465](issues/0465-a-block-keeps-every-variable-of-the-vector-it-shares.md)). It
+starts from what blocks still cost once standing optimized frames are measured.
+
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
