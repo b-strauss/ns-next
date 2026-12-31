@@ -9721,7 +9721,7 @@ difference is:
     it ran it. The plan now sends every callee whose scope would create
     a block it does not eliminate on a way that ran: not a fast path's
     fallback, nor, where the copy speculates, a way whose send of the
-    block never ran (`plan::Planner::creates_a_block`), whose
+    block never ran (`plan::Planner::decide_blocks`), whose
     `MakeClosure` the graph lowers as a trap on that send's site: the
     first run of the way traps and marks the site trapped, the trap that
     follows at the site makes the copy not entrant, as every second trap
@@ -13319,7 +13319,7 @@ of every frame an observer sees.
   inlined scope optimized code leaves at the `MakeClosure` and the interpreter
   makes it over the activation the exit wrote: the plan sends the callee of
   every other scope that would create a block, but does not count a fallback
-  path (`Planner::creates_a_block`). A block that is made and reads its home's
+  path (`Planner::decide_blocks`). A block that is made and reads its home's
   registers by reference marks the home's frame to retain them, and the frame's
   divorce keeps them. An eliminated one marks nothing.
 
@@ -13955,10 +13955,12 @@ unit took at most 40 bytes in the bodies measured, a float operation's among
 many live registers, so a compile holds at most about 320 MiB of them. The most
 any body of the suites and the benchmark programs comes to is 264,384, about a
 thirty-second of the limit. The plan is made before the steps are laid out, so
-the limit does not cover it: for each instruction it keeps the registers that
-hold a block made in the compile (`plan::holdings_of`), and goes over them once
-a block to decide which escape (`Planner::escapes`), so a body of 1,000 locals
-that each hold a block, with 1,000 sends, takes 17 s to plan.
+that limit does not cover it. For each instruction it keeps the registers that
+hold a block made in the compile (`plan::Holding`), up to as many over the whole
+compile as the limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and eight more in
+the plan: a body with more is refused alike, before they are kept. A register
+that holds one of several blocks holds a mixture, which lists them where the
+ways to it meet and nowhere after.
 
 **An internal failure refuses the copy in a release build** (decided with the
 user on 2026-12-08). A check the optimizing pipeline makes of itself -- the
@@ -14622,7 +14624,7 @@ table from dispatch id back to application names
 is reclaimed); a site whose receiver cannot be described reads as
 megamorphic.
 
-`plan::plan` decides, on the tree and before the graph is built, which
+`plan::plan_of_a_compile` decides, on the tree and before the graph is built, which
 callees each scope inlines. The cost of a body is Strongtalk's model
 (`compiler/costModel.cpp:31-46`): an instruction 1, a send 5, a closure,
 an indirection vector or a non-local return 3, an `IntegerBinary` and a
@@ -14651,7 +14653,7 @@ own code ([debugger.md](debugger.md), "Where the original lives"). Nor
 is a callee
 whose scope would create a block the plan does not eliminate, on a way
 that ran and that is no conditional's fallback path
-(`Planner::creates_a_block`): optimized code creates a block only in its
+(`Planner::decide_blocks`): optimized code creates a block only in its
 outermost scope until stage 4, and a `MakeClosure` in an inlined scope left
 the copy every time it ran.
 
@@ -14862,7 +14864,9 @@ are read at the home's base. **A block that nothing lets escape is eliminated**
 (decided with the user on 2026-11-07): created in the compile, every use an
 inlined `value`-family send, a move, a copy into a block that is eliminated too,
 or an argument of a site every way of which inlines its callee. The escape
-analysis (`Planner::decide_blocks`) also refuses a block a nested block reaches
+analysis (`Planner::decide_blocks`, one pass over the instructions for all
+blocks together, which notes what each block hangs on, so that one dropped asks
+about those that hung on it alone) also refuses a block a nested block reaches
 by reference, one whose copied values' source registers may be written while it
 lives, one a register holds beside something else on some way -- so that where
 an eliminated block lies is a fact of every instruction -- and one whose body
@@ -14870,23 +14874,24 @@ reaches past the compile (`reaches_past_the_compile`). Where a register holds a
 block is followed through a send as the leftover analysis follows it
 ([compiler.md](compiler.md), "What a callee leaves"): the callee's frame covers
 what lies past the argument slots, while a slot keeps its argument, but for an
-initializer's invocation, whose slots it may cover too (`plan::transfer`). An
-assignment through a setter reads its value there past the send, so that
-`^keep:: [1]` lets the block escape though `keep:` is inlined, and a frame a
-debugger has keep every variable still needs the slot, whose block an exit then
-makes. A slot nothing needs past the send holds nothing there (`plan::dead_at`):
-the sends of a body share their slots, and one kept would gather every block any
-of them was passed, asked about at every instruction after them, so that a body
-handing on 800 blocks took minutes to plan. The analysis looks only at the ways
-the graph builds (`build::compiled_ways`): a way the feedback says never ran
-ends in a trap, and a use there lets nothing escape -- the trap's exit makes the
-block -- as C2 reallocates an object that escapes only through an uncommon trap;
-so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is
-eliminated, their ways for a receiver that is not what they expect being traps.
-Nor does the plan inline anything at a send that only ways past a trap of its
-own body lead to (`plan::Planner::gather`), though that send may have run: one
-no cache records, a `super` send a slot handler answers, reads as never run, and
-the sends after it as run. The plan does not see that an inlined callee traps on
+initializer's invocation, whose slots it may cover too
+(`plan::Holding::transfer`). An assignment through a setter reads its value
+there past the send, so that `^keep:: [1]` lets the block escape though `keep:`
+is inlined, and a frame a debugger has keep every variable still needs the slot,
+whose block an exit then makes. A slot nothing needs past the send holds nothing
+there (`plan::dead_at`): the sends of a body share their slots, and one kept
+would gather every block any of them was passed, asked about at every
+instruction after them, so that a body handing on 800 blocks took minutes to
+plan. The analysis looks only at the ways the graph builds
+(`build::compiled_ways`): a way the feedback says never ran ends in a trap, and
+a use there lets nothing escape -- the trap's exit makes the block -- as C2
+reallocates an object that escapes only through an uncommon trap; so a block
+handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is eliminated,
+their ways for a receiver that is not what they expect being traps. Nor does the
+plan inline anything at a send that only ways past a trap of its own body lead
+to (`plan::Planner::gather`), though that send may have run: one no cache
+records, a `super` send a slot handler answers, reads as never run, and the
+sends after it as run. The plan does not see that an inlined callee traps on
 every way of its own: past the send it inlines as elsewhere in the sender. Where
 every way of that send ends in a trap of an inlined callee, the graph never lays
 those scopes out; where another way returns, a second arm's or the type-case's
@@ -17987,12 +17992,13 @@ thirteen words larger. The values that die at a node come from one list of the
 ranges' ends. 20, 40 and 80 `Float64`s kept across two sends take 505, 945 and
 1,825 steps, and ten of them across 40 and 80 sends 589 and 909.
 
-**A body that makes many blocks is optimized in time quadratic in their
-number**, on `master` as here. A method that hands on 200, 400 and 800 blocks
-takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding which blocks
-escape (`Planner::decide_blocks`), which asks the whole body about each.
-`COMPILE_LIMIT` does not bound it: it is asked only when a callee would be added
-to the compile, never of the body the compile is for.
+**Which blocks escape is decided in one pass over the plan's instructions.** 40
+and 80 conditionals that each hand on a block look at 784 and 1,504 instructions
+and registers holding one; 40 and 80 blocks each copied into the next, the last
+of them kept, which fall one after another, at 1,887 and 6,967, most of them the
+registers of a body with twice the blocks at twice the instructions.
+`COMPILE_LIMIT` bounds no body's own instructions: it is asked only when a
+callee would be added to the compile, never of the body the compile is for.
 
 Not measured: AArch64, any other processor, Linux and macOS.
 

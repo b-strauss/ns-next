@@ -379,7 +379,7 @@ fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
 /// What reads the value of a block the compile eliminated, other than a
 /// move of it or a phi of it, if anything does: the plan lets such a
 /// block be used only where the graph moves it, inlines its `value` or
-/// traps (`plan::Planner::escapes`), so a node or an end that reads it --
+/// traps (`plan::Planner::uses`), so a node or an end that reads it --
 /// a frame node, a return, an always-inlined callee's operand, a
 /// type-case's receiver -- would read the `nil` it is emitted as.
 #[cfg(debug_assertions)]
@@ -766,7 +766,7 @@ fn guard_of(
     // way that starts running traps there and marks the site trapped,
     // the trap that follows at the site retires the copy, as every
     // second trap at a site does, and the compile after it sends the
-    // callee (`plan::Planner::creates_a_block`).
+    // callee (`plan::Planner::decide_blocks`).
     if let SnapshotInstruction::MakeClosure { destination, .. } = &snapshot.instructions[index] {
         return match super::plan::never_run_consumer(snapshot, index, *destination) {
             Some(site) if inlined => Guard::Send { site },
@@ -819,7 +819,7 @@ pub(crate) enum CompiledWay {
 /// mirror cannot read the receiver's size, a conditional's closure for a
 /// receiver that is no Boolean -- is not let escape by it: the trap's exit
 /// materializes the block, and the interpreter goes on with it
-/// (`plan::Planner::escapes`). It answers each instruction a way the
+/// (`plan::Planner::uses`). It answers each instruction a way the
 /// graph may build reaches, a conditional's third way kept even where
 /// an earlier build found its condition a known Boolean, so the plan
 /// may look at more than the graph builds, never at less.
@@ -1910,7 +1910,7 @@ impl Laying<'_, '_> {
                         None => {
                             // The plan's escape analysis counts a site with
                             // an inlined scope as a use of a block that only
-                            // inlined code reads (`plan::Planner::escapes`):
+                            // inlined code reads (`plan::Planner::uses`):
                             // sent, it would read a block eliminated on that
                             // count.
                             debug_assert!(

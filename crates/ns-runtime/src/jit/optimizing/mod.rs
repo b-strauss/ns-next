@@ -84,8 +84,8 @@ pub(crate) fn compile(
 /// The optimized code of `tree`'s root, compiled as `role` with
 /// `macro_assembler` (`docs/design/execution.md`, "The
 /// optimizing JIT"): the callees the inlining plan takes inlined
-/// (`plan::plan`), its graph built (and, in a debug build, verified),
-/// its values allocated to registers and its interrupt points described
+/// (`plan::plan_of_a_compile`), its graph built (and, in a debug build,
+/// verified), its values allocated to registers and its interrupt points described
 /// (the allocation verified in a debug build), then emitted. A refusal is
 /// one the baseline makes of the same body: too many instructions, or
 /// code the assembler cannot lay out. `futures_exit` is the setting its
@@ -305,7 +305,7 @@ fn compile_planned(
         role,
         futures_exit,
     )?;
-    let mut plan = plan::plan(tree, speculation);
+    let mut plan = plan::plan_of_a_compile(tree, speculation)?;
     let declined = std::mem::take(&mut plan.declined);
     if !may_split {
         plan.split_limit = 0;

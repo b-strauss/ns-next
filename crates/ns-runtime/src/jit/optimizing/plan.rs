@@ -27,7 +27,7 @@
 //! scope below it, and the decision made again until nothing changes.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::Symbol;
 use crate::builtins::primitive::{
@@ -36,6 +36,7 @@ use crate::builtins::primitive::{
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, leftovers};
 use crate::heap::{ApplicationIndex, CodeId};
+use crate::jit::Refusal;
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::IntegerRowOperation;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, QuickConstant};
@@ -43,7 +44,7 @@ use crate::trace_events::InlineDecline;
 use crate::types::BuiltinClass;
 
 use super::Speculation;
-use super::build::{CompiledWay, compiled_ways};
+use super::build::{CompiledWay, REGISTER_STEPS_LIMIT, compiled_ways};
 use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction, WayOn, first_sends};
 use super::tree::{CalleeFacts, ReceiverFacts, SnapshotTree};
 use super::ways::EliminatedBefore;
@@ -109,6 +110,12 @@ pub(crate) const COMPILE_LIMIT: u32 = 2_000;
 /// `COMPILE_LIMIT` bounds what the plan weighs, not the steps: 420 sends of
 /// four slot accessors weigh 911 and lay out 2,157, which are over the limit.
 pub(crate) const SPLIT_LIMIT: u32 = 2 * COMPILE_LIMIT;
+/// How many registers holding a block a plan keeps, counted at every
+/// instruction one holds it at, over every scope it takes: a body may have
+/// 65,535 registers and as many blocks, so nothing else bounds the product. As
+/// many as the registers times the steps a graph may have, which such a body's
+/// would pass too. One takes 16 bytes, and eight more in the plan made.
+pub(crate) const HOLDINGS_LIMIT: u64 = REGISTER_STEPS_LIMIT;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;
 /// How much more often a send runs for each loop around it.
@@ -131,6 +138,8 @@ pub(crate) struct Limits {
     pub(crate) compile: u32,
     pub(crate) recursion: u32,
     pub(crate) split: u32,
+    /// The most holdings the plan may keep (`HOLDINGS_LIMIT`).
+    pub(crate) holdings: u64,
     pub(crate) inline_blocks: bool,
 }
 
@@ -188,6 +197,7 @@ impl Limits {
         compile: COMPILE_LIMIT,
         recursion: RECURSION_LIMIT,
         split: SPLIT_LIMIT,
+        holdings: HOLDINGS_LIMIT,
         inline_blocks: true,
     };
 
@@ -604,43 +614,94 @@ pub(crate) enum BlockPlan {
 }
 
 /// The plan of `tree` under the limits of a compile, for a copy that
-/// speculates as `speculation` says.
+/// speculates as `speculation` says (`plan_within`).
+pub(crate) fn plan_of_a_compile(
+    tree: &SnapshotTree,
+    speculation: Speculation,
+) -> Result<InliningPlan, Refusal> {
+    plan_within(tree, &Limits::of_a_compile(), speculation)
+}
+
+/// `plan_of_a_compile` of a tree a test made, which no limit refuses.
+#[cfg(test)]
 pub(crate) fn plan(tree: &SnapshotTree, speculation: Speculation) -> InliningPlan {
     plan_with(tree, &Limits::of_a_compile(), speculation)
 }
 
-/// The plan of `tree` under `limits` (the module's comment). A copy that
-/// speculates nothing (`Speculation::None`) has no type-case that traps:
-/// every fall-through is its send, so that no block is eliminated on the
-/// strength of a trap the copy never takes.
+/// `plan_within` of a tree a test made, which no limit refuses.
+#[cfg(test)]
 pub(crate) fn plan_with(
     tree: &SnapshotTree,
     limits: &Limits,
     speculation: Speculation,
 ) -> InliningPlan {
+    match plan_within(tree, limits, speculation) {
+        Ok(plan) => plan,
+        Err(_) => panic!("a test's tree is planned"),
+    }
+}
+
+/// The plan of `tree` under `limits` (the module's comment). A copy that
+/// speculates nothing (`Speculation::None`) has no type-case that traps:
+/// every fall-through is its send, so that no block is eliminated on the
+/// strength of a trap the copy never takes. Refused where the registers that
+/// hold the compile's blocks are more, over the instructions they hold them
+/// at, than a plan may keep (`Limits::holdings`).
+pub(crate) fn plan_within(
+    tree: &SnapshotTree,
+    limits: &Limits,
+    speculation: Speculation,
+) -> Result<InliningPlan, Refusal> {
     let mut planner = Planner::new(tree, *limits, speculation);
-    while let Some(candidate) = planner.queue.pop() {
-        planner.take(&candidate);
+    planner.take_candidates();
+    if planner.holdings_left.is_none() {
+        return Err(Refusal::TooManyRegisters);
     }
     let eliminated = planner.decide_blocks();
-    planner.finish(&eliminated)
+    Ok(planner.finish(&eliminated))
 }
 
 /// A block of the compile: its home scope and its `MakeClosure`'s
 /// program counter.
 type BlockKey = (ScopeId, u32);
 
-/// The blocks each register may hold before an instruction, and
-/// `SOMETHING_ELSE` among them where it may hold anything else on some
-/// way; a register absent holds no block of the compile on any way, only
-/// something else. Escape is a question of what a register may hold; a
-/// `value` send is taken without a test only where its receiver must be
-/// one block, a set of that block alone.
-type Holdings = BTreeMap<u16, BTreeSet<BlockKey>>;
+/// What a register may hold before an instruction, of the compile's blocks.
+/// Escape is a question of what a register may hold; a `value` send is taken
+/// without a test only where its receiver must be one block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Held {
+    /// This block, on every way there.
+    Block(BlockKey),
+    /// One thing on one way and another on another, a block among them: what
+    /// `Planner::mixtures` lists at this place.
+    Mixture(usize),
+}
 
-/// What a register may hold besides the compile's blocks: `nil`, a
-/// number, a closure made outside the compile, anything a send answered.
-const SOMETHING_ELSE: BlockKey = (ScopeId(u32::MAX), u32::MAX);
+/// The registers that may hold a block before an instruction, ascending, and
+/// what each holds; one absent holds no block of the compile on any way, only
+/// something else: `nil`, a number, a closure made outside the compile,
+/// anything a send answered.
+type Holdings = Vec<(u16, Held)>;
+
+/// What `register` may hold as `held` says.
+fn held_in(held: &Holdings, register: u16) -> Option<Held> {
+    held.binary_search_by_key(&register, |(holder, _)| *holder)
+        .ok()
+        .map(|index| held[index].1)
+}
+
+/// Has `register` hold `value`, or no block for `None`.
+fn hold(state: &mut Holdings, register: u16, value: Option<Held>) {
+    let place = state.binary_search_by_key(&register, |(holder, _)| *holder);
+    match (place, value) {
+        (Ok(index), Some(value)) => state[index].1 = value,
+        (Ok(index), None) => {
+            state.remove(index);
+        }
+        (Err(index), Some(value)) => state.insert(index, (register, value)),
+        (Err(_), None) => {}
+    }
+}
 
 /// A scope as the planner keeps it.
 struct Scope<'tree> {
@@ -652,6 +713,8 @@ struct Scope<'tree> {
     entered_chain: Option<Vec<ApplicationIndex>>,
     /// How many scopes lie above it.
     depth: u16,
+    /// The scopes inlined into it.
+    callees: Vec<ScopeId>,
     /// For a block scope, the block.
     block: Option<BlockKey>,
     /// The blocks each register may hold before each instruction.
@@ -882,187 +945,238 @@ fn loop_depths(instructions: &[SnapshotInstruction]) -> Vec<u32> {
     depths
 }
 
-/// The blocks each register of `scope`'s body may hold before each
-/// instruction, from `entry`, what the registers hold on entry: a
-/// forward analysis to its fixpoint, the blocks at a merge the union of
-/// its ways'. `copied` is `copied_registers`'s answer for the body.
-fn holdings_of(
-    snapshot: &Snapshot,
-    copied: &BTreeSet<u16>,
-    scope: ScopeId,
-    entry: Holdings,
-) -> Vec<Holdings> {
-    let instructions = &snapshot.instructions;
-    let mut states: Vec<Option<Holdings>> = vec![None; instructions.len()];
-    if instructions.is_empty() {
-        return Vec::new();
-    }
-    states[0] = Some(entry);
-    // The least program counter first, so that a merge past a branch has met
-    // both its ways before what follows it is looked at: taken in the order
-    // found, one way would run to the body's end and the other send all of
-    // it round again, at every branch.
-    let mut work = BinaryHeap::from([Reverse(0_usize)]);
-    while let Some(Reverse(program_counter)) = work.pop() {
-        if work.peek() == Some(&Reverse(program_counter)) {
-            continue;
-        }
-        let Some(before) = states[program_counter].clone() else {
-            continue;
-        };
-        let (mut after, mut jumped) = transfer(snapshot, copied, scope, program_counter, before);
-        let target = instructions[program_counter]
-            .jump_target()
-            .map(|target| target as usize);
-        // A jump to the next instruction gets there both ways.
-        if target == Some(program_counter + 1)
-            && let Some(jumped) = jumped.take()
-        {
-            merge(&mut after, &jumped);
-        }
-        let mut successors = successors(instructions, program_counter)
-            .into_iter()
-            .peekable();
-        while let Some(successor) = successors.next() {
-            let after = match &mut jumped {
-                Some(jumped) if target == Some(successor) => jumped,
-                _ => &mut after,
-            };
-            let changed = match &mut states[successor] {
-                Some(state) => merge(state, after),
-                slot @ None => {
-                    // Most instructions have one successor, met here for the
-                    // first time, which takes the state as it is.
-                    *slot = Some(if successors.peek().is_some() {
-                        after.clone()
-                    } else {
-                        std::mem::take(after)
-                    });
-                    true
-                }
-            };
-            if changed {
-                work.push(Reverse(successor));
-            }
-        }
-    }
-    states.into_iter().map(Option::unwrap_or_default).collect()
+/// Where a register came to hold one thing on one way and another on another:
+/// at the top of the instruction, which several ways reach, in the slot of its
+/// send, or where it jumps to the instruction after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MixedAt {
+    Top(usize),
+    Slot(usize),
+    Next(usize),
 }
 
-/// `into` with `from`'s holdings added; whether anything was. A register
-/// absent on one way holds something else there, so that a register that
-/// holds a block on one way and nothing of the compile's on the other
-/// may hold something else.
-fn merge(into: &mut Holdings, from: &Holdings) -> bool {
-    let mut changed = false;
-    for (register, held) in into.iter_mut() {
-        if !from.contains_key(register) {
-            changed |= held.insert(SOMETHING_ELSE);
-        }
-    }
-    for (register, blocks) in from {
-        let held = into.entry(*register).or_insert_with(|| {
-            changed = true;
-            BTreeSet::from([SOMETHING_ELSE])
+/// What `Planner::holdings_of` works with: the blocks each register of one
+/// body may hold before each instruction, a forward analysis to its fixpoint.
+///
+/// Where ways that disagree meet, a register is given a mixture of its own,
+/// one a register and place, that lists what comes there. What comes later is
+/// added to the list, and nothing past the place looks at it again: kept as
+/// the set of its blocks at every instruction, a variable assigned one of *n*
+/// blocks would take *n* times the instructions after them.
+struct Holding<'planner> {
+    snapshot: &'planner Snapshot,
+    copied: &'planner BTreeSet<u16>,
+    scope: ScopeId,
+    mixtures: &'planner mut Vec<Vec<Held>>,
+    mixed: HashMap<(MixedAt, u16), usize>,
+    listed: HashSet<(usize, Held)>,
+}
+
+impl Holding<'_> {
+    /// What `register` holds where it holds each of `ways` on some way: that
+    /// of its mixture there.
+    fn mixture(&mut self, place: MixedAt, register: u16, ways: [Option<Held>; 2]) -> Held {
+        let mixture = *self.mixed.entry((place, register)).or_insert_with(|| {
+            self.mixtures.push(Vec::new());
+            self.mixtures.len() - 1
         });
-        for block in blocks {
-            changed |= held.insert(*block);
+        for held in ways.into_iter().flatten() {
+            if held != Held::Mixture(mixture) && self.listed.insert((mixture, held)) {
+                self.mixtures[mixture].push(held);
+            }
         }
+        Held::Mixture(mixture)
     }
-    changed
-}
 
-/// What the registers hold after the instruction at `program_counter`, and
-/// what they hold where it jumps, if that is something else: a fast path that
-/// leaves for its fallback, and a mirror send for its failure block, has not
-/// written its destination, whose block an exit there finds.
-fn transfer(
-    snapshot: &Snapshot,
-    copied: &BTreeSet<u16>,
-    scope: ScopeId,
-    program_counter: usize,
-    mut state: Holdings,
-) -> (Holdings, Option<Holdings>) {
-    let instruction = &snapshot.instructions[program_counter];
-    let set = |state: &mut Holdings, register: u16, blocks: Option<BTreeSet<BlockKey>>| match blocks
-        .filter(|blocks| !blocks.is_empty())
-    {
-        Some(blocks) => {
-            state.insert(register, blocks);
+    /// `into` with what `from` holds on another way to `place`; whether it holds
+    /// anything else for it. A register absent on one way holds something else
+    /// there, so that one that holds a block on one way and nothing of the
+    /// compile's on the other holds none for certain.
+    fn merge(&mut self, place: MixedAt, into: &mut Holdings, from: &Holdings) -> bool {
+        if into == from {
+            return false;
         }
-        None => {
-            state.remove(&register);
+        let mut merged = Vec::with_capacity(into.len().max(from.len()));
+        let mut changed = false;
+        let (mut left, mut right) = (into.iter().peekable(), from.iter().peekable());
+        loop {
+            let register = match (left.peek(), right.peek()) {
+                (Some((left, _)), Some((right, _))) => *left.min(right),
+                (Some((register, _)), None) | (None, Some((register, _))) => *register,
+                (None, None) => break,
+            };
+            let here = left.next_if(|(each, _)| *each == register);
+            let there = right.next_if(|(each, _)| *each == register);
+            let (here, there) = (here.map(|(_, held)| *held), there.map(|(_, held)| *held));
+            let held = match (here, there) {
+                (Some(here), Some(there)) if here == there => here,
+                // A mixture may hold something else already.
+                (Some(held @ Held::Mixture(_)), None) | (None, Some(held @ Held::Mixture(_))) => {
+                    held
+                }
+                _ => self.mixture(place, register, [here, there]),
+            };
+            changed |= here != Some(held);
+            merged.push((register, held));
         }
-    };
-    match instruction {
-        SnapshotInstruction::MakeClosure { destination, .. } => {
-            let key = (scope, program_counter_u32(program_counter));
-            set(&mut state, *destination, Some(BTreeSet::from([key])));
+        *into = merged;
+        changed
+    }
+
+    /// The holdings before each instruction, from `entry`, what the registers
+    /// hold on entry; `None` where they would come to more than `left`.
+    fn before_each(mut self, entry: Holdings, left: u64) -> Option<Vec<Holdings>> {
+        let instructions = &self.snapshot.instructions;
+        if instructions.is_empty() {
+            return Some(Vec::new());
         }
-        SnapshotInstruction::Move {
-            destination,
-            source,
-        } => {
-            let blocks = state.get(source).cloned();
-            set(&mut state, *destination, blocks);
+        // How many ways lead to each: past one alone, what comes is all there
+        // is.
+        let mut ways = vec![0_u32; instructions.len()];
+        ways[0] = 1;
+        for index in 0..instructions.len() {
+            for successor in successors(instructions, index) {
+                ways[successor] += 1;
+            }
         }
-        SnapshotInstruction::StoreLocal { source, slot } => {
-            let blocks = state.get(source).cloned();
-            set(&mut state, *slot, blocks);
-        }
-        // No register holds a block, so no slot takes one.
-        _ if state.is_empty() => {}
-        _ => {
-            if let Some((base, sources)) = instruction.argument_slots() {
-                // A slot keeps what it held or takes its source's value: a
-                // push copies the source into it, and a callee answered
-                // without one leaves it. No callee writes it after that,
-                // so that an assignment through a setter reads its value
-                // back from the slot (`leftovers`, "A send writes none of
-                // its slots for certain"). The sources may be read one by
-                // one as the slots before them change: none is another
-                // slot of the same send (`place_arguments`), which the
-                // decoder holds a body to as well
-                // (`r[bytecode.register.argument-window]`).
-                //
-                // A slot nothing reads past the send holds nothing: kept,
-                // a slot many sends use would gather every block any of
-                // them was passed, at each instruction after them.
-                for (slot, source) in (base..).zip(sources) {
-                    let mut held = state.remove(&slot);
-                    let passed = if slot == *source {
-                        held.clone()
-                    } else {
-                        state.get(source).cloned()
-                    };
-                    if held.is_none() && passed.is_none()
-                        || dead_at(snapshot, copied, program_counter + 1, slot)
-                    {
-                        continue;
+        let mut kept = entry.len() as u64;
+        let mut states: Vec<Option<Holdings>> = vec![None; instructions.len()];
+        states[0] = Some(entry);
+        // The least program counter first, so that a merge past a branch has
+        // met both its ways before what follows it is looked at: taken in the
+        // order found, one way would run to the body's end and the other send
+        // all of it round again, at every branch.
+        let mut work = BinaryHeap::from([Reverse(0_usize)]);
+        while let Some(Reverse(program_counter)) = work.pop() {
+            if work.peek() == Some(&Reverse(program_counter)) {
+                continue;
+            }
+            let Some(before) = states[program_counter].clone() else {
+                continue;
+            };
+            let (mut after, mut jumped) = self.transfer(program_counter, before);
+            let target = instructions[program_counter]
+                .jump_target()
+                .map(|target| target as usize);
+            // A jump to the next instruction gets there both ways.
+            if target == Some(program_counter + 1)
+                && let Some(jumped) = jumped.take()
+            {
+                self.merge(MixedAt::Next(program_counter), &mut after, &jumped);
+            }
+            for successor in successors(instructions, program_counter) {
+                let after = match &jumped {
+                    Some(jumped) if target == Some(successor) => jumped,
+                    _ => &after,
+                };
+                let known = states[successor].as_ref().map_or(0, Vec::len) as u64;
+                // Asked before anything is kept: a merge holds no more than
+                // both its ways.
+                if kept - known + after.len() as u64 > left {
+                    return None;
+                }
+                let changed = match &mut states[successor] {
+                    Some(state) if ways[successor] > 1 => {
+                        self.merge(MixedAt::Top(successor), state, after)
                     }
-                    if held != passed {
-                        let either = held.get_or_insert_default();
-                        either.extend(passed.into_iter().flatten());
-                        either.insert(SOMETHING_ELSE);
+                    Some(state) if state == after => false,
+                    state => {
+                        *state = Some(after.clone());
+                        true
                     }
-                    set(&mut state, slot, held);
+                };
+                kept = kept - known + states[successor].as_ref().map_or(0, Vec::len) as u64;
+                if kept > left {
+                    return None;
+                }
+                if changed {
+                    work.push(Reverse(successor));
                 }
             }
-            // What the callee's frame covers is not the sender's any more.
-            if let Some(covered) = callee_covers_from(&snapshot.facts, instruction) {
-                state.retain(|register, _| *register < covered);
+        }
+        Some(states.into_iter().map(Option::unwrap_or_default).collect())
+    }
+
+    /// What the registers hold after the instruction at `program_counter`, and
+    /// what they hold where it jumps, if that is something else: a fast path
+    /// that leaves for its fallback, and a mirror send for its failure block,
+    /// has not written its destination, whose block an exit there finds.
+    fn transfer(
+        &mut self,
+        program_counter: usize,
+        mut state: Holdings,
+    ) -> (Holdings, Option<Holdings>) {
+        let snapshot = self.snapshot;
+        let instruction = &snapshot.instructions[program_counter];
+        match instruction {
+            SnapshotInstruction::MakeClosure { destination, .. } => {
+                let key = (self.scope, program_counter_u32(program_counter));
+                hold(&mut state, *destination, Some(Held::Block(key)));
             }
-            if let Some(written) = instruction.register_written()
-                && let Some(held) = state.remove(&written)
-                && instruction.jump_target().is_some()
-            {
-                let mut jumped = state.clone();
-                jumped.insert(written, held);
-                return (state, Some(jumped));
+            SnapshotInstruction::Move {
+                destination,
+                source,
+            } => {
+                let held = held_in(&state, *source);
+                hold(&mut state, *destination, held);
+            }
+            SnapshotInstruction::StoreLocal { source, slot } => {
+                let held = held_in(&state, *source);
+                hold(&mut state, *slot, held);
+            }
+            // No register holds a block, so no slot takes one.
+            _ if state.is_empty() => {}
+            _ => {
+                if let Some((base, sources)) = instruction.argument_slots() {
+                    // A slot keeps what it held or takes its source's value: a
+                    // push copies the source into it, and a callee answered
+                    // without one leaves it. No callee writes it after that,
+                    // so that an assignment through a setter reads its value
+                    // back from the slot (`leftovers`, "A send writes none of
+                    // its slots for certain"). The sources may be read one by
+                    // one as the slots before them change: none is another
+                    // slot of the same send (`place_arguments`), which the
+                    // decoder holds a body to as well
+                    // (`r[bytecode.register.argument-window]`).
+                    //
+                    // A slot nothing reads past the send holds nothing: kept,
+                    // a slot many sends use would gather every block any of
+                    // them was passed, at each instruction after them.
+                    for (slot, source) in (base..).zip(sources) {
+                        let held = held_in(&state, slot);
+                        let passed = held_in(&state, *source);
+                        if held.is_none() && passed.is_none() {
+                            continue;
+                        }
+                        let known = if dead_at(snapshot, self.copied, program_counter + 1, slot) {
+                            None
+                        } else if held == passed {
+                            held
+                        } else {
+                            let place = MixedAt::Slot(program_counter);
+                            Some(self.mixture(place, slot, [held, passed]))
+                        };
+                        hold(&mut state, slot, known);
+                    }
+                }
+                // What the callee's frame covers is not the sender's any more.
+                if let Some(covered) = callee_covers_from(&snapshot.facts, instruction) {
+                    state.truncate(state.partition_point(|(register, _)| *register < covered));
+                }
+                if let Some(written) = instruction.register_written()
+                    && let Some(held) = held_in(&state, written)
+                {
+                    hold(&mut state, written, None);
+                    if instruction.jump_target().is_some() {
+                        let mut jumped = state.clone();
+                        hold(&mut jumped, written, Some(held));
+                        return (state, Some(jumped));
+                    }
+                }
             }
         }
+        (state, None)
     }
-    (state, None)
 }
 
 /// The first register of the body `facts` describes that holds nothing of it
@@ -1326,6 +1440,21 @@ fn classify<'tree>(receiver: &ReceiverFacts, callee: &'tree CalleeFacts) -> Call
     }
 }
 
+/// What a block that does not escape by itself hangs on
+/// (`Planner::decide_blocks`): it escapes once one of these is dropped, where
+/// the scope the use stands in is not. An entry a use, so as many as the
+/// instructions name registers holding a block.
+#[derive(Default)]
+struct Uses {
+    /// The blocks copied into each block.
+    copied_into: HashMap<BlockKey, Vec<BlockKey>>,
+    /// The blocks each send hands to the callees inlined there, its receiver
+    /// among them.
+    handed_at: HashMap<(ScopeId, u32), Vec<BlockKey>>,
+    /// The blocks each scope makes.
+    made_in: HashMap<ScopeId, Vec<BlockKey>>,
+}
+
 struct Planner<'tree> {
     tree: &'tree SnapshotTree,
     limits: Limits,
@@ -1340,6 +1469,18 @@ struct Planner<'tree> {
     /// Every callee declined, by the scope whose send declined it: only
     /// those of scopes still live at the end are the plan's.
     declined: Vec<(ScopeId, Declined)>,
+    /// What the registers that hold one thing or another may hold
+    /// (`Held::Mixture`), by number.
+    mixtures: Vec<Vec<Held>>,
+    /// How many more holdings the plan may keep (`Limits::holdings`); `None`
+    /// once a body's passed it.
+    holdings_left: Option<u64>,
+    /// The scopes inlined for the `value` sends of each block.
+    running: HashMap<BlockKey, Vec<ScopeId>>,
+    /// How many instructions, holdings, uses and scopes `decide_blocks` looked
+    /// at.
+    #[cfg(test)]
+    looked_at: u64,
 }
 
 impl<'tree> Planner<'tree> {
@@ -1356,6 +1497,11 @@ impl<'tree> Planner<'tree> {
             found: 0,
             decisions: HashMap::new(),
             declined: Vec::new(),
+            mixtures: Vec::new(),
+            holdings_left: Some(limits.holdings),
+            running: HashMap::new(),
+            #[cfg(test)]
+            looked_at: 0,
         };
         planner.add_scope(
             ScopePlan {
@@ -1383,6 +1529,45 @@ impl<'tree> Planner<'tree> {
         planner
     }
 
+    /// Takes every candidate it may, the most frequent first, until none is
+    /// left or the holdings pass their limit.
+    fn take_candidates(&mut self) {
+        while self.holdings_left.is_some()
+            && let Some(candidate) = self.queue.pop()
+        {
+            self.take(&candidate);
+        }
+    }
+
+    /// What the registers of `snapshot`'s body, run by `scope`, may hold before
+    /// each instruction, `entry` what they hold on entry (`Holding`). Nothing
+    /// where that is more than is left to the plan, which is refused then.
+    fn holdings_of(
+        &mut self,
+        snapshot: &Snapshot,
+        copied: &BTreeSet<u16>,
+        scope: ScopeId,
+        entry: Holdings,
+    ) -> Vec<Holdings> {
+        let holding = Holding {
+            snapshot,
+            copied,
+            scope,
+            mixtures: &mut self.mixtures,
+            mixed: HashMap::new(),
+            listed: HashSet::new(),
+        };
+        let found = self
+            .holdings_left
+            .and_then(|left| holding.before_each(entry, left));
+        let kept: u64 = found.iter().flatten().map(|held| held.len() as u64).sum();
+        self.holdings_left = self
+            .holdings_left
+            .filter(|_| found.is_some())
+            .and_then(|left| left.checked_sub(kept));
+        found.unwrap_or_else(|| vec![Holdings::new(); snapshot.instructions.len()])
+    }
+
     /// The share of its budget the body `code_id` spent, at least
     /// `LEAST_BUDGET_SHARE`; a parked row ran its whole budget.
     fn budget_share(&self, code_id: CodeId) -> f64 {
@@ -1407,13 +1592,20 @@ impl<'tree> Planner<'tree> {
             .parent
             .map_or(0, |(parent, _)| self.scopes[parent.index()].depth + 1);
         let copied = copied_registers(snapshot);
-        let holdings = holdings_of(snapshot, &copied, id, entry);
+        let holdings = self.holdings_of(snapshot, &copied, id, entry);
+        if let Some((parent, _)) = plan.parent {
+            self.scopes[parent.index()].callees.push(id);
+        }
+        if let Some(block) = block {
+            self.running.entry(block).or_default().push(id);
+        }
         self.scopes.push(Scope {
             plan,
             snapshot,
             frequency,
             entered_chain,
             depth,
+            callees: Vec::new(),
             block,
             holdings,
             copied,
@@ -1561,16 +1753,12 @@ impl<'tree> Planner<'tree> {
     ) -> Option<SiteDecision> {
         let arity = value_arity(send.selector)?;
         let owner = &self.scopes[scope.index()];
-        let held = owner.holdings.get(index)?.get(&receiver)?;
         // A register that holds nothing of the compile's on any way is
         // absent; one that may hold something else besides is no known
-        // receiver, and neither is something else alone.
-        let [block] = held.iter().copied().collect::<Vec<_>>()[..] else {
+        // receiver.
+        let Held::Block(block) = held_in(owner.holdings.get(index)?, receiver)? else {
             return None;
         };
-        if block == SOMETHING_ELSE {
-            return None;
-        }
         let (block_code, parameter_count) = self.made_block(block)?;
         let snapshot = self.tree.blocks.get(&block_code)?;
         if parameter_count != arity || usize::from(arity) != send.sources.len() {
@@ -1718,11 +1906,7 @@ impl<'tree> Planner<'tree> {
         let block_arguments = send
             .sources
             .iter()
-            .filter(|source| {
-                sender.holdings[index]
-                    .get(source)
-                    .is_some_and(|held| held.iter().any(|block| *block != SOMETHING_ELSE))
-            })
+            .filter(|source| held_in(&sender.holdings[index], **source).is_some())
             .count();
         let bonus = self
             .limits
@@ -1947,8 +2131,8 @@ impl<'tree> Planner<'tree> {
         let held = &self.scopes[scope.index()].holdings[index];
         let mut entry = Holdings::new();
         for (parameter, source) in (0_u16..).zip(send.sources) {
-            if let Some(blocks) = held.get(source) {
-                entry.insert(parameter, blocks.clone());
+            if let Some(value) = held_in(held, *source) {
+                hold(&mut entry, parameter, Some(value));
             }
         }
         if let Some((home, program_counter)) = block {
@@ -1959,8 +2143,8 @@ impl<'tree> Planner<'tree> {
                 let made = &home.holdings[program_counter as usize];
                 let start = callee.facts.argument_count + HEADER_REGISTERS;
                 for (position, source) in (0_u16..).zip(copied) {
-                    if let Some(blocks) = made.get(source) {
-                        entry.insert(start + position, blocks.clone());
+                    if let Some(value) = held_in(made, *source) {
+                        hold(&mut entry, start + position, Some(value));
                     }
                 }
             }
@@ -1975,139 +2159,135 @@ impl<'tree> Planner<'tree> {
     /// (`build::compiled_ways`), makes no block of the compile, and one
     /// whose body the tree holds no snapshot of -- which an exit could not
     /// materialize -- is created.
+    ///
+    /// One pass over the instructions finds which escape whatever becomes of
+    /// the others, and what each of the rest hangs on (`Uses`): the blocks it
+    /// is copied into, and the sends whose callees it is handed to. What is
+    /// dropped then asks about those alone, so that each instruction and each
+    /// use is looked at once, however many blocks there are.
+    ///
+    /// An inlined scope that creates a block would leave optimized code at its
+    /// `MakeClosure` every time it runs it, until optimized code creates blocks
+    /// itself: once no more blocks escape, its send is sent instead, which runs
+    /// the callee's own code, and the blocks it was handed may escape now. Not
+    /// for a block made on a fast path's fallback -- a conditional's closure
+    /// for a receiver that is no Boolean runs as rarely as such a receiver
+    /// comes -- nor, where the copy speculates, for one made on a way whose
+    /// send of it never ran, whose `MakeClosure` the graph lowers as a trap on
+    /// that send's site (`build::guard_of`), nor past such a trap.
     fn decide_blocks(&mut self) -> BTreeSet<BlockKey> {
         let mut eliminated: BTreeSet<BlockKey> = BTreeSet::new();
-        for (index, scope) in self
-            .scopes
-            .iter()
-            .enumerate()
-            .filter(|_| self.limits.inline_blocks)
-        {
+        // Those a scope would create on a way that ran.
+        let mut made_on_a_way_that_ran: HashSet<BlockKey> = HashSet::new();
+        // The scopes that create one there.
+        let mut creating: BTreeSet<ScopeId> = BTreeSet::new();
+        for (index, scope) in self.scopes.iter().enumerate() {
+            let id = ScopeId::of_index(index);
+            let fallback = fallback_instructions(&scope.snapshot.instructions);
             for (program_counter, instruction) in scope.snapshot.instructions.iter().enumerate() {
-                if let SnapshotInstruction::MakeClosure { block, .. } = instruction
-                    && scope.ways[program_counter] == CompiledWay::Runs
-                    && self.tree.blocks.contains_key(block)
-                {
-                    eliminated.insert((
-                        ScopeId::of_index(index),
-                        program_counter_u32(program_counter),
-                    ));
+                let SnapshotInstruction::MakeClosure { block, .. } = instruction else {
+                    continue;
+                };
+                if scope.ways[program_counter] != CompiledWay::Runs {
+                    continue;
+                }
+                let key = (id, program_counter_u32(program_counter));
+                if !fallback[program_counter] {
+                    made_on_a_way_that_ran.insert(key);
+                }
+                if self.limits.inline_blocks && self.tree.blocks.contains_key(block) {
+                    eliminated.insert(key);
+                } else if !fallback[program_counter] {
+                    creating.insert(id);
                 }
             }
         }
-        let accessed: Vec<Option<HashSet<u16>>> = self
-            .scopes
-            .iter()
-            .map(|scope| self.outer_accessed(scope))
-            .collect();
+        let (mut escaping, uses) = self.uses(&eliminated);
         loop {
-            let escaping: Vec<BlockKey> = eliminated
-                .iter()
-                .copied()
-                .filter(|block| {
-                    !self.scopes[block.0.index()].alive
-                        || self.escapes(*block, &eliminated, &accessed)
-                })
-                .collect();
-            if !escaping.is_empty() {
-                for block in escaping {
-                    eliminated.remove(&block);
-                    self.drop_scopes_of(block);
+            let mut dropped = Vec::new();
+            if escaping.is_empty() {
+                creating.remove(&ScopeId::ROOT);
+                for scope in std::mem::take(&mut creating) {
+                    self.drop_scope(scope, InlineDecline::CreatesABlock, &mut dropped);
                 }
-                continue;
+                if dropped.is_empty() {
+                    return eliminated;
+                }
             }
-            // An inlined scope that creates a block leaves optimized code
-            // at its `MakeClosure` every time it runs it, until optimized
-            // code creates blocks itself: its send is sent instead, which
-            // runs the callee's own code, and the blocks it was handed may
-            // escape now.
-            let creating: Vec<usize> = (1..self.scopes.len())
-                .filter(|index| self.creates_a_block(*index, &eliminated))
-                .collect();
-            if creating.is_empty() {
-                return eliminated;
+            for block in &escaping {
+                eliminated.remove(block);
+                if made_on_a_way_that_ran.contains(block) {
+                    creating.insert(block.0);
+                }
+                for scope in self.running.remove(block).unwrap_or_default() {
+                    self.drop_scope(scope, InlineDecline::BlockEscapes, &mut dropped);
+                }
             }
-            for index in creating {
-                self.drop_scopes_where(InlineDecline::CreatesABlock, |candidate, _| {
-                    candidate == index
-                });
-            }
+            escaping = self.escaping_with(&escaping, &dropped, &uses);
+            escaping.retain(|block| eliminated.contains(block));
         }
     }
 
-    /// Whether the live scope at `index` holds a `MakeClosure` whose block
-    /// `eliminated` does not hold, which it would create, on a way that
-    /// ran: not a fast path's fallback -- a conditional's closure for a
-    /// receiver that is no Boolean runs as rarely as such a receiver comes
-    /// -- nor, where the copy speculates, a way whose send of the block
-    /// never ran, whose `MakeClosure` the graph lowers as a trap on that
-    /// send's site (`build::guard_of`), as every way that never ran traps,
-    /// nor a way past such a trap, which the graph does not build.
-    /// Until optimized code creates blocks itself (stage 4), such a scope
-    /// would leave the copy at its `MakeClosure` every time it ran it.
-    fn creates_a_block(&self, index: usize, eliminated: &BTreeSet<BlockKey>) -> bool {
-        let scope = &self.scopes[index];
-        if !scope.alive {
-            return false;
-        }
-        let fallback = fallback_instructions(&scope.snapshot.instructions);
-        scope
-            .snapshot
-            .instructions
-            .iter()
-            .zip(fallback)
-            .enumerate()
-            .any(|(program_counter, (instruction, fallback))| {
-                matches!(instruction, SnapshotInstruction::MakeClosure { .. })
-                    && !fallback
-                    && scope.ways[program_counter] == CompiledWay::Runs
-                    && !eliminated.contains(&(
-                        ScopeId::of_index(index),
-                        program_counter_u32(program_counter),
-                    ))
-            })
-    }
-
-    /// Drops every live scope inlined for a `value` send of `block`, and
-    /// every scope below it; each such send is sent instead.
-    fn drop_scopes_of(&mut self, block: BlockKey) {
-        self.drop_scopes_where(InlineDecline::BlockEscapes, |_, scope| {
-            scope.block == Some(block)
-        });
-    }
-
-    /// Drops every live scope `dropped` names, by its index, and every
-    /// scope below it; each such send is sent instead. A scope `dropped`
-    /// names is declined at its send for `reason`, so that the trace says
-    /// why a callee taken is sent after all; one dropped only because its
-    /// sender was lies in no scope of the copy.
-    fn drop_scopes_where(
+    /// The blocks that escape, or were made in a scope dropped, now that the
+    /// blocks `escaped` are created and the scopes `dropped` are sent, by what
+    /// they hang on (`uses`).
+    fn escaping_with(
         &mut self,
-        reason: InlineDecline,
-        dropped: impl Fn(usize, &Scope<'_>) -> bool,
-    ) {
-        for index in 0..self.scopes.len() {
-            let scope = &self.scopes[index];
-            let parent_dead = scope
+        escaped: &BTreeSet<BlockKey>,
+        dropped: &[ScopeId],
+        uses: &Uses,
+    ) -> BTreeSet<BlockKey> {
+        let mut found: Vec<&Vec<BlockKey>> = Vec::new();
+        for block in escaped {
+            if self.scopes[block.0.index()].alive {
+                found.extend(uses.copied_into.get(block));
+            }
+        }
+        for scope in dropped {
+            found.extend(uses.made_in.get(scope));
+            let site = self.scopes[scope.index()]
                 .plan
                 .parent
-                .is_some_and(|(parent, _)| !self.scopes[parent.index()].alive);
-            let named = scope.alive && dropped(index, scope);
-            if named && let Some((parent, program_counter)) = scope.plan.parent {
-                let callee = scope.plan.code_id;
-                self.decline(parent, program_counter, Some(callee), reason);
+                .expect("internal: only an inlined scope is dropped");
+            if self.scopes[site.0.index()].alive {
+                found.extend(uses.handed_at.get(&site));
             }
-            let scope = &self.scopes[index];
-            if scope.alive && (named || parent_dead) {
-                if let Some(parent) = scope.plan.parent
-                    && let Some(SiteDecision::Unguarded(slot)) = self.decisions.get_mut(&parent)
-                    && matches!(slot, Some((_, _, ArmPlan::Inline { callee })) if callee.index() == index)
-                {
-                    *slot = None;
-                }
-                self.scopes[index].alive = false;
-                self.total = self.total.saturating_sub(self.scopes[index].weight);
+        }
+        #[cfg(test)]
+        {
+            let looked_at: usize = found.iter().map(|blocks| blocks.len()).sum();
+            self.looked_at += (escaped.len() + dropped.len() + looked_at) as u64;
+        }
+        found.into_iter().flatten().copied().collect()
+    }
+
+    /// Drops `scope`, declined at its send for `reason`, so that the trace says
+    /// why a callee taken is sent after all, and every scope below it, which
+    /// lies in no scope of the copy; each such send is sent instead. Nothing
+    /// for one dropped already. `dropped` is given each.
+    fn drop_scope(&mut self, scope: ScopeId, reason: InlineDecline, dropped: &mut Vec<ScopeId>) {
+        let owner = &self.scopes[scope.index()];
+        if !owner.alive {
+            return;
+        }
+        let callee = owner.plan.code_id;
+        if let Some((sender, program_counter)) = owner.plan.parent {
+            self.decline(sender, program_counter, Some(callee), reason);
+        }
+        let mut work = vec![scope];
+        while let Some(scope) = work.pop() {
+            let owner = &mut self.scopes[scope.index()];
+            if !std::mem::replace(&mut owner.alive, false) {
+                continue;
             }
+            self.total = self.total.saturating_sub(owner.weight);
+            work.extend(&owner.callees);
+            if let Some(site) = owner.plan.parent
+                && let Some(SiteDecision::Unguarded(slot)) = self.decisions.get_mut(&site)
+            {
+                *slot = None;
+            }
+            dropped.push(scope);
         }
     }
 
@@ -2163,84 +2343,112 @@ impl<'tree> Planner<'tree> {
         Some(accessed)
     }
 
-    /// Whether `block` escapes, `eliminated` the blocks still taken as
-    /// eliminated and `accessed` each scope's registers its nested
-    /// blocks reach by reference. A way that ends in a trap lets nothing
-    /// escape (`build::compiled_ways`): at the trap the block is where an
-    /// exit finds it on every way there, so the exit materializes it and
-    /// the interpreter runs the instruction with it -- C2 reallocates an
-    /// object that escapes only through an uncommon trap the same way --
-    /// and nothing past the trap is built.
-    fn escapes(
-        &self,
-        block: BlockKey,
-        eliminated: &BTreeSet<BlockKey>,
-        accessed: &[Option<HashSet<u16>>],
-    ) -> bool {
+    /// Which of `eliminated` escape though every other is eliminated and every
+    /// scope taken is inlined, and what the rest hang on. A way that ends in a
+    /// trap lets nothing escape (`build::compiled_ways`): at the trap the block
+    /// is where an exit finds it on every way there, so the exit materializes
+    /// it and the interpreter runs the instruction with it -- C2 reallocates an
+    /// object that escapes only through an uncommon trap the same way -- and
+    /// nothing past the trap is built.
+    ///
+    /// One look at each instruction and at each register that holds a block
+    /// before it.
+    fn uses(&mut self, eliminated: &BTreeSet<BlockKey>) -> (BTreeSet<BlockKey>, Uses) {
+        let mut uses = Uses::default();
+        let mut escaping: Vec<Held> = Vec::new();
+        #[cfg(test)]
+        let mut looked_at = 0_u64;
+        for block in eliminated {
+            uses.made_in.entry(block.0).or_default().push(*block);
+        }
         for (index, scope) in self.scopes.iter().enumerate() {
-            if !scope.alive {
-                continue;
-            }
             let id = ScopeId::of_index(index);
-            let mut holding = HashSet::new();
+            let accessed = self.outer_accessed(scope);
             for (program_counter, instruction) in scope.snapshot.instructions.iter().enumerate() {
                 let way = scope.ways[program_counter];
-                if way == CompiledWay::Unreached {
+                let held = &scope.holdings[program_counter];
+                #[cfg(test)]
+                {
+                    looked_at += 1 + held.len() as u64;
+                }
+                if way == CompiledWay::Unreached || held.is_empty() {
                     continue;
                 }
-                let held = &scope.holdings[program_counter];
-                for (register, used) in uses_of(instruction) {
-                    if !held
-                        .get(&register)
-                        .is_some_and(|blocks| blocks.contains(&block))
-                    {
-                        continue;
+                for (register, value) in held {
+                    // Held on one way and not on another, the block would be
+                    // where an exit finds it only on some ways there: its
+                    // register's word, which the exit leaves to the frame, is
+                    // the interpreter's on every one.
+                    let is_mixed = matches!(value, Held::Mixture(_))
+                        && !dead_at(scope.snapshot, &scope.copied, program_counter, *register);
+                    let is_reached = accessed
+                        .as_ref()
+                        .is_none_or(|accessed| accessed.contains(register));
+                    if is_mixed || is_reached {
+                        escaping.push(*value);
                     }
-                    holding.insert(register);
-                    let key = (id, program_counter_u32(program_counter));
-                    let harmless = way == CompiledWay::Traps
-                        || match used {
-                            Use::Move => true,
-                            Use::Copied => eliminated.contains(&key),
-                            Use::Receiver => matches!(
+                }
+                if way == CompiledWay::Traps {
+                    continue;
+                }
+                let key = (id, program_counter_u32(program_counter));
+                for (register, used) in uses_of(instruction) {
+                    // A mixture an instruction reads is needed there, and
+                    // escapes above.
+                    let Some(Held::Block(block)) = held_in(held, register) else {
+                        continue;
+                    };
+                    match used {
+                        Use::Move => {}
+                        Use::Copied if eliminated.contains(&key) => {
+                            uses.copied_into.entry(key).or_default().push(block);
+                        }
+                        Use::Receiver
+                            if matches!(
                                 self.decisions.get(&key),
                                 Some(SiteDecision::Unguarded(Some((_, _, ArmPlan::Inline { callee }))))
                                     if self.scopes[callee.index()].block == Some(block)
-                            ),
-                            Use::Argument(_) => self.inlines_every_way(key),
-                            Use::Other => false,
-                        };
-                    if !harmless {
-                        return true;
-                    }
-                }
-                for (register, blocks) in held {
-                    if blocks.contains(&block) {
-                        holding.insert(*register);
-                        // Held on one way and not on another, the block
-                        // would be where an exit finds it only on some ways
-                        // there: its register's word, which the exit leaves
-                        // to the frame, is the interpreter's on every one.
-                        if blocks.len() > 1
-                            && !dead_at(scope.snapshot, &scope.copied, program_counter, *register)
+                            ) =>
                         {
-                            return true;
+                            uses.handed_at.entry(key).or_default().push(block);
+                        }
+                        Use::Argument(_) if self.inlines_every_way(key) => {
+                            uses.handed_at.entry(key).or_default().push(block);
+                        }
+                        Use::Copied | Use::Receiver | Use::Argument(_) | Use::Other => {
+                            escaping.push(Held::Block(block));
                         }
                     }
                 }
             }
-            let reached = match &accessed[index] {
-                Some(accessed) => holding.iter().any(|register| accessed.contains(register)),
-                None => !holding.is_empty(),
-            };
-            if reached {
-                return true;
-            }
-            if id == block.0 && self.copied_source_written(block, accessed[index].as_ref()) {
-                return true;
+            for block in uses.made_in.get(&id).into_iter().flatten() {
+                if self.copied_source_written(*block, accessed.as_ref()) {
+                    escaping.push(Held::Block(*block));
+                }
             }
         }
-        false
+        #[cfg(test)]
+        {
+            self.looked_at += looked_at;
+        }
+        // Whatever may be in a mixture that escapes does.
+        let mut found = BTreeSet::new();
+        let mut followed = vec![false; self.mixtures.len()];
+        while let Some(held) = escaping.pop() {
+            match held {
+                Held::Block(block) => {
+                    if eliminated.contains(&block) {
+                        found.insert(block);
+                    }
+                }
+                Held::Mixture(mixture) => {
+                    if !std::mem::replace(&mut followed[mixture], true) {
+                        escaping.extend(&self.mixtures[mixture]);
+                    }
+                }
+            }
+        }
+        (found, uses)
     }
 
     /// Whether every way through the site `key` inlines its callee: all
@@ -2356,6 +2564,24 @@ impl<'tree> Planner<'tree> {
         false
     }
 
+    /// Whether what a register holds may be `block`.
+    fn may_be(&self, value: Held, block: BlockKey) -> bool {
+        let mut work = vec![value];
+        let mut followed = HashSet::new();
+        while let Some(value) = work.pop() {
+            match value {
+                Held::Block(held) if held == block => return true,
+                Held::Block(_) => {}
+                Held::Mixture(mixture) => {
+                    if followed.insert(mixture) {
+                        work.extend(&self.mixtures[mixture]);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The instructions of `block`'s home that read a register holding
     /// it, or holding a block it is copied into there.
     fn uses_in_home(&self, block: BlockKey) -> BTreeSet<usize> {
@@ -2368,10 +2594,7 @@ impl<'tree> Planner<'tree> {
             for (index, instruction) in scope.snapshot.instructions.iter().enumerate() {
                 let held = &scope.holdings[index];
                 for (register, used) in uses_of(instruction) {
-                    if held
-                        .get(&register)
-                        .is_some_and(|blocks| blocks.contains(&held_block))
-                    {
+                    if held_in(held, register).is_some_and(|value| self.may_be(value, held_block)) {
                         uses.insert(index);
                         let made = (home, program_counter_u32(index));
                         if used == Use::Copied && seen.insert(made) {
@@ -2455,11 +2678,9 @@ impl<'tree> Planner<'tree> {
                 .iter()
                 .map(|held| {
                     held.iter()
-                        .filter_map(|(register, blocks)| {
-                            match blocks.iter().collect::<Vec<_>>()[..] {
-                                [block] => ids.get(block).map(|id| (*register, *id)),
-                                _ => None,
-                            }
+                        .filter_map(|(register, value)| match value {
+                            Held::Block(block) => ids.get(block).map(|id| (*register, *id)),
+                            Held::Mixture(_) => None,
                         })
                         .collect()
                 })
@@ -3561,17 +3782,166 @@ mod tests {
         let root = &planner.scopes[ScopeId::ROOT.index()];
         assert!(closures_of(root.snapshot).len() >= 12, "a block a send");
         for (program_counter, held) in root.holdings.iter().enumerate() {
-            for (register, blocks) in held {
-                let known = blocks
-                    .iter()
-                    .filter(|block| **block != super::SOMETHING_ELSE)
-                    .count();
+            for (register, value) in held {
                 assert!(
-                    known <= 1,
-                    "register {register} before instruction {program_counter} gathers {known}"
+                    matches!(value, super::Held::Block(_)),
+                    "register {register} before instruction {program_counter} gathers {value:?}"
                 );
             }
         }
+    }
+
+    /// Has `look` see the planner of `look:`'s body in `source`, its blocks
+    /// decided, and how many of them it eliminates.
+    fn decided(source: &str, look: impl FnOnce(&super::Planner<'_>, usize)) {
+        let (mut interpreter, class) = run(source);
+        let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
+        let mut planner = super::Planner::new(&tree, Limits::STANDARD, Speculation::Traps);
+        planner.take_candidates();
+        let eliminated = planner.decide_blocks().len();
+        look(&planner, eliminated);
+    }
+
+    /// A class whose `look:` is `body`, run once.
+    fn looking(body: &str) -> String {
+        formatdoc! {"
+            class Looking = (|
+              kept
+            |) (
+              public apply: aBlock to: value = (
+                ^aBlock value: value
+              )
+              public keep: aBlock = (
+                kept: aBlock.
+                ^nil
+              )
+              public tick = (
+                ^7
+              )
+              public look: value = (
+            {body}    ^value
+              )
+              public run = (
+                ^self look: 7
+              )
+            )
+        "}
+    }
+
+    /// Which blocks escape is found in one pass over the instructions, not
+    /// one a block: twice the conditionals that each hand on a block look at
+    /// no more than twice as much.
+    #[test]
+    fn which_blocks_escape_is_decided_in_one_pass() {
+        let looked_at = |count: usize| {
+            let body: String = (0..count)
+                .map(|number| {
+                    format!(
+                        "    value > {number} ifTrue: [self apply: [:each | each + {number}] to: value].\n"
+                    )
+                })
+                .collect();
+            let mut looked_at = 0;
+            decided(&looking(&body), |planner, _| looked_at = planner.looked_at);
+            looked_at
+        };
+        let (once, twice) = (looked_at(40), looked_at(80));
+        assert!(twice <= 2 * once, "{once}, {twice}");
+    }
+
+    /// A block copied into one that is created is created too, so that a
+    /// chain of them falls one after another. Each asks about the block copied
+    /// into it alone, and nothing is walked again.
+    #[test]
+    fn blocks_that_escape_one_after_another_are_asked_about_once_each() {
+        let looked_at = |count: usize| {
+            let mut body = String::from("    | block0 = [1]. ");
+            for number in 1..count {
+                body.push_str(&format!("block{number} = [block{}]. ", number - 1));
+            }
+            body.push_str(&format!("|\n    self keep: block{}.\n", count - 1));
+            let mut found = None;
+            decided(&looking(&body), |planner, eliminated| {
+                assert_eq!(eliminated, 0, "every block escapes");
+                let root = &planner.scopes[ScopeId::ROOT.index()];
+                let held: usize = root.holdings.iter().map(Vec::len).sum();
+                found = Some((
+                    planner.looked_at,
+                    (root.snapshot.instructions.len() + held) as u64,
+                ));
+            });
+            found.expect("a plan")
+        };
+        for count in [40, 80] {
+            let (looked_at, body) = looked_at(count);
+            // The walk, `keep:`'s few instructions, and for each block itself
+            // and the one copied into it.
+            assert!(
+                looked_at <= body + 2 * count as u64 + 40,
+                "{looked_at}, {body}"
+            );
+        }
+    }
+
+    /// A body whose locals each hold a block over as many sends: the registers
+    /// that hold one, at every instruction, are what the plan keeps, each
+    /// looked at once. A plan that would keep more than its limit is refused
+    /// before it is made.
+    #[test]
+    fn what_the_registers_hold_is_looked_at_once_and_bounded() {
+        const COUNT: usize = 500;
+        let mut body = String::from("    | ");
+        for number in 0..COUNT {
+            body.push_str(&format!("block{number} = [{number}]. "));
+        }
+        body.push_str("|\n");
+        body.push_str(&"    self tick.\n".repeat(COUNT));
+        let (mut interpreter, class) = run(&looking(&body));
+        let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
+        let mut planner = super::Planner::new(&tree, Limits::STANDARD, Speculation::Traps);
+        planner.take_candidates();
+        assert_eq!(planner.decide_blocks().len(), COUNT);
+        let kept: u64 = (planner.scopes.iter().flat_map(|scope| &scope.holdings))
+            .map(|held| held.len() as u64)
+            .sum();
+        let instructions: usize = (planner.scopes.iter())
+            .map(|scope| scope.snapshot.instructions.len())
+            .sum();
+        assert!(kept > (COUNT * COUNT) as u64, "{kept}");
+        assert_eq!(planner.looked_at, kept + instructions as u64);
+
+        for (holdings, refused) in [(kept, false), (kept - 1, true), (0, true)] {
+            let limits = Limits {
+                holdings,
+                ..Limits::STANDARD
+            };
+            let plan = super::plan_within(&tree, &limits, Speculation::Traps);
+            assert_eq!(
+                matches!(plan, Err(crate::jit::Refusal::TooManyRegisters)),
+                refused,
+                "{holdings} of {kept}"
+            );
+        }
+    }
+
+    /// A variable assigned one of many blocks holds a mixture of them, listed
+    /// once where the ways meet and not at every instruction after it.
+    #[test]
+    fn a_variable_that_holds_one_of_many_blocks_lists_them_once() {
+        const COUNT: usize = 40;
+        let mut body = String::from("    | either |\n    either:: [0].\n");
+        for number in 1..COUNT {
+            body.push_str(&format!(
+                "    value > {number} ifTrue: [either:: [{number}]].\n"
+            ));
+        }
+        body.push_str("    self keep: either.\n");
+        decided(&looking(&body), |planner, eliminated| {
+            assert_eq!(eliminated, 0, "every block may be the one kept");
+            let listed: usize = planner.mixtures.iter().map(Vec::len).sum();
+            let ways = planner.scopes[0].snapshot.instructions.len();
+            assert!(listed <= 2 * ways, "{listed} of {ways} instructions");
+        });
     }
 
     /// Limits that inline no block: the block is created, the callee it

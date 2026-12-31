@@ -7956,9 +7956,9 @@ pub(crate) fn rearm_all_budgets(_mutator: &mut Mutator<'_>, _budget: i64) {}
 /// Whether the inlining plan a compile of `candidate` would make inlines
 /// the body `callee` runs -- at the send at `send` of its root, when the
 /// candidate is the callee's sender, or anywhere when it is the home of
-/// the callee's block: the plan itself (`plan::plan`), on the tree the
-/// compile would take (`SnapshotTree::take`), so that the walk's answer
-/// is the compile's as of now.
+/// the callee's block: the plan itself (`plan::plan_of_a_compile`), on the
+/// tree the compile would take (`SnapshotTree::take`), so that the walk's
+/// answer is the compile's as of now.
 #[cfg(ns_jit)]
 fn inlines(
     mutator: &mut Mutator<'_>,
@@ -7979,10 +7979,13 @@ fn inlines(
     let Some(tree) = tree else {
         return false;
     };
-    let plan = optimizing::plan::plan(
+    let plan = optimizing::plan::plan_of_a_compile(
         &tree,
         optimizing::Speculation::at_version(candidate.code.jit.optimized_version(candidate.key)),
     );
+    let Ok(plan) = plan else {
+        return false;
+    };
     let parent = match send {
         None => None,
         Some(send) => match u32::try_from(send) {
