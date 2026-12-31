@@ -15871,28 +15871,31 @@ what a compile lays out once more, and with it the graph, the code, and the time
 and memory of every pass. A making after another adds nothing, since the state
 is reached; *k* loops around a making lay out the innermost *k* + 1 times more,
 since the rest of each turn is a copy. So one loop adds at most twice its turn,
-and a compile within `COMPILE_LIMIT` splits in it however long it is; with loops
-in one another the steps grow with the nesting times the steps in it, and only
-the limit keeps them in hand. They are counted by the walk that finds the
-layout (`split::Runs::walk`), before anything is laid out: a step counts from
-its second copy on, so that the count is what the layout adds, and a making
-every way passes costs nothing. The walk stops at the limit, having looked at
-each run once and at no more copies than the limit. A limit of 0 has nothing
-split. A body that does not fit does not split: its variables lie in their words
-from the entry on. The trace says that the body splits or passes the limit
-(`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).
+and splits up to about 2,000 steps laid out. That is no promise for every body
+within `COMPILE_LIMIT`, which bounds what the plan weighs and not the steps: a
+loop of 420 sends of four slot accessors weighs 911, lays out 2,157 steps, and
+does not split. With loops in one another the steps grow with the nesting times
+the steps in it, and only the limit keeps them in hand. They are counted by the
+walk that finds the layout (`split::Runs::walk`), before anything is laid out: a
+step counts from its second copy on, so that the count is what the layout adds,
+and a making every way passes costs nothing. The walk stops at the limit, having
+looked at each run once and at no more copies than the limit. A limit of 0 has
+nothing split. A body that does not fit does not split: its variables lie in
+their words from the entry on. The trace says that the body splits, or that it
+passes the limit or made a copy too large to install (`split`,
+`split-over-limit`; [developer-tool.md](developer-tool.md)).
 
 **What the split gains.** A loop over a `Float` whose rare way makes a block
-runs in 24 to 55% of the time it takes unsplit, two to four times as fast, at
-any length: 80 statements a turn in 27%, and so 160, 1,493 steps, which a limit
-of 2,000 leaves unsplit (16.1 to 4.3 ms); 40 statements a turn eight loops deep
-in 34%. No benchmark program comes near the limit. Of the sixteen Are We Fast
-Yet and Ton80 programs and the nine microbenchmarks one has a body that splits,
-Havlak's `Dictionary>>at:put:` of `Som.ns`, whose copy grows from 12,736 to
-16,256 bytes; it needs at most 500 steps, and its run time stays within 0.4%.
-Measured on the machine of "The Are We Fast Yet benchmarks", every limit in the
-same binary, three pinned builds, the order rotated, six rounds of five
-iterations, nine of three for Havlak.
+runs in 27 to 55% of the time it takes unsplit, two to four times as fast, for
+loops up to about 2,000 steps: 80 statements a turn in 27%, and so 160, 1,493
+steps, which a limit of 2,000 leaves unsplit (16.1 to 4.3 ms); 40 statements a
+turn eight loops deep in 34%. No benchmark program comes near the limit. Of the
+sixteen Are We Fast Yet and Ton80 programs and the nine microbenchmarks one has
+a body that splits, Havlak's `Dictionary>>at:put:` of `Som.ns`, whose copy grows
+from 12,736 to 16,256 bytes; it needs at most 500 steps, and its run time stays
+within 0.4%. Measured on the machine of "The Are We Fast Yet benchmarks", every
+limit in the same binary, three pinned builds, the order rotated, six rounds of
+five iterations, nine of three for Havlak.
 
 **What it costs.** One compile of the loop of 160 statements takes 9.1 ms split
 and 4.3 ms unsplit, for 235,392 and 107,584 bytes of code; of 40 statements

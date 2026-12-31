@@ -885,12 +885,13 @@ fn long_alone(statement: &str, count: usize, loops: usize) -> String {
     long(statement, count, loops).replace(" usingPlatform: platform", "")
 }
 
-/// A body in one loop splits up to the longest a compile plans, since the loop
-/// adds at most twice its turn. The same turn in a deep nest is over the limit,
-/// lays out nothing again, and answers what the interpreter does.
+/// A body in one loop splits up to about 2,000 steps laid out, half the limit,
+/// since the loop adds at most twice its turn. The same turn in a deep nest is
+/// over the limit, lays out nothing again, and answers what the interpreter
+/// does.
 // spec: vm.machine.shared-variable-in-its-slot
 #[test]
-fn every_loop_a_compile_plans_splits_and_a_deep_nest_of_it_does_not() {
+fn one_loop_of_nearly_two_thousand_steps_splits_and_a_deep_nest_of_it_does_not() {
     const STATEMENT: &str = "sum:: sum * 0.999 + 0.5. ";
     let count = 215;
     let laid_out = |loops: usize, limit: u32| {

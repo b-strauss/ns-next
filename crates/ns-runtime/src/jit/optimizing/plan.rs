@@ -103,9 +103,11 @@ pub(crate) const COMPILE_LIMIT: u32 = 2_000;
 /// body whose every way makes the block splits whatever the limit. A limit of 0
 /// is no split at all, of such a body neither.
 ///
-/// Twice `COMPILE_LIMIT`, since one loop around a making adds at most twice its
-/// turn, the rest of the turn and the loop that shares: a compile within that
-/// limit splits in one loop, and what loops in one another add stays bounded.
+/// One loop around a making adds at most twice its turn, the rest of the turn
+/// and the loop that shares, so that a body in one loop splits up to about
+/// 2,000 steps laid out, and what loops in one another add stays bounded.
+/// `COMPILE_LIMIT` bounds what the plan weighs, not the steps: 420 sends of
+/// four slot accessors weigh 911 and lay out 2,157, which are over the limit.
 pub(crate) const SPLIT_LIMIT: u32 = 2 * COMPILE_LIMIT;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;

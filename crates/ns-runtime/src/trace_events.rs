@@ -376,8 +376,8 @@ pub enum TraceEventKind {
     /// The body's copy lays its code, `in_body`, out once
     /// more past the making of a block that names the body's variables, which
     /// stay in registers before it (`split`; nothing more where every way makes
-    /// it), or not, since that is more than a
-    /// compile lays out: they then lie in their slots from the entry on
+    /// it), or not, since that is more than a compile lays out or made a copy
+    /// too large to install: they then lie in their slots from the entry on
     /// (`split-over-limit`, not `apart`).
     Split {
         key: Option<String>,

@@ -121,8 +121,10 @@ pub(crate) fn compile_tree(
 /// A copy whose ways are kept apart and which is refused for its size, by the
 /// allocation, the assembler or `fits`, which says whether the zone could hold
 /// it, is compiled once more with nothing laid out again, by an assembler of its
-/// own from `macro_assembler`: the split makes a copy up to three times as
-/// large, and must cost no body the copy it would have without it.
+/// own from `macro_assembler`: the split makes the copy of one loop up to three
+/// times as large and that of loops in one another larger still, a nest of eight
+/// nine times, and must cost no body the copy it would have without it. The
+/// decisions answered are the second compile's, whose split is over the limit.
 #[cfg(ns_jit)]
 pub(crate) fn compile_tree_explained(
     tree: &tree::SnapshotTree,
@@ -169,7 +171,7 @@ pub(crate) struct PlanDecisions {
     pub(crate) declined: Vec<plan::Declined>,
     /// Where the body makes a block naming its registers, or a frame sharing
     /// them arrives: whether the graph keeps its ways apart (`split`), not where
-    /// that would be over the limit.
+    /// that would be over the limit or made a copy too large to install.
     pub(crate) split: Option<bool>,
     /// The scopes the code lays out, in the order of the plan's scopes,
     /// numbered from 0 without a gap.

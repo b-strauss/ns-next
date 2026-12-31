@@ -78,8 +78,10 @@ pub(crate) enum Split {
     Never,
     /// It does.
     Ways,
-    /// It would lay out more steps than a compile may (`plan::Limits::split`):
-    /// every register such a block names lies where the block finds it from
+    /// It would lay out more steps than a compile may (`plan::Limits::split`),
+    /// or did and made a copy too large to install, so that this graph is the
+    /// second compile's, whose limit is 0 (`compile_tree_explained`): every
+    /// register such a block names lies where the block finds it from
     /// the entry on.
     OverLimit,
 }
