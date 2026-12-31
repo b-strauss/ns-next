@@ -19676,8 +19676,9 @@ frames" says, decision 3.
   (`Heap::give_header_back`), and a return drops them (`Heap::end_taken_over`).
   A frame a call made has none, since its description says what the header would
   (`r[vm.machine.taken-over-header]`). A header in the stack is read through
-  `ActivationStack::own` alone, whose name says what the caller claims: that the
-  frame holds its header itself. An `ActivationReference` made afresh claims the
+  `ActivationStack::own` alone, by the writers of a frame an exit leaves
+  (`Heap::write_machine_frame`) too, whose name says what the caller claims: that
+  the frame holds its header itself. An `ActivationReference` made afresh claims the
   same, so that code which may run above a frame taken over -- a leaf, an exit
   before it wrote its frames -- names the innermost one by its place
   (`Heap::innermost_frame`, a `PhysicalFrame`), which only the walks' readers

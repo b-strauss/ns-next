@@ -2432,6 +2432,12 @@ impl<'gc> Mutator<'gc> {
     /// that makes it held. That activation is the top of the stack, never
     /// suspended, since the push follows the decision with no safepoint
     /// between them: a reserve whose frame is suspended was taken earlier.
+    ///
+    /// Asked for by the pushes past the depth limit or the stack's ordinary
+    /// room alone, which a leaf of machine code never makes: it leaves both to
+    /// the interpreter (`jit::interpreted_calls::call`), once the exit has
+    /// written its frames. So no optimized code runs on the top activation,
+    /// which `Heap::top_activation` would refuse in a debug build.
     fn pushes_the_reserves_does_not_understand(&self, header: &ActivationHeader<'gc>) -> bool {
         let Some(frame) = self.depth_reserve else {
             return false;
@@ -2456,6 +2462,11 @@ impl<'gc> Mutator<'gc> {
     /// the reserve is not held, and the counted depth is within
     /// `DEPTH_RESERVE` of the limit. Called by the decision, which pushes
     /// nothing; the push follows it at once.
+    ///
+    /// A leaf of machine code decides a `doesNotUnderstand:` too, for a callee
+    /// the interpreter runs, but none within the reserve of either limit
+    /// (`jit::interpreted_calls::call`), so that it returns here before the top
+    /// activation is asked for, on which optimized code may run then.
     pub(crate) fn take_depth_reserve_for_does_not_understand(
         &mut self,
         defining_class: ClassReference<'gc>,

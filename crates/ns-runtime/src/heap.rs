@@ -2357,6 +2357,15 @@ impl<'stack> OwnFrame<'stack> {
         Word::from_bits(self.stack.frames.header_word(self.offset as usize, field))
     }
 
+    /// Header word `field` of the frame, whatever the stack's top: one machine
+    /// code pushed lies above it until an exit has written it.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    fn machine_header_word(self, field: usize) -> Word {
+        let frames = &self.stack.frames;
+        Word::from_bits(frames.committed_word(self.offset as usize + field))
+    }
+
     /// The flags of the frame.
     #[inline(always)]
     fn flags(self) -> FrameFlags {
@@ -11243,7 +11252,7 @@ impl<'gc> Heap<'gc> {
         level: ApplicationIndex,
     ) {
         self.check_activation(activation);
-        self.write_machine_guard_words(activation.offset as usize, guard, level);
+        self.write_machine_guard_words(activation.offset, guard, level);
     }
 
     /// Whether a compiled frame that stands made the call of `activation`,
@@ -14059,10 +14068,9 @@ impl<'gc> Heap<'gc> {
         if frame.inlined {
             return self.write_inlined_scope_frame(frame);
         }
-        let offset = frame.header.offset() as usize;
-        let header_word = |heap: &Self, field: usize| {
-            Word::from_bits(heap.stack.frames.committed_word(offset + field))
-        };
+        let offset = frame.header.offset();
+        let header_word =
+            |heap: &Self, field: usize| heap.stack.own(offset).machine_header_word(field);
         let written = if frame.kept.hold_the_flags() {
             FrameFlags::of_word(header_word(self, frame_header::FLAGS))
         } else {
@@ -14160,10 +14168,9 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     #[inline(never)]
     fn write_inlined_scope_frame(&mut self, frame: &MachineFrame) -> ActivationReference {
-        let offset = frame.header.offset() as usize;
-        let header_word = |heap: &Self, field: usize| {
-            Word::from_bits(heap.stack.frames.committed_word(offset + field))
-        };
+        let offset = frame.header.offset();
+        let header_word =
+            |heap: &Self, field: usize| heap.stack.own(offset).machine_header_word(field);
         let (MachineKindTag::Constant(tag), false) = (frame.kind.tag, frame.reifies) else {
             unreachable!(
                 "internal: an inlined scope's frame records nothing, no prologue having written it"
@@ -14220,10 +14227,9 @@ impl<'gc> Heap<'gc> {
         flags_word: Word,
         program_counter: Word,
     ) {
-        let offset = frame.header.offset() as usize;
-        let header_word = |heap: &Self, field: usize| {
-            Word::from_bits(heap.stack.frames.committed_word(offset + field))
-        };
+        let offset = frame.header.offset();
+        let header_word =
+            |heap: &Self, field: usize| heap.stack.own(offset).machine_header_word(field);
         let caller = match frame.caller {
             Some((caller, top)) => {
                 frames::far_caller_link_word(caller.offset(), frame.start(), top.words())
@@ -14264,7 +14270,7 @@ impl<'gc> Heap<'gc> {
         for (field, word) in words {
             self.stack
                 .frames
-                .set_committed_word(offset + field, word.bits());
+                .set_committed_word(offset as usize + field, word.bits());
         }
     }
 
@@ -14273,7 +14279,7 @@ impl<'gc> Heap<'gc> {
     #[inline(always)]
     fn write_machine_guard_words(
         &mut self,
-        offset: usize,
+        offset: u32,
         guard: DispatchId,
         entered_level: ApplicationIndex,
     ) {
@@ -14289,7 +14295,7 @@ impl<'gc> Heap<'gc> {
         ] {
             self.stack
                 .frames
-                .set_committed_word(offset + field, word.bits());
+                .set_committed_word(offset as usize + field, word.bits());
         }
     }
 
@@ -14355,18 +14361,16 @@ impl<'gc> Heap<'gc> {
     /// top: a frame machine code pushed, whose header was just written.
     #[cfg(ns_jit)]
     fn activation_handle_at(&self, offset: u32) -> ActivationReference {
-        #[cfg(debug_assertions)]
-        self.stack.check_not_taken_over(offset);
         ActivationReference {
             offset,
             #[cfg(debug_assertions)]
             origin: self.heap_id,
             #[cfg(debug_assertions)]
-            generation: FrameFlags::of_word(Word::from_bits(
+            generation: FrameFlags::of_word(
                 self.stack
-                    .frames
-                    .committed_word(offset as usize + frame_header::FLAGS),
-            ))
+                    .own(offset)
+                    .machine_header_word(frame_header::FLAGS),
+            )
             .generation,
         }
     }
