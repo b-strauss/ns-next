@@ -25,7 +25,6 @@
 //! which no leaf may.
 
 use crate::bytecode::CodeKind;
-use crate::heap::Heap;
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::interpreter::Mutator;
 
@@ -159,11 +158,10 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(register_base) = heap.position_of_machine_address(frame_address) else {
         unreachable!("internal: a frame's registers lie in the activation stack");
     };
-    let Some(entry) = heap.top_activation() else {
+    let Some(entry) = heap.innermost_frame() else {
         unreachable!("internal: machine code runs above its entry's frame");
     };
-    let entry_base = Heap::register_base_position(heap.walked_register_base(entry));
-    let entry = Heap::physical_frame_of(entry);
+    let entry_base = heap.walked_registers(entry);
     if register_base == entry_base {
         return u64::from(EXIT);
     }
@@ -265,9 +263,6 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     };
     if caller_frame == home {
         let catches = if at_entry {
-            let Some(entry) = mutator.heap.top_activation() else {
-                unreachable!("internal: machine code runs above its entry's frame");
-            };
             mutator.catches_return(entry)
         } else {
             caller.method.is_some() || caller.code.kind == CodeKind::SuperclassClause
@@ -373,7 +368,7 @@ fn pop_to_the_home(
         }
     }
     if home_base.is_none() {
-        let Some(entry) = mutator.heap.top_activation() else {
+        let Some(entry) = mutator.heap.innermost_frame() else {
             unreachable!("internal: machine code runs above its entry's frame");
         };
         // The entry's return divorces it inline where its code does, and the

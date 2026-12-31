@@ -19673,10 +19673,18 @@ frames" says, decision 3.
   the collector traces the values that wait; an exit gives them back
   (`Heap::give_header_back`), and a return drops them (`Heap::end_taken_over`).
   A frame a call made has none, since its description says what the header would
-  (`r[vm.machine.taken-over-header]`). A debug build writes a word that is no
-  number and no value over each word the copy does not keep, refuses every
-  reader that goes to the frame for one, and holds at each trace of the stack
-  that no header waits for a frame that does not stand.
+  (`r[vm.machine.taken-over-header]`). A header in the stack is read through
+  `ActivationStack::own` alone, whose name says what the caller claims: that the
+  frame holds its header itself. An `ActivationReference` made afresh claims the
+  same, so that code which may run above a frame taken over -- a leaf, an exit
+  before it wrote its frames -- names the innermost one by its place
+  (`Heap::innermost_frame`, a `PhysicalFrame`), which only the walks' readers
+  take; `jit::innermost_of_the_interpreter` is the one function of the JIT that
+  asks for the activation on top, held by `tests/frame_walk_split.rs`. A debug
+  build writes a word that is no number and no value over each word the copy
+  does not keep, refuses both claims for a frame taken over, whichever word is
+  meant, and holds at each trace of the stack that no header waits for a frame
+  that does not stand.
 - **On AArch64 `sp` stays on the thread's stack**, lowered once at the
   entry. The architecture requires every access through `sp` to be
   aligned to 16 bytes, which a frame of 8-byte words cannot promise. A

@@ -361,11 +361,15 @@ pub(super) fn end_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCod
 /// keeps its wait beside it, which is the one to raise. The activation's
 /// code id names its body: a running activation's row is never freed.
 pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
-    let Some(activation) = heap.top_activation() else {
+    let Some(running) = heap.innermost_frame() else {
         return;
     };
-    let id = heap.activation_code_id(activation);
-    raise_wait(heap, id, |heap| heap.activation_code(activation), at_least);
+    let id = heap.walked_code_id_of(running);
+    let code = |heap: &Heap<'_>| {
+        let code = heap.code(id);
+        code.unwrap_or_else(|| unreachable!("internal: a running body's code row is never freed"))
+    };
+    raise_wait(heap, id, code, at_least);
 }
 
 /// `raise_running` for `code`, the body of a send machine code makes, an

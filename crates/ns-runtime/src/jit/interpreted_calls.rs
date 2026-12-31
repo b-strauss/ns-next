@@ -252,7 +252,7 @@ fn push<'gc>(
     arguments: &[Value<'gc>],
 ) -> Option<ActivationReference> {
     let extent = mutator.heap.stack_extent();
-    let Some(innermost) = mutator.heap.top_activation() else {
+    let Some(innermost) = mutator.heap.innermost_frame() else {
         unreachable!("internal: machine code is entered from a frame");
     };
     held::stand_below(mutator, entry, above);

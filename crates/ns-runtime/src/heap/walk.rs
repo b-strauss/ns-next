@@ -28,8 +28,8 @@
 #[cfg(ns_jit)]
 use super::read_scopes::{ReadRegister, ReadScope};
 use super::{
-    ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
-    FrameReference, Heap, NO_FRAME, ObjectReference, StoredRegisters, Suspension, Value, Word,
+    ActivationReference, ClassReference, CodeId, Continuation, FrameReference, Heap, NO_FRAME,
+    ObjectReference, StoredRegisters, Suspension, Value, Word,
 };
 use crate::Symbol;
 use crate::bytecode::leftovers::Asked;
@@ -157,7 +157,6 @@ impl PhysicalFrame {
     }
 
     /// The stack offset of the frame's header.
-    #[cfg(ns_jit)]
     #[inline(always)]
     pub(super) fn offset(self) -> u32 {
         self.0.0
@@ -165,7 +164,6 @@ impl PhysicalFrame {
 
     /// Where the frame's register 0 lies, its body taking `argument_count`
     /// arguments.
-    #[cfg(ns_jit)]
     #[inline(always)]
     pub(crate) fn register_base(self, argument_count: u16) -> StackPosition {
         StackPosition(self.0.0 - u32::from(argument_count))
@@ -573,26 +571,6 @@ impl<'gc> ScopeCursor<'gc> {
         })
     }
 
-    /// The next frame of the interpreter above this one on the stack, past any
-    /// that stand in machine code between them: the one it sent to only where
-    /// none stands above it, which `jit::held::scope_above` decides. `None` for
-    /// the innermost, and for a scope that is not on the stack.
-    pub(crate) fn interpreted_above(self, heap: &Heap<'gc>) -> Option<ScopeCursor<'gc>> {
-        // Walked down from the innermost: a callee that lies on its
-        // sender's slots starts inside the sender's window, so the frame
-        // above is not where the window ends. Only the depth limit's
-        // reserve asks.
-        let mut above = None;
-        for offset in heap.stack.offsets() {
-            let scope = ScopeCursor::standing(heap.activation_handle(offset));
-            if self.is_at(scope) {
-                return above;
-            }
-            above = Some(scope);
-        }
-        None
-    }
-
     /// The activation of a scope a walk over the standing ones met
     /// (`Heap::standing_scopes`, `below`), for a reader that means the
     /// activation and not what the cursor answers of it.
@@ -693,36 +671,6 @@ impl<'gc> ScopeCursor<'gc> {
             Where::Object(frame) => heap.frame_code_id_field(frame).unwrap_or_else(|| {
                 unreachable!("internal: a suspended frame names its code, as its resumption needs")
             }),
-        }
-    }
-
-    /// The application the scope was entered at; `UNREGISTERED` for code
-    /// that addresses no own slot.
-    pub(crate) fn entered_level(self, heap: &Heap<'gc>) -> ApplicationIndex {
-        match self.found_at(heap) {
-            Where::Header(activation) => heap.walked_entered_level_of(activation),
-            #[cfg(ns_jit)]
-            Where::Read(_) => {
-                unreachable!("internal: the ids a frame that stands names are its code's to say")
-            }
-            Where::Object(frame) => heap
-                .suspension_of(frame)
-                .map_or(ApplicationIndex::UNREGISTERED, |suspension| {
-                    suspension.entered_level
-                }),
-        }
-    }
-
-    /// The guard the scope recorded for its receiver; none for a suspended
-    /// one, which resumes without.
-    pub(crate) fn recorded_guard(self, heap: &Heap<'gc>) -> DispatchId {
-        match self.found_at(heap) {
-            Where::Header(activation) => heap.walked_recorded_guard(activation),
-            #[cfg(ns_jit)]
-            Where::Read(_) => {
-                unreachable!("internal: the ids a frame that stands names are its code's to say")
-            }
-            Where::Object(_) => DispatchId::NONE,
         }
     }
 
@@ -886,7 +834,9 @@ impl<'gc> ScopeCursor<'gc> {
     )]
     pub(crate) fn place(self, heap: &Heap<'gc>, register: u16) -> Place {
         let retaining = match self.found_at(heap) {
-            Where::Header(activation) => heap.stack.flags(activation.offset).retains_registers,
+            Where::Header(activation) => {
+                heap.stack.own(activation.offset).flags().retains_registers
+            }
             #[cfg(ns_jit)]
             Where::Read(scope) => return scope.place(register),
             Where::Object(frame) => heap.suspended_retains_registers(frame),
@@ -1080,12 +1030,31 @@ impl<'gc> Heap<'gc> {
         std::iter::successors(ScopeCursor::innermost(self), |scope| scope.below(self))
     }
 
+    /// The next frame above `frame`, one of these (`interpreters_frames`), on
+    /// the stack: the one it sent to only where none that stands lies between
+    /// them, which `jit::held::scope_above` decides. `None` for the innermost,
+    /// and for one that is none of these.
+    pub(crate) fn frame_above(&self, frame: PhysicalFrame) -> Option<PhysicalFrame> {
+        // Walked down from the innermost: a callee that lies on its
+        // sender's slots starts inside the sender's window, so the frame
+        // above is not where the window ends. Only the depth limit's
+        // reserve asks.
+        let mut above = None;
+        for each in self.interpreters_frames() {
+            if each == frame {
+                return above;
+            }
+            above = Some(each);
+        }
+        None
+    }
+
     /// The frames of the interpreter on the stack, innermost first, and each
     /// it entered machine code at, past the frames of machine code that stand
     /// between them (`jit::held`): for a collection and a compaction, which
     /// ask those frames themselves what they name.
-    pub(super) fn interpreters_scopes(&self) -> impl Iterator<Item = ScopeCursor<'gc>> {
-        (self.stack.offsets()).map(|offset| ScopeCursor::standing(self.activation_handle(offset)))
+    pub(super) fn interpreters_frames(&self) -> impl Iterator<Item = PhysicalFrame> {
+        self.stack.offsets().map(PhysicalFrame::of_header)
     }
 
     /// Whether `activation`, whose sender is suspended, delivers its value
@@ -1161,8 +1130,8 @@ impl<'gc> Heap<'gc> {
     /// compaction of the code zone keeps (`jit::zone`).
     pub(crate) fn active_codes(&self) -> Vec<Rc<CompiledCode>> {
         let mut codes: Vec<Rc<CompiledCode>> = self
-            .interpreters_scopes()
-            .filter_map(|scope| self.code(scope.code_id(self)))
+            .interpreters_frames()
+            .filter_map(|frame| self.code(self.walked_code_id_of(frame)))
             .collect();
         for suspension in self.suspensions.suspended() {
             codes.extend(self.frame_code(suspension.frame));
@@ -1196,7 +1165,7 @@ impl<'gc> Heap<'gc> {
     /// A position is no count: the depth is `activation_depth`.
     pub(crate) fn position_of(&self, activation: ActivationReference) -> StackPosition {
         self.check_activation(activation);
-        StackPosition::of_words(self.stack.frame_start(activation.offset))
+        StackPosition::of_words(self.stack.own(activation.offset).frame_start())
     }
 
     /// Whether `frame` lies above `floor`, one that begins at `floor`
@@ -1375,7 +1344,6 @@ mod tests {
         );
         let suspended = resumed.sender(&heap).expect("a suspended sender");
         assert!(suspended.below(&heap).is_none());
-        assert!(suspended.interpreted_above(&heap).is_none());
         assert!(!suspended.lies_above(&heap, StackPosition::OUTERMOST));
         let standing: Vec<u32> = heap
             .standing_scopes()
@@ -1491,30 +1459,15 @@ mod tests {
         }
 
         assert!(!heap.lies_above_the_top(RunningScope::of_activation(above)));
-        assert!(
-            ScopeCursor::standing(above)
-                .interpreted_above(&heap)
-                .is_none()
-        );
+        let place = Heap::physical_frame_of;
+        assert!(heap.frame_above(place(above)).is_none());
         for (lower, upper) in [(base, above), (below, base)] {
-            assert!(
-                ScopeCursor::standing(lower)
-                    .interpreted_above(&heap)
-                    .is_some_and(|scope| scope.is_at(ScopeCursor::standing(upper)))
-            );
+            assert_eq!(heap.frame_above(place(lower)), Some(place(upper)));
         }
         heap.pop_activation(above);
         // One that is not on the stack has none above it.
-        assert!(
-            ScopeCursor::standing(above)
-                .interpreted_above(&heap)
-                .is_none()
-        );
-        assert!(
-            ScopeCursor::standing(base)
-                .interpreted_above(&heap)
-                .is_none()
-        );
+        assert!(heap.frame_above(place(above)).is_none());
+        assert!(heap.frame_above(place(base)).is_none());
         assert!(heap.lies_above_the_top(RunningScope::of_activation(above)));
         assert!(!heap.lies_above_the_top(RunningScope::of_activation(base)));
         heap.pop_activation(base);

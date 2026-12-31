@@ -320,13 +320,10 @@ fn walk_one(mutator: &mut Mutator<'_>, innermost: StackPosition, walk: &mut RawW
     };
     let registers = topmost.registers;
     super::held::stand_below(mutator, entry, topmost);
-    let Some(below) = mutator.heap.top_activation() else {
+    let Some(caller) = mutator.heap.innermost_frame() else {
         unreachable!("internal: machine code runs above a frame of the interpreter's");
     };
-    mutator.jit.walk.callee = Some(Callee {
-        registers,
-        caller: Heap::physical_frame_of(below),
-    });
+    mutator.jit.walk.callee = Some(Callee { registers, caller });
 }
 
 /// What a walk of the compiled frames asks at each return address, and what
@@ -1053,9 +1050,7 @@ impl Kept {
     /// registers past its return where a debugger's block reaches it, and go on
     /// interpreted where it may have been written.
     fn go_on_as_kept(&self, mutator: &mut Mutator<'_>) {
-        let Some(written) = mutator.heap.top_activation() else {
-            unreachable!("internal: the frame just written is the stack's");
-        };
+        let written = super::innermost_of_the_interpreter(mutator);
         self.scope_goes_on_as_kept(mutator, RunningScope::OWN, written);
     }
 
@@ -1412,9 +1407,7 @@ fn write_and_adopt(mutator: &mut Mutator<'_>, frame: &MachineFrame) -> Activatio
 /// The frame the run loop entered machine code at stopped at
 /// `program_counter`, another activation above it.
 fn stop_the_entry(mutator: &mut Mutator<'_>, program_counter: u32) {
-    let Some(entry) = mutator.heap.top_activation() else {
-        unreachable!("internal: machine code runs above its entry's frame");
-    };
+    let entry = super::innermost_of_the_interpreter(mutator);
     mutator
         .heap
         .mark_stopped_in_machine_code(entry, program_counter);
@@ -2035,7 +2028,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     if refused {
         return;
     }
-    let Some(sender) = mutator.heap.top_activation() else {
+    let Some(caller) = mutator.heap.innermost_frame() else {
         unreachable!("internal: the frame just written is the stack's");
     };
     let walk = &mutator.jit.raw_walk;
@@ -2043,10 +2036,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         Some(next) => next.registers,
         None => walk.innermost_registers,
     };
-    mutator.jit.walk.callee = Some(Callee {
-        registers,
-        caller: Heap::physical_frame_of(sender),
-    });
+    mutator.jit.walk.callee = Some(Callee { registers, caller });
 }
 
 /// Writes `walked`, a frame that stands and waits for its callee, as the
@@ -2173,9 +2163,8 @@ fn write_baseline_frame(
 /// interpreted where its code was given up for a breakpoint
 /// (`super::give_up_for_patches`).
 fn go_on_interpreted_if_given_up(mutator: &mut Mutator<'_>, installed: &Installed) {
-    if mutator.jit.bodies[installed.index as usize].given_up
-        && let Some(written) = mutator.heap.top_activation()
-    {
+    if mutator.jit.bodies[installed.index as usize].given_up {
+        let written = super::innermost_of_the_interpreter(mutator);
         mutator.heap.clear_compiled(written);
     }
 }
@@ -2206,10 +2195,10 @@ fn rebuild_walked(
     let (copy, point) = description_at(mutator, installed, address, refused);
     let (frame, header) = match callee {
         None => {
-            let Some(entry) = mutator.heap.top_activation() else {
+            let Some(entry) = mutator.heap.innermost_frame() else {
                 unreachable!("internal: machine code runs above its entry's frame");
             };
-            (Heap::physical_frame_of(entry), FrameHeader::Waiting)
+            (entry, FrameHeader::Waiting)
         }
         Some(callee) => (
             callee.registers.header(installed.code.argument_count),
@@ -2296,10 +2285,7 @@ pub(crate) fn materialize_innermost(
             write_baseline_frame(mutator, &installed, program_counter, Some(callee), None);
         }
     }
-    let Some(activation) = mutator.heap.top_activation() else {
-        unreachable!("internal: a walk leaves its innermost frame on the stack");
-    };
-    mutator.jit.walked = Some(activation);
+    mutator.jit.walked = Some(super::innermost_of_the_interpreter(mutator));
     #[cfg(test)]
     super::inlining_tests::record_walk_end(mutator);
 }
@@ -2356,7 +2342,7 @@ pub(crate) fn materialize_at_entry(
     mutator.heap.adjust_counted_depth(inlined);
     mutator.jit.statistics.optimized_frames_materialized += 1;
     mutator.jit.exited_physical = Some(entry);
-    mutator.heap.top_activation()
+    Some(super::innermost_of_the_interpreter(mutator))
 }
 
 /// A word machine code handed over as an address.

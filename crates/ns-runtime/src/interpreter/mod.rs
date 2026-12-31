@@ -3427,14 +3427,14 @@ impl<'gc> Mutator<'gc> {
         self.push_step(step, Arguments::NONE, sender, !replaced_counted)
     }
 
-    /// Whether a `^` aimed at `activation` ends at `activation`: a method's
+    /// Whether a `^` aimed at what `frame` runs ends there: a method's
     /// does, and a superclass clause's or its message's, a `<:` clause's
     /// message included. An initializer catches
     /// none -- a `^` into a running one escapes, the known gap in
     /// `docs/design/execution.md`, "Unwinding" -- and a block's `^`
     /// always targets its home, never the block.
-    pub(crate) fn catches_return(&self, activation: ActivationReference) -> bool {
-        self.heap.activation_runs_method_or_clause(activation)
+    pub(crate) fn catches_return(&self, frame: crate::heap::walk::PhysicalFrame) -> bool {
+        self.heap.runs_method_or_clause(frame)
     }
 
     /// Where a `^` in `activation` returns to. A block returns from its home --

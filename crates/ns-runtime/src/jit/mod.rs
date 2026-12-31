@@ -96,8 +96,12 @@ pub(crate) mod held {
         mutator: &mut Mutator<'gc>,
         frame: FrameReference<'gc>,
     ) -> Option<ScopeCursor<'gc>> {
-        let activation = mutator.heap.frame_activation(frame)?;
-        ScopeCursor::standing(activation).interpreted_above(&mutator.heap)
+        let below = mutator.heap.physical_frame_of_frame(frame)?;
+        let above = mutator.heap.frame_above(below)?;
+        Some(ScopeCursor::running(
+            &mutator.heap,
+            RunningScope::own_of(above),
+        ))
     }
 
     pub(crate) fn reified<'gc>(
@@ -7089,11 +7093,26 @@ fn is_held(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
 /// marked, since a frame a compiled call entered was never thrown out.
 #[cfg(ns_jit)]
 fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
-    mutator.heap.top_activation().is_some_and(|entry| {
-        let base = Heap::register_base_position(mutator.heap.activation_register_base(entry));
-        mutator.heap.position_of_machine_address(frame_address) == Some(base)
-            && is_held(mutator, entry)
+    let heap = &mutator.heap;
+    // Optimized code may run on the entry's frame, below the one that asks.
+    heap.innermost_frame().is_some_and(|entry| {
+        heap.position_of_machine_address(frame_address) == Some(heap.walked_registers(entry))
+            // Baseline code asks, which keeps the whole header in its frame.
+            && is_held(mutator, heap.machine_activation_at(entry))
     })
+}
+
+/// The innermost activation where the interpreter has it: before machine code
+/// is entered, once an exit has written the frames it left, and under baseline
+/// code entered at it. The one place code of the JIT names an activation by its
+/// place on top, and it refuses in a debug build one optimized code runs on
+/// (`Heap::innermost_frame` for whoever may meet that one).
+#[cfg(ns_jit)]
+fn innermost_of_the_interpreter(mutator: &Mutator<'_>) -> ActivationReference {
+    let Some(innermost) = mutator.heap.top_activation() else {
+        unreachable!("internal: machine code runs above a frame of the interpreter's");
+    };
+    innermost
 }
 
 /// Withholds the arming of `code`'s budget the stretch's entry frame just
@@ -7115,9 +7134,7 @@ fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCod
     if mutator.jit.withheld_by.is_some() {
         return;
     }
-    let Some(entry) = mutator.heap.top_activation() else {
-        unreachable!("internal: machine code runs above an activation");
-    };
+    let entry = innermost_of_the_interpreter(mutator);
     mutator.heap.withhold_arming_until_return(entry);
     mutator.jit.withheld_by = Some(Heap::physical_frame_of(entry));
 }

@@ -841,7 +841,7 @@ collection. The program ends and answers one number that every value went into.
 
 | Check | Compares |
 |---|---|
-| `a_generated_program_answers_alike_however_it_runs` | the answers interpreted, in baseline and in optimized code, under both lowerings, and in a debug build under two draws of the stress modes, all with one another |
+| `a_generated_program_answers_alike_however_it_runs` | the answers interpreted, in baseline and in optimized code, and with each body optimized once a drawn budget of its baseline instructions ran out, under both lowerings, and in a debug build under two draws of the stress modes, all with one another |
 | `a_generated_program_debugged_is_as_interpreted` | what a debugger was told at each stop, in machine code against interpreted, a lowering a test: steps, breakpoints, evaluations, blocks made over frames, variables set, frames restarted and returned from, installs and aborts |
 | `a_generated_program_debugged_is_alike_under_both_lowerings` | the same between the lowerings, by commands that both answer alike |
 | `a_generated_program_opened_at_every_depth_answers_as_interpreted`, in a debug build | the frames read, and blocks made over them, at each signal and any depth, a lowering a test |

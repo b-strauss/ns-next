@@ -1,0 +1,5 @@
+rules = ["vm.machine.taken-over-header", "vm.machine.switch-into-optimized-code"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+5000715998
+'''

@@ -53,7 +53,16 @@ enum RunBy {
     Interpreter,
     Baseline,
     Optimized,
+    /// Baseline code first, each body optimized once it ran this many of its
+    /// instructions, as in any program of a user's: whoever stands in a body's
+    /// baseline code when its copy comes is there to switch, which none is
+    /// where every body is optimized at its first entry.
+    OnceRun(i64),
 }
+
+/// The budgets of `RunBy::OnceRun`, one a seed: from one that runs out within a
+/// loop to one the warm runs spend.
+const BUDGETS: [i64; 4] = [60, 300, 1_200, 5_000];
 
 /// The modes a program is run under beside its own: those one interpreter
 /// switches. `EXIT_LOOPS` and `WIDEN_INSTRUCTIONS` are a process's, and the
@@ -117,7 +126,10 @@ fn module_class(interpreter: &mut Interpreter, source: &str) -> Root {
 fn loaded(source: &str, lowering: Lowering, run_by: RunBy) -> (Interpreter, Root) {
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = module_class(&mut interpreter, source);
-    interpreter.set_optimization_budget(i64::MAX);
+    interpreter.set_optimization_budget(match run_by {
+        RunBy::OnceRun(budget) => budget,
+        _ => i64::MAX,
+    });
     interpreter.set_jit_enabled(run_by != RunBy::Interpreter);
     if run_by != RunBy::Interpreter {
         interpreter.set_stress(StressMode::CompileEarly, true);
@@ -290,6 +302,7 @@ fn a_generated_program_answers_alike_however_it_runs() {
         |seed, left_out| {
             let source = program(seed, left_out).source;
             let modes = drawn_modes(seed, &every_mode);
+            let once_run = RunBy::OnceRun(BUDGETS[Dice::new(seed).roll(BUDGETS.len())]);
             let expected = answers(&source, Lowering::Optimized, RunBy::Interpreter, &[]);
             let mut optimized = Vec::new();
             let mut happened = Vec::new();
@@ -297,11 +310,13 @@ fn a_generated_program_answers_alike_however_it_runs() {
                 (Lowering::Optimized, RunBy::Baseline, &[][..]),
                 (Lowering::Optimized, RunBy::Optimized, &[]),
                 (Lowering::Optimized, RunBy::Optimized, &modes),
+                (Lowering::Optimized, once_run, &[]),
                 (Lowering::Optimized, RunBy::Interpreter, &modes),
                 (Lowering::Reference, RunBy::Interpreter, &[]),
                 (Lowering::Reference, RunBy::Baseline, &[]),
                 (Lowering::Reference, RunBy::Optimized, &[]),
                 (Lowering::Reference, RunBy::Optimized, &modes),
+                (Lowering::Reference, once_run, &[]),
             ] {
                 let context = format!("{lowering:?}, {run_by:?}, {modes:?}");
                 let ran = AssertUnwindSafe(|| answers(&source, lowering, run_by, modes));

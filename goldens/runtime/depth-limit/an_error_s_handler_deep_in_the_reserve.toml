@@ -1,0 +1,5 @@
+rules = ["runtime.depth-limit", "vm.activation.depth-reserve-held-by-frame"]
+stdout = '''
+1000
+stack overflow: recursion too deep
+'''

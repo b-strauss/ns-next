@@ -207,7 +207,7 @@ fn unwind_from<'gc, const FOLLOWED: bool>(
             .is_some_and(|target| {
                 target == crate::heap::Heap::physical_frame_of(top)
                     && mutator.heap.lies_above(top, floor)
-                    && (mutator.catches_return(top) || arrives_at_any_frame(&pending.action))
+                    && (mutator.catches_return(target) || arrives_at_any_frame(&pending.action))
             });
         if arrived {
             // A method a return's unwind arrives at returns without a

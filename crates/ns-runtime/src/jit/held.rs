@@ -476,14 +476,15 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     let step = step_below(mutator, &held.callee, &mut leaving);
     let is_entry = step.frame.registers == held.entry;
     let (entered, below, top) = (held.entered, held.below(), held.top);
+    let below_place = Heap::physical_frame_of(below);
     let extent = mutator.heap.stack_extent();
     let exited_physical = mutator.jit.exited_physical.take();
-    mutator.heap.view_frames_below(below, top);
+    mutator.heap.view_frames_below(below_place, top);
     let callee = match (entered, is_entry) {
         (EnteredBy::APush(_), true) => None,
         _ => Some(Callee {
             registers: step.frame.registers,
-            caller: Heap::physical_frame_of(below),
+            caller: below_place,
         }),
     };
     if callee.is_none() {
@@ -493,10 +494,8 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     debug_assert_eq!(record.is_some(), step.leaves);
     let was_optimized =
         super::materialize::rebuild_standing(mutator, &step.frame, callee, record.as_ref());
-    let Some(innermost) = mutator.heap.top_activation() else {
-        unreachable!("internal: the frame just written is the stack's");
-    };
     if !returned {
+        let innermost = super::innermost_of_the_interpreter(mutator);
         let left_at = mutator.heap.activation_stack_top();
         mutator.heap.restore_stack_above(extent);
         let above = mutator
@@ -1586,10 +1585,6 @@ pub(crate) fn scope_above<'gc>(
     frame: FrameReference<'gc>,
 ) -> Option<ScopeCursor<'gc>> {
     let physical = mutator.heap.physical_frame_of_frame(frame)?;
-    if mutator.jit.held.is_empty() {
-        return ScopeCursor::of_running_frame(&mutator.heap, frame)?
-            .interpreted_above(&mutator.heap);
-    }
     if let Some(index) = index_holding(mutator, physical) {
         read_all_down_to(mutator, index, Some(physical));
         let above = mutator.jit.held[index].callee.header;
@@ -1599,15 +1594,24 @@ pub(crate) fn scope_above<'gc>(
             .last();
     }
     let below = |held: &HeldStretch| Heap::physical_frame_of(held.below());
-    let index = (mutator.jit.held).partition_point(|held| physical.is_above(below(held)));
-    let called = mutator.jit.held.get(index).is_some_and(|held| {
-        below(held) == physical && matches!(held.entered, EnteredBy::ACall { .. })
+    let held = &mutator.jit.held;
+    let index = held.partition_point(|held| physical.is_above(below(held)));
+    // The next held stretch's outermost frame lies directly above, where it was
+    // called from here or its entry was pushed here, whose own header optimized
+    // code may have taken over.
+    let next = held.get(index).is_some_and(|held| match held.entered {
+        EnteredBy::ACall { .. } => below(held) == physical,
+        EnteredBy::APush(_) => mutator.heap.frame_above(physical) == Some(below(held)),
     });
-    if called {
-        let outermost = RunningScope::own_of(read_outermost(mutator, index));
-        return Some(ScopeCursor::running(&mutator.heap, outermost));
-    }
-    ScopeCursor::of_running_frame(&mutator.heap, frame)?.interpreted_above(&mutator.heap)
+    let above = if next {
+        read_outermost(mutator, index)
+    } else {
+        mutator.heap.frame_above(physical)?
+    };
+    Some(ScopeCursor::running(
+        &mutator.heap,
+        RunningScope::own_of(above),
+    ))
 }
 
 /// What an unwind does once it popped the frame above the innermost held
@@ -2168,9 +2172,9 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     // far down the stretch reaches where that is too far
     // (`frames::far_caller_link_word`).
     let held = &mutator.jit.held[index];
-    let (below, top) = (held.below(), held.top);
+    let (below, top) = (Heap::physical_frame_of(held.below()), held.top);
     debug_assert!(
-        (mutator.heap.top_activation()).is_some_and(|innermost| innermost.names(below)),
+        mutator.heap.innermost_frame() == Some(below),
         "internal: the frame above the innermost held stretch is the one popped"
     );
     mutator.heap.view_frames_below(below, top);
@@ -2188,7 +2192,7 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         if rebuilds {
             peel(mutator, index, true);
             hook(mutator, AtReturn::Rebuilt);
-            let sender = mutator.heap.top_activation().expect("it was rebuilt");
+            let sender = super::innermost_of_the_interpreter(mutator);
             return Resumption::ReturnedToSend { sender, value };
         }
     }
@@ -2198,9 +2202,7 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         || super::standing::debugger_needs_the_interpreters_frames(mutator);
     if waits || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing) {
         peel(mutator, index, true);
-        let Some(sender) = mutator.heap.top_activation() else {
-            unreachable!("internal: the frame just written is the stack's");
-        };
+        let sender = super::innermost_of_the_interpreter(mutator);
         return Resumption::ReturnedToSend { sender, value };
     }
     forget_read(mutator, index);

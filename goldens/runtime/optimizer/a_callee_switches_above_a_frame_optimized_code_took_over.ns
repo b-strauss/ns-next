@@ -1,0 +1,57 @@
+/// `drive:times:` is one long loop, whose frame the interpreter pushed and which
+/// goes on in optimized code from some round on. That code calls `sum:` of an
+/// `Asking`, which runs baseline code. In one late round `sum:` of the `Summing`
+/// beside it runs long enough to be optimized while `Asking`'s stands below it,
+/// so that the body's budget is armed to run out at the next backward jump:
+/// `Asking`'s, which asks whether it is the frame the interpreter pushed.
+class ACalleeSwitchesAboveAFrameOptimizedCodeTookOver = Object new () (
+  class Summing = Object new () (
+    public sum: count = (
+      |
+        sum ::= 0.
+        index ::= 0.
+      |
+      count < 0 ifTrue: [{1} do: [:each | ^each]].
+      [index < count] whileTrue: [
+        index:: index + 1.
+        sum:: sum + (step: index).
+      ].
+      ^sum.
+    )
+
+    step: index = (
+      ^index.
+    )
+  )
+
+  class Asking other: summing = Summing new (
+    |
+      other = summing.
+      public asks ::= false.
+    |
+  ) (
+    step: index = (
+      asks ifFalse: [^index + index].
+      asks:: false.
+      ^other sum: 100000.
+    )
+  )
+
+  drive: asking times: count = (
+    |
+      sum ::= 0.
+    |
+    1 to: count do: [:each |
+      1 to: 20 do: [:spin | sum:: sum + spin].
+      each = 2500 ifTrue: [asking asks: true].
+      sum:: sum + (asking sum: 3).
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    platform transcript
+        show: (drive: (Asking other: Summing new) times: 3000) printString;
+        newLine.
+  )
+)

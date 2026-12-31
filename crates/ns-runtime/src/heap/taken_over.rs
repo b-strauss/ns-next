@@ -116,22 +116,17 @@ impl ActivationStack {
         self.set_walked_header_word(offset, frame_header::CONTINUATION, word);
     }
 
-    /// Refuses the read of a header word of the frame at `offset` that waits
-    /// beside the stack.
+    /// Refuses whoever reads or writes the header of the frame at `offset` in
+    /// the stack where optimized code took the frame over, whichever word it
+    /// means: which of them the code holds itself is the code's affair, and
+    /// differs from one body to the next.
     #[cfg(debug_assertions)]
-    pub(super) fn check_held(&self, offset: u32, field: usize) {
-        assert!(
-            self.waiting_word(offset, field).is_none(),
-            "internal: header word {field} of a frame optimized code took over is read there"
-        );
-    }
-
-    /// `check_held` of the whole header.
-    #[cfg(debug_assertions)]
+    #[inline]
     pub(super) fn check_not_taken_over(&self, offset: u32) {
-        for field in 0..frame_header::COUNT {
-            self.check_held(offset, field);
-        }
+        assert!(
+            self.taken_over_at(offset).is_none(),
+            "internal: the header of a frame optimized code took over is read in the stack"
+        );
     }
 }
 
@@ -154,7 +149,7 @@ impl Heap<'_> {
         );
         let mut header = [0; frame_header::COUNT];
         for (field, word) in header.iter_mut().enumerate() {
-            *word = self.stack.header_word(offset, field).bits();
+            *word = self.stack.own(offset).header_word(field).bits();
         }
         #[cfg(debug_assertions)]
         {
@@ -227,14 +222,13 @@ impl Heap<'_> {
         }
     }
 
-    /// Whether the frame of `activation`, one machine code was entered at, holds
-    /// its object itself, whose end is its code's and not `end_taken_over`'s.
-    pub(crate) fn holds_its_object(&self, activation: ActivationReference) -> bool {
-        self.check_activation(activation);
-        let word = (self.stack).walked_header_word(activation.offset, frame_header::REIFIED);
+    /// Whether `frame`, one machine code was entered at, holds its object
+    /// itself, whose end is its code's and not `end_taken_over`'s.
+    pub(crate) fn holds_its_object(&self, frame: PhysicalFrame) -> bool {
+        let word = self.walked_word_of_header(frame, frame_header::REIFIED);
         word.object_offset().is_some()
             && (self.stack)
-                .waiting_word(activation.offset, frame_header::REIFIED)
+                .waiting_word(frame.offset(), frame_header::REIFIED)
                 .is_none()
     }
 

@@ -61,6 +61,56 @@ fn sources(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// What names an activation by its place on top, for whoever reads its header:
+/// code of the JIT may run above a frame optimized code took over, whose header
+/// is not in the stack, and names that one by `Heap::innermost_frame`.
+const ON_TOP: &str = "top_activation";
+
+/// Each line of `source` that writes `ON_TOP` outside a test module, by the
+/// function it stands in. A test module is the last of its file.
+fn naming_the_top(source: &str) -> Vec<(usize, &str)> {
+    let mut function = "";
+    let mut named = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        if line.starts_with("mod ") && line.ends_with('{') {
+            break;
+        }
+        if let Some((_, rest)) = line.split_once("fn ") {
+            function = rest.split(['(', '<']).next().unwrap_or(rest);
+        }
+        let code = line.find("//").map_or(line, |start| &line[..start]);
+        if code.contains(ON_TOP) {
+            named.push((index + 1, function));
+        }
+    }
+    named
+}
+
+/// `jit::innermost_of_the_interpreter` alone, which says that the frame is the
+/// interpreter's, asks for the activation on top.
+// spec: vm.machine.taken-over-header
+#[test]
+fn the_jit_names_the_frame_on_top_by_its_place() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jit");
+    let mut naming = Vec::new();
+    for path in sources(&directory) {
+        let name = path.file_name().and_then(|name| name.to_str());
+        if name.is_some_and(|name| name.ends_with("tests.rs")) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("a source is readable");
+        for (line, function) in naming_the_top(&source) {
+            naming.push(format!("{}:{line}: {function}", path.display()));
+        }
+    }
+    assert!(
+        naming.len() == 1 && naming[0].ends_with(": innermost_of_the_interpreter"),
+        "code of the JIT asks for the activation on top; ask `Heap::innermost_frame` for the \
+         frame, or `jit::innermost_of_the_interpreter` where no optimized code runs on it:\n{}",
+        naming.join("\n")
+    );
+}
+
 /// What `line` writes that only a deciding file may, its `//` comment left
 /// out; `converts` says whether its file may take a position's number.
 fn forbidden_in(line: &str, converts: bool) -> Option<&'static str> {

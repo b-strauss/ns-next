@@ -3872,7 +3872,9 @@ writes a header word of a frame that may stand, or of one below it, reads it
 there: the collection, which traces and rewrites the values among them, the
 slide of the site ranges, the walks of senders and of stretches, a leaf that
 asks for the entry's registers, and the stop that names where the run loop had
-the frame. An exit writes the words back into the frame before it writes any
+the frame. Machine code's leaves name the frame below them by its place, and an
+activation read by its header in the stack is only ever one no optimized code
+runs on. An exit writes the words back into the frame before it writes any
 other of its header; a return ends the object of a frame whose code tests for
 none, from the words that waited, and forgets them. No header waits for a frame
 that machine code does not stand in.
@@ -4563,7 +4565,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | standing name check | debug | After every full collection freed the ids nothing names, every code id, feedback base, guard and level the frames of a stretch that stands name is checked to name what it did when the frames were read. | `vm.machine.standing-frames`, `vm.machine.code-ids-kept-with-code`, `vm.heap.id-reclaimed-only-when-unnamed` |
 | unread register overwriting | debug | Before a collection or a compaction a stretch stands through, every machine register the exit saved of which nothing says that the code goes on with it is written over with a word that is neither an address nor a tagged value, the float registers but where optimized code stopped in its middle. | `vm.machine.standing-registers-traced`, `vm.machine.compaction-remaps-every-holder` |
 | held stretch check | debug | After every compaction, every frame an exit left standing is stepped through from its stretch's topmost: each address must be a call's in an installed body, and no record of a leaving frame may be left over. | `vm.machine.standing-frames`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.leaving-frames` |
-| taken header check | debug | At every take of a frame's header each word the code does not keep is written over with a word that is no number and no value, every read of such a word in the frame from Rust is refused, no header may be left waiting once its frame's code has left it, and at every trace each header that waits must be a standing frame's. | `vm.machine.taken-over-header` |
+| taken header check | debug | At every take of a frame's header each word the code does not keep is written over with a word that is no number and no value, every read or write of a header in the stack from Rust is refused where the frame's was taken, whichever word it means, and so is every new handle of such a frame, no header may be left waiting once its frame's code has left it, and at every trace each header that waits must be a standing frame's. | `vm.machine.taken-over-header` |
 | return address word check | debug | Every trace of the activation stack asserts that the word for its return address of each of the interpreter's frames is 0. | `vm.machine.no-return-address-at-safepoint` |
 | entry block check | debug | At every return of a stretch to the run loop, no record of a leaving frame is left, and at every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current`, `vm.machine.leaving-frames` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
