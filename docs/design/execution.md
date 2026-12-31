@@ -11431,7 +11431,10 @@ removes the materialization only when the block is inlined.
 
 Open: [issue 114](../issues/0114-clean-block-is-made-afresh-with-reified-frame.md),
 a clean block is made afresh, with a reified frame, at every
-`MakeClosure`.
+`MakeClosure`;
+[issue 465](../issues/0465-a-block-keeps-every-variable-of-the-vector-it-shares.md),
+a block keeps every variable of the indirection vector it shares, not only
+those it names.
 
 ### The closure keeps its defining activation
 
