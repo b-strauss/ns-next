@@ -257,18 +257,19 @@ fn lacks_only_replaced_futures(got: &str, expected: &str, collected: &str) -> bo
     }
 }
 
-/// `compared` for a run that may have collected where the one that `expected`
-/// is of did not, `collecting` making the log of one that collects at every
-/// safepoint, once a stack differs.
+/// `compared` for a run that made a full collection, if `collected_once` says
+/// so, where the one that `expected` is of made none; `collecting` makes the
+/// log of one that collects at every safepoint, once a stack differs. A run
+/// that made none lacks no frame.
 #[cfg(debug_assertions)]
 fn compared_past_collections(
     context: &str,
-    got: &[String],
+    (got, collected_once): (&[String], bool),
     expected: &[String],
     collecting: impl FnOnce() -> Vec<String>,
 ) -> Result<(), String> {
     let plain = compared(context, got, expected);
-    if plain.is_ok() {
+    if plain.is_ok() || !collected_once {
         return plain;
     }
     let collected = collecting();
@@ -677,6 +678,15 @@ const COMMANDS: usize = 40;
 
 fn module() -> ModuleName {
     ModuleName::named("Subject")
+}
+
+/// The class whose frames a run lacks that collected before a send: no step
+/// ever stops in one, or what the debugger does next would part the runs.
+fn future_class() -> ClassName {
+    ClassName {
+        module: ModuleName::named("newspeak.core.Kernel"),
+        path: vec!["FutureImplementation".to_owned()],
+    }
 }
 
 fn request(remote: &DebugRemote, command: Command) -> Event {
@@ -1114,7 +1124,7 @@ impl Agent {
                 });
                 let command = Command::SetStepFilters {
                     shipped: self.dice.roll(2) == 0,
-                    classes: classes.into_iter().collect(),
+                    classes: classes.into_iter().chain([future_class()]).collect(),
                 };
                 format!("{:?}", request(remote, command))
             }
@@ -1228,13 +1238,22 @@ impl Agent {
 }
 
 /// What a debugger was shown of two runs of the program of `seed` and did to
-/// them, what each answered, and a third without one; and how often a frame
-/// was set apart from its machine code.
+/// them, what each answered, and a third without one.
+struct Debugged {
+    log: Vec<String>,
+    /// How often a frame was set apart from its machine code.
+    apart: u64,
+    /// Whether a full collection was made since the program was loaded.
+    #[cfg(debug_assertions)]
+    collected: bool,
+}
+
+/// Runs the program of `seed` thrice, the first two under a debugger.
 fn debugged(
     (seed, left_out): (u64, &LeftOut),
     is_of_either_lowering: bool,
     run: (Lowering, RunBy, &[StressMode]),
-) -> (Vec<String>, u64) {
+) -> Debugged {
     let source = program(seed, left_out).source;
     debugged_in(&source, (seed, left_out), is_of_either_lowering, run)
 }
@@ -1245,7 +1264,7 @@ fn debugged_in(
     (seed, left_out): (u64, &LeftOut),
     is_of_either_lowering: bool,
     (lowering, run_by, modes): (Lowering, RunBy, &[StressMode]),
-) -> (Vec<String>, u64) {
+) -> Debugged {
     let source: Arc<str> = source.into();
     let (mut interpreter, instance) = loaded(&source, lowering, run_by);
     // The run the others are held to collects nothing, whatever the environment
@@ -1254,6 +1273,8 @@ fn debugged_in(
     if run_by == RunBy::Interpreter && modes.is_empty() {
         interpreter.set_stress(StressMode::CollectHeap, false);
     }
+    #[cfg(debug_assertions)]
+    let collections = interpreter.collector_statistics().collections;
     let mut dice = Dice::new(seed ^ 991);
     let steps = [[14, 1, 5], [3, 4, 12], [3, 16, 1], [1, 1, 1]][dice.roll(4)];
     let runs_on = dice.roll(3) == 0;
@@ -1281,6 +1302,10 @@ fn debugged_in(
             classes: Vec::new(),
         };
         remote.send(exceptions(false, false));
+        remote.send(Command::SetStepFilters {
+            shipped: true,
+            classes: vec![future_class()],
+        });
         let result = sent(&mut interpreter, &instance, "warm");
         agent.log.push(came_of(&mut interpreter, result));
         if !is_of_either_lowering && agent.dice.roll(3) == 0 {
@@ -1329,7 +1354,12 @@ fn debugged_in(
     }
     let result = sent(&mut interpreter, &instance, "run");
     agent.log.push(came_of(&mut interpreter, result));
-    (agent.log, interpreter.jit_statistics().frames_set_apart)
+    Debugged {
+        log: agent.log,
+        apart: interpreter.jit_statistics().frames_set_apart,
+        #[cfg(debug_assertions)]
+        collected: interpreter.collector_statistics().collections > collections,
+    }
 }
 
 ns_runtime::for_each_lowering! {
@@ -1358,7 +1388,8 @@ ns_runtime::for_each_lowering! {
                 modes.push(collects);
             }
             let program = (seed, left_out);
-            let (expected, _) = debugged(program, false, (lowering, RunBy::Interpreter, &[]));
+            let interpreted = (lowering, RunBy::Interpreter, &[][..]);
+            let expected = debugged(program, false, interpreted).log;
             let mut reached = 0;
             for (run_by, modes) in [
                 (RunBy::Optimized, &[][..]),
@@ -1367,17 +1398,14 @@ ns_runtime::for_each_lowering! {
             ] {
                 let context = format!("{run_by:?}, {modes:?}");
                 let ran = AssertUnwindSafe(|| debugged(program, false, (lowering, run_by, modes)));
-                let (got, apart) = panicking_in(&context, ran);
+                let got = panicking_in(&context, ran);
                 #[cfg(debug_assertions)]
-                if modes.contains(&collects) || StressMode::any_is_on_in_environment() {
-                    compared_past_collections(&context, &got, &expected, || {
-                        debugged(program, false, (lowering, RunBy::Collecting, &[])).0
-                    })?;
-                    reached += apart;
-                    continue;
-                }
-                compared(&context, &got, &expected)?;
-                reached += apart;
+                compared_past_collections(&context, (&got.log, got.collected), &expected, || {
+                    debugged(program, false, (lowering, RunBy::Collecting, &[])).log
+                })?;
+                #[cfg(not(debug_assertions))]
+                compared(&context, &got.log, &expected)?;
+                reached += got.apart;
             }
             Ok(Passed { reached, ..Passed::default() })
         });
@@ -1404,7 +1432,7 @@ fn a_generated_program_debugged_is_alike_under_both_lowerings() {
         |seed, left_out| {
             let program = (seed, left_out);
             let interpreted = (Lowering::Optimized, RunBy::Interpreter, &[][..]);
-            let (expected, _) = debugged(program, true, interpreted);
+            let expected = debugged(program, true, interpreted).log;
             for (lowering, run_by) in [
                 (Lowering::Reference, RunBy::Interpreter),
                 (Lowering::Reference, RunBy::Optimized),
@@ -1412,8 +1440,8 @@ fn a_generated_program_debugged_is_alike_under_both_lowerings() {
             ] {
                 let context = format!("{lowering:?}, {run_by:?}");
                 let ran = AssertUnwindSafe(|| debugged(program, true, (lowering, run_by, &[])));
-                let (got, _) = panicking_in(&context, ran);
-                compared(&context, &got, &expected)?;
+                let got = panicking_in(&context, ran);
+                compared(&context, &got.log, &expected)?;
             }
             Ok(Passed::default())
         },
@@ -1448,14 +1476,16 @@ class Subject usingPlatform: p = Object new (
 )
 ";
 
-/// The stacks at the stops of `SENDING_TO_FUTURES`, run by `run_by`.
+/// The stacks at the stops of `SENDING_TO_FUTURES`, run by `run_by`, and
+/// whether a full collection was made.
 #[cfg(debug_assertions)]
-fn stacks_sending_to_futures(lowering: Lowering, run_by: RunBy) -> Vec<String> {
+fn stacks_sending_to_futures(lowering: Lowering, run_by: RunBy) -> (Vec<String>, bool) {
     let (mut interpreter, instance) = loaded(SENDING_TO_FUTURES, lowering, run_by);
     interpreter.set_stress(StressMode::CollectHeap, false);
     if run_by == RunBy::Collecting {
         interpreter.collect_at_every_safepoint();
     }
+    let collections = interpreter.collector_statistics().collections;
     let remote = interpreter.attach_debugger();
     let offset = SENDING_TO_FUTURES
         .find("^self passed: 1")
@@ -1488,7 +1518,8 @@ fn stacks_sending_to_futures(lowering: Lowering, run_by: RunBy) -> Vec<String> {
     };
     let (stacks, result) = debugged_by(remote, agent, || sent(&mut interpreter, &instance, "run"));
     assert_eq!(came_of(&mut interpreter, result), "0");
-    stacks
+    let collected = interpreter.collector_statistics().collections > collections;
+    (stacks, collected)
 }
 
 /// `line` without its frame at `index`, as a stack that lost it is.
@@ -1508,14 +1539,20 @@ ns_runtime::for_each_lowering! {
     /// The comparison lets a run that collects go without the frame of a future
     /// whose value a collection put in its place before the send, and without no
     /// other: not without that of a future the send itself resolves or one only
-    /// a variable holds, which every run has, nor without any other frame.
+    /// a variable holds, which every run has, nor without any other frame. A run
+    /// that made no collection may lack none.
     // spec: vm.heap.resolved-future-replaced-in-fields
     fn a_stack_lacks_only_the_sends_of_replaced_futures(lowering) {
-        let expected = stacks_sending_to_futures(lowering, RunBy::Interpreter);
-        let collected = stacks_sending_to_futures(lowering, RunBy::Collecting);
+        let (expected, never) = stacks_sending_to_futures(lowering, RunBy::Interpreter);
+        let (collected, once) = stacks_sending_to_futures(lowering, RunBy::Collecting);
+        assert_eq!((never, once), (false, true));
         let compared = |got: &[String]| {
-            compared_past_collections("held", got, &expected, || collected.clone())
+            compared_past_collections("held", (got, once), &expected, || collected.clone())
         };
+        let without_one = compared_past_collections("held", (&collected, never), &expected, || {
+            unreachable!("no third run is asked for")
+        });
+        assert!(without_one.is_err());
         // A block the reference lowering keeps stands above it.
         let replaced = (expected[0].split(" | "))
             .position(|frame| frame.starts_with(A_FUTURE_S_SEND))

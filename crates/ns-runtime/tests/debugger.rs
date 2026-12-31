@@ -10933,6 +10933,87 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `kept` holds the future of `second` in an array, which forces nothing, so
+/// that what is sent to the element goes through the future, resolved by then.
+const HOLDING_A_FUTURE: &str = indoc! {"
+    class HoldingAFuture = Object new () (
+      class Holder = Object new (
+        ||
+          public kept = {second}.
+          public second = Weighed new.
+        ||
+      ) ()
+      class Weighed = Object new () (
+        public weigh: value = (
+          | heavier ::= 0. |
+          heavier:: heavier + value.
+          ^heavier + 1
+        )
+      )
+      public run = (
+        | holder |
+        holder:: Holder new.
+        ^(holder kept at: 1) weigh: 1
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// With the shipped filter off, a step into what a future is sent stops in
+    /// the future's own frames, one after another, before it stops in its
+    /// value's method, in every tier.
+    fn a_step_into_a_future_stops_in_its_own_frames_in_every_tier(lowering) {
+        let future = "newspeak.core.Kernel/FutureImplementation>>";
+        let mut interpreted = None;
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            let (mut interpreter, instance) = instance_of(HOLDING_A_FUTURE, lowering);
+            // A full collection puts the value in the future's place.
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_jit_enabled(compiles);
+            if compiles {
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+            }
+            let remote = interpreter.attach_debugger();
+            for _ in 0..30 {
+                assert_eq!(send_answered(&mut interpreter, &instance, "run"), 2);
+            }
+            remote.send(Command::SetStepFilters {
+                shipped: false,
+                classes: Vec::new(),
+            });
+            let sends = line_start(HOLDING_A_FUTURE, "^(holder kept");
+            set_breakpoints(&remote, "HoldingAFuture", vec![sends]);
+            let (stops, result, _) = debugged_by(
+                remote,
+                |remote| {
+                    expect_step_filters_set(remote);
+                    expect_first_stop(remote, "HoldingAFuture");
+                    let mut stops: Vec<String> = Vec::new();
+                    let weighs = |stop: &String| stop.contains("weigh:");
+                    while stops.len() < 12 && !stops.last().is_some_and(weighs) {
+                        step(remote, Command::StepInto);
+                        let top = stack_trace(remote).swap_remove(0);
+                        stops.push(format!("{} {}", top.name, top.program_counter));
+                    }
+                    continue_stopped(remote);
+                    stops
+                },
+                || interpreter.send(&instance, Symbol::intern("run"), &[]),
+            );
+            assert_eq!(answered(&mut interpreter, result), 2);
+            let interpreted = interpreted.get_or_insert_with(|| stops.clone());
+            assert_eq!(stops, *interpreted, "{compiles}, {optimizes}");
+            let (last, own) = stops.split_last().expect("it stops");
+            assert_eq!(last, "HoldingAFuture/Weighed>>weigh: 0");
+            assert!(own.iter().all(|stop| stop.contains(future)), "{own:?}");
+            assert_eq!(own[0], format!("{future}doesNotUnderstand: 0"));
+            assert!(own[1].starts_with(&format!("{future}resolve ")), "{own:?}");
+        }
+    }
+}
+
 /// How many of `events` are stops.
 fn stop_count(events: &[Event]) -> usize {
     events

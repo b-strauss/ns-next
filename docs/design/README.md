@@ -851,13 +851,16 @@ A full collection puts the value of a resolved future in the place of the future
 in every field, never in a register
 (`r[vm.heap.resolved-future-replaced-in-fields]`), so that a later send goes to
 the value at once and its stack lacks the frame of
-`FutureImplementation>>doesNotUnderstand:`. Where a run may have collected and a
-stack differs from the interpreted one, the check of what a debugger was told
-makes a third run, interpreted with a full collection at every safepoint
+`FutureImplementation>>doesNotUnderstand:`. Where a run made a full collection
+and a stack differs from the interpreted one, the check of what a debugger was
+told makes a third run, interpreted with a full collection at every safepoint
 (`Interpreter::collect_at_every_safepoint`), and lets the stack go without the
 frames that are missing there too, and without no other: a frame that was lost
 is one the third run has, since what was not replaced there was replaced
-nowhere (`lacks_only_replaced_futures`).
+nowhere (`lacks_only_replaced_futures`). No step stops in that class, which the
+debugger filters always, since the runs would part where one stopped in a frame
+the other lacks; `a_step_into_a_future_stops_in_its_own_frames_in_every_tier`
+(`tests/debugger.rs`) steps there.
 
 A program is one seed, and every check of its build runs it. The suite runs them
 over a few fixed seeds, about 30 seconds of one processor. `generated` runs
