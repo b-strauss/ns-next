@@ -1685,6 +1685,25 @@ impl Block {
         }
     }
 
+    /// Whether the state at the top of the block is decided there and brought
+    /// about on each way in, rather than being that of its one way in: where
+    /// several ways meet, and where phis take what one brings. The builder
+    /// makes a loop's head of a block only a jump back reaches, whose phis have
+    /// one input.
+    pub(crate) fn merges(&self) -> bool {
+        self.predecessors.len() > 1 || !self.phis.is_empty()
+    }
+
+    /// Whether this block may lead to one that `merges`: what that way owes the
+    /// merge stands past this block's end, on the way there alone. So the block
+    /// has no other way on, and its end leaves room for it: a jump, or a test
+    /// that returns on its other way. A branch has none, though both its
+    /// ways go to one block.
+    pub(crate) fn may_enter_a_merge(&self) -> bool {
+        matches!(self.end, End::Jump(_) | End::ReturnUnlessNil { .. })
+            && self.successors().len() == 1
+    }
+
     /// Where in this block control leaves for `successor`: past every
     /// node when the end leads there, before the fast path when only an
     /// integer fast path's fallback does, since the fallback is taken

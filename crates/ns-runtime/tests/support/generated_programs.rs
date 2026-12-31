@@ -344,6 +344,16 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         (self mostly: j# of: 11 or: keeper) ifTrue: [a#:: a# + 1. f#:: f# + 2.0. 5] ifFalse: [6]].
       self noteFloat: f#.",
     ),
+    // The ways of the split that enter the arm come together within it, at
+    // whatever its callee begins with.
+    construct(
+        "no Boolean after many, in a loop an arm leaves",
+        5,
+        "j#:: 0. [j# < 30] whileTrue: [
+        j#:: j# + 1.
+        b#:: b# + (self leave: j# with: j# \\\\ 3 = 0 but: j# \\\\ 14)].
+      RAN. b#:: b# + NEXT + (self leave: a# with: COND but: 5).",
+    ),
     construct(
         "a message not understood",
         3,
@@ -982,6 +992,7 @@ const FRAME: &str = "
     | made ::= Array new: 6. kept = Array new: 6. log ::= 0. stops ::= false. fuel ::= 0.
       platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
       stored ::= nil. blocks = Array new: 4. taken ::= 0. chooser = Chooser new. keeper = Keeper new.
+      passing = Passing new. leaver = Leaver new. stayer = Stayer new.
       public values ::= nil. |
   ) (
     class Unmatched = Error new () ()
@@ -996,6 +1007,16 @@ const FRAME: &str = "
         [i < 2] whileTrue: [r:: r + action value. i:: i + 1].
         ^r \\\\ 1000)
       public doesNotUnderstand: message = (^(message arguments at: 1) value: 3)
+    )
+    class Passing = Object new () (public ifTrue: action = (^action value))
+    class Leaver = Object new () (
+      public act: action with: condition with: first with: second = (
+        | own ::= 1. |
+        condition ifTrue: [own:: own + 1].
+        ^action value: first * 10 + second + own)
+    )
+    class Stayer = Object new () (
+      public act: action with: condition with: first with: second = (^second)
     )
     class Keeper = Object new (| held ::= nil. |) (
       public ifTrue: action = (held:: action. ^action value)
@@ -1064,6 +1085,15 @@ const FRAME: &str = "
       | nudged ::= value * 0.5. |
       (self mostly: index of: turn) ifTrue: [nudged:: nudged + 1.0].
       ^nudged
+    )
+    leave: value with: condition but: turn = (
+      | sum ::= value \\\\ 50. i ::= 0. actor |
+      [i < 30] whileTrue: [
+        i:: i + 1.
+        (self mostly: i of: turn or: passing) ifTrue: [sum:: sum + 1].
+        actor:: i = 12 ifTrue: [leaver] ifFalse: [stayer].
+        actor act: [:left | ^left \\\\ 1000] with: condition with: 7 with: sum].
+      ^sum
     )
     halve: value times: count but: turn = (
       | halved ::= value. i ::= 0. |
@@ -1145,6 +1175,7 @@ METHODS
     | log ::= 0. made ::= Array new: 6. kept = Array new: 6. stops ::= false. fuel ::= 0.
       taken ::= 0. platform = p. mirrors = p mirrors. counts = Array new: COUNTED.
       stored ::= nil. blocks = Array new: 4. chooser = Chooser new. keeper = Keeper new.
+      passing = Passing new. leaver = Leaver new. stayer = Stayer new.
       public values ::= nil. |
   )'.
       builder install.

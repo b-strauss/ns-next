@@ -3013,12 +3013,16 @@ struct LoopFacts {
 /// arms and fall-through. `ends_block` says whether the step's kind ends
 /// its block whatever follows it, and `starts_block` whether it begins
 /// one: an inlined scope's entry, so that a block holds one scope's steps.
+/// `branches` says whether the block ends in a branch, whatever its ways lead
+/// to: a conditional without its third way, or one that jumps to the step it
+/// falls through to, has one place to go to and still no room past its test.
 struct Edges {
     next: Option<usize>,
     target: Option<usize>,
     others: Vec<usize>,
     ends_block: bool,
     starts_block: bool,
+    branches: bool,
 }
 
 /// A block before its nodes are built: the steps it holds, empty for an
@@ -4604,6 +4608,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
                 // third way, which keeps no jump target.
                 ends_block: matches!(kind, Kind::ReturnUnlessNil { .. } | Kind::Branch { .. }),
                 starts_block: false,
+                branches: matches!(kind, Kind::Branch { .. }),
             }
         }
         Step::TypeCase {
@@ -4618,6 +4623,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
                 .collect(),
             ends_block: true,
             starts_block: false,
+            branches: false,
         },
         Step::Enter(_) => Edges {
             next: Some(step.next),
@@ -4625,6 +4631,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
             others: Vec::new(),
             ends_block: false,
             starts_block: true,
+            branches: false,
         },
         Step::Return { .. } | Step::Share { .. } => Edges {
             next: Some(step.next),
@@ -4632,6 +4639,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
             others: Vec::new(),
             ends_block: true,
             starts_block: false,
+            branches: false,
         },
         // An arm goes on after its send, where the type-case's ways meet;
         // a callee taken without a test lies where the send stands.
@@ -4641,6 +4649,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
             others: Vec::new(),
             ends_block: false,
             starts_block: false,
+            branches: false,
         },
         Step::Fork { arriving } => Edges {
             next: Some(step.next),
@@ -4648,6 +4657,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
             others: Vec::new(),
             ends_block: true,
             starts_block: false,
+            branches: false,
         },
     }
 }
@@ -4717,9 +4727,14 @@ fn runs_of(edges: &[Edges], ends: &dyn Fn(usize) -> bool) -> (Vec<Run>, Vec<usiz
 /// first step, a jump target, an inlined scope's entry or after a step
 /// that jumps or stops and is reachable from the first, in order; an
 /// entry block of its own before them when the first step heads a loop;
-/// and an edge block, with no step, for each way out of a block with two
-/// ways out -- a branch, an integer fast path, a mirror send -- into a
-/// block other ways enter too, or back to a block at or before it. Only
+/// and an edge block, with no step, for each way out of a block that ends in
+/// a branch or has two ways out -- an integer fast path, a mirror send --
+/// into a block other ways enter too, or back to a block at or before it. A
+/// branch counts though both its ways lead to one block, since it leaves no
+/// room past its test: a conditional without its third way goes on at the
+/// next step either way, which other ways enter where ways of the split come
+/// together there. `verify` holds every graph to it
+/// (`Block::may_enter_a_merge`). Only
 /// such a block's top can take a phi, and a phi's input may need a read
 /// of a frame word placed on its way alone: on the other way the register
 /// may be dead, its word one a callee left, and a mirror send's template
@@ -4784,7 +4799,7 @@ fn shapes_of(
         );
         block_of_run[run] = block_count;
         block_count += 1;
-        let forks = target.is_some() && next.is_some();
+        let forks = target.is_some() && next.is_some() || edges[runs[run].0.end - 1].branches;
         let raises = raises(runs[run].0.end - 1);
         let needs_edge = |successor: Option<usize>| {
             (forks || raises)
@@ -5454,6 +5469,61 @@ mod tests {
         assert_eq!(edge.program_counter, 2);
         assert!(edge.nodes.is_empty());
         assert!(matches!(edge.end, End::Jump(merge) if graph.block(merge).phis.is_empty()));
+    }
+
+    /// A branch both of whose ways lead to one block leaves no room past its
+    /// test, so that a block of its own stands before one that other ways enter
+    /// too: a conditional whose third way never ran goes on at the next step
+    /// either way, and so does one that jumps there.
+    // spec: vm.machine.way-into-merge-has-room
+    #[test]
+    fn a_branch_with_one_place_to_go_to_enters_a_merge_through_a_block_of_its_own() {
+        let entering = |second: Instruction| {
+            vec![
+                Instruction::BranchIfTrue {
+                    register: 3,
+                    target: 3,
+                },
+                Instruction::LoadLiteral {
+                    destination: 6,
+                    literal: Literal::SmallInteger(1),
+                },
+                Instruction::Jump { target: 4 },
+                second,
+                // 4: where the ways meet.
+                Instruction::Return { register: 6 },
+                Instruction::Return { register: 3 },
+            ]
+        };
+        let without_a_third_way = Instruction::JumpIfNotBoolean {
+            register: 3,
+            target: 5,
+        };
+        let to_the_next = Instruction::BranchIfTrue {
+            register: 3,
+            target: 4,
+        };
+        for second in [without_a_third_way, to_the_next] {
+            let shown = format!("{second:?}");
+            let graph = build(&snapshot_of(entering(second)));
+            assert_eq!(verify(&graph), Ok(()), "{shown}");
+            let branch = (graph.blocks.iter())
+                .find(|block| block.program_counter == 3)
+                .expect("the second conditional's block");
+            let End::Branch {
+                if_true, if_false, ..
+            } = branch.end
+            else {
+                panic!("{shown} ends its block in a branch");
+            };
+            assert_eq!(if_true, if_false, "{shown}");
+            let edge = graph.block(if_true);
+            assert!(edge.nodes.is_empty(), "{shown}");
+            let End::Jump(merge) = edge.end else {
+                panic!("{shown}: a block that only jumps");
+            };
+            assert_eq!(graph.block(merge).predecessors.len(), 2, "{shown}");
+        }
     }
 
     /// A send with no argument.

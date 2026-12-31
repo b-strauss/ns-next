@@ -107,6 +107,14 @@ pub(crate) enum VerifyError {
         successor: BlockId,
         scope: ScopeId,
     },
+    /// `predecessor` leads to `successor`, whose ways in each owe it what it
+    /// assumes, and has no place for that on this way alone
+    /// (`Block::may_enter_a_merge`): the moves would be made on another way
+    /// too, or left out, and the merge read registers nothing was put in.
+    WayWithoutRoom {
+        predecessor: BlockId,
+        successor: BlockId,
+    },
     /// The allocation's positions, blocks or interrupt points are not the
     /// graph's, or not the metadata's.
     Unaligned,
@@ -265,6 +273,7 @@ pub(crate) fn verify_at(graph: &Graph, stage: Stage) -> Result<(), VerifyError> 
     check_float_words(graph, &float_words)?;
     check_scopes(graph, &reachable)?;
     check_ways(graph, &reachable)?;
+    check_room(graph, &reachable)?;
     check_bindings(graph, &float_words)
 }
 
@@ -878,6 +887,25 @@ fn check_end(block: &Block, block_id: BlockId) -> Result<(), VerifyError> {
     }
 }
 
+/// Every way into a block that merges leaves one with room for what the way
+/// owes it, whether the allocation will owe anything there or not.
+fn check_room(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
+    for (index, block) in graph.blocks.iter().enumerate() {
+        if !reachable(index) || !block.merges() {
+            continue;
+        }
+        let without = (block.predecessors.iter())
+            .find(|predecessor| !graph.block(**predecessor).may_enter_a_merge());
+        if let Some(predecessor) = without {
+            return Err(VerifyError::WayWithoutRoom {
+                predecessor: *predecessor,
+                successor: BlockId::of_index(index),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Every value a reachable block defines is defined once, where the value
 /// table says.
 fn check_definitions(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
@@ -1124,6 +1152,44 @@ mod tests {
             step_starts: crate::jit::optimizing::graph::StepStarts::default(),
             end_is_step: false,
         }
+    }
+
+    /// A way into a block other ways enter leaves a block with room for what it
+    /// owes: not a branch, even one with no other way to go.
+    // spec: vm.machine.way-into-merge-has-room
+    #[test]
+    fn a_branch_into_a_merge_is_refused() {
+        let constant = |value: u32| Node::Constant {
+            value: ValueId(value),
+            word: 0,
+        };
+        let branch = |if_true: u32, if_false: u32| End::Branch {
+            program_counter: 0,
+            condition: ValueId(0),
+            if_true: BlockId(if_true),
+            if_false: BlockId(if_false),
+            not_boolean: None,
+        };
+        let returned = End::Return {
+            value: ValueId(0),
+            register: 0,
+        };
+        let graph = |second: End| {
+            Graph::from_blocks(vec![
+                block(0, vec![constant(0)], branch(1, 2), vec![]),
+                block(1, vec![], second, vec![0]),
+                block(2, vec![], End::Jump(BlockId(3)), vec![0]),
+                block(3, vec![], returned.clone(), vec![1, 2]),
+            ])
+        };
+        assert_eq!(verify(&graph(End::Jump(BlockId(3)))), Ok(()));
+        assert_eq!(
+            verify(&graph(branch(3, 3))),
+            Err(VerifyError::WayWithoutRoom {
+                predecessor: BlockId(1),
+                successor: BlockId(3),
+            })
+        );
     }
 
     #[test]

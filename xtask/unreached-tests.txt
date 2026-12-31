@@ -1389,7 +1389,7 @@ ns-runtime jit::optimizing::represent::tests::a_tagging_after_a_frame_node_resta
 ns-runtime jit::optimizing::represent::tests::a_tagging_past_a_fast_path_is_not_reused_where_its_fallback_goes
 ns-runtime jit::optimizing::represent::tests::a_type_case_on_a_float64_folds_to_its_float_arm_its_fall_through_or_its_trap
 ns-runtime jit::optimizing::represent::tests::a_type_case_whose_float_arm_lies_behind_it_is_kept
-ns-runtime jit::optimizing::represent::tests::a_way_into_a_loop_that_branches_elsewhere_converts_in_a_block_of_its_own
+ns-runtime jit::optimizing::represent::tests::a_way_into_a_loop_that_returns_elsewhere_converts_in_a_block_of_its_own
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_crosses_threads
 ns-runtime jit::optimizing::tests::a_frame_whose_calls_arguments_end_past_the_last_word_is_refused
 ns-runtime jit::optimizing::tries::tests::the_bindings_are_those_a_map_of_their_registers_holds

@@ -1919,7 +1919,7 @@ mod tests {
     /// other way converts nothing.
     // spec: vm.machine.float-rows-as-leaf
     #[test]
-    fn a_way_into_a_loop_that_branches_elsewhere_converts_in_a_block_of_its_own() {
+    fn a_way_into_a_loop_that_returns_elsewhere_converts_in_a_block_of_its_own() {
         use crate::jit::float_operations::{FloatOperation, FloatReceiver};
         use crate::jit::optimizing::graph::{Block, Phi, ScopeId};
         use ns_assembler::FloatArithmetic;
@@ -1957,12 +1957,9 @@ mod tests {
                         value: ValueId(1),
                     },
                 ],
-                End::Branch {
-                    program_counter: 0,
-                    condition: ValueId(1),
-                    if_true: BlockId(1),
-                    if_false: BlockId(3),
-                    not_boolean: Some(BlockId(3)),
+                End::ReturnUnlessNil {
+                    value: ValueId(1),
+                    next: BlockId(1),
                 },
                 vec![],
             ),
@@ -1981,14 +1978,6 @@ mod tests {
                 }],
                 End::Jump(BlockId(1)),
                 vec![1],
-            ),
-            block(
-                vec![],
-                End::Return {
-                    value: ValueId(0),
-                    register: 1,
-                },
-                vec![0],
             ),
         ]);
         assert_eq!(verify(&graph), Ok(()));
@@ -2019,17 +2008,14 @@ mod tests {
         assert_eq!(split.predecessors, vec![BlockId(0)]);
         assert!(matches!(
             graph.blocks[0].end,
-            End::Branch {
-                if_true: BlockId(1),
-                if_false: BlockId(4),
-                not_boolean: Some(BlockId(4)),
+            End::ReturnUnlessNil {
+                next: BlockId(1),
                 ..
             }
         ));
         assert!(graph.blocks[2].loop_head);
         assert_eq!(graph.blocks[2].predecessors, vec![BlockId(1), BlockId(3)]);
         assert_eq!(graph.blocks[3].end, End::Jump(BlockId(2)));
-        assert!(graph.blocks[4].nodes.is_empty(), "{graph:#?}");
     }
 
     /// A graph that computes no `Float` is left as it was built: every
@@ -2468,8 +2454,9 @@ mod tests {
     }
 
     /// Block 0 computes a `Float64`, then makes an integer fast path that
-    /// falls back to block 1 and goes on to block 2, whose tagged phi takes
-    /// the `Float64` from block 0; block 1 reads the `Float64` tagged.
+    /// falls back to block 1 and past which it reads the `Float64` tagged, on
+    /// to block 3 through block 2; block 3's tagged phi takes the `Float64`;
+    /// block 1 reads the `Float64` tagged too.
     fn tagged_past_a_fast_path() -> Graph {
         use crate::jit::float_operations::FloatOperation;
         use crate::jit::optimizing::graph::Phi;
@@ -2518,10 +2505,14 @@ mod tests {
                     destination_register: 6,
                     source: ValueId(1),
                 },
+                Node::ClassOf {
+                    value: ValueId(7),
+                    object: ValueId(1),
+                },
             ],
             End::Jump(BlockId(2)),
             vec![],
-            vec![(0, 1), (3, 2)],
+            vec![(0, 1), (3, 2), (7, 3)],
         );
         fast_path.end_is_step = false;
         let mut fallback = stepped(
@@ -2539,7 +2530,7 @@ mod tests {
                     source: ValueId(4),
                 },
             ],
-            End::Jump(BlockId(2)),
+            End::Jump(BlockId(3)),
             vec![0],
             vec![(0, 2)],
         );
@@ -2550,7 +2541,7 @@ mod tests {
                 value: ValueId(5),
                 register: 6,
             },
-            vec![0, 1],
+            vec![2, 1],
             vec![(0, 3)],
         );
         join.phis = vec![Phi {
@@ -2560,14 +2551,15 @@ mod tests {
             arrives: None,
         }];
         join.stands_at = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
-        let graph = Graph::from_blocks(vec![fast_path, fallback, join]);
+        let mut way_on = stepped(vec![], End::Jump(BlockId(3)), vec![0], vec![(0, 3)]);
+        way_on.end_is_step = false;
+        let graph = Graph::from_blocks(vec![fast_path, fallback, way_on, join]);
         assert_eq!(verify(&graph), Ok(()));
         graph
     }
 
-    /// The tagging block 0 makes past its fast path, on its way into
-    /// block 2, is not made on the way the fallback leaves by: block 1,
-    /// though block 0 dominates it, makes its own.
+    /// The tagging block 0 makes past its fast path is not made on the way the
+    /// fallback leaves by: block 1, though block 0 dominates it, makes its own.
     // spec: vm.machine.float-rows-as-leaf
     #[test]
     fn a_tagging_past_a_fast_path_is_not_reused_where_its_fallback_goes() {
@@ -2791,7 +2783,11 @@ mod tests {
         let word = crate::heap::Immediate::small_float(0.5)
             .expect("a SmallFloat64")
             .bits();
-        let mut head = stepped(
+        let returned = End::Return {
+            value: ValueId(0),
+            register: 3,
+        };
+        let type_case = stepped(
             vec![Node::Constant {
                 value: ValueId(0),
                 word,
@@ -2801,31 +2797,25 @@ mod tests {
                 scope: ScopeId::ROOT,
                 receiver: ValueId(0),
                 arms: vec![(float, BlockId(1))],
-                fall_through: Some(BlockId(2)),
+                fall_through: Some(BlockId(3)),
                 site: 0,
             },
-            vec![0, 1],
+            vec![0],
             vec![(0, 1)],
         );
-        head.loop_head = true;
+        let mut arm = stepped(vec![], returned.clone(), vec![2], vec![(0, 3)]);
+        arm.loop_head = true;
         let mut graph = Graph::from_blocks(vec![
-            stepped(vec![], End::Jump(BlockId(1)), vec![], vec![(0, 0)]),
-            head,
-            stepped(
-                vec![],
-                End::Return {
-                    value: ValueId(0),
-                    register: 3,
-                },
-                vec![1],
-                vec![(0, 2)],
-            ),
+            stepped(vec![], End::Jump(BlockId(2)), vec![], vec![(0, 0)]),
+            arm,
+            type_case,
+            stepped(vec![], returned, vec![2], vec![(0, 2)]),
         ]);
         graph.float_guard = Some(float);
         assert_eq!(verify(&graph), Ok(()));
         super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
-        let End::TypeCase { receiver, .. } = graph.blocks[1].end else {
+        let End::TypeCase { receiver, .. } = graph.blocks[2].end else {
             panic!("the type-case stays: {graph:#?}");
         };
         assert!(!graph.is_float(receiver), "{graph:#?}");

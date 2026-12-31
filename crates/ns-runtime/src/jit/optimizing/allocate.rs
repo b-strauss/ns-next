@@ -601,7 +601,7 @@ fn allocate_with<const FLOATS: bool>(
 /// (`Allocator::way_of`), found with one look at each way.
 fn ways_into_merges(graph: &Graph) -> Vec<usize> {
     let mut way_of = vec![usize::MAX; graph.blocks.len()];
-    for block in graph.blocks.iter().filter(|block| merges(block)) {
+    for block in graph.blocks.iter().filter(|block| block.merges()) {
         for (way, predecessor) in block.predecessors.iter().enumerate() {
             #[cfg(test)]
             tests::count_steps(1);
@@ -609,15 +609,6 @@ fn ways_into_merges(graph: &Graph) -> Vec<usize> {
         }
     }
     way_of
-}
-
-/// Whether the state at the top of `block` is decided there and brought about
-/// on each way in (`Allocator::merge`), rather than being that of its one way
-/// in: where several ways meet, and where phis take what one brings. The
-/// builder makes a loop's head of a block only a jump back reaches, whose phis
-/// have one input.
-fn merges(block: &Block) -> bool {
-    block.predecessors.len() > 1 || !block.phis.is_empty()
 }
 
 /// For each value, where it lies from its definition on without a slot of its
@@ -841,7 +832,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 "internal: the entry block has no way in"
             );
             self.state = State::empty(self.allocatable.len(), self.float_allocatable.len());
-        } else if merges(data) {
+        } else if data.merges() {
             self.merge(block);
         } else {
             let mut state = self
@@ -1076,8 +1067,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         self.allocation.entries[merge.index()] = Some(self.entry_of_state());
         for (way, predecessor) in taken {
             assert!(
-                graph.block(predecessor).successors().len() == 1,
-                "internal: a way into a merge leaves a block with that way alone"
+                graph.block(predecessor).may_enter_a_merge(),
+                "internal: a way into a merge leaves a block with room for its moves"
             );
             let exit = self
                 .exits
@@ -1808,8 +1799,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         for successor in graph.block(block).end.successors() {
             if self.allocation.entries[successor.index()].is_some() {
                 assert!(
-                    graph.block(block).successors().len() == 1,
-                    "internal: a way into a merge leaves a block with that way alone"
+                    graph.block(block).may_enter_a_merge(),
+                    "internal: a way into a merge leaves a block with room for its moves"
                 );
                 let moves = self.edge_moves(self.way_of[block.index()], successor, &self.state);
                 let position = self.positions().end_definition(block);

@@ -3043,6 +3043,19 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)
 
+r[vm.machine.way-into-merge-has-room]
+In optimized code a block that several ways enter, or whose top takes a value
+from the one that does, is entered only from a block with no other way on, whose
+code has a place past its last test that this way alone runs: there stands what
+brings each value to where the entered block has it. A branch has no such place,
+though both its ways lead to one block; a block of its own stands on each of
+its ways into such a block.
+
+Protects:
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
+[`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
+[`semantics.object`](language/semantics.md#r-semantics.object)
+
 r[vm.machine.shared-variable-in-its-slot]
 While a block that names a variable of a running scope by reference exists, that
 variable lies in one place every reader finds from the scope's frame object: its

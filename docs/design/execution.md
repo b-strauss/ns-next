@@ -15908,6 +15908,16 @@ in their words from the entry on. The trace names each scope that splits or
 passes the limit (`split`, `split-over-limit`;
 [developer-tool.md](developer-tool.md)).
 
+**Ways come together where the bytecode has one way in.** Two copies of an arm's
+entry, one in the turn a block was made in and one in a later turn, go on at one
+copy of what follows where the arm never comes back to the loop. So a step may
+have several ways in that no jump leads to, a conditional's `BranchIfTrue` right
+past its `JumpIfNotBoolean` among them, and no pass may take the bytecode's shape
+for a promise about the graph's. Whatever a way owes the block it enters stands
+in a block of its own where the end of the block before has no room for it
+(`build::shapes_of`), which `verify` holds every graph of a debug build to
+(`Block::may_enter_a_merge`; `r[vm.machine.way-into-merge-has-room]`).
+
 **A frame comes in on its own way** ("On-stack replacement into optimized
 code"). One that retains no registers enters a head that is `Free`; one that
 does and has an object, whose block may run, one that is `Open`; one that does
