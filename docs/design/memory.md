@@ -973,23 +973,21 @@ check").
   and the core library, asked at every instruction as a snapshot asks, holds
   less than half of it together (`every_body_there_is_fits_one_compile`).
 
-  A body also keeps its answers for the optimizing compiles that look at
-  it, in a form of their own (`JitSlot::dead_sets`; `snapshot::DeadSets`):
-  4 bytes a range and 8 an instruction, twice that for a body with a block
-  that names its registers. They are counted, before they are kept, in the
-  same room as what is held for good (`KeptSets::keep_dead_sets`), and a
-  body that finds too little of it left keeps none, so that each compile
-  finds them afresh, which costs a pass over the body and changes no
-  answer. A debugger's attachment forgets them and gives their room back,
-  the death of the body does not, as with every kept answer. Those of all
-  124,988 bodies of the goldens, the corpus, `benchmarks/` and the core
-  library under both lowerings, in one heap, take 6.3 million of the room's
-  8.4 million entries of 4 bytes. A run that optimizes more than that, the
-  bodies long dead counted, keeps none for the later ones.
-  Of the benchmark programs CD keeps the most, 310 KiB for 573 bodies, all
-  held for good there under 1% of the room; Havlak keeps 71 KiB, DeltaBlue
-  49 KiB, the others at most 33 KiB each. So a heap keeps no more than 64 MiB
-  of ranges, whatever it loads and whoever asks.
+  A body also keeps its answers for the optimizing compiles that look at it, in
+  a form of their own (`JitSlot::dead_sets`; `snapshot::DeadSets`): 4 bytes a
+  range and 8 an instruction. They are counted, before they are kept, in the
+  same room as what is held for good (`KeptSets::keep_dead_sets`), and a body
+  that finds too little of it left keeps none, so that each compile finds them
+  afresh, which costs a pass over the body and changes no answer. A debugger's
+  attachment forgets them and gives their room back, the death of the body does
+  not, as with every kept answer. Those of all 118,292 bodies of the goldens,
+  the corpus, `benchmarks/` and the core library under both lowerings, in one
+  heap, take 4.7 million of the room's 8.4 million entries of 4 bytes. A run
+  that optimizes more than that, the bodies long dead counted, keeps none for
+  the later ones. Of the benchmark programs, each run once at the harness's
+  default size, CD keeps the most, 95 KiB for 179 bodies; Havlak keeps 36 KiB,
+  DeltaBlue 33 KiB, the others at most 16 KiB each. So a heap keeps no more than
+  64 MiB of ranges, whatever it loads and whoever asks.
 
   An `Array` of registers, or a frame object with some, is traced as it lies
   and takes no dropped register either: a

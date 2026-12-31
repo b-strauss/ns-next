@@ -140,20 +140,24 @@ pub(crate) struct SnapshotTree {
     /// since a block of an evaluation names those of a root that makes none
     /// too: memory such a block shares with the copy (`Graph::shared`).
     pub(crate) root_named: SortedRanges,
+    /// Whether the snapshots were taken while a debugger keeps every variable
+    /// (`Heap::keeps_every_variable`): the root needs each to its end.
+    pub(crate) keeps_every_variable: bool,
     /// What the snapshots left of the ranges the compile may hold.
     pub(crate) left: RangesLeft,
 }
 
-/// The registers a snapshot made without its body's code says a block may
-/// name: every variable, where it makes a block that names any register.
+/// The registers the blocks a snapshot makes name, as its instructions say.
 #[cfg(test)]
 pub(crate) fn named_of_snapshot(root: &Snapshot) -> SortedRanges {
-    let end = if root.instructions.iter().any(SnapshotInstruction::retains) {
-        root.facts.local_count
-    } else {
-        0
-    };
-    SortedRanges::from_ranges(std::iter::once(0..end).collect())
+    let named = root.instructions.iter().flat_map(|instruction| {
+        let named = match instruction {
+            SnapshotInstruction::MakeClosure { named, .. } => &named[..],
+            _ => &[],
+        };
+        named.iter().cloned()
+    });
+    SortedRanges::from_ranges(named.collect())
 }
 
 impl SnapshotTree {
@@ -170,6 +174,7 @@ impl SnapshotTree {
             budgets: HashMap::new(),
             root_receiver: None,
             root_entered: None,
+            keeps_every_variable: false,
             left: RangesLeft::of_a_compile(),
         }
     }
@@ -319,6 +324,7 @@ impl SnapshotTree {
                 root_receiver,
                 root_entered,
                 root_named,
+                keeps_every_variable: heap.keeps_every_variable(),
                 left,
             },
             work: BinaryHeap::new(),
@@ -798,8 +804,7 @@ mod tests {
         std::iter::once(&tree.root)
             .chain(tree.blocks.values())
             .chain(tree.callees.values().map(std::sync::Arc::as_ref))
-            .flat_map(|snapshot| std::iter::once(&snapshot.dead).chain(&snapshot.nilled))
-            .map(|sets| sets.range_count())
+            .map(|snapshot| snapshot.dead.range_count())
             .sum()
     }
 
@@ -847,47 +852,6 @@ mod tests {
         assert_eq!(blocks as u64, ANSWER_LIMIT / one, "as many as fit");
     }
 
-    /// What a compile's bodies hold counts both forms of a body that makes a
-    /// block reading its registers by reference, and the limit holds over
-    /// them.
-    // spec: image.untrusted
-    #[test]
-    fn both_forms_of_a_body_s_dead_registers_count_against_the_compile() {
-        use std::rc::Rc;
-
-        use crate::bytecode::leftovers::ANSWER_LIMIT;
-        use crate::bytecode::leftovers::tests::{a_method_making, retaining_in_stripes};
-        use crate::interpreter::inline_cache::FeedbackBase;
-
-        let root = Rc::new(a_method_making(
-            (0..6)
-                .map(|_| Rc::new(retaining_in_stripes(1_400)))
-                .collect(),
-        ));
-        Interpreter::bootstrap_with(Lowering::Optimized).enter(|mutator| {
-            let tree = SnapshotTree::take(
-                &root,
-                &mut mutator.heap,
-                &mutator.caches,
-                FeedbackBase::NOT_ASSIGNED,
-                None,
-                &Limits::STANDARD,
-            )
-            .expect("the root's own registers are few");
-            let (mut wide, mut nilled) = (0, 0);
-            for block in tree.blocks.values() {
-                if let Some(form) = &block.nilled {
-                    wide += 1;
-                    nilled += form.range_count();
-                }
-            }
-            assert!(wide > 0, "a wide block fits");
-            assert!(nilled > 500_000, "the second form holds {nilled} ranges");
-            let held = ranges_held(&tree);
-            assert!(held <= ANSWER_LIMIT, "{wide} blocks hold {held}");
-        });
-    }
-
     /// A cached callee whose dead registers are more than the bodies before
     /// it left the compile is no callee of the tree: its site sends to it.
     // spec: image.untrusted
@@ -895,13 +859,7 @@ mod tests {
     fn a_callee_past_what_is_left_of_the_compile_is_called() {
         let (mut interpreter, class) = run(MONOMORPHIC);
         let whole = tree_of(&mut interpreter, &class, "run", 1_000);
-        let ranges = |snapshot: &super::Snapshot| -> u64 {
-            snapshot.dead.range_count()
-                + snapshot
-                    .nilled
-                    .as_ref()
-                    .map_or(0, |nilled| nilled.range_count())
-        };
+        let ranges = |snapshot: &super::Snapshot| -> u64 { snapshot.dead.range_count() };
         let root = ranges(&whole.root);
         let callee: u64 = whole.callees.values().map(|callee| ranges(callee)).sum();
         assert!(callee > 0, "the callee has dead registers");

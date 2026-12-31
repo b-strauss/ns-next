@@ -69,7 +69,6 @@ use crate::jit::{Refusal, closures, sends};
 pub(crate) struct OptimizedBody {
     pub(crate) code: ns_assembler::Assembled,
     /// The registers blocks share (`graph::Graph::shared`).
-    #[cfg(debug_assertions)]
     pub(crate) shared: crate::bytecode::leftovers::SortedRanges,
     /// Each send's call's return address, a label bound right after the
     /// call, and the send's program counter in its own scope, as
@@ -91,10 +90,6 @@ pub(crate) struct OptimizedBody {
     /// (`graph::Graph::takes_kept_blocks`).
     pub(crate) reifies: bool,
     pub(crate) takes_kept_blocks: bool,
-    /// Whether the body's own frame notes in its header that it made a block
-    /// that names its registers by reference
-    /// (`graph::GraphScope::notes_retained`).
-    pub(crate) notes_retained: bool,
     /// The interrupt points, of which the install keeps those the frame
     /// stands for more than its body's activation at
     /// (`InterruptPoint::stands_for_more_than_its_activation`).
@@ -344,8 +339,6 @@ pub(in crate::jit) fn emit(
         mixed_paths: Vec::new(),
         #[cfg(debug_assertions)]
         held: allocation.held_registers(),
-        #[cfg(debug_assertions)]
-        may_be_dropped: graph.may_be_dropped(),
     };
     // The push enters here, past the prologue, which falls through, and
     // before the first block, whose own label a back edge may jump to with
@@ -353,12 +346,6 @@ pub(in crate::jit) fn emit(
     // as the interpreter left it.
     let push_entry = body.macro_assembler.assembler().label();
     body.macro_assembler.assembler().bind(push_entry);
-    // The prologue of a copy that reifies nothing writes no flags word in a
-    // build without debug assertions; that of one that may reify its frame
-    // writes it, retaining none, as the push does.
-    if graph.scope(ScopeId::ROOT).notes_retained() && !body.reifies {
-        emitter.note_retained(body, ScopeId::ROOT, false);
-    }
     body.program_counter = first_program_counter;
     body.macro_assembler
         .set_program_counter(first_program_counter);
@@ -470,7 +457,6 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::EnterOwnSlotLevel { .. }
-        | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::StoreShared { .. }
         | Node::FieldLoad { .. }
@@ -625,10 +611,6 @@ struct Emitter<'graph> {
     /// against a temporary (`hold`).
     #[cfg(debug_assertions)]
     held: super::allocate::HeldRegisters,
-    /// The values a debug build lets be a dropped variable's word
-    /// (`Graph::may_be_dropped`).
-    #[cfg(debug_assertions)]
-    may_be_dropped: Vec<bool>,
 }
 
 impl Emitter<'_> {
@@ -652,19 +634,6 @@ impl Emitter<'_> {
             | Location::RawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
-        }
-    }
-
-    /// Whether `value` may be the word of a dropped variable on its way to where
-    /// a block may still read it, so that a debug build's check of what is read
-    /// would refuse what is right.
-    fn is_unchecked(&self, value: ValueId) -> bool {
-        #[cfg(debug_assertions)]
-        return self.may_be_dropped[value.0 as usize];
-        #[cfg(not(debug_assertions))]
-        {
-            let _ = value;
-            false
         }
     }
 
@@ -844,10 +813,9 @@ impl Emitter<'_> {
                     macro_assembler.store_physical_register(slot.0, spot(from));
                 }
                 // The word was written by this code, or its caller: never a
-                // dead register's, which a debug build's check refuses, but for
-                // a value only blocks may still read. The check computes in the
-                // scratch register.
-                Move::LoadWord { value, slot, into } if saved || self.is_unchecked(value) => {
+                // dead register's, which a debug build's check refuses. The check
+                // computes in the scratch register.
+                Move::LoadWord { slot, into, .. } if saved => {
                     macro_assembler.load_physical_unchecked_word(into, slot.0);
                 }
                 Move::LoadWord { slot, into, .. } => {
@@ -1164,9 +1132,6 @@ impl Emitter<'_> {
             }
             Node::EnterOwnSlotLevel { level } => {
                 self.enter_own_slot_level(body, block_id, *level, use_position);
-            }
-            Node::NoteRetained { scope, retained } => {
-                self.note_retained(body, *scope, *retained);
             }
             Node::StoreProgramCounter { program_counter } => {
                 Self::store_program_counter(body, *program_counter);
@@ -1721,35 +1686,6 @@ impl Emitter<'_> {
                 macro_assembler.store_physical_register(entered_level, word);
             }
         }
-    }
-
-    /// `Node::NoteRetained`: the flag set or cleared in `scope`'s flags
-    /// word. The other bits of the body's own word stay, since its return
-    /// reads how far its call shifted it there; an inlined scope's, which
-    /// no prologue wrote and which may hold any word a popped frame left,
-    /// is written whole where the flag is cleared, at its entry.
-    fn note_retained(&self, body: &mut BodyAssembler, scope: ScopeId, retained: bool) {
-        let inlined = scope != ScopeId::ROOT;
-        let scope = self.scope(scope);
-        let divorce = Heap::machine_divorce(scope.facts.argument_count);
-        let flags = (scope.words.flags)
-            .expect("internal: a scope that notes what it made has a word for it");
-        let macro_assembler = &mut body.macro_assembler;
-        let word = macro_assembler.roles().idiom_scratch;
-        if inlined && !retained {
-            macro_assembler
-                .assembler()
-                .move_immediate(word, divorce.no_flags);
-        } else {
-            macro_assembler.load_physical_header(word, flags);
-            let assembler = macro_assembler.assembler();
-            if retained {
-                assembler.or_immediate(word, divorce.retains_registers_bit);
-            } else {
-                assembler.and_immediate(word, !divorce.retains_registers_bit);
-            }
-        }
-        macro_assembler.store_physical_register(flags, word);
     }
 
     /// `Node::StoreProgramCounter`: the program counter of the body's own
@@ -2366,7 +2302,7 @@ impl Emitter<'_> {
                 .filter(|restore| restore.register.is_some())
                 .filter_map(|restore| match &restore.source {
                     HeadSource::Frame(register) => Some(*register),
-                    HeadSource::MayBeDropped(_) | HeadSource::Word(_) => None,
+                    HeadSource::Word(_) => None,
                 })
                 .collect();
             let through = body.macro_assembler.roles().integer_temporaries().left;
@@ -2411,9 +2347,6 @@ impl Emitter<'_> {
         let scratch = macro_assembler.temporary(temporaries.right);
         match &restore.source {
             HeadSource::Frame(register) => macro_assembler.load_entering_register(word, *register),
-            HeadSource::MayBeDropped(register) => {
-                macro_assembler.load_entering_word(word, *register);
-            }
             HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, *bits),
         }
         let slot = match restore.slot {

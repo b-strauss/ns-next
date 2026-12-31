@@ -1,0 +1,17 @@
+rules = ["runtime.memory.variable-lifetime", "vm.heap.shared-registers-traced-through-closures"]
+stdout = '''
+never made, before 1002
+never made, between 1002
+collected in between 2002
+returned, its block held 1002
+made and held 2
+one of two, the other 1002
+one of two, this one 2
+never made, before 1002
+never made, between 1002
+collected in between 2002
+returned, its block held 1002
+made and held 2
+one of two, the other 1002
+one of two, this one 2
+'''

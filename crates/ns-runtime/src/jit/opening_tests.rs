@@ -229,7 +229,7 @@ impl TraceSink for Splits {
 }
 
 /// The split's limits a program is run under, one by its seed: none, so few steps
-/// that most scopes pass it, the compiler's own and none at all.
+/// that most bodies pass it, the compiler's own and none at all.
 const SPLIT_LIMITS: [u32; 4] = [0, 12, SPLIT_LIMIT, u32::MAX];
 
 fn run_opened(
@@ -389,10 +389,7 @@ crate::for_each_lowering! {
                 }
                 if ran == (RunBy::Optimized, None, false) {
                     happened.push(opened.splits.over_limit());
-                    // The reference lowering has no caches, so it inlines no send.
-                    if lowering == Lowering::Optimized {
-                        happened.push(opened.splits.inlined());
-                    }
+                    happened.push(opened.splits.split());
                 }
                 reached += u64::try_from(opened.stood).expect("few");
             }
@@ -459,11 +456,10 @@ fn answers_of(source: &str, depth: u64, lowering: Lowering, run_by: RunBy) -> Ve
 }
 
 crate::for_each_lowering! {
-    /// Programs whose compiles part ways and bring them together at random, as if
-    /// for callees inlined there (`split::random_ways`), answer what they do
+    /// Programs whose compiles part ways and bring them together at random
+    /// (`split::random_ways`) answer what they do
     /// interpreted, and every fourth shows the same of its frames where a debugger
-    /// opens them;
-    /// a debug build verifies each graph and each allocation besides.
+    /// opens them; a debug build verifies each graph and each allocation besides.
     // spec: vm.machine.shared-variable-in-its-slot
     // spec: vm.activation.registers-apart
     // spec: runtime.memory.variable-lifetime
@@ -505,7 +501,10 @@ crate::for_each_lowering! {
             })
         });
         println!("{altered} compiles altered");
-        if seeds.have_to_reach() && !a_stress_mode_is_on() {
+        // In the reference lowering a conditional is a send of blocks, and ways
+        // meet almost nowhere but at a loop's head, where none are parted.
+        let is_optimized = lowering == Lowering::Optimized;
+        if is_optimized && seeds.have_to_reach() && !a_stress_mode_is_on() {
             assert!(altered > 0);
         }
     }

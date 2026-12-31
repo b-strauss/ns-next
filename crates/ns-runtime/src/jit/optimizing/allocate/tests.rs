@@ -2077,7 +2077,7 @@ fn a_shared_variable_keeps_its_fixed_slot() {
             // An instruction that makes no call has no map.
             if let Some(named) = (described.descriptions).tagged_slots(number, Way::Delivered) {
                 maps += 1;
-                let named: Vec<FrameSlot> = named.always.slots().collect();
+                let named: Vec<FrameSlot> = named.needed.slots().collect();
                 assert!(named.contains(&FrameSlot(SHARED)), "{named:?}");
                 assert!(!named.contains(&FrameSlot(BESIDE)), "{named:?}");
             }

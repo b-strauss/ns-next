@@ -1380,9 +1380,6 @@ pub(crate) struct MachineDivorce {
     pub(crate) program_counter_register: u16,
     /// `retains_registers`' bit in the flags word.
     pub(crate) retains_registers_bit: i32,
-    /// A flags word that says nothing, for a frame no push and no prologue
-    /// wrote one of.
-    pub(crate) no_flags: u64,
     pub(crate) program_counter_displacement: i32,
     pub(crate) sender_displacement: i32,
     pub(crate) uncontinuable_displacement: i32,
@@ -1427,11 +1424,6 @@ pub(crate) struct MachineFrame {
     /// level as the push records them, its flags word whole, with a
     /// generation of its own in a debug build.
     pub(crate) inlined: bool,
-    /// Whether its code, which reifies no frame, notes in the flags word
-    /// that it made a block naming the frame's registers by reference
-    /// (`jit::optimizing::graph::Node::NoteRetained`): the word's
-    /// `retains_registers` is then the code's, and kept.
-    pub(crate) notes_retained: bool,
     /// The header words the frame holds as its code wrote them.
     pub(crate) kept: header_words::HeaderWords,
     /// The caller and the top the frame was pushed at; `None` for a frame that
@@ -13995,8 +13987,7 @@ impl<'gc> Heap<'gc> {
                 written.retains_registers,
             )
         } else {
-            // Its entry cleared the flag in whatever the word held.
-            (Word::NIL, frame.notes_retained && written.retains_registers)
+            (Word::NIL, false)
         };
         let counted = if frame.reifies || frame.kind.is_closure() {
             written.counted
@@ -14438,7 +14429,6 @@ impl<'gc> Heap<'gc> {
             reified_register: register(frame_header::REIFIED),
             flags_register: register(frame_header::FLAGS),
             program_counter_register: register(frame_header::PROGRAM_COUNTER),
-            no_flags: frames::number_word(0).bits(),
             retains_registers_bit: small(
                 frames::number_word(frames::RETAINS_REGISTERS_BIT).bits()
                     - frames::number_word(0).bits(),
@@ -19833,7 +19823,6 @@ mod tests {
             addresses_own_slots: false,
             reifies,
             inlined: false,
-            notes_retained: false,
             kept: header_words::HeaderWords::ALL,
             caller,
         }
@@ -19846,7 +19835,6 @@ mod tests {
             runs_a_block: false,
             initializes: false,
             reifies: false,
-            notes_retained: false,
             addresses_own_slots: false,
             holds_its_class: true,
         })
@@ -20214,7 +20202,6 @@ mod tests {
             index: 0,
             described: false,
             layout: crate::jit::FrameLayout::default(),
-            notes_retained: false,
         };
         let frame = crate::jit::materialize::machine_frame(
             &mut heap,
@@ -27423,6 +27410,11 @@ mod tests {
                     assert!(once > 0, "{what}: nothing was counted");
                     // A frame's fixed fields are counted with it.
                     assert!(twice <= 2 * once + 32, "{what}: {once} steps, then {twice}");
+                    // Another closure of a block over a frame names nothing more.
+                    assert!(
+                        what != "closures of a block" || twice == once,
+                        "{once}, {twice}"
+                    );
                 }
             }
         }
@@ -27998,6 +27990,56 @@ mod tests {
             );
             heap.pop_activation(callee);
             heap.pop_activation(sender);
+        }
+
+        /// An argument only the callee's blocks may still read is a word of
+        /// the sender's too: a sender that runs its send again keeps it, though
+        /// no block is left, and one that waits for the send's answer does not.
+        // spec: vm.heap.shared-registers-traced-through-closures
+        // spec: vm.activation.dead-registers-nilled
+        #[test]
+        fn a_sender_that_needs_its_slot_keeps_it_from_the_callee_s_blocks() {
+            for (then, is_kept) in [
+                (Continuation::Reexecute, true),
+                (Continuation::Deliver, false),
+            ] {
+                let mut heap = frame_heap();
+                let sender_code = body(
+                    vec![
+                        Instruction::LoadSelf { destination: FIRST },
+                        load(FIRST + 1),
+                        send(FIRST, FIRST + 1, vec![FIRST + 1], FIRST),
+                        Instruction::Return { register: FIRST },
+                    ],
+                    0,
+                    0,
+                    FIRST + 27,
+                );
+                let (callee_code, _, past) = body_of_readers(0, 1);
+                let sender = pushed(&mut heap, sender_code, &[]);
+                heap.activation_set_program_counter(sender, 2);
+                let held = objects(&mut heap, 1);
+                let base = heap.activation_register_base(sender);
+                heap.set_register(base, FIRST + 1, Value::object(held[0]));
+                let class = named_class(&mut heap, "Sharing");
+                let mut header = ActivationHeader {
+                    then,
+                    code: Rc::clone(&callee_code),
+                    ..suspendable_header(class, 1, 0)
+                };
+                let temporaries = callee_code.registers_above_header();
+                let callee = heap
+                    .push_overlapped_activation(&mut header, base, FIRST + 1, 1, temporaries)
+                    .expect("the stack holds the frame");
+                heap.activation_set_program_counter(callee, past);
+                heap.retain_registers(callee);
+                heap.reify(callee);
+                let mut weak = weak_over(&mut heap, &held);
+                heap.collect_for_test(&mut [&mut weak]);
+                assert_eq!(kept(&heap, weak), [is_kept], "needed: {is_kept}");
+                heap.pop_activation(callee);
+                heap.pop_activation(sender);
+            }
         }
 
         /// A walk over more questions than a crafted body has room for asks

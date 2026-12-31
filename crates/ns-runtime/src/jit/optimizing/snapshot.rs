@@ -11,6 +11,7 @@
 //! snapshot form (`sends::call_slots_of`) only for the instructions that
 //! are not one, a test holding the two paths to the same answer.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, EvaluationPart, HEADER_REGISTERS, InlinedLifetime,
     Instruction, IntegerOperation, Literal, falls_through, jump_target,
-    leftovers::{self, ANSWER_LIMIT, Asked, KeptSets},
+    leftovers::{self, ANSWER_LIMIT, Asked, KeptSets, NamesOfBlocks, SortedRanges},
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -308,12 +309,16 @@ pub(crate) enum SnapshotInstruction {
         destination: u16,
         block: CodeId,
         parameter_count: u16,
-        copied: Vec<u16>,
+        copied: Box<[u16]>,
         /// Whether the block reads its creator's registers by reference
         /// (`CompiledCode::retains_for`), so that the frame it reifies
         /// retains them past its return: what optimized code's
         /// `MakeClosure` decides by (`closures::make_closure`).
         retains: bool,
+        /// Those it reads, itself or through a block inside it
+        /// (`leftovers::NamesOfBlocks`): what its home keeps for one the
+        /// compile eliminated, as a closure of it does.
+        named: Arc<SortedRanges>,
         /// `CompiledCode::reads_by_reference` of the block.
         reads_by_reference: bool,
         /// Whether the block's body is a fallback closure's
@@ -326,14 +331,20 @@ pub(crate) enum SnapshotInstruction {
 impl SnapshotInstruction {
     /// The snapshot form of `instruction`, one of `maker`'s. A
     /// `MakeClosure`'s block is registered with `heap` if it was not yet, which gives it the id the
-    /// closure the instruction makes will carry.
+    /// closure the instruction makes will carry. `names` holds what `maker`'s
+    /// blocks name, once one of its instructions asked.
     pub(crate) fn of_instruction(
         instruction: &Instruction,
-        maker: &CompiledCode,
+        maker: &Rc<CompiledCode>,
         heap: &mut Heap,
+        names: &OnceCell<Rc<NamesOfBlocks>>,
     ) -> SnapshotInstruction {
         convert(instruction, |block| {
-            Some((heap.code_id(block), maker.retains_for(block)))
+            let named = maker.retains_for(block).then(|| {
+                let names = names.get_or_init(|| heap.kept_sets().names_of(maker));
+                Arc::clone(names.named_by(block))
+            });
+            Some((heap.code_id(block), named))
         })
         .expect("internal: every block is registered when the heap is given")
     }
@@ -647,7 +658,7 @@ impl SnapshotInstruction {
     /// The registers the instruction reads (`bytecode::registers_read`).
     pub(crate) fn registers_read(&self) -> Vec<u16> {
         match self {
-            SnapshotInstruction::MakeClosure { copied, .. } => copied.clone(),
+            SnapshotInstruction::MakeClosure { copied, .. } => copied.to_vec(),
             _ => crate::bytecode::registers_read(&self.unsnapshot().expect("not a closure"))
                 .collect(),
         }
@@ -898,12 +909,16 @@ pub(crate) enum Callee {
     Interpreters,
 }
 
+/// The registers of its maker a block names, `None` where the maker retains
+/// none for it.
+type Named = Option<Arc<SortedRanges>>;
+
 /// `SnapshotInstruction::of_instruction` with a `MakeClosure`'s block id, and
-/// whether its maker retains its registers for it, asked of `block_id`,
+/// what of its maker's registers it names, asked of `block_id`,
 /// which answers `None` where there is no heap to ask.
 fn convert(
     instruction: &Instruction,
-    block_id: impl FnOnce(&Rc<CompiledCode>) -> Option<(CodeId, bool)>,
+    block_id: impl FnOnce(&Rc<CompiledCode>) -> Option<(CodeId, Named)>,
 ) -> Option<SnapshotInstruction> {
     Some(match instruction {
         Instruction::MakeClosure {
@@ -912,14 +927,15 @@ fn convert(
             code,
             copied,
         } => {
-            let (block, retains) = block_id(code)?;
+            let (block, named) = block_id(code)?;
             SnapshotInstruction::MakeClosure {
                 destination: *destination,
                 block,
                 parameter_count: u16::try_from(parameters.len())
                     .expect("internal: a block takes at most 255 parameters"),
-                copied: copied.clone(),
-                retains,
+                copied: copied.clone().into_boxed_slice(),
+                retains: named.is_some(),
+                named: named.unwrap_or_default(),
                 reads_by_reference: code.reads_by_reference(),
                 stands_in: code.stands_in(),
             }
@@ -1280,15 +1296,11 @@ pub(crate) struct Snapshot {
     pub(crate) feedback_base: FeedbackBase,
     pub(crate) instructions: Vec<SnapshotInstruction>,
     /// For each instruction, the registers a frame stopped there needs no
-    /// more (`DeadSets`), in the form for a frame that retains its registers
-    /// if the body makes a block that names some by reference: a description
-    /// owes every other register its value, but for what `nilled` holds
-    /// where no such block was made (`metadata::verify_allocation`).
+    /// more itself (`DeadSets`): what a block it made names is the block's
+    /// (`r[vm.heap.shared-registers-traced-through-closures]`), and a
+    /// description owes every other register its value
+    /// (`metadata::verify_allocation`).
     pub(crate) dead: Arc<DeadSets>,
-    /// Those the collector's pre-pass may drop in a frame that made no such
-    /// block, where they are more than `dead` says; `None` where they are
-    /// the same.
-    pub(crate) nilled: Option<Arc<DeadSets>>,
     /// What the body's code says of its frames, read by no pass, for the
     /// replay to check the compile's descriptions by; `None` where the
     /// compile replays nothing (`internal_failures::replays_allocation`).
@@ -1379,7 +1391,7 @@ fn super_sends_read_as_never_run() -> bool {
 /// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
 /// check holds every edge to the dead set at its successor's top, which a
 /// stretch does not follow; the collector's pre-pass drops those registers
-/// in the frame all the same (`ways::FrameAt::nilled`).
+/// in the frame all the same (`ways::FrameAt::unneeded`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeadSets {
     /// Every set's ranges, one set after another: for each instruction the
@@ -1512,19 +1524,16 @@ impl DeadSets {
     }
 }
 
-/// `Snapshot::dead` and `Snapshot::nilled` of a body.
-pub(crate) type DeadForms = (Arc<DeadSets>, Option<Arc<DeadSets>>);
-
-/// How many ranges an instruction a body's dead registers may come to, both
-/// forms together, for the body to keep them (`KeptSets::keep_dead_sets`), so
+/// How many ranges an instruction a body's dead registers may come to for
+/// the body to keep them (`KeptSets::keep_dead_sets`), so
 /// that no crafted body takes the room of every other. Every compiled body
 /// the tests know stays below it (`every_body_there_is_fits_one_compile`).
 pub(crate) const KEPT_RANGES_AN_INSTRUCTION: u64 = 64;
 
-/// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
+/// `Snapshot::dead` of `code`; `keeps_every_variable`
 /// as the heap says, whose every change frees all optimized code
 /// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
-/// follows the other rule. What they hold, both forms, is taken off `left`;
+/// follows the other rule. What they hold is taken off `left`;
 /// `None`, and nothing taken, for a body whose sets are too many to hold at
 /// once, or too many for what is `left` (`leftovers::RegisterSets::answer`).
 ///
@@ -1538,22 +1547,19 @@ pub(crate) fn dead_sets_of(
     keeps_every_variable: bool,
     kept: &KeptSets,
     left: &mut RangesLeft,
-) -> Option<DeadForms> {
-    let ranges_of = |(dead, nilled): &DeadForms| {
-        dead.range_count() + nilled.as_ref().map_or(0, |nilled| nilled.range_count())
-    };
-    let forms = match code.jit.kept_dead_sets(keeps_every_variable) {
-        Some(forms) => forms,
+) -> Option<Arc<DeadSets>> {
+    let sets = match code.jit.kept_dead_sets(keeps_every_variable) {
+        Some(sets) => sets,
         None => {
-            let forms = found_dead_sets(code, keeps_every_variable, left)?;
+            let sets = Arc::new(found_dead_sets(code, keeps_every_variable, left)?);
             let most = code.instruction_count() as u64 * KEPT_RANGES_AN_INSTRUCTION;
-            if ranges_of(&forms) <= most {
-                kept.keep_dead_sets(code, keeps_every_variable, &forms);
+            if sets.range_count() <= most {
+                kept.keep_dead_sets(code, keeps_every_variable, &sets);
             }
-            forms
+            sets
         }
     };
-    left.take(ranges_of(&forms)).then_some(forms)
+    left.take(sets.range_count()).then_some(sets)
 }
 
 /// `dead_sets_of`, from a pass over the body each way, taking nothing off
@@ -1562,15 +1568,10 @@ fn found_dead_sets(
     code: &CompiledCode,
     keeps_every_variable: bool,
     left: &RangesLeft,
-) -> Option<DeadForms> {
-    let retaining = code
-        .body()
-        .created_blocks()
-        .any(|block| code.retains_for(block.code));
+) -> Option<DeadSets> {
     let instructions = code.instructions();
     let count = instructions.len();
-    let forms: &[bool] = if retaining { &[false, true] } else { &[false] };
-    let mut asks = Vec::with_capacity(count * 2 * forms.len());
+    let mut asks = Vec::with_capacity(count * 2);
     for (program_counter, instruction) in (0u32..).zip(&instructions) {
         // While every variable is kept, the tainted registers alone
         // (`Heap::keeps_every_variable`).
@@ -1578,15 +1579,13 @@ fn found_dead_sets(
             asks.push((program_counter, Asked::Tainted));
             continue;
         }
-        let before = forms.iter().map(|&retaining| Asked::Before { retaining });
-        asks.extend(before.map(|asked| (program_counter, asked)));
+        asks.push((program_counter, Asked::Before { retaining: false }));
         // A closure's creation, the one instruction without this form,
         // pushes nothing.
         let pushes = SnapshotInstruction::of_unclosed(instruction)
             .is_some_and(|instruction| instruction.callee() != Callee::None);
         if pushes {
-            let in_send = forms.iter().map(|&retaining| Asked::InSend { retaining });
-            asks.extend(in_send.map(|asked| (program_counter, asked)));
+            asks.push((program_counter, Asked::InSend { retaining: false }));
         }
     }
     let mut answers = code.answer_registers_at(&instructions, &asks, left.0)?;
@@ -1608,24 +1607,13 @@ fn found_dead_sets(
             }
         }
     }
-    let form = |wanted: bool| {
-        let answers = asks.iter().zip(&answers);
-        let of_form = answers.filter(|((_, asked), _)| match asked {
-            Asked::Before { retaining } | Asked::InSend { retaining } => *retaining == wanted,
-            _ => true,
-        });
-        Arc::new(DeadSets::of_answers(
-            count,
-            of_form.map(|((program_counter, asked), registers)| {
-                (*program_counter, *asked, registers.as_slice())
-            }),
-        ))
-    };
-    Some(if retaining && !keeps_every_variable {
-        (form(true), Some(form(false)))
-    } else {
-        (form(false), None)
-    })
+    let answers = asks.iter().zip(&answers);
+    Some(DeadSets::of_answers(
+        count,
+        answers.map(|((program_counter, asked), registers)| {
+            (*program_counter, *asked, registers.as_slice())
+        }),
+    ))
 }
 
 /// `Snapshot::evidence` of `code`, taken in a unit test in every build,
@@ -1689,10 +1677,10 @@ impl Snapshot {
         left: &mut RangesLeft,
     ) -> bool {
         let found = dead_sets_of(code, heap.keeps_every_variable(), heap.kept_sets(), left);
-        let Some((dead, nilled)) = found else {
+        let Some(dead) = found else {
             return false;
         };
-        (self.dead, self.nilled) = (dead, nilled);
+        self.dead = dead;
         #[cfg(ns_jit)]
         {
             self.evidence = evidence_of(code, heap.keeps_every_variable());
@@ -1711,6 +1699,7 @@ impl Snapshot {
         customization: Option<Customization>,
     ) -> Snapshot {
         let instructions = code.instructions();
+        let names = OnceCell::new();
         let float = heap.float_dispatch_id();
         let fallback_taken = instructions
             .iter()
@@ -1731,10 +1720,11 @@ impl Snapshot {
             feedback_base,
             instructions: instructions
                 .iter()
-                .map(|instruction| SnapshotInstruction::of_instruction(instruction, code, heap))
+                .map(|instruction| {
+                    SnapshotInstruction::of_instruction(instruction, code, heap, &names)
+                })
                 .collect(),
             dead: Arc::default(),
-            nilled: None,
             #[cfg(ns_jit)]
             evidence: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
@@ -1973,7 +1963,7 @@ mod tests {
             };
             assert_eq!(*block_id, heap.code_id(&block));
             assert_eq!(*parameter_count, 1);
-            assert_eq!(copied, &vec![15]);
+            assert_eq!(copied[..], [15]);
         });
     }
 
@@ -2342,10 +2332,15 @@ mod tests {
             0,
         );
         let facts = super::BodyFacts::of_code(&maker);
+        let names = std::cell::OnceCell::new();
         interpreter.enter(|mutator| {
             for instruction in every_instruction() {
-                let snapshot =
-                    SnapshotInstruction::of_instruction(&instruction, &maker, &mut mutator.heap);
+                let snapshot = SnapshotInstruction::of_instruction(
+                    &instruction,
+                    &maker,
+                    &mut mutator.heap,
+                    &names,
+                );
                 assert_eq!(
                     snapshot.registers_read(),
                     crate::bytecode::registers_read(&instruction).collect::<Vec<_>>(),

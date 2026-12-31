@@ -319,6 +319,8 @@ ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtim
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/jit/own_slots.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/jit/setters_and_indexing.ns::bytes_0_4096
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/jit/setters_and_indexing.ns::bytes_4096_8192
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_0_4096
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_0_4096
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::modules_10_of_41
@@ -483,6 +485,8 @@ ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/jit/own_slots.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/jit/setters_and_indexing.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/jit/setters_and_indexing.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::modules_10_of_41
@@ -646,6 +650,8 @@ ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runt
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/jit/own_slots.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/jit/setters_and_indexing.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/jit/setters_and_indexing.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/lifetime/a_block_never_made_keeps_no_variable.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/runtime/optimizer/a_frame_marked_in_the_copy_it_entered_with_its_object.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::modules_10_of_41
@@ -1308,6 +1314,7 @@ ns-runtime heap::object::tests::strong_pointer_ranges_leave_out_weak_words_and_t
 ns-runtime heap::pending::tests::an_ephemeron_under_two_keys_is_resolved_once_and_the_rest_stay_unresolved
 ns-runtime heap::reclaim::tests::a_row_past_its_table_is_not_gathered
 ns-runtime heap::scavenge::tests::the_threshold_is_the_age_past_which_the_survivors_overflow_half_the_space
+ns-runtime heap::shared_registers::tests::the_words_of_a_range_hold_its_registers_and_no_other
 ns-runtime heap::space::tests::a_refused_reservation_halves_down_to_the_floor_and_then_answers_the_refusal
 ns-runtime heap::space::tests::a_request_below_the_floor_is_tried_alone_and_other_errors_are_not_retried
 ns-runtime heap::space::tests::young_means_below_the_nursery_end
@@ -1382,6 +1389,7 @@ ns-runtime jit::optimizing::graph::tests::a_node_stays_the_size_the_optimizer_wa
 ns-runtime jit::optimizing::internal_failures::tests::a_failed_check_of_a_guarded_compile_is_a_refusal_naming_it
 ns-runtime jit::optimizing::liveness::tests::loops_into_another_beside_its_head_take_steps_in_proportion_to_them
 ns-runtime jit::optimizing::liveness::tests::the_intervals_of_values_no_point_names_are_the_reference_computation_s
+ns-runtime jit::optimizing::places::tests::nobody_puts_a_place_together
 ns-runtime jit::optimizing::plan::tests::every_leaf_the_plan_inlines_the_graph_expresses
 ns-runtime jit::optimizing::represent::tests::a_conversion_of_a_float_goes
 ns-runtime jit::optimizing::represent::tests::a_phi_a_pass_relied_on_stays_a_float
@@ -1392,14 +1400,19 @@ ns-runtime jit::optimizing::represent::tests::a_type_case_on_a_float64_folds_to_
 ns-runtime jit::optimizing::represent::tests::a_type_case_whose_float_arm_lies_behind_it_is_kept
 ns-runtime jit::optimizing::represent::tests::a_way_into_a_loop_that_returns_elsewhere_converts_in_a_block_of_its_own
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_crosses_threads
+ns-runtime jit::optimizing::split::tests::a_body_splits_up_to_the_limit_and_no_further
 ns-runtime jit::optimizing::split::tests::a_layout_grows_with_its_makings
-ns-runtime jit::optimizing::split::tests::a_scope_splits_up_to_the_limit_and_no_further
+ns-runtime jit::optimizing::split::tests::a_making_no_way_goes_around_adds_nothing
 ns-runtime jit::optimizing::split::tests::a_way_that_shares_never_returns_to_the_one_that_does_not
+ns-runtime jit::optimizing::split::tests::deciding_is_bounded_by_the_runs_and_the_limit
 ns-runtime jit::optimizing::split::tests::only_what_follows_a_making_is_laid_out_again
+ns-runtime jit::optimizing::split::tests::the_choice_before_a_head_a_frame_arrives_at_counts_against_the_limit
+ns-runtime jit::optimizing::split::tests::the_count_is_what_the_layout_adds
 ns-runtime jit::optimizing::tests::a_frame_whose_calls_arguments_end_past_the_last_word_is_refused
 ns-runtime jit::optimizing::tries::tests::the_bindings_are_those_a_map_of_their_registers_holds
 ns-runtime jit::optimizing::tries::tests::the_sets_are_those_a_tree_of_their_values_holds
 ns-runtime jit::optimizing::tries::tests::what_two_sets_share_costs_nothing
+ns-runtime jit::optimizing::verify::tests::a_branch_into_a_merge_is_refused
 ns-runtime jit::optimizing::verify::tests::a_cached_word_of_another_value_is_refused
 ns-runtime jit::optimizing::verify::tests::a_float64_in_a_float_free_graph_is_refused
 ns-runtime jit::optimizing::verify::tests::a_float64_read_as_a_tagged_word_is_refused
@@ -2765,6 +2778,7 @@ xtask::bin/xtask spec::invariants::tests::a_kind_that_is_none_is_refused
 xtask::bin/xtask spec::invariants::tests::a_line_that_is_no_separator_row_is_refused
 xtask::bin/xtask spec::invariants::tests::a_malformed_header_is_refused
 xtask::bin/xtask spec::invariants::tests::a_protection_cycle_among_vm_rules_is_refused
+xtask::bin/xtask spec::invariants::tests::a_protects_line_that_follows_the_text_without_a_blank_line_is_refused
 xtask::bin/xtask spec::invariants::tests::a_protects_link_naming_no_rule_is_refused
 xtask::bin/xtask spec::invariants::tests::a_row_naming_no_stress_mode_is_refused
 xtask::bin/xtask spec::invariants::tests::a_row_with_the_wrong_number_of_cells_is_refused
@@ -2851,6 +2865,7 @@ xtask::bin/xtask tests::a_step_commented_out_of_a_workflow_is_no_run
 xtask::bin/xtask tests::a_volume_is_named_after_its_checkout
 xtask::bin/xtask tests::a_workflow_calling_the_local_gate_is_found_in_every_spelling
 xtask::bin/xtask tests::each_platform_leaves_out_what_cannot_differ_there
+xtask::bin/xtask tests::every_job_installs_the_nextest_of_the_image
 xtask::bin/xtask tests::every_job_of_the_test_workflow_runs_each_step_of_its_group
 xtask::bin/xtask tests::every_windows_job_quiets_its_runner_first
 xtask::bin/xtask tests::no_script_of_the_stress_workflow_holds_an_expression
@@ -3605,6 +3620,7 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/jit/simultaneous_slots
 ns-cli::debug_metadata debug_metadata::optimized::runtime/jit/sizes_and_string_elements_in_machine_code
 ns-cli::debug_metadata debug_metadata::optimized::runtime/jit/string_concatenation_in_machine_code
 ns-cli::debug_metadata debug_metadata::optimized::runtime/jit/vectors_and_arrays
+ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/a_block_never_made_keeps_no_variable
 ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/a_variable_keeps_nothing_after_its_last_read
 ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/an_unwind_block_runs_once_with_a_collection_inside
 ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/retry_after_a_collection_finds_its_arguments
@@ -3612,15 +3628,18 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/lifetime/what_a_frame_
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_handed_to_an_array_s_do_is_eliminated
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_made_after_a_variable_was_dropped
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_made_on_a_way_not_run_traps
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_block_read_before_another_is_made_is_dropped_there
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_boxed_where_a_making_ends_its_block
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_is_refused_by_a_weak_array_in_every_tier
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_lives_across_a_send
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_loop_entered_by_on_stack_replacement
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_loop_left_at_a_poll_and_entered_again
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_loop_whose_condition_is_an_inlined_callee
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_read_past_a_send_whose_loop_goes
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
@@ -3632,6 +3651,8 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_accum
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_accumulator_started_by_an_integer_stays_tagged
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_carrying_a_previous_and_a_current_float
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_that_swaps_two_floats_across_a_send
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_loop_whose_condition_is_an_inlined_block
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_making_in_a_loop_whose_condition_is_inlined
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_nested_family_extended_in_a_subclass_stays_two_families
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_send_names_one_float_constant_twice
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_split_loop_body_is_optimized
@@ -3640,8 +3661,11 @@ ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/a_variable_d
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/allocating_inlined_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/allocation_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/always_inlined_callees
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/an_arm_that_begins_with_a_conditional_leaves_a_split_loop
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/an_arm_that_leaves_a_split_loop_is_split
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/an_edit_below_an_inlined_frame
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/an_edit_while_an_optimized_frame_is_below
+ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/an_eliminated_block_read_where_a_block_shares_its_variable
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/closure_in_a_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/counting_loop
 ns-cli::debug_metadata debug_metadata::optimized::runtime/optimizer/deep_recursion_optimized
@@ -4348,6 +4372,7 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/jit/simultaneous_slots
 ns-cli::debug_metadata debug_metadata::reference::runtime/jit/sizes_and_string_elements_in_machine_code
 ns-cli::debug_metadata debug_metadata::reference::runtime/jit/string_concatenation_in_machine_code
 ns-cli::debug_metadata debug_metadata::reference::runtime/jit/vectors_and_arrays
+ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/a_block_never_made_keeps_no_variable
 ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/a_variable_keeps_nothing_after_its_last_read
 ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/an_unwind_block_runs_once_with_a_collection_inside
 ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/retry_after_a_collection_finds_its_arguments
@@ -4355,15 +4380,18 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/lifetime/what_a_frame_
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_handed_to_an_array_s_do_is_eliminated
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_made_after_a_variable_was_dropped
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_made_on_a_way_not_run_traps
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_block_read_before_another_is_made_is_dropped_there
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_boxed_float_lives_across_an_exit
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_caller_s_copy_that_refuses
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_constant_tagged_after_an_earlier_block_was_laid_again
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_boxed_where_a_making_ends_its_block
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_before_it_changes_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_copied_into_another_before_a_loop_that_converts_both
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_is_refused_by_a_weak_array_in_every_tier
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_lives_across_a_send
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_loop_entered_by_on_stack_replacement
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_loop_left_at_a_poll_and_entered_again
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_loop_whose_condition_is_an_inlined_callee
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_read_past_a_send_whose_loop_goes
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_self_send
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_float_receiver_of_an_inlined_send_at_an_exit
@@ -4375,6 +4403,8 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_accum
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_accumulator_started_by_an_integer_stays_tagged
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_carrying_a_previous_and_a_current_float
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_that_swaps_two_floats_across_a_send
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_loop_whose_condition_is_an_inlined_block
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_making_in_a_loop_whose_condition_is_inlined
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_nested_family_extended_in_a_subclass_stays_two_families
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_send_names_one_float_constant_twice
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_split_loop_body_is_optimized
@@ -4383,8 +4413,11 @@ ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/a_variable_d
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/allocating_inlined_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/allocation_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/always_inlined_callees
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/an_arm_that_begins_with_a_conditional_leaves_a_split_loop
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/an_arm_that_leaves_a_split_loop_is_split
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/an_edit_below_an_inlined_frame
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/an_edit_while_an_optimized_frame_is_below
+ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/an_eliminated_block_read_where_a_block_shares_its_variable
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/closure_in_a_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/counting_loop
 ns-cli::debug_metadata debug_metadata::reference::runtime/optimizer/deep_recursion_optimized
@@ -4659,7 +4692,6 @@ ns-runtime jit::optimizing::corpus::tests::a_body_left_out_changes_only_the_tree
 ns-runtime jit::optimizing::corpus::tests::the_corpus_holds_traps_at_the_root_and_in_inlined_scopes
 ns-runtime jit::optimizing::corpus::tests::the_corpus_is_drawn_alike_however_its_bodies_are_numbered
 ns-runtime jit::optimizing::description::tests::a_description_lists_the_registers_the_rule_keeps_and_no_other
-ns-runtime jit::optimizing::description::tests::a_slot_lies_where_its_register_does
 ns-runtime jit::optimizing::description::tests::every_call_poll_trap_and_exit_of_every_golden_body_has_a_description
 ns-runtime jit::optimizing::emit::tests::a_copy_s_lazy_getter_returns_its_filled_slot_and_computes_an_empty_one
 ns-runtime jit::optimizing::emit::tests::a_customized_copy_assembles_under_every_abi
@@ -4692,7 +4724,6 @@ ns-runtime jit::optimizing::snapshot::tests::a_snapshot_names_a_closure_s_block_
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_names_the_site_each_speculation_rests_on
 ns-runtime jit::optimizing::tests::a_copy_rewritten_to_other_bases_is_the_one_compiled_there
 ns-runtime jit::optimizing::tree::tests::a_compile_s_dead_registers_are_bounded_over_all_its_bodies
-ns-runtime jit::optimizing::tree::tests::both_forms_of_a_body_s_dead_registers_count_against_the_compile
 ns-runtime jit::standing_tests::a_deep_stretch_spaces_the_collecting_modes_out::reference
 ns-runtime jit::stubs::host_float_tests::the_entry_stubs_save_and_restore_every_host_preserved_float_register
 ns-runtime jit::stubs::host_float_tests::the_exit_stub_saves_every_register_a_value_may_be_in
@@ -4934,6 +4965,7 @@ ns-runtime bytecode::leftovers::tests::a_factory_keeps_its_arguments_until_it_ha
 ns-runtime bytecode::leftovers::tests::a_full_room_keeps_no_dead_registers_and_changes_none
 ns-runtime bytecode::leftovers::tests::a_loops_variable_is_needed_all_round_the_loop
 ns-runtime bytecode::leftovers::tests::a_named_register_is_needed_up_to_its_last_read
+ns-runtime bytecode::leftovers::tests::a_register_whose_stretch_has_ended_is_left_to_no_block
 ns-runtime bytecode::leftovers::tests::a_setters_value_is_needed_through_the_send_that_answers_nothing_of_it
 ns-runtime bytecode::leftovers::tests::a_variable_is_dead_past_its_last_read_before_sixty_nested_conditionals
 ns-runtime bytecode::leftovers::tests::a_vector_is_needed_as_long_as_one_of_its_variables
@@ -5143,6 +5175,7 @@ ns-runtime jit::optimizing::build::inlining_tests::an_inlined_arm_reads_its_rece
 ns-runtime jit::optimizing::build::inlining_tests::an_inlined_scope_s_frame_node_names_its_scope
 ns-runtime jit::optimizing::build::tests::a_body_whose_first_instruction_heads_a_loop_gets_an_entry_block
 ns-runtime jit::optimizing::build::tests::a_branch_goes_on_at_the_next_instruction_for_its_other_two_outcomes
+ns-runtime jit::optimizing::build::tests::a_branch_with_one_place_to_go_to_enters_a_merge_through_a_block_of_its_own
 ns-runtime jit::optimizing::build::tests::a_comparison_s_branch_has_no_third_way
 ns-runtime jit::optimizing::build::tests::a_condition_of_no_known_kind_keeps_its_third_way
 ns-runtime jit::optimizing::build::tests::a_copy_reads_an_own_slot_as_a_simple_node
@@ -5328,6 +5361,7 @@ ns-runtime heap::tests::marking_reaches_what_a_root_reaches_and_nothing_else
 ns-runtime heap::tests::marking_terminates_on_a_cycle_between_two_ordinary_objects
 ns-runtime heap::tests::materialize_writes_a_closure_frame
 ns-runtime heap::tests::nested_activations_keep_separate_register_windows
+ns-runtime heap::tests::nil_leftovers::a_block_that_reads_a_dropped_variable_is_found
 ns-runtime heap::tests::nil_leftovers::a_body_past_the_limit_for_good_is_filled_among_those_that_share
 ns-runtime heap::tests::nil_leftovers::a_collection_keeps_a_named_local_until_its_last_read
 ns-runtime heap::tests::nil_leftovers::a_collection_keeps_a_register_written_after_the_send
@@ -5337,6 +5371,7 @@ ns-runtime heap::tests::nil_leftovers::a_collection_nils_what_a_returned_callee_
 ns-runtime heap::tests::nil_leftovers::a_forward_traces_no_tainted_register_and_forwards_a_claimed_one
 ns-runtime heap::tests::nil_leftovers::a_forward_with_every_set_missing_nils_the_dead_registers
 ns-runtime heap::tests::nil_leftovers::a_frame_in_flight_keeps_its_registers_below_its_slots
+ns-runtime heap::tests::nil_leftovers::a_frame_s_variables_live_as_long_as_the_blocks_that_name_them
 ns-runtime heap::tests::nil_leftovers::a_frame_without_a_set_below_a_claiming_frame_is_nilled_as_one_with_it
 ns-runtime heap::tests::nil_leftovers::a_loop_head_keeps_what_it_reads
 ns-runtime heap::tests::nil_leftovers::a_rerun_instruction_takes_the_set_before_it
@@ -5346,6 +5381,7 @@ ns-runtime heap::tests::nil_leftovers::crafted_bodies_share_one_room_for_their_s
 ns-runtime heap::tests::nil_leftovers::marking_traces_no_tainted_register_and_keeps_a_claimed_one
 ns-runtime heap::tests::nil_leftovers::repeated_and_interleaved_frames_take_their_own_sets
 ns-runtime heap::tests::nil_leftovers::the_scavenge_traces_no_tainted_register_and_keeps_a_claimed_one
+ns-runtime heap::tests::nil_leftovers::the_steps_of_a_marking_grow_with_the_blocks_and_the_registers
 ns-runtime heap::tests::popping_a_reified_activation_divorces_its_frame
 ns-runtime heap::tests::popping_an_activation_that_is_not_on_top_panics
 ns-runtime heap::tests::reading_an_activation_handle_through_a_foreign_heap_panics

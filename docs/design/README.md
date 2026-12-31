@@ -853,27 +853,27 @@ over a few fixed seeds, about 30 seconds of one processor. `generated` runs
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): 4,000 took
 764 seconds on that day, about three minutes of them the two builds, when a
-program did more work than it does now. The number is fixed and no clock ends
-a run, so that a seed and a number name the same programs everywhere; whoever
+program did more work than it does now. The number is fixed and no clock ends a
+run, so that a seed and a number name the same programs everywhere; whoever
 makes a check slower measures again and changes `DEFAULT_COUNT`.
 `NS_NEXT_GENERATED_PROGRAMS` names another number. A run starts at a fresh seed,
 which it prints first and `NS_NEXT_GENERATED_SEED` repeats, prints how often
 each construct ran and how many methods with it had optimized code, and how
-often optimized code split a scope it had inlined (`execution.md`, "The graph
-splits where a block shares its variables"), and fails where one of these never
-happened in 600 programs or more, or where most programs ended early. The rarest
-construct ran in 83 of 3,000 programs, so that a sound run of 600 misses one of
-them all less than once in a million; each run says which construct ran in the
-fewest programs. In one of three programs the debugger has frames return far
-more often than it does anything else, those of blocks first, and the heap is
-collected often (`CollectHeap`): a frame that stands and is returned into with
-the wrong registers shows itself there. The check that opens frames, a unit
-test, draws the most steps a split may lay out from the program's seed -- none,
-12, the compiler's own or any number -- and counts the scopes that were over it
-as well. A program that fails is made smaller, printed with the command that
-repeats it alone, which carries every variable of the runtime's that was set,
-and written into `target/generated-programs/`, as it failed first and made
-smaller, never into the tree; a program the process died in is named too.
+often optimized code split a body (`execution.md`, "The graph splits where a
+block shares its variables"), and fails where one of these never happened in 600
+programs or more, or where most programs ended early. The rarest construct ran
+in 83 of 3,000 programs, so that a sound run of 600 misses one of them all less
+than once in a million; each run says which construct ran in the fewest
+programs. In one of three programs the debugger has frames return far more often
+than it does anything else, those of blocks first, and the heap is collected
+often (`CollectHeap`): a frame that stands and is returned into with the wrong
+registers shows itself there. The check that opens frames, a unit test, draws
+the most steps a split may lay out from the program's seed -- none, 12, the
+compiler's own or any number -- and counts the bodies that were over it as well.
+A program that fails is made smaller, printed with the command that repeats it
+alone, which carries every variable of the runtime's that was set, and written
+into `target/generated-programs/`, as it failed first and made smaller, never
+into the tree; a program the process died in is named too.
 
 None hangs unnoticed. A debugger's agent waits 100 seconds for the program to
 stop or to end, and terminates it then, which is a failure like another. A

@@ -212,32 +212,30 @@ pub(crate) struct Passed {
     pub(crate) happened: Vec<(&'static str, u64)>,
 }
 
-/// How often optimized code kept the ways of a scope it had inlined apart, past
-/// the making of a block that names the scope's variables, and how often that was
-/// more than a compile lays out: heard from its trace.
+/// How often optimized code kept the ways of its body apart, past the making of
+/// a block that names the body's variables, and how often that was more than a
+/// compile lays out: heard from its trace.
 #[derive(Clone, Default)]
 pub(crate) struct Splits(Rc<Cell<(u64, u64)>>);
 
 impl Splits {
     pub(crate) fn hear(&self, event: &TraceEvent) {
-        if let TraceEventKind::Split { in_body, apart, .. } = &event.kind {
-            let (mut inlined, mut over_limit) = self.0.get();
-            let is_inlined = (event.body.as_ref()).is_some_and(|body| body.name != in_body.name);
-            inlined += u64::from(*apart && is_inlined);
-            over_limit += u64::from(!*apart);
-            self.0.set((inlined, over_limit));
+        if let TraceEventKind::Split { apart, .. } = &event.kind {
+            let (split, over_limit) = self.0.get();
+            self.0
+                .set((split + u64::from(*apart), over_limit + u64::from(!*apart)));
         }
     }
 
-    /// How many inlined scopes were split, by the name a run prints.
-    pub(crate) fn inlined(&self) -> (&'static str, u64) {
-        ("inlined scopes split", self.0.get().0)
+    /// How many bodies were split, by the name a run prints.
+    pub(crate) fn split(&self) -> (&'static str, u64) {
+        ("bodies split", self.0.get().0)
     }
 
-    /// How many scopes were not, being over the limit.
+    /// How many bodies were not, being over the limit.
     #[allow(dead_code, reason = "only a unit test sets the limit")]
     pub(crate) fn over_limit(&self) -> (&'static str, u64) {
-        ("scopes over the split's limit", self.0.get().1)
+        ("bodies over the split's limit", self.0.get().1)
     }
 }
 

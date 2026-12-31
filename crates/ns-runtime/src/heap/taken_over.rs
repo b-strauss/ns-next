@@ -215,13 +215,11 @@ impl Heap<'_> {
         if taken.kept.hold(frame_header::REIFIED) {
             return;
         }
-        // The frame may be marked by now as retaining its registers, and its
-        // object still ends without them. Code that tests for no object makes
-        // no block over its frame: the mark is the note of one that it
-        // eliminated (`Node::NoteRetained`), which is no object, so that
-        // nothing reads the registers once the code returned. Where such a
-        // block is made one after all, the frame is the interpreter's from then
-        // on (`materialize::make_blocks`), whose pop keeps them by the mark.
+        // Its object ends without registers: code that tests for no object makes
+        // no block over its frame. Where it is left with one that it
+        // eliminated, which is made then, the frame is the interpreter's from
+        // then on (`materialize::make_blocks`), whose pop keeps them by the
+        // mark.
         let object = Word::from_bits(taken.header[frame_header::REIFIED]);
         if let Some(frame) = object.object_offset() {
             let program_counter = taken.header[frame_header::PROGRAM_COUNTER];

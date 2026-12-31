@@ -310,7 +310,7 @@ fn a_generated_program_answers_alike_however_it_runs() {
                 if (lowering, run_by) == (Lowering::Optimized, RunBy::Optimized) && modes.is_empty()
                 {
                     optimized = got.optimized;
-                    happened.push(got.splits.inlined());
+                    happened.push(got.splits.split());
                 }
             }
             Ok(Passed {

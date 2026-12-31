@@ -23,8 +23,6 @@ pub(crate) struct HeaderUse {
     pub(crate) initializes: bool,
     /// It may reify its frame.
     pub(crate) reifies: bool,
-    /// It notes that a block was made that reads its registers.
-    pub(crate) notes_retained: bool,
     /// Its body addresses its own slots.
     pub(crate) addresses_own_slots: bool,
     /// It reads its current class, or nothing else says which that is.
@@ -43,7 +41,7 @@ impl HeaderWords {
         if used.runs_a_block {
             kept |= 1 << frame_header::OPERAND;
         }
-        if used.runs_a_block || used.initializes || used.reifies || used.notes_retained {
+        if used.runs_a_block || used.initializes || used.reifies {
             kept |= 1 << frame_header::FLAGS;
         }
         if used.reifies {

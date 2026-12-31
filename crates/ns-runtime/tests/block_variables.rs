@@ -5,7 +5,7 @@
 
 use indoc::indoc;
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, ValueKind,
+    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, Value, ValueKind,
 };
 
 fn expect_ok(result: HostResult, what: &str) -> Root {
@@ -23,9 +23,19 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
 enum Tier {
     Interpreted,
     Baseline,
+    /// Where each frame that asks for a collection goes on interpreted, the
+    /// compiled frames that called it standing below it.
+    BaselineLeft,
+    /// Once each body has run a few times.
+    Optimized,
 }
 
-const TIERS: [Tier; 2] = [Tier::Interpreted, Tier::Baseline];
+const TIERS: [Tier; 4] = [
+    Tier::Interpreted,
+    Tier::Baseline,
+    Tier::BaselineLeft,
+    Tier::Optimized,
+];
 
 /// A `Keeper` is no Boolean, so that a conditional hands it its block, which
 /// names the variables it assigns by reference under both lowerings, and holds
@@ -252,6 +262,30 @@ const QUESTIONS: &str = indoc! {"
         ^answer * 10 + (held at: 1)
       )
 
+      keeps: object = (
+        keeper ifTrue: [object at: 1].
+        kernel garbageCollect.
+        kernel garbageCollect.
+        ^(weak at: 1) isNil ifTrue: [1] ifFalse: [0]
+      )
+
+      lets: object = (
+        keeper ifTrue: [object at: 1].
+        keeper forget.
+        kernel garbageCollect.
+        kernel garbageCollect.
+        ^(weak at: 1) isNil ifTrue: [1] ifFalse: [0]
+      )
+
+      public argumentItself = (
+        | answer held |
+        answer:: (keeps: (new: 5 at: 1)) * 10 + keeper run.
+        answer:: answer * 10 + (lets: (new: 6 at: 1)).
+        held:: new: 7 at: 1.
+        answer:: answer * 10 + (lets: held).
+        ^answer * 10 + (held at: 1)
+      )
+
       public oldBlock = (
         | object ::= {1}. answer ::= 0. index ::= 0. |
         keeper ifTrue: [object:: object. object at: 1].
@@ -278,7 +312,7 @@ const QUESTIONS: &str = indoc! {"
 
 /// Each question with what is left of its objects by
 /// `r[runtime.memory.variable-lifetime]`.
-const ANSWERS: [(&str, i64); 12] = [
+const ANSWERS: [(&str, i64); 13] = [
     ("standing", 0),
     ("standingForgotten", 1),
     // The third object goes with the activation, each other with its block.
@@ -294,7 +328,188 @@ const ANSWERS: [(&str, i64); 12] = [
     ("writingAlone", 1011),
     ("retrying", 53),
     ("argument", 106),
+    // An argument is a word of the sender's too, which needs it here no more.
+    ("argumentItself", 5107),
     ("oldBlock", 12_345),
+];
+
+/// What each method answers at the last of many turns, whose object alone it
+/// watches: 1000 more for each time it was gone after a collection. A turn in
+/// seven passes a `Passing` for the condition, which is handed the block of the
+/// conditional and holds it, and so does the last; every other passes a
+/// Boolean, for which no block is made.
+const LIVES: &str = indoc! {"
+    class Lives usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        passing = Passing new.
+        holding = Holding new.
+        subject = Subject new.
+        weak = kernel WeakArray new: 1.
+      |
+    ) (
+      class Passing = Object new (| last |) (
+        public ifTrue: action = (
+          last:: action.
+          ^action value
+        )
+      )
+
+      class Holding = Object new (| last |) (
+        public ifTrue: action = (
+          last:: action.
+          ^1
+        )
+      )
+
+      class Subject = Object new () (
+        public before: made other: other watched: watched = (
+          | kept own |
+          own:: 1.
+          kept:: watch: watched.
+          other ifTrue: [kept:: nil].
+          made ifTrue: [own:: own + 1].
+          ^own + (gone: watched)
+        )
+
+        public between: made other: other watched: watched = (
+          | kept own |
+          own:: 1.
+          kept:: watch: watched.
+          made ifTrue: [own:: own + 1].
+          other ifTrue: [kept:: nil].
+          ^own + (gone: watched)
+        )
+
+        public collected: made other: other watched: watched = (
+          | kept own |
+          own:: 1.
+          kept:: watch: watched.
+          other ifTrue: [kept:: nil].
+          own:: own + (gone: watched).
+          made ifTrue: [own:: own + 1].
+          ^own + (gone: watched)
+        )
+
+        public escaping: made other: other watched: watched = (
+          | kept own |
+          own:: 1.
+          kept:: watch: watched.
+          other ifTrue: [kept:: nil].
+          made ifTrue: [own:: own + 1].
+          ^own
+        )
+
+        public itself: made other: other watched: watched = (
+          | kept own |
+          own:: 1.
+          kept:: watch: watched.
+          made ifTrue: [
+            kept:: kept.
+            own:: own + 1.
+          ].
+          ^own + (gone: watched)
+        )
+
+        public parting: block with: condition odd: odd watched: watched = (
+          | own local |
+          own:: 1.
+          local:: block.
+          own:: own + local value.
+          odd ifTrue: [
+            condition ifTrue: [own:: own + 1].
+          ] ifFalse: [
+            condition ifTrue: [
+              local:: nil.
+              own:: own + 1.
+            ].
+          ].
+          ^own + (gone: watched)
+        )
+      )
+
+      gone: watched = (
+        watched ifFalse: [^0].
+        kernel garbageCollect.
+        ^(weak at: 1) isNil ifTrue: [1000] ifFalse: [0]
+      )
+
+      watch: watched = (
+        | held = {watched}. |
+        watched ifTrue: [weak at: 1 put: held].
+        ^held
+      )
+
+      each: work turns: turns = (
+        | index ::= 0. answer ::= 0. |
+        [index < turns] whileTrue: [
+          | made |
+          index:: index + 1.
+          made:: index \\\\ 7 = 3 | (index = turns) ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
+          answer:: work value: made value: index = turns.
+        ].
+        ^answer
+      )
+
+      public before: turns = (
+        ^each: [:made :watched | subject before: made other: false watched: watched] turns: turns
+      )
+
+      public between: turns = (
+        ^each: [:made :watched | subject between: made other: false watched: watched] turns: turns
+      )
+
+      public collected: turns = (
+        ^each: [:made :watched | subject collected: made other: false watched: watched] turns: turns
+      )
+
+      public escaping: turns = (
+        | own = each: [:made :watched | subject escaping: made other: false watched: watched] turns: turns. |
+        ^own + (gone: true)
+      )
+
+      public itself: turns = (
+        ^each: [:made :watched | subject itself: made other: false watched: watched] turns: turns
+      )
+
+      turning: turns odd: watchOdd = (
+        | index ::= 0. answer ::= 0. |
+        [index < turns] whileTrue: [
+          | held condition isLast |
+          index:: index + 1.
+          held:: {1}.
+          isLast:: index = turns.
+          isLast ifTrue: [weak at: 1 put: held].
+          condition:: index \\\\ 7 = 3 | isLast ifTrue: [holding] ifFalse: [index \\\\ 3 = 0].
+          answer:: subject
+            parting: (reading: held)
+            with: condition
+            odd: (isLast ifTrue: [watchOdd] ifFalse: [index \\\\ 2 = 1])
+            watched: (isLast ifTrue: [held:: nil. true] ifFalse: [false]).
+        ].
+        ^answer
+      )
+
+      reading: held = (^[held at: 1])
+
+      public partingOdd: turns = (^turning: turns odd: true)
+      public partingEven: turns = (^turning: turns odd: false)
+    )
+"};
+
+/// Each method with what it answers.
+const LIVED: [(&str, i64); 7] = [
+    // The block that names the watched object is never made.
+    ("before:", 1002),
+    ("between:", 1002),
+    ("collected:", 2002),
+    ("escaping:", 1002),
+    // The block that names it is made, and held.
+    ("itself:", 2),
+    // One of two blocks is made, and the ways are one again after it: the
+    // block of the odd turns names a counter alone, the other the object.
+    ("partingOdd:", 1002),
+    ("partingEven:", 2),
 ];
 
 fn load(source: &str, lowering: Lowering, tier: Tier) -> (Interpreter, Root) {
@@ -304,10 +519,14 @@ fn load(source: &str, lowering: Lowering, tier: Tier) -> (Interpreter, Root) {
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     interpreter.set_jit_enabled(tier != Tier::Interpreted);
     #[cfg(debug_assertions)]
-    if tier == Tier::Baseline {
+    if tier != Tier::Interpreted {
         interpreter.set_stress(ns_runtime::StressMode::CompileEarly, true);
     }
-    interpreter.set_optimization_budget(i64::MAX);
+    interpreter.set_optimization_budget(match tier {
+        Tier::Optimized => 100,
+        Tier::Interpreted | Tier::Baseline | Tier::BaselineLeft => i64::MAX,
+    });
+    interpreter.set_every_safepoint_exits(tier == Tier::BaselineLeft);
     let class = interpreter.load_module(&resolved);
     let platform = interpreter.platform();
     let subject = expect_ok(
@@ -317,9 +536,13 @@ fn load(source: &str, lowering: Lowering, tier: Tier) -> (Interpreter, Root) {
     (interpreter, subject)
 }
 
-fn ask(interpreter: &mut Interpreter, subject: &Root, selector: &str) -> i64 {
+fn ask(interpreter: &mut Interpreter, subject: &Root, selector: &str, turns: Option<i64>) -> i64 {
+    let turns: Vec<Root> = turns
+        .map(|turns| interpreter.stash(Value::small_integer(turns)))
+        .into_iter()
+        .collect();
     let answer = expect_ok(
-        interpreter.send(subject, Symbol::intern(selector), &[]),
+        interpreter.send(subject, Symbol::intern(selector), &turns),
         selector,
     );
     interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -337,9 +560,9 @@ ns_runtime::for_each_lowering! {
         for tier in TIERS {
             for (question, expected) in ANSWERS {
                 let (mut interpreter, subject) = load(QUESTIONS, lowering, tier);
-                for turn in 0..3 {
+                for turn in 0..if tier == Tier::Optimized { 20 } else { 3 } {
                     assert_eq!(
-                        ask(&mut interpreter, &subject, question),
+                        ask(&mut interpreter, &subject, question, None),
                         expected,
                         "{question}, {tier:?}, turn {turn}"
                     );
@@ -348,6 +571,27 @@ ns_runtime::for_each_lowering! {
                         "forget",
                     );
                 }
+            }
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A block passed without being made keeps nothing, whichever others of the
+    /// activation were made, held or met it, in every tier and wherever a
+    /// collection falls.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.heap.shared-registers-traced-through-closures
+    fn a_block_never_made_keeps_no_variable(lowering) {
+        for tier in TIERS {
+            let turns = if tier == Tier::Optimized { 500 } else { 3 };
+            for (method, expected) in LIVED {
+                let (mut interpreter, subject) = load(LIVES, lowering, tier);
+                assert_eq!(
+                    ask(&mut interpreter, &subject, method, Some(turns)),
+                    expected,
+                    "{method} {tier:?}"
+                );
             }
         }
     }

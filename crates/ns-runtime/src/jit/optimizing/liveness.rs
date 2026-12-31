@@ -25,12 +25,12 @@
 //! The builder gives a register a phi wherever a description may name it and
 //! the ways differ, so that the bindings at a top are what the ways in from
 //! before it agree on: found in one pass over the blocks.
-use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeSet, BinaryHeap};
 use std::rc::Rc;
 
 use crate::bytecode::leftovers::SortedRanges;
 
-use super::graph::{BlockId, End, Graph, Node, Standing, StandingPlace, ValueId};
+use super::graph::{BlockId, End, Graph, Node, Split, Standing, StandingPlace, ValueId};
 use super::tries::{BindingMap, BindingMaps, ValueSet, ValueSets};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
@@ -220,7 +220,6 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::OwnSlotLoad { .. }
                 | Node::CurrentClass { .. }
                 | Node::EnterOwnSlotLevel { .. }
-                | Node::NoteRetained { .. }
                 | Node::StoreProgramCounter { .. }
                 | Node::FieldLoad { .. }
                 | Node::FieldStore { .. }
@@ -283,7 +282,6 @@ fn bound_by(node: &Node) -> Option<(u16, ValueId)> {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::EnterOwnSlotLevel { .. }
-        | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
@@ -426,12 +424,12 @@ pub(crate) fn entry_bindings(
         // Elsewhere one stays bound, and no point names it.
         if positions.is_reached_again(graph, *block) {
             let head = graph.block(*block);
-            let unnamed = graph.frame_at(head.stands_at, Standing::Before).unnamed();
+            let unnamed = graph.frame_at(head.stands_at, Standing::Before).unneeded();
             entry = maps.without(entry, &unnamed);
         }
         let shared = graph.shared_in(*block);
         // The way in that makes the first block bound each to what it stored.
-        if !shared.is_empty() && graph.ways.len() > 1 {
+        if !shared.is_empty() && graph.split != Split::Never {
             entry = maps.without(entry, shared);
         }
         for phi in &graph.block(*block).phis {
@@ -480,9 +478,6 @@ enum Need {
     /// Wherever it is: what a description names, and what a frame node's
     /// template reads.
     Anywhere,
-    /// Wherever it is, by a description that names it for a block alone, one
-    /// naming registers by reference that the frame may have made.
-    Retained,
     /// Wherever it is, by a way that brings it to this phi.
     Phi(ValueId),
 }
@@ -496,11 +491,6 @@ pub(crate) struct Intervals {
     /// sorted and apart: from its definition, or a block's top, to just
     /// past the last position that reads it there.
     pub(crate) ranges: Vec<Vec<(u32, u32)>>,
-    /// The ranges without what only a description's retained registers name
-    /// (`Need::Retained`), and phis nothing else reads: where a value is held
-    /// for the code or for the frame, and not for a block the frame may never
-    /// have made. `None` where the two are the same.
-    pub(super) needed: Option<Vec<Vec<(u32, u32)>>>,
     /// What each interrupt point leaves unnamed, in the order of the
     /// positions.
     pub(crate) unnamed: Vec<Rc<UnnamedThere>>,
@@ -532,20 +522,6 @@ impl Intervals {
         self.range_end(value, position).is_some()
     }
 
-    /// Whether `value`, live at `position`, is so for the code or the frame,
-    /// and not for a block alone that the frame may never have made: what the
-    /// collector traces whatever the frame did
-    /// (`r[runtime.memory.variable-lifetime]`).
-    pub(crate) fn needed_at(&self, value: ValueId, position: u32) -> bool {
-        let ranges = self.needed.as_ref().unwrap_or(&self.ranges);
-        range_end(&ranges[value.index()], position).is_some()
-    }
-
-    /// Whether any value lives for a block alone somewhere.
-    pub(crate) fn holds_retained(&self) -> bool {
-        self.needed.is_some()
-    }
-
     /// Where the range of `value` that holds `position` ends, if one does.
     pub(crate) fn range_end(&self, value: ValueId, position: u32) -> Option<u32> {
         range_end(&self.ranges[value.index()], position)
@@ -566,19 +542,6 @@ pub(super) fn range_end(ranges: &[(u32, u32)], position: u32) -> Option<u32> {
     let after = ranges.partition_point(|(start, _)| *start <= position);
     let (_, end) = *ranges.get(after.checked_sub(1)?)?;
     (position < end).then_some(end)
-}
-
-/// The registers an interrupt point's description leaves out at one of the
-/// two ways a frame goes on from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unnamed {
-    /// Those it names no value of at all (`FrameAt::unnamed`).
-    pub(crate) entirely: SortedRanges,
-    /// Those the frame needs no more, whether or not a block naming
-    /// registers by reference may still read them where it made one: every
-    /// one of `entirely` and, in a scope whose run decides whether it made
-    /// one, those its description lists apart (`RetainedRegisters`).
-    pub(crate) unless_retained: SortedRanges,
 }
 
 /// Which interrupt point of a block one is.
@@ -648,20 +611,21 @@ pub(crate) fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (Stand
     }
 }
 
-/// What an interrupt point leaves out where its instruction runs again and,
-/// for a frame node that calls, where its callee delivers.
+/// The registers an interrupt point's description names no value of
+/// (`FrameAt::unneeded`) where its instruction runs again and, for a frame node
+/// that calls, where its callee delivers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnnamedThere {
-    pub(crate) before: Unnamed,
-    pub(crate) in_send: Option<Unnamed>,
+    pub(crate) before: SortedRanges,
+    pub(crate) in_send: Option<SortedRanges>,
 }
 
 impl UnnamedThere {
     /// The registers the point names a value of on neither of its ways.
     pub(crate) fn on_every_way(&self) -> SortedRanges {
         match &self.in_send {
-            Some(in_send) => self.before.entirely.within(&in_send.entirely),
-            None => self.before.entirely.clone(),
+            Some(in_send) => self.before.within(in_send),
+            None => self.before.clone(),
         }
     }
 }
@@ -677,13 +641,7 @@ pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> U
         },
         PointKind::Poll | PointKind::Trap { .. } => false,
     };
-    let unnamed = |standing| {
-        let frame = graph.frame_at(place, standing);
-        Unnamed {
-            entirely: frame.unnamed(),
-            unless_retained: frame.unneeded(None),
-        }
-    };
+    let unnamed = |standing| graph.frame_at(place, standing).unneeded();
     UnnamedThere {
         before: unnamed(Standing::Before),
         in_send: calls.then(|| unnamed(Standing::InSend)),
@@ -703,10 +661,9 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
     // descriptions name of a value is one read a block, at the last point
     // that does.
     let mut reads: Vec<Vec<Read>> = vec![Vec::new(); graph.blocks.len()];
-    let mut last_named: Vec<(u32, u32)> = vec![(0, 0); value_count];
+    let mut last_named: Vec<u32> = vec![0; value_count];
     let mut named: Vec<ValueId> = Vec::new();
     let mut unnamed: Vec<Rc<UnnamedThere>> = Vec::new();
-    let mut retained = false;
     let mut frames = Vec::new();
     let mut leaf_calls = Vec::new();
     let mut polls = Vec::new();
@@ -719,23 +676,18 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
             let ways = std::iter::once((&there.before, position))
                 .chain((there.in_send.as_ref()).map(|in_send| (in_send, position + 1)));
             for (way, position) in ways {
-                for register in way.entirely.outside(0..end) {
+                for register in way.outside(0..end) {
                     let Some(value) = bindings.get(register) else {
                         continue;
                     };
                     if shared.contains(register) {
                         continue;
                     }
-                    let (needed, last) = &mut last_named[value.index()];
+                    let last = &mut last_named[value.index()];
                     if *last == 0 {
                         named.push(value);
                     }
                     *last = position;
-                    if way.unless_retained.contains(register) {
-                        retained = true;
-                    } else {
-                        *needed = position;
-                    }
                 }
             }
             unnamed.push(Rc::new(there));
@@ -786,13 +738,8 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
             name(&bindings, there, end_use);
         }
         for value in named.drain(..) {
-            let (needed, last) = std::mem::take(&mut last_named[value.index()]);
-            if needed > 0 {
-                reads.push((needed, value, Need::Anywhere));
-            }
-            if last > needed {
-                reads.push((last, value, Need::Retained));
-            }
+            let last = std::mem::take(&mut last_named[value.index()]);
+            reads.push((last, value, Need::Anywhere));
         }
     }
 
@@ -842,18 +789,11 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
         uses.dedup();
     }
     let mut sets = ValueSets::over(value_count);
-    let (live_in, ranges) = live_ranges(graph, &positions, &reads, &definition, &mut sets, true);
-    let needed = retained.then(|| {
-        keep_needed(graph, &mut reads);
-        // Of these the ranges alone are kept.
-        let mut sets = ValueSets::over(value_count);
-        live_ranges(graph, &positions, &reads, &definition, &mut sets, false).1
-    });
+    let (live_in, ranges) = live_ranges(graph, &positions, &reads, &definition, &mut sets);
 
     Intervals {
         positions,
         ranges,
-        needed,
         unnamed,
         register_uses,
         frames,
@@ -869,43 +809,12 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
 /// A read of a value in a block: its position, the value and how.
 type Read = (u32, ValueId, Need);
 
-/// Takes from `reads` what a description names for a block alone, and what
-/// ways bring to phis nothing else reads: the phis read are found from the
-/// values read otherwise, each looked at once.
-fn keep_needed(graph: &Graph, reads: &mut [Vec<Read>]) {
-    let mut inputs: HashMap<ValueId, &[ValueId]> = HashMap::new();
-    for phi in graph.blocks.iter().flat_map(|block| &block.phis) {
-        inputs.insert(phi.value, &phi.inputs);
-    }
-    let mut read = vec![false; graph.values.len()];
-    let mut pending: Vec<ValueId> = (reads.iter().flatten())
-        .filter(|(_, _, need)| matches!(need, Need::Register | Need::Anywhere))
-        .map(|(_, value, _)| *value)
-        .collect();
-    while let Some(value) = pending.pop() {
-        if !std::mem::replace(&mut read[value.index()], true)
-            && let Some(inputs) = inputs.get(&value)
-        {
-            pending.extend_from_slice(inputs);
-        }
-    }
-    for reads in reads {
-        reads.retain(|(_, _, need)| match need {
-            Need::Register | Need::Anywhere => true,
-            Need::Retained => false,
-            Need::Phi(phi) => read[phi.index()],
-        });
-    }
-}
-
 /// The positions a value lives at, as ranges ascending and apart.
 type Ranges = Vec<(u32, u32)>;
 
 /// The values live at each block's top (`live_into_blocks`) and each value's
 /// ranges, as `reads` need them and `definition` places them. A value nothing
-/// reads lives where it is made if `made_lives` says so: its maker writes it.
-/// Of the ranges that say what is needed it has none, or a phi that a block
-/// alone may keep would pass for needed at its definition.
+/// reads lives where it is made: its maker writes it.
 ///
 /// One walk over the blocks opens a range where a value comes to live and
 /// closes it where the value does no more: one that lives through a block and
@@ -916,7 +825,6 @@ fn live_ranges(
     reads: &[Vec<Read>],
     definition: &[(BlockId, u32)],
     sets: &mut ValueSets,
-    made_lives: bool,
 ) -> (Vec<ValueSet>, Vec<Ranges>) {
     let mut defined: Vec<Vec<(ValueId, u32)>> = vec![Vec::new(); graph.blocks.len()];
     for (index, (block, position)) in definition.iter().enumerate() {
@@ -961,7 +869,7 @@ fn live_ranges(
         // What nothing needs past its definition lives there.
         for (value, position) in &defined[block.index()] {
             began[value.index()] = *position;
-            last[value.index()] = made_lives.then_some(*position);
+            last[value.index()] = Some(*position);
         }
         let mut need = |value: ValueId, position: u32| {
             let last = &mut last[value.index()];
@@ -1252,7 +1160,6 @@ pub(crate) mod tests {
         pub(super) struct Lives {
             pub(super) live_in: BTreeMap<BlockId, Vec<ValueId>>,
             pub(super) ranges: Vec<Vec<(u32, u32)>>,
-            pub(super) needed: Vec<Vec<(u32, u32)>>,
             pub(super) register_uses: Vec<Vec<u32>>,
         }
 
@@ -1275,15 +1182,10 @@ pub(crate) mod tests {
                 };
                 for (register, bound) in (0..).zip(bindings) {
                     if let Some(value) = bound
-                        && !way.entirely.contains(register)
+                        && !way.contains(register)
                         && !graph.shared_in(block).contains(register)
                     {
-                        let need = if way.unless_retained.contains(register) {
-                            Need::Retained
-                        } else {
-                            Need::Anywhere
-                        };
-                        reads.push((position, *value, need));
+                        reads.push((position, *value, Need::Anywhere));
                     }
                 }
             }
@@ -1347,13 +1249,11 @@ pub(crate) mod tests {
         }
 
         /// The values live at each block's top and the ranges, by `reads`. A
-        /// value nothing reads has its definition's own position where
-        /// `made_lives`.
+        /// value nothing reads has its definition's own position.
         fn live(
             graph: &Graph,
             found: &Intervals,
             reads: &BTreeMap<BlockId, Vec<Read>>,
-            made_lives: bool,
         ) -> (BTreeMap<BlockId, Vec<ValueId>>, Vec<Ranges>) {
             let positions = &found.positions;
             let defined: BTreeMap<BlockId, BTreeMap<ValueId, u32>> = (positions.order.iter())
@@ -1405,10 +1305,8 @@ pub(crate) mod tests {
                     let start = own.get(&value).copied().unwrap_or(positions.entry(*block));
                     covered[value.index()].extend(start..=last);
                 }
-                if made_lives {
-                    for (value, position) in own {
-                        covered[value.index()].insert(*position);
-                    }
+                for (value, position) in own {
+                    covered[value.index()].insert(*position);
                 }
             }
             let ranges = covered.into_iter().map(|covered| {
@@ -1428,49 +1326,19 @@ pub(crate) mod tests {
 
         pub(super) fn lives(graph: &Graph, found: &Intervals) -> Lives {
             let order = &found.positions.order;
-            let mut reads: BTreeMap<BlockId, Vec<Read>> = (order.iter())
+            let reads: BTreeMap<BlockId, Vec<Read>> = (order.iter())
                 .map(|block| (*block, reads_of(graph, found, *block)))
                 .collect();
-            let (live_in, ranges) = live(graph, found, &reads, true);
+            let (live_in, ranges) = live(graph, found, &reads);
             let mut register_uses = vec![BTreeSet::new(); graph.values.len()];
             for (position, value, need) in reads.values().flatten() {
                 if *need == Need::Register {
                     register_uses[value.index()].insert(*position);
                 }
             }
-            // Without what is named for a block alone, and the phis only that
-            // reads: one after another, until each left is read.
-            for reads in reads.values_mut() {
-                reads.retain(|(_, _, need)| *need != Need::Retained);
-            }
-            let phis = || graph.blocks.iter().flat_map(|block| &block.phis);
-            let mut read: BTreeSet<ValueId> = BTreeSet::new();
-            loop {
-                let before = read.len();
-                let by_code = (reads.values().flatten())
-                    .filter(|(_, _, need)| !matches!(need, Need::Phi(_)))
-                    .map(|(_, value, _)| *value);
-                read.extend(by_code);
-                for phi in phis() {
-                    if read.contains(&phi.value) {
-                        read.extend(&phi.inputs);
-                    }
-                }
-                if read.len() == before {
-                    break;
-                }
-            }
-            for reads in reads.values_mut() {
-                reads.retain(|(_, _, need)| match need {
-                    Need::Phi(phi) => read.contains(phi),
-                    _ => true,
-                });
-            }
-            let (_, needed) = live(graph, found, &reads, false);
             Lives {
                 live_in,
                 ranges,
-                needed,
                 register_uses: (register_uses.into_iter())
                     .map(|uses| uses.into_iter().collect())
                     .collect(),
@@ -1482,9 +1350,8 @@ pub(crate) mod tests {
     /// and every graph the inlining corpus's trees plan, speculating and
     /// not, as built and with its representations chosen, the intervals a
     /// compile allocates over are those the reference computes: every block's
-    /// live-in values, in the same ascending order, every range, those held
-    /// for a block alone apart, and every use. The represented graphs hold
-    /// `Float64`s, and some hold a value for a block alone.
+    /// live-in values, in the same ascending order, every range and every use.
+    /// The represented graphs hold `Float64`s.
     // spec: runtime.memory.variable-lifetime
     #[test]
     fn the_intervals_are_the_reference_computation_s() {
@@ -1492,8 +1359,7 @@ pub(crate) mod tests {
         use crate::jit::optimizing::plan::plan_with;
         use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus, shipped_bodies};
 
-        let mut retained = 0usize;
-        let mut compare = |graph: &Graph| retained += usize::from(holds_the_reference_s(graph));
+        let compare = holds_the_reference_s;
         let mut graphs = 0usize;
         let mut floats = 0usize;
         for snapshot in corpus_of_bodies().iter().chain(&shipped_bodies()) {
@@ -1519,7 +1385,6 @@ pub(crate) mod tests {
         }
         assert!(graphs > 100, "{graphs} graphs compared");
         assert!(floats > 0, "a represented graph holds a Float64");
-        assert!(retained > 0, "a graph holds a value for a block alone");
     }
 
     thread_local! {
@@ -1865,9 +1730,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// Holds the intervals of `graph` to those the reference computes, and
-    /// answers whether they hold a value for a block alone.
-    fn holds_the_reference_s(graph: &Graph) -> bool {
+    /// Holds the intervals of `graph` to those the reference computes.
+    fn holds_the_reference_s(graph: &Graph) {
         let found = intervals(graph, &block_order(graph));
         let expected = reference::lives(graph, &found);
         for (block, live) in &expected.live_in {
@@ -1876,10 +1740,6 @@ pub(crate) mod tests {
         }
         assert_eq!(found.ranges, expected.ranges, "{graph:#?}");
         assert_eq!(found.register_uses, expected.register_uses, "{graph:#?}");
-        if let Some(needed) = &found.needed {
-            assert_eq!(needed, &expected.needed, "{graph:#?}");
-        }
-        found.needed.is_some()
     }
 
     /// Finding the values live at the blocks' tops costs a body in proportion

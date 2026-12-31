@@ -18,7 +18,6 @@
 //! (`Node::calls_leaf`).
 use std::collections::BTreeMap;
 use std::ops::Range;
-#[cfg(ns_jit)]
 use std::sync::Arc;
 
 use crate::bytecode::leftovers::SortedRanges;
@@ -37,10 +36,7 @@ use super::evidence::BodyEvidence;
 pub(crate) use super::places::StandingPlace;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::SnapshotInstruction;
-use super::ways::run_decides_retention;
-pub(crate) use super::ways::{
-    ByCounter, FrameAt, Retention, SharingState, SharingWay, Standing, WayId,
-};
+pub(crate) use super::ways::{ByCounter, FrameAt, SharingState, SharingWay, Standing};
 
 /// A block of the graph: its index in `Graph::blocks`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -72,7 +68,7 @@ impl ValueId {
     }
 }
 
-/// Whether the graph keeps the ways of a scope apart by its `SharingState`
+/// Whether the graph keeps the ways of the body apart by its `SharingState`
 /// (`split`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Split {
@@ -84,7 +80,7 @@ pub(crate) enum Split {
     Ways,
     /// It would lay out more steps than a compile may (`plan::Limits::split`):
     /// every register such a block names lies where the block finds it from
-    /// the scope's entry on.
+    /// the entry on.
     OverLimit,
 }
 
@@ -97,9 +93,9 @@ pub(crate) struct Graph {
     pub(crate) blocks: Vec<Block>,
     pub(crate) values: Vec<ValueDefinition>,
     pub(crate) scopes: Vec<GraphScope>,
-    /// The ways its blocks belong to (`Block::way`), the one that keeps no
-    /// scope apart first.
-    pub(crate) ways: Vec<SharingWay>,
+    /// Whether the ways of the body's own frame are kept apart
+    /// (`Block::stands_at`'s way says which one a block is on).
+    pub(crate) split: Split,
     /// The applications the arms always inlined that the graph lays out
     /// were decided for, each once: a field an accessor's node addresses
     /// is that application's layout's, which the copy then relies on
@@ -135,23 +131,22 @@ pub(crate) struct Graph {
     /// (`represent`'s folding), and where a frame with its object is to
     /// arrive at a loop (`GraphScope::arrivals`).
     pub(crate) reifying: bool,
-    /// Whether one of those blocks may name registers by reference, so that
-    /// the code marks its frame as one that retains them; as `reifying`,
-    /// never false where one does, and true where a frame so marked is to
-    /// arrive in a body whose ways are not kept apart.
-    pub(crate) retaining: bool,
     /// The registers of the body's own scope that such blocks may read and
     /// write whenever the frame is not running this code: every register a
     /// block of the body names, in this code or out of it, since a frame may
     /// come in with a block it made elsewhere. Each keeps its own word of
     /// the frame, which every assignment stores into and every read past a
     /// frame node or a merge reads. Empty where the code may make no such
-    /// block and notes none it eliminated.
+    /// block and no frame that made one is to arrive.
     pub(crate) shared: SortedRanges,
     /// Whether a frame that retains its registers for a block made outside
     /// this code may go on in code of the same plan that shares them
     /// (`build::takes_kept_blocks`).
     pub(crate) takes_kept_blocks: bool,
+    /// Whether the frame needs every variable to its end, for a debugger
+    /// (`tree::SnapshotTree::keeps_every_variable`): what it needs no more is
+    /// what an ended stretch or a callee left, none of which is a block's.
+    pub(crate) keeps_every_variable: bool,
     /// Each step's start as the builder recorded it -- the block, the index
     /// of the step's first node and the program counter of its standing point
     /// -- in order, which the representations pass hands to the blocks
@@ -232,9 +227,6 @@ impl FixedWords {
 /// and among the frame's first free words for an inlined scope.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ScopeWords {
-    /// Its flags, where the code notes in them that it made a block that names
-    /// the scope's registers.
-    pub(crate) flags: Option<u16>,
     /// Its guard and its entered level, where it addresses its own slots.
     pub(crate) own_slots: Option<(u16, u16)>,
 }
@@ -300,7 +292,6 @@ pub(crate) struct GraphScope {
     pub(crate) block: Option<EliminatedId>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
-    pub(crate) split: Split,
     /// What the body's own code says of its frames, by which the replay
     /// checks a compile's descriptions (`Snapshot::evidence`).
     #[cfg(ns_jit)]
@@ -324,8 +315,11 @@ pub(crate) struct MadeBlock {
     /// The home's registers whose values it copies.
     pub(crate) copied: Box<[u16]>,
     /// Whether it names registers of frames by reference, so that its
-    /// home's `retains_registers` flag is set once it is made.
+    /// home's `retains_registers` flag is set where an exit makes it.
     pub(crate) retains: bool,
+    /// Which of its home's, itself or through a block inside it: what the
+    /// home keeps while the block is live, as a closure of it would.
+    pub(crate) named: Arc<SortedRanges>,
 }
 
 /// How an inlined scope's current class is found: `steps` superclass
@@ -372,7 +366,6 @@ impl GraphScope {
             arrivals: Vec::new(),
             block: None,
             makes: Vec::new(),
-            split: Split::Never,
             #[cfg(ns_jit)]
             evidence: None,
             class: None,
@@ -425,19 +418,6 @@ impl GraphScope {
         let receiver = self.header_register(HeaderBinding::Receiver);
         let end = header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND);
         [header..receiver, receiver + 1..end]
-    }
-
-    /// Whether the scope makes an eliminated block that names registers by
-    /// reference.
-    pub(crate) fn eliminates_a_retaining_block(&self) -> bool {
-        self.makes.iter().any(|made| made.retains)
-    }
-
-    /// Whether only the run of the code decides whether the scope makes such a
-    /// block, so that it notes in its flags word whether it made one
-    /// (`Node::NoteRetained`): not where its ways are kept apart, which say it.
-    pub(crate) fn notes_retained(&self) -> bool {
-        self.split != Split::Ways && self.eliminates_a_retaining_block()
     }
 
     /// One past the highest physical register the scope's body names.
@@ -655,8 +635,7 @@ pub(crate) struct Phi {
     pub(crate) inputs: Vec<ValueId>,
     /// What frames bring in the register at the loop's head that no
     /// predecessor does, if they do: what those an earlier copy refused
-    /// brought, or, in a register only a block may still read, what a dropped
-    /// variable left. One more input, whose value no block defines, since such
+    /// brought. One more input, whose value no block defines, since such
     /// a frame comes in by the head's entry alone (`metadata::head_restores`).
     /// The phi is of no kind and held in no form that value is not of.
     pub(crate) arrives: Option<Arrived>,
@@ -814,14 +793,6 @@ pub(crate) enum Node {
     /// wrote either, and a frame laid there before may have left any word in
     /// them. Emits no call.
     EnterOwnSlotLevel { level: EnteredLevel },
-    /// The `retains_registers` flag of `scope`'s frame, set where the scope
-    /// makes a block that names registers by reference and that the compile
-    /// eliminated, and cleared at the entry of an inlined scope that makes
-    /// one, whose flags word no push wrote. So whichever tier runs the
-    /// activation, the frame an exit leaves keeps its registers exactly
-    /// where the interpreter's would (`Heap::retain_registers`;
-    /// `r[runtime.memory.variable-lifetime]`). Emits no call.
-    NoteRetained { scope: ScopeId, retained: bool },
     /// The program counter of an instruction at `program_counter` of the
     /// body's own scope at which the interpreter stores it -- a send the
     /// copy inlined, a `MakeClosure` whose block it eliminated -- stored
@@ -1146,7 +1117,6 @@ impl Node {
             Node::Copy { .. }
             | Node::StoreShared { .. }
             | Node::EnterOwnSlotLevel { .. }
-            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldStore { .. }
             | Node::IndexedStore { .. }
@@ -1181,7 +1151,6 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::EnterOwnSlotLevel { .. }
-            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
@@ -1269,7 +1238,6 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::EnterOwnSlotLevel { .. }
-            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
@@ -1298,7 +1266,6 @@ impl Node {
             | Node::EnterOwnSlotLevel {
                 level: EnteredLevel::Known(_),
             }
-            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
@@ -1348,7 +1315,6 @@ impl Node {
             | Node::EnterOwnSlotLevel {
                 level: EnteredLevel::Known(_),
             }
-            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
@@ -1647,16 +1613,16 @@ impl Graph {
             blocks,
             values,
             scopes: Vec::new(),
-            ways: vec![SharingWay::default()],
+            split: Split::Never,
             arm_applications: Vec::new(),
             inlined_sites: 0,
             float_guard: None,
             representations_chosen: false,
             float_free: false,
             reifying: false,
-            retaining: false,
             shared: SortedRanges::default(),
             takes_kept_blocks: false,
+            keeps_every_variable: false,
             built_step_starts: Vec::new(),
             float_candidates: true,
             float_words: BTreeMap::new(),
@@ -1678,7 +1644,6 @@ impl Graph {
             runs_a_block: root.kind == CodeKind::Block,
             initializes: root.kind == CodeKind::Initializer,
             reifies: self.reifying,
-            notes_retained: root.notes_retained(),
             addresses_own_slots: root.addresses_own_slots,
             holds_its_class: self.own_class == OwnClass::Held,
         })
@@ -1730,15 +1695,10 @@ impl Graph {
         let mut scopes: Vec<ScopeWords> = Vec::with_capacity(self.scopes.len());
         let mut depths: Vec<usize> = Vec::with_capacity(self.scopes.len());
         let mut by_depth: Vec<ScopeWords> = Vec::new();
-        for (number, scope) in (0..).map(ScopeId).zip(&self.scopes) {
-            let notes = self.run_decides_retention(number);
+        for scope in &self.scopes {
             let Some((sender, _)) = scope.parent else {
                 depths.push(0);
-                // The flags of a frame that may have an object say what its
-                // divorce keeps, whatever the code knows of it.
-                let notes = notes || self.reifying && scope.split == Split::Ways;
                 scopes.push(ScopeWords {
-                    flags: notes.then(|| Heap::machine_divorce(argument_count).flags_register),
                     own_slots: (scope.addresses_own_slots)
                         .then(|| Heap::own_slot_registers(argument_count)),
                 });
@@ -1751,7 +1711,6 @@ impl Graph {
             }
             let shared = &mut by_depth[depth - 1];
             scopes.push(ScopeWords {
-                flags: notes.then(|| *shared.flags.get_or_insert_with(&mut free)),
                 own_slots: (scope.addresses_own_slots)
                     .then(|| *shared.own_slots.get_or_insert_with(|| (free(), free()))),
             });
@@ -1815,36 +1774,24 @@ impl Graph {
     /// The frame that stands at `place` as `standing` says: what each of its
     /// registers holds there is asked of it.
     pub(crate) fn frame_at(&self, place: StandingPlace, standing: Standing) -> FrameAt<'_> {
-        FrameAt::new((&self.scopes, self.retaining), &self.ways, place, standing)
-    }
-
-    /// Whether the activation of `scope`, one of those a frame at `place` stands
-    /// in, retains its registers there.
-    pub(crate) fn retention(&self, place: StandingPlace, scope: ScopeId) -> Retention {
-        self.ways[place.way().0 as usize].retention((&self.scopes, self.retaining), scope)
+        FrameAt::new(&self.scopes, place, standing)
     }
 
     /// The registers blocks share with the code in `block`, each in its own
-    /// word of the frame there: all of `shared`, or none where the body's own
-    /// scope has made no block yet that names one.
+    /// word of the frame there: all of `shared`, or none where the body has made
+    /// no block yet that names one.
     pub(crate) fn shared_in(&self, block: BlockId) -> &SortedRanges {
         self.way_of(block).shared_of(&self.shared)
     }
 
-    fn way_of(&self, block: BlockId) -> &SharingWay {
-        &self.ways[self.block(block).stands_at.way().0 as usize]
+    fn way_of(&self, block: BlockId) -> SharingWay {
+        self.block(block).stands_at.way()
     }
 
-    /// The state of `scope` in `block`; `None` for one whose ways the graph
-    /// does not keep apart, or that the block does not stand in.
-    pub(crate) fn state_in(&self, block: BlockId, scope: ScopeId) -> Option<SharingState> {
-        self.way_of(block).state_of(scope)
-    }
-
-    /// Whether the run of this code decides whether a frame of `scope` retains
-    /// its registers.
-    pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
-        run_decides_retention((&self.scopes, self.retaining), scope)
+    /// The state of the body's own frame in `block`; `None` in a graph that does
+    /// not keep its ways apart.
+    pub(crate) fn state_in(&self, block: BlockId) -> Option<SharingState> {
+        self.way_of(block).0
     }
 
     /// Whether the graph holds a frame node of the body's own scope that
@@ -1878,42 +1825,6 @@ impl Graph {
             next = self.scope(parent).parent;
         }
         chain
-    }
-
-    /// Whether each value may be the word of a dropped variable
-    /// (`Word::DEAD_REGISTER`), which no code reads but to hand it on to where a
-    /// block may still read it: one bound past the last read, one a frame
-    /// brings at a loop's head (`Phi::arrives`), and every phi one goes into.
-    #[cfg(all(ns_jit, debug_assertions))]
-    pub(crate) fn may_be_dropped(&self) -> Vec<bool> {
-        let mut dropped = vec![false; self.values.len()];
-        let mut into: std::collections::HashMap<ValueId, Vec<ValueId>> =
-            std::collections::HashMap::new();
-        let mut pending: Vec<ValueId> = Vec::new();
-        for block in &self.blocks {
-            for phi in &block.phis {
-                if phi.arrives == Some(Arrived::Any) {
-                    pending.push(phi.value);
-                }
-                for input in &phi.inputs {
-                    into.entry(*input).or_default().push(phi.value);
-                }
-            }
-            pending.extend(block.nodes.iter().filter_map(|node| match node {
-                Node::Constant { value, word }
-                    if *word == crate::heap::Word::DEAD_REGISTER_BITS =>
-                {
-                    Some(*value)
-                }
-                _ => None,
-            }));
-        }
-        while let Some(value) = pending.pop() {
-            if !std::mem::replace(&mut dropped[value.0 as usize], true) {
-                pending.extend(into.get(&value).into_iter().flatten());
-            }
-        }
-        dropped
     }
 
     /// Each phi's kind: the one its every input has, found optimistically

@@ -2394,6 +2394,66 @@ const WRITTEN_FROM_ABOVE: &str = indoc! {"
     ) : ()
 "};
 
+/// `holding:` hands a block that names its array to a `Keeper`, no Boolean,
+/// which holds it, or forgets it at once where `forgets`; and signals. The
+/// handler collects, and `run:` answers whether the array was gone.
+const HELD_BY_A_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        weak = kernel WeakArray new: 1.
+        keeper = Keeper new.
+      |
+    ) (
+      class Keeper = Object new (| last |) (
+        public ifTrue: action = (
+          last:: action.
+          ^nil
+        )
+        public forget = (last:: nil)
+      )
+
+      holding: value forgets: forgets = (
+        | held ::= {value}. |
+        weak at: 1 put: held.
+        keeper ifTrue: [held:: held].
+        forgets ifTrue: [keeper forget].
+        ^Exception new signal + value
+      )
+
+      public run: value = (
+        ^[(self holding: value forgets: value = 1) + 0] on: Exception do: [:signalled |
+          kernel garbageCollect.
+          signalled resume: ((weak at: 1) isNil ifTrue: [1] ifFalse: [0]) * 10
+        ]
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A frame that is set apart leaves to the blocks what the interpreter's
+    /// would: a variable it needs no more lives as long as a block that names it.
+    // spec: vm.activation.registers-apart
+    // spec: vm.heap.shared-registers-traced-through-closures
+    // spec: runtime.memory.variable-lifetime
+    fn a_frame_set_apart_keeps_for_no_block_that_is_gone(lowering) {
+        let mut subject = Subject::new(HELD_BY_A_BLOCK, lowering, true);
+        subject.warm("run:", 0, 0);
+        subject.warm("run:", 1, 11);
+        SET_APART.set(0);
+        (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
+        for (value, answer) in [(0, 0), (1, 11), (0, 0)] {
+            assert_eq!(subject.send("run:", value).answer, answer, "{value}");
+        }
+        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+        assert!(no_frame_leaves(&mut subject));
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(SET_APART.get() >= 3, "{}", SET_APART.get());
+    }
+}
+
 /// Writes 555 over the 333 that `holding:` holds, and an array of 9 over its
 /// array.
 fn write_what_is_held(mutator: &mut crate::interpreter::Mutator<'_>) {
@@ -4195,14 +4255,14 @@ fn for_blocks_alone_inlined() -> String {
 }
 
 crate::for_each_lowering! {
-    /// An inlined scope notes the blocks it made in a flags word of its own,
-    /// at its own offset, cleared where the scope is entered: its calls'
-    /// descriptions name that one for the words only such a block reads, which
-    /// the collection keeps or drops by it.
+    /// An inlined scope that evaluated a block naming its variable, which the
+    /// compile eliminated, keeps nothing for it past that: its calls' maps list
+    /// the variable where its own code still reads it, and there the `Float`
+    /// comes through a collection the frame stands through, whether the scope
+    /// evaluated the block or not.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.float-shadow
-    fn a_word_only_a_block_reads_is_read_by_an_inlined_scopes_own_note(lowering) {
-        let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
+    fn an_inlined_scopes_variable_outlives_the_block_that_named_it(lowering) {
         for moves in [false, true] {
             let mut subject = Subject::new(&for_blocks_alone_inlined(), lowering, true);
             subject.interpreter.set_stress(StressMode::MoveObjects, moves);
@@ -4213,19 +4273,6 @@ crate::for_each_lowering! {
                 continue;
             }
             assert!(ran.after.stands > ran.before.stands, "{:?}", ran.after);
-            let noted = subject.interpreter.enter(|mutator| {
-                let copies = mutator.jit.bodies.iter();
-                copies
-                    .filter_map(|body| Some((&body.map.returns, body.metadata.as_ref()?)))
-                    .flat_map(|(calls, metadata)| {
-                        calls.iter().filter_map(|call| {
-                            metadata.descriptions.point(call.machine_offset)
-                        })
-                    })
-                    .flat_map(|point| point.scopes)
-                    .any(|scope| scope.scope != 0 && scope.retained.is_some())
-            });
-            assert!(noted, "no call names an inlined scope's own note");
         }
     }
 }

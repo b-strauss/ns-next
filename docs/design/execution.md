@@ -13305,21 +13305,20 @@ of every frame an observer sees.
   word and the reified word are read only on the loop's path, as
   `vm::finish` reads them today.
 - **A fallback closure is the one the interpreter would make**
-  (`r[vm.machine.fallback-closure-as-interpreter]`): an inlined
-  conditional whose receiver is not a Boolean traps out of optimized code
-  that speculates where its fallback path never ran, as Cog converts its
-  frame at `mustBeBoolean` (`cointerp.c:22380-22400`). Elsewhere optimized
-  code eliminates a block that does not escape the compile, as any other
-  ("Blocks with their home"): an exit that finds it live makes it. One
-  that escapes is made over the frame of the body's own scope in the
-  body's twin, into which lean baseline code transfers the frame, or by the
-  optimized copy itself. In an inlined scope optimized code leaves at the
-  `MakeClosure` and the interpreter makes it over the activation the exit
-  wrote: the plan sends the callee of every other scope that would create a
-  block, but does not count a fallback path (`Planner::creates_a_block`). A
-  block that reads its home's registers by reference marks the home's frame to
-  retain them, an eliminated one by a store in the code
-  (`Node::NoteRetained`), and the frame's divorce keeps them.
+  (`r[vm.machine.fallback-closure-as-interpreter]`): an inlined conditional
+  whose receiver is not a Boolean traps out of optimized code that speculates
+  where its fallback path never ran, as Cog converts its frame at
+  `mustBeBoolean` (`cointerp.c:22380-22400`). Elsewhere optimized code
+  eliminates a block that does not escape the compile, as any other ("Blocks
+  with their home"): an exit that finds it live makes it. One that escapes is
+  made over the frame of the body's own scope in the body's twin, into which
+  lean baseline code transfers the frame, or by the optimized copy itself. In an
+  inlined scope optimized code leaves at the `MakeClosure` and the interpreter
+  makes it over the activation the exit wrote: the plan sends the callee of
+  every other scope that would create a block, but does not count a fallback
+  path (`Planner::creates_a_block`). A block that is made and reads its home's
+  registers by reference marks the home's frame to retain them, and the frame's
+  divorce keeps them. An eliminated one marks nothing.
 
 ### Safepoints and the depth limit
 
@@ -13747,8 +13746,8 @@ block whatever its word holds (`Builder::read`).
 the merge may name it (`ways::FrameAt::unnamed`). A read past the merge is of a
 register some description names, so a phi for any other would have no reader. A
 loop's head is built before its back edges are, so it takes a phi for each such
-register an instruction of the loop writes or one of its blocks drops
-(`Builder::loops`, one pass over the instructions), and none for one the loop leaves alone: what is made before the
+register an instruction of the loop writes (`Builder::loops`, one pass over the
+instructions), and none for one the loop leaves alone: what is made before the
 loop is the same value in it and after it. A register blocks share takes none,
 its frame word being current on every way. `verify::verify` holds every graph,
 in a debug build, to its SSA form: a value read only where its definition
@@ -13800,7 +13799,7 @@ past the receiver is the allocator's:
 | current class | whose own scope reads it, or that makes its frame's object | a lexical, an outer and a `super` send, an initializer invocation, `LoadEnclosingObject` |
 | closure | a block's | the loads of copied values, an outer local, `^` |
 | frame object, program counter | that makes its frame's object | the divorce at the return, the stores before each send |
-| flags | a block's, an initializer's, that makes a block over its frame, or notes one in a scope that is not split | the return of a block a stub shifted, the divorce at the return, `Node::NoteRetained` |
+| flags | a block's, an initializer's, that makes a block over its frame | the return of a block a stub shifted, the divorce at the return |
 | guard, entered level | that addresses its own slots | the own-slot templates |
 | a register blocks share | that makes a block naming it, or takes in a frame whose block does | the block's code |
 
@@ -13870,21 +13869,17 @@ the next frame node, or lies nowhere else. A value that lies in its place on
 every way goes on there and is not looked at ("A block's top costs what changes
 there").
 
-**A block that reads its frame by reference splits the dead set.** Which
-registers a frame needs depends on whether it made such a block
-(`r[runtime.memory.variable-lifetime]`), which the code cannot know at every
-point. So the snapshot carries two sets where a body can make one: `dead`,
-taking every such block as made, which says what a description names, and
-`nilled`, taking none as made, which says what the collector's pre-pass may drop
-and the entry at a loop's head must therefore take for no value
-(`metadata::kept_at`): each register in the one set alone is a phi of its own at
-a head, a tagged word that may be a dropped variable's ("On-stack replacement
-into optimized code"). Which form holds is said by the point where the code past
-the making is another than before it ("The graph splits where a block shares its
-variables"), and an exit marks the frame it leaves by it. In a scope that is not
-split the frame's `retains_registers` flag says it, which the code sets where
-the interpreter would even if the compile eliminated the block
-(`Node::NoteRetained`).
+**What a block names is the block's, not the frame's.** Which registers the
+frame itself needs is one set at every instruction (`Snapshot::dead`), whether
+it has made a block that reads them by reference or not
+(`r[vm.heap.shared-registers-traced-through-closures]`). So the code needs to
+know of no block for it, neither one it eliminated nor one a frame brings: each
+register in the set is a phi of its own at a head, a tagged word that may be a
+dropped variable's ("On-stack replacement into optimized code"). What it owes
+such a block is only its place: past the making the registers any block of the
+body names lie in their own words, and a description lists those the frame needs
+no more beside the others (`FrameAt::shared`, `ScopeDescription::shared`; "The
+graph splits where a block shares its variables").
 
 The **metadata** records, for each interrupt point, its program counter, whether
 a frame stopped there resumes by delivering a send's value or by running the
@@ -14849,51 +14844,46 @@ exit wherever it would pop or return into an inlined scope.
 
 ### Blocks with their home
 
-A `value`-family send of a block the compile creates is inlined as the
-block's scope, its receiver and current class the home's, its copied
-values the home's source registers, an outer local a move of the
-reached home's register and its `^` the return of its first home that
-is no block; so customized, its own slots are read at the home's base.
-**A block that nothing lets escape is eliminated** (decided with the
-user on 2026-11-07): created in the compile, every use an inlined
-`value`-family send, a move, a copy into a block that is eliminated
-too, or an argument of a site every way of which inlines its callee.
-The escape analysis (`Planner::decide_blocks`) also refuses a block a
-nested block reaches by reference, one whose copied values' source
-registers may be written while it lives, one a register holds beside
-something else on some way -- so that where an eliminated block lies
-is a fact of every instruction, but for what a way dropped ("The graph
-splits where a block shares its variables") -- and one whose body reaches past the
-compile (`reaches_past_the_compile`). Where a register holds a block is
-followed through a send as the leftover analysis follows it
-([compiler.md](compiler.md), "What a callee leaves"): the callee's frame
-covers what lies past the argument slots, while a slot keeps its
-argument, but for an initializer's invocation, whose slots it may cover too
-(`plan::transfer`). An assignment through a setter reads its
-value there past the send, so that `^keep:: [1]` lets the block escape
-though `keep:` is inlined, and a frame a debugger has keep every variable
-still needs the slot, whose block an exit then makes. A slot nothing needs
-past the send holds nothing there (`plan::dead_at`): the sends of a body
-share their slots, and one kept would gather every block any of them was
-passed, asked about at every instruction after them, so that a body handing
-on 800 blocks took minutes to plan. The analysis looks only at the ways the
-graph builds (`build::compiled_ways`): a way the feedback says never ran
-ends in a trap, and a use there lets nothing escape -- the trap's exit makes
-the block -- as C2 reallocates an object that escapes only through an
-uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or
-`to:by:do:` is eliminated, their ways for a receiver that is not what they
-expect being traps. Nor does the plan inline anything at a send that only
-ways past a trap of its own body lead to (`plan::Planner::gather`), though
-that send may have run: one no cache records, a `super` send a slot handler
-answers, reads as never run, and the sends after it as run. The plan does
-not see that an inlined callee traps on every way of its own: past the send
-it inlines as elsewhere in the sender. Where every way of that send ends in a
-trap of an inlined callee, the graph never lays those scopes out; where
-another way returns, a second arm's or the type-case's fallback send, it
-does. The program sees nothing of it, since the plan and the graph's
-builder read the same ways of the sender, a block's `MakeClosure` among
-them, and the copy's dependencies and metadata name only the scopes laid
-out; the scopes cost the compile the room they are planned in.
+A `value`-family send of a block the compile creates is inlined as the block's
+scope, its receiver and current class the home's, its copied values the home's
+source registers, an outer local a move of the reached home's register and its
+`^` the return of its first home that is no block; so customized, its own slots
+are read at the home's base. **A block that nothing lets escape is eliminated**
+(decided with the user on 2026-11-07): created in the compile, every use an
+inlined `value`-family send, a move, a copy into a block that is eliminated too,
+or an argument of a site every way of which inlines its callee. The escape
+analysis (`Planner::decide_blocks`) also refuses a block a nested block reaches
+by reference, one whose copied values' source registers may be written while it
+lives, one a register holds beside something else on some way -- so that where
+an eliminated block lies is a fact of every instruction -- and one whose body
+reaches past the compile (`reaches_past_the_compile`). Where a register holds a
+block is followed through a send as the leftover analysis follows it
+([compiler.md](compiler.md), "What a callee leaves"): the callee's frame covers
+what lies past the argument slots, while a slot keeps its argument, but for an
+initializer's invocation, whose slots it may cover too (`plan::transfer`). An
+assignment through a setter reads its value there past the send, so that
+`^keep:: [1]` lets the block escape though `keep:` is inlined, and a frame a
+debugger has keep every variable still needs the slot, whose block an exit then
+makes. A slot nothing needs past the send holds nothing there (`plan::dead_at`):
+the sends of a body share their slots, and one kept would gather every block any
+of them was passed, asked about at every instruction after them, so that a body
+handing on 800 blocks took minutes to plan. The analysis looks only at the ways
+the graph builds (`build::compiled_ways`): a way the feedback says never ran
+ends in a trap, and a use there lets nothing escape -- the trap's exit makes the
+block -- as C2 reallocates an object that escapes only through an uncommon trap;
+so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is
+eliminated, their ways for a receiver that is not what they expect being traps.
+Nor does the plan inline anything at a send that only ways past a trap of its
+own body lead to (`plan::Planner::gather`), though that send may have run: one
+no cache records, a `super` send a slot handler answers, reads as never run, and
+the sends after it as run. The plan does not see that an inlined callee traps on
+every way of its own: past the send it inlines as elsewhere in the sender. Where
+every way of that send ends in a trap of an inlined callee, the graph never lays
+those scopes out; where another way returns, a second arm's or the type-case's
+fallback send, it does. The program sees nothing of it, since the plan and the
+graph's builder read the same ways of the sender, a block's `MakeClosure` among
+them, and the copy's dependencies and metadata name only the scopes laid out;
+the scopes cost the compile the room they are planned in.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's
@@ -14937,10 +14927,10 @@ very word another is written to. Then come, in this order:
    the send its outermost inlined scope is inlined at, and its own header and
    every other scope's are written in place -- its code, its program counter,
    its caller and top, its flags -- counted, its kind, its argument count, the
-   retention the description's noted word says -- its feedback base, `Deliver`,
-   its guard and entered level as the push records them, its register count and
-   a `nil` reified word. The innermost goes on at the point's program counter,
-   every other at its send, and the depth count holds every scope, the call's
+   retention the description says -- its feedback base, `Deliver`, its guard and
+   entered level as the push records them, its register count and a `nil`
+   reified word. The innermost goes on at the point's program counter, every
+   other at its send, and the depth count holds every scope, the call's
    adjustment having counted those below a call and the walk adding the
    innermost's.
 3. Every register the point names. One it does not name is dropped
@@ -14984,37 +14974,30 @@ its code addresses its own slots, for a block its closure -- the object of a
 block that was never made, or the word the call wrote it into -- and every
 register it still needs with its place. A register not named is dead. Which are
 named is the rule of the collector's pre-pass
-(`r[vm.activation.dead-registers-nilled]`) for a frame that made no block naming
-its registers by reference. A place (`DescribedPlace`) is a tagged word of the
-frame, a word of its raw area, a constant, a machine register, a float register,
-or a block the compile eliminated, which the point lists with its body, its home
-and, for each value it copied, the home's register it was copied from and its
-place (`VirtualObject`). A register's place is where its value lies ("The
-allocation and the slots"): its slot, for an argument the word the caller left
-it in, a constant, for a register blocks share its own word, and where the
-frame's instruction runs again also a machine register. The numbers of the
-machine registers are the processor's own, and one function says where the exit
-stub saved each (`stubs::SavedRegisters::word_of`, `word_of_float`). The current
-class is no place: it follows from the receiver and the scope.
+(`r[vm.activation.dead-registers-nilled]`). A place (`DescribedPlace`) is a
+tagged word of the frame, a word of its raw area, a constant, a machine
+register, a float register, or a block the compile eliminated, which the point
+lists with its body, its home and, for each value it copied, the home's register
+it was copied from and its place (`VirtualObject`). A register's place is where
+its value lies ("The allocation and the slots"): its slot, for an argument the
+word the caller left it in, a constant, for a register blocks share its own
+word, and where the frame's instruction runs again also a machine register. The
+numbers of the machine registers are the processor's own, and one function says
+where the exit stub saved each (`stubs::SavedRegisters::word_of`,
+`word_of_float`). The current class is no place: it follows from the receiver
+and the scope.
 
-**What a block made by reference keeps** stands apart. Such a block keeps the
-registers it names from its making to its frame's end
-(`r[runtime.memory.variable-lifetime]`), which the code alone does not say of a
-frame. For most points it does: a scope is split where it makes one ("The graph
-splits where a block shares its variables"), so that on the way that made none a
-conditional whose receiver was a Boolean keeps nothing for the blocks in its
-text, and on the way that did, the point says so (`ScopeDescription::retains`)
-and names what such a block reads among the others. Where the run decides -- a
-scope over the split limit that notes a block the compile eliminated
-(`Node::NoteRetained`) or, in the body's own, makes one
-(`Graph::run_decides_retention`) -- the scope also lists the registers only such
-a block still reads, with the word and the bit that say whether the frame made
-one (`RetainedRegisters`, `NotedWord`). A reader asks the word and adds them or
-leaves them out. The word is the scope's flags word today, and is named and not
-assumed. No push writes an inlined scope's, nor a lean copy's prologue its own
-in a build without debug assertions, so the scope's code clears the bit before
-the scope's first point; a frame that enters at a poll brings its own, which the
-interpreter or an exit wrote.
+**What a block names stands apart.** On the way past the making of a block that
+names registers of the body's own scope, a point lists those of them the frame
+needs no more (`ScopeDescription::shared`), each in its own word: a scavenge, a
+forward and a move take them for the frame's, a marking leaves them to the
+closures it marks, and an exit writes them back as they lie. The point says that
+the frame is marked to retain its registers (`ScopeDescription::retains`). A
+block the code eliminated is no reader of a word. While it is live its home
+needs what it copied and what it names among the registers it lists with a place
+(`graph::MadeBlock::named`), and an exit that finds it live makes it, from which
+moment the closure keeps them. Once nothing needs the block, nothing is kept for
+it. An inlined scope lists none for a block: the code makes none of its blocks.
 
 `Descriptions::tagged_slots` answers which words of the frame are tagged there,
 a bit a word from register 0: every tagged word a place names, and of the header
@@ -15076,20 +15059,19 @@ point its code belongs to, and optimized code between two points is marked as
 having none (`macro_assembler::Site`): an address handed over there fails the
 compile, and so does a call whose return address no point describes. Not
 described are the prologue's addresses, where the frame is not there yet, the
-return's divorce, where it ends, and the address a `^` hands the cut stub,
-which it jumps to rather than calls and which comes back there only for the
-exit, whose own address is described. It is no safepoint: the cut runs no
-Newspeak code and never collects, and it is handed the frame in a register and
-walks the frames from there outwards. `metadata::verify_allocation` reads every
+return's divorce, where it ends, and the address a `^` hands the cut stub, which
+it jumps to rather than calls and which comes back there only for the exit,
+whose own address is described. It is no safepoint: the cut runs no Newspeak
+code and never collects, and it is handed the frame in a register and walks the
+frames from there outwards. `metadata::verify_allocation` reads every
 description back at its point and holds it to the replayed frame: the scopes,
 exactly the registers the rule keeps in either part, each place against the
-value the interpreter would hold there, the closures, the blocks and the maps,
-and the noted words, which every way to the point must have written. What it
-expects it takes from each body's own code (`BodyEvidence`): the leftover
-analysis asked of the body itself, the register each instruction writes, the
-header words each reads and the blocks it makes, none of it through what the
-passes read, so that an omission of theirs is not repeated in the check. Which
-instructions call a callee, and where it lies, is one `match`
+value the interpreter would hold there, the closures, the blocks and the maps.
+What it expects it takes from each body's own code (`BodyEvidence`): the
+leftover analysis asked of the body itself, the register each instruction
+writes, the header words each reads and the blocks it makes, none of it through
+what the passes read, so that an omission of theirs is not repeated in the
+check. Which instructions call a callee, and where it lies, is one `match`
 (`SnapshotInstruction::callee`), which the descriptions, the calls' slots and
 the dead registers of a waiting frame are all read off.
 
@@ -15271,8 +15253,8 @@ the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none of the
 frames between reified, the copy's own reified only where the copy can take it,
 and its poll taking frames at all -- a poll whose facts the frames fail for a
 reason that lasts as long as they live, another scope chain, receiver class or
-feedback base, a reified frame, a frame marked to retain its registers where the
-scope's code notes none, an eliminated block, no poll, or a value the copy took
+feedback base, a reified frame, a frame marked to retain its registers that an
+inlined scope would take, an eliminated block, no poll, or a value the copy took
 for another kind, constant or register's --, standing for none of them
 (`refusal_lasts`; only the want of room passes by itself); otherwise the walk
 goes on as for a frame below no copy, and a frame of a pair whose own copy is
@@ -15460,37 +15442,27 @@ frame's and its scopes' header words, on the heap, and on what the compile took
 for granted. The graph takes something for granted only in four ways, and each
 is derived where the compile has it:
 
-1. **A value's definition**: its kind (`ValueKind`: unknown, a
-   `SmallInteger`, a Boolean), its representation -- a `Float64`, whose
-   word must hold a `Float`, a `SmallFloat64` by its tag or a boxed
-   `Float` by its class word (`Holds::Float`), which the entry decodes
-   unchecked --, the word of a constant, a `Float` constant's its
-   `SmallFloat64`'s, a block the compile eliminated. The graph refines no value along a way -- a
-   guard's success defines no new value the code then reads unchecked
-   elsewhere --, numbers no two nodes as one and moves no node across a
-   loop's head, and a phi's kind is the meet of its inputs', so what the
-   code assumes of a value at the head is what its definition
-   gives it. Every register the head binds to a value live there
-   (`metadata::values_at_head`) whose word the frame keeps -- one the
-   interrupt point's metadata leaves to the frame
-   (`metadata::kept_at`), or a scope's receiver or current class --
-   names a fact: the first of a value's its kind or word, every other
-   its sameness with those before it (`Holds`, `jit::failed_facts`). A
-   register only a block reading the frame by reference may still read
-   (`metadata::retained_at`) names none, since the frame may have dropped
-   the variable, and its mark does not say that it holds it. A name of a
-   block keeps a variable until the `MakeClosure` that makes the block, so
-   that a frame that went past a conditional without making its block drops
-   what that block alone names, and the next `MakeClosure`, of a block that
-   names others, marks the frame all the same; it needs no collection
-   between, since an exit of optimized code drops such a word as well.
-   Neither the code nor a block reads such a word, but the code's exit writes
-   it back for a marked frame, where a debugger finds it. So the builder
-   gives each such register a phi of its own at every head, which something
-   no way of the graph brings arrives in (`Builder::only_for_blocks`,
-   `Phi::arrives`): the code takes it for no more than a word, no constant,
-   no raw double and no other register's value, brings what the frame holds
-   (`HeadSource::MayBeDropped`) and carries a dropped one's word through. A
+1. **A value's definition**: its kind (`ValueKind`: unknown, a `SmallInteger`, a
+   Boolean), its representation -- a `Float64`, whose word must hold a `Float`,
+   a `SmallFloat64` by its tag or a boxed `Float` by its class word
+   (`Holds::Float`), which the entry decodes unchecked --, the word of a
+   constant, a `Float` constant's its `SmallFloat64`'s, a block the compile
+   eliminated. The graph refines no value along a way -- a guard's success
+   defines no new value the code then reads unchecked elsewhere --, numbers no
+   two nodes as one and moves no node across a loop's head, and a phi's kind is
+   the meet of its inputs', so what the code assumes of a value at the head is
+   what its definition gives it. Every register the head binds to a value live
+   there (`metadata::values_at_head`) whose word the frame keeps -- one the
+   interrupt point's metadata leaves to the frame (`metadata::kept_at`), or a
+   scope's receiver or current class -- names a fact: the first of a value's its
+   kind or word, every other its sameness with those before it (`Holds`,
+   `jit::failed_facts`). A register the frame needs no more names none, though a
+   block may read it still: a collection may have dropped it. A name of a block
+   keeps a variable until the `MakeClosure` that makes the block, so that a
+   frame that went past a conditional without making its block needs what that
+   block alone names no more, whether it made another or not. A register blocks
+   share has the same word in the copy's frame as in the interpreter's, so the
+   entry leaves it as it lies, a dropped one's too, and takes it for nothing. A
    value no word holds is a constant the entry brings.
 2. **A binding**: which registers hold one value, the sameness above.
 3. **The scope chain**: each scope's body -- an inlined one by its code id, the
@@ -15499,12 +15471,10 @@ is derived where the compile has it:
    application and current class (`ScopeFact`, from the plan's scopes and their
    snapshots), checked against the activations from the frame at the jump up to
    the copy's frame -- each delivering to the next, none of those inlined
-   reified, `Heap::inlined_scopes_stand`, each, the copy's own among them,
-   sharing its registers as the head's way has its scope share them
-   (`Retention::takes`, `registers-retained`: a description lists what the block
-   reads, and an inlined scope's header, which every exit writes afresh, keeps
-   the mark, only there), and the copy's own, where it is reified and marked, on
-   a way whose code finds the shared registers in their words and only where no
+   reified, `Heap::inlined_scopes_stand`, none of them marked to retain its
+   registers, and the copy's own sharing them as the head's way does
+   (`SharingWay::takes`, `registers-retained`): where it is marked, on a way
+   whose code finds the shared registers in their words and only where no
    eliminated block stands in one (`Graph::takes_kept_blocks`) -- and the root's
    key guaranteed by the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
@@ -15638,14 +15608,15 @@ frame word (`r[vm.machine.shared-variable-in-its-slot]`): the way that shares it
 stores it there where it begins, every assignment stores it there at once
 (`Node::StoreShared`), a `Float` for a value computed raw; past a frame node or
 a merge the code reads it from there again, as a value of its own; and a
-description names the word. So no check the copy left out as proved rests on
-what such a register held before the node, and the word is current at every
-merge without a phi. A `Float` assigned in a loop is so made at every turn past
-the making, and at none before it: what it costs is the box of a double outside
-the `SmallFloat64` range and the store of the word. A body over the split limit
-has its shared registers in their words from the entry on. A register no block
-names is kept as ever, in the same copy, and a copy whose blocks name none
-shares none.
+description names the word, apart from the others where the frame itself needs
+it no more. So no check the copy left out as proved rests on what such a
+register held before the node, and the word is current at every merge without a
+phi. A `Float` assigned in a loop is so made at every turn past the making, and
+at none before it: what it costs is the box of a double outside the
+`SmallFloat64` range and the store of the word. A body over the split limit has
+its shared registers in their words from the entry on. A register no block names
+is kept as ever, in the same copy, and a copy whose blocks name none shares
+none.
 
 What the body's own blocks name is not all where a debugger evaluates: a block an
 evaluation makes names any variable of the frame it stands in, and has the frame
@@ -15686,15 +15657,14 @@ return addresses lie in the frames", "The run loop's frame"), where a collection
 rewrites it, and the return ends the object from there (`Heap::end_taken_over`);
 a non-local return whose cut has divorced the frame ended it before, and an exit
 gives the word back to the frame, whose own return or unwind divorces it. The
-frame comes in unmarked, and may be marked when it returns: such a copy makes no
-block over its frame, so that the mark notes one it eliminated, which is no
-object and can be called by nothing afterwards. The object therefore keeps no
-register. An exit that makes such a block one after all leaves the frame to the
-interpreter, whose pop keeps them by the mark. The copy's code pays nothing, and
-the frame that does not come in so pays nothing either. The program counter is
-the last the frame stored before it came in: such a copy stores none, and the
-object, whose frame has returned, serves only to say so and as the identity its
-blocks name. A debug build's trap at a machine return lets this one frame pass.
+frame comes in unmarked and returns so, since such a copy makes no block over
+its frame, and the object keeps no register. An exit that makes a block the copy
+eliminated marks the frame and leaves it to the interpreter, whose pop keeps the
+registers. The copy's code pays nothing, and the frame that does not come in so
+pays nothing either. The program counter is the last the frame stored before it
+came in: such a copy stores none, and the object, whose frame has returned,
+serves only to say so and as the identity its blocks name. A debug build's trap
+at a machine return lets this one frame pass.
 
 Rejected: a second optimizing compile of the body for reified frames. It
 doubles the compiles and the code of every such body, has a plan, polls and
@@ -15729,10 +15699,10 @@ variables turned together thus costs one compile. Two refusals join. A
 register's `Arrived` is nothing, then a `SmallInteger`, a Boolean or a `Float`,
 then any value, and the join of two that differ is any value; a head's registers
 grow by one; `reached`, set by a refusal for want of a poll, stays set; and
-`sharing`, how a frame no way took shares its registers, only rises. So a record
-only climbs, two steps a register, and a later compile never takes less than an
-earlier one. The record holds kinds and no value, so that nothing in it is
-moved, traced or kept alive.
+`sharing`, whether a frame no way took shares its registers, only rises. So a
+record only climbs, two steps a register, and a later compile never takes less
+than an earlier one. The record holds kinds and no value, so that nothing in it
+is moved, traced or kept alive.
 
 **Only the copy that refused is compiled again.** The compiles of its key read
 the record, those of other keys and of callers that inline the loop do not: they
@@ -15785,9 +15755,9 @@ compile gives the head a way in that state: before the loop stands a choice
 nothing runs, which stores the shared registers into their words and enters the
 loop of that state, whose poll has the entry the frame comes in at. The choice
 gives that loop its place in the graph, so that dominance, the allocation and
-the order of the blocks hold for it as for every other, and costs no
-instruction where the next block follows. A frame that retains nothing and finds
-only ways past a making is refused as one a loop has no way for (`no-poll`).
+the order of the blocks hold for it as for every other, and costs no instruction
+where the next block follows. A frame that retains nothing and finds only the
+way past a making is refused as one a loop has no way for (`no-poll`).
 
 The verifier and a debug build's replay hold every such graph to the same
 promises as any other.
@@ -15834,20 +15804,20 @@ touched; and waiting for the value to turn back.
 The rule is `r[vm.machine.shared-variable-in-its-slot]`. A block that names its
 home's variables by reference is mostly made on a rare way: the fallback of a
 conditional whose receiver is no Boolean. From its making on the variables lie
-where the block finds them. If they did so from the scope's entry, every `Float`
+where the block finds them. If they did so from the body's entry, every `Float`
 a loop assigns would be boxed at every turn for a block no turn made.
 
 **The steps past the making are laid out once more** (`optimizing/split.rs`).
-Each scope that makes such a block is in one of three states, which only rise
-while its activation runs (`SharingState`): `Free`, it made none; `Noted`, it
-made one the compile eliminated, so that the activation keeps what the block
-names but nobody else reads or writes it, and the variables stay in registers;
-and `Open`, it made one that exists, so that they lie in their own words. A
-block of the graph belongs to a *way* (`Block::way`): the state of each such
-scope around it. The builder lays a step out once for each way that reaches it,
-and one the code never reaches with a block made is laid out once. A scope ends
-its ways with its activation: past an inlined callee's return the caller's ways
-meet again, so that a split callee does not split its caller.
+The body a copy is of is in one of two states, which only rises while its
+activation runs (`SharingState`): `Free`, it made no such block, or only ones
+the compile eliminated, which nobody but the code reads for; and `Open`, it made
+one that exists, so that the variables lie in their own words. A block of the
+graph belongs to a *way* (`SharingWay`), the state there, and the builder lays a
+step out once for each way that reaches it; one the code never reaches with a
+block made is laid out once. No other scope has a state. At the making of an
+inlined scope's block that names its variables the frame leaves the copy, and an
+eliminated one changes nothing: what the block names is its home's while the
+block is live, and nobody's after it.
 
 ```text
         entry                       a loop with a rare making M
@@ -15868,47 +15838,37 @@ meet again, so that a split callee does not split its caller.
 that shares them, whose turns go to its own head. A making in the middle of a
 turn leads to a copy of the rest of the turn, which jumps to that head: entered
 in its middle, the loop would have two ways in, and dominance, the allocation's
-lifetimes and the poll's entry all rest on one. So a way also says how many of
-the scope's loops around the place are still in the turn in which the state last
-rose. `verify` refuses a graph in which a way goes back or a state rises without
-a making (`VerifyError::WaysDisagree`).
+lifetimes and the poll's entry all rest on one. So the walk that lays the copies
+out also tells a place by how many of the loops around it are still in the turn
+in which the state rose. `verify` refuses a graph in which a way goes back or a
+state rises without a making (`VerifyError::WaysDisagree`).
 
 **The order of the copies is the graph's own.** The passes need every edge but a
 loop's way back to ascend and a loop's blocks to lie together. The pairs of a
 run of steps and its way are laid out in a reverse postorder that keeps each
-loop together, which has both in a reducible graph, whatever the states are. A
-compile in which nothing splits is laid out as if there were no ways, byte for
-byte.
+loop together, which has both in a reducible graph. A compile in which nothing
+splits is laid out as if there were no ways, byte for byte.
 
 **A state costs what it is needed for.** Where a way begins that shares the
 variables, each is stored into its word, a `Float` made for a raw double. Before
 the making nothing is stored, and a description names the variables where their
-values lie. The point says whether the scope retains its registers, so that no
-flag is written for it, but for a frame whose own body may give it an object,
-whose divorce asks the word.
+values lie. The point says whether the frame retains its registers, so that no
+flag is written for it but by the making itself, which gives the frame its
+object, and whose divorce asks the word.
 
 **The limit** (`plan::SPLIT_LIMIT`, 2,000 steps) bounds what a compile lays out
 once more, and with it the graph, the code, and the time and memory of every
 pass. A making after another adds nothing, since the state is reached; *k* loops
 around a making lay out the innermost *k* + 1 times more, since the rest of each
-turn is a copy, and a split scope inlined into a split scope is laid out once a
-way of the outer. So the steps grow with the square of the nesting and with the
-product of the scopes, and only the limit keeps them in hand. They are counted
-before anything is laid out, a scope at a time from the outermost in, by the
-walk that finds the layout (`split::Runs::walk`), kept to the scope: a step
-counts from its second copy on, as often as the scopes around it already lay it
-out, so that the count is what the layout adds, and a making every way passes
-costs nothing. How often is asked of each run, not of the scope's entry: two
-ways of a loop that enter an arm of a type-case, in the turn a block was made in
-and in a later one, are one way past the arm's entry where the arm never comes
-back to the loop. Run by run the ways are every combination of what each scope
-around it is in; `Runs::split` gives the argument. The walk stops at what is
-left, having looked at each run of the scope once and at no more copies than the
-limit. A limit of 0 has nothing split. A scope that does not fit does not split:
-its frame notes the block it made, and in the body's own scope the variables lie
-in their words from the entry on. The trace names each scope that splits or
-passes the limit (`split`, `split-over-limit`;
-[developer-tool.md](developer-tool.md)).
+turn is a copy. So the steps grow with the nesting times the steps in it, and
+only the limit keeps them in hand. They are counted by the walk that finds the
+layout (`split::Runs::walk`), before anything is laid out: a step counts from
+its second copy on, so that the count is what the layout adds, and a making
+every way passes costs nothing. The walk stops at the limit, having looked at
+each run once and at no more copies than the limit. A limit of 0 has nothing
+split. A body that does not fit does not split: its variables lie in their words
+from the entry on. The trace says that the body splits or passes the limit
+(`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).
 
 **Ways come together where the bytecode has one way in.** Two copies of an arm's
 entry, one in the turn a block was made in and one in a later turn, go on at one
@@ -15920,88 +15880,64 @@ in a block of its own where the end of the block before has no room for it
 (`build::shapes_of`), which `verify` holds every graph of a debug build to
 (`Block::may_enter_a_merge`; `r[vm.machine.way-into-merge-has-room]`).
 
-**A loop is of the scope whose activation holds all of it** (`split::Loops`). A
-turn counts for a scope while its activation runs, so a loop belongs to the
-innermost scope one activation of which holds every run of the loop. Its head
-does not say which: where the condition is a callee or a block inlined, the head
-is that callee's first instruction, whose activation ends within the turn. For
-the same reason whoever asks where a frame stands at a loop's head asks
-`Block::stands_at`, the send in the sender's scope, and never the scope the
-block's code is from: the check of a `Float` that comes in, whether such a check
-trapped, what a frame brings, the descriptions.
+**Whoever asks where a frame stands at a loop's head asks `Block::stands_at`**,
+the send in the sender's scope, and never the scope the block's code is from.
+Where the condition of a loop is a callee or a block inlined, the head is that
+callee's first instruction, whose activation ends within the turn: the check of
+a `Float` that comes in, whether such a check trapped, what a frame brings and
+the descriptions all are of the sender.
 
 **What a register holds is asked of the frame, not of the instruction.** A graph
-whose ways are kept apart comes by one instruction more than once, and what a
-register holds there differs from way to way: an eliminated block here, the word
-of a dropped variable there; dead here, still read by a block there. The plan and
-the snapshots know such facts by the instruction alone. So these tables
+whose ways are kept apart comes by one instruction more than once, and what is
+in a register's word there differs from way to way: a value the code keeps
+elsewhere here, a variable a block shares there. A frame inlined into others
+keeps what they need, and one with a live eliminated block what that names. The
+plan and the snapshots know such facts by the instruction alone. So these tables
 (`ways::ByCounter`) are private to one module, and everyone else asks
 `ways::FrameAt`, a frame on its way at an instruction with every scope it stands
-in: which block a register holds (`block_in`), what is needed no more
-(`unneeded`, `unnamed`), what the pre-pass may drop (`nilled`). The builder, the
+in: which block a register holds (`block_in`), what the frame needs no more
+(`unneeded`), what of that a block may still read (`shared`). The builder, the
 liveness, the descriptions, their replay and so the exit ask the same value.
 
-**Where a frame stands is one value.** An instruction, the scope it is of and the
-way there say something of a frame only together. A `Float` boxed past a making
-for the block after it lies at that block's instruction; described on the way
-before the making, the register the making wrote reads as a dropped one, and an
-exit for a full eden puts `nil` where a block is. So the three are a
-`places::StandingPlace`, whose parts no other module can put together. The builder
-has one of each step it lays out (`Flat::stands_at`, which alone makes any); a block
-keeps that of its top (`Block::stands_at`, which says the block's way too) and of
-each of its steps (`Block::step_starts`), and a conversion that of the use it is
-for. Everything else is asked of the block: where an exit at a node stands
+**Where a frame stands is one value.** An instruction, the scope it is of and
+the way there say something of a frame only together. A `Float` boxed past a
+making for the block after it lies at that block's instruction; described on the
+way before the making, no register is a block's, and an exit for a full eden
+drops the variable the block reads. So the three are a `places::StandingPlace`,
+whose parts no other module can put together. The builder has one of each step
+it lays out (`Flat::stands_at`, which alone makes any); a block keeps that of
+its top (`Block::stands_at`, which says the block's way too) and of each of its
+steps (`Block::step_starts`), and a conversion that of the use it is for.
+Everything else is asked of the block: where an exit at a node stands
 (`place_of_node`), before the step a use lies in (`step_at`), at the end
-(`exit_at_end`, `Graph::end_trap`). Past its last step a block stands where the next
-begins only if that is of its own scope and way (`leads_to`); otherwise the
+(`exit_at_end`, `Graph::end_trap`). Past its last step a block stands where the
+next begins only if that is of its own scope and way (`leads_to`); otherwise the
 conversion lies before the last step, which its exit runs again. The frame
 (`Graph::frame_at`), the points and their descriptions take the whole value, and
 the replay finds the place by a walk of its own and compares.
 
-**A way says which eliminated blocks it dropped.** The making of a block that
-names registers drops every variable nothing before it needs any more, as the
-interpreter's does where a collection finds it (`Builder::dropped_past`), a
-register that held an eliminated block among them. A way carries the registers
-dropped on it (`SharingWay::dropped`, `Flat::find_dropped`): a block still named
-there would be made by an exit though no code reads it, and would keep what it
-copied (`r[runtime.memory.variable-lifetime]`). What each block of the graph drops
-is decided in one walk before any is built (`Builder::drops`), since a drop within
-a loop changes a register as a write does and the loop's head needs a phi for it;
-all dropped registers are bound to one value, so that two ways that dropped one
-agree. Where a way that dropped a register
-meets one that did not, it is dropped from there on, which loses nothing: were it
-read past there, it would have been needed before the making. Ending the fact at
-the variable's last read instead, on every way, would drop a block earlier than
-the interpreter does where one is made before that read.
-
 **Merges are tested where no program has them.** What comes after the split --
-the representation, the allocation, the descriptions -- takes any graph the split
-could make, and most of those need a program of the right shape. So a test build
-can have a compile's ways parted and brought together at random
-(`split::random_ways`), in one of two manners or both. In the first, stretches of
-the code are given out for callees inlined
-there that make blocks, and `Runs::split` lays them out by its own rules. A
-stretch is what a callee's code is: runs of one scope entered at the first alone,
-which heads no loop, with every loop, every arm of a type-case and every inlined
-callee it reaches whole, and a making is a step that falls through. Afterwards
-the ways forget the stretches, so that each copy says of the real scopes what it
-says without them. In the second, ways part for nothing: each place is told by a
-number more for each loop around it, which any way within a turn may change and
-which ends with the turn, as what a scope shares does; so every loop keeps its one
-way in, an arm of a type-case is still entered by its type-case alone, and the
-way of a frame that arrives at a loop's head stays its fork's own. The first makes
-the shapes of real callees, the second many more merges, and parts compiles that
-make no block at all. Both lay out at most 1,500 steps beyond what
-they would, but for those that bring the parted ways together. Generated programs
-run so, in every run of the suite and every night's.
+the representation, the allocation, the descriptions -- takes any graph the
+split could make, and most of those need a program of the right shape. So a test
+build can have a compile's ways parted and brought together at random
+(`split::random_ways`). Ways part for nothing: each place is told by a number
+more for each loop around it, which any way within a turn may change and which
+ends with the turn, as the sharing of the body's registers does; so every loop
+keeps its one way in, an arm of a type-case is still entered by its type-case
+alone, and the way of a frame that arrives at a loop's head stays its fork's
+own. Each copy says of the frame what it says without the parting. It gives many
+more merges than the split does, and parts compiles that make no block at all;
+at a loop's head alone none part, so that the reference lowering, whose
+conditionals are sends, meets few. It lays out at most 1,500 steps beyond what
+the split would, but for those that bring the parted ways together. Generated
+programs run so, in every run of the suite and every night's.
 
 **A frame comes in on its own way** ("On-stack replacement into optimized
-code"). One that retains no registers enters a head that is `Free`; one that
-does and has an object, whose block may run, one that is `Open`; one that does
-and has none, whose block other code eliminated, one that is `Noted`, or `Open`
-where there is no such head. A copy without the head such a frame needs is
-replaced by one that has it ("A refused switch leads to a copy that takes the
-frame").
+code"). One that retains no registers enters a head that is `Free`, one that
+does one that is `Open`, and where the ways are not kept apart either enters the
+one there is, a marked frame only if the code shares any register. A copy
+without the head such a frame needs is replaced by one that has it ("A refused
+switch leads to a copy that takes the frame").
 
 Rejected: keeping a shared variable in a register and storing it at every call,
 which a frame that stands below the interpreter would have to find again
@@ -16971,9 +16907,10 @@ whether it keeps its registers for a block, and the guard and the level its
 header records. A map names the words the frame needs:
 
 - in optimized code, the words the description's maps name
-  (`Descriptions::tagged_slots`), those a retaining scope needs where the noted
-  bit is set, and for the frame whose callee was refused what the send needs to
-  run again (`Descriptions::refused`);
+  (`Descriptions::tagged_slots`), those of blocks that it lists apart where the
+  frame is marked, which a marking leaves to the closures, and for the frame
+  whose callee was refused what the send needs to run again
+  (`Descriptions::refused`);
 - in baseline code, whose frame is the interpreter's word for word, every
   register the leftover analysis does not call dead at the program counter its
   return address gives (`leftovers::Asked`, the questions of the collector's
@@ -17229,13 +17166,13 @@ always.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
 place that names the readers. `held::read_caller_of` reads the frames of a
-stretch, one physical frame a step, the topmost first, and a cursor walks through the
-stretch from then on (`ScopeCursor::below`). A frame of optimized code has no
-words for the headers of the scopes it inlined, and nothing is written into it:
-a cursor names a scope by the frame and the scope's number in the copy
-(`RunningScope`), and is answered from what the code's description says at the
-frame's return address (`heap::read_scopes`, `ReadScope`), with the code's own
-words behind it: the values, the class its call wrote, the noted bits. The
+stretch, one physical frame a step, the topmost first, and a cursor walks
+through the stretch from then on (`ScopeCursor::below`). A frame of optimized
+code has no words for the headers of the scopes it inlined, and nothing is
+written into it: a cursor names a scope by the frame and the scope's number in
+the copy (`RunningScope`), and is answered from what the code's description says
+at the frame's return address (`heap::read_scopes`, `ReadScope`), with the
+code's own words behind it: the values and the class its call wrote. The
 receiver, the block a scope runs and a register may be values the allocation
 keeps raw or never made: who needs one asks first (`ReadScope::runs_on_objects`,
 `ReadRegister`). A raw `Float` is boxed for the reader, and a block has the
@@ -17245,11 +17182,11 @@ scope that would have made it, one of the same frame (`held::makers`,
 `ScopeCursor::activated_for`), so that a debugger's list of frames sets none
 apart. An argument the scope reads no more lies in its sender's slot, and is
 answered as from the interpreter's frame (`ReadScope::argument_left`). A frame
-of baseline code is the interpreter's but for its header, whose words nobody else uses:
-`materialize::complete_header` writes the missing ones, and the code goes on past
-its return as if nothing had been written. What was read is no root, so that
-whoever collects, moves objects or code, or swaps a word a frame returns by has
-it forgotten first (`held::forget_what_was_read`).
+of baseline code is the interpreter's but for its header, whose words nobody
+else uses: `materialize::complete_header` writes the missing ones, and the code
+goes on past its return as if nothing had been written. What was read is no
+root, so that whoever collects, moves objects or code, or swaps a word a frame
+returns by has it forgotten first (`held::forget_what_was_read`).
 
 | Reader | What it reads |
 |---|---|

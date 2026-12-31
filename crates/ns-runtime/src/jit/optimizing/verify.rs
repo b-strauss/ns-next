@@ -87,11 +87,9 @@ pub(crate) enum VerifyError {
     /// registers are numbered in the scope, would name another register than
     /// the graph bound.
     OutOfScope { block: BlockId },
-    /// The graph makes a block of the body's own scope, or one that names
-    /// registers by reference, and does not say that it may
-    /// (`Graph::reifying`, `Graph::retaining`): its returns would leave an
-    /// object married to a frame that is gone, or drop the registers a block
-    /// still reads.
+    /// The graph makes a block of the body's own scope and does not say that it
+    /// may (`Graph::reifying`): its returns would leave an object married to a
+    /// frame that is gone.
     OwnBlockUndeclared,
     /// `value`, a cached word (`Graph::float_words`), may be the word of
     /// another value than its `Float64`, or `nil` though it is said to be the
@@ -99,13 +97,12 @@ pub(crate) enum VerifyError {
     /// conversion answering it would answer another value
     /// (`r[vm.machine.float-shadow]`).
     CachedWordAmiss { value: ValueId },
-    /// Control from `predecessor` enters `successor`, where `scope` shares its
+    /// Control from `predecessor` enters `successor`, where the body shares its
     /// registers otherwise than what `predecessor` left it with: the way that
     /// shares them has a way back, or began without a making.
     WaysDisagree {
         predecessor: BlockId,
         successor: BlockId,
-        scope: ScopeId,
     },
     /// `predecessor` leads to `successor`, whose ways in each owe it what it
     /// assumes, and has no place for that on this way alone
@@ -334,15 +331,10 @@ fn check_bindings(graph: &Graph, float_words: &FloatWords<'_>) -> Result<(), Ver
     Ok(())
 }
 
-/// Every way into a block keeps what each scope of its way shares, raised by
-/// what the block before made and by nothing else, never back: a scope around
-/// both stands past its last making on every way there, and one the way enters
-/// begins sharing nothing. A frame that arrives, on a way nothing runs, may
-/// share what no block of the code made (`End::Arrival`).
+/// Every way into a block keeps what the body shares on it, raised by what the
+/// block before made and by nothing else, never back. A frame that arrives, on a
+/// way nothing runs, may share what no block of the code made (`End::Arrival`).
 fn check_ways(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), VerifyError> {
-    if graph.ways.len() == 1 {
-        return Ok(());
-    }
     let mut arrives = vec![false; graph.blocks.len()];
     for block in &graph.blocks {
         if let End::Arrival { arriving, .. } = block.end {
@@ -354,44 +346,33 @@ fn check_ways(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), Ve
             continue;
         }
         let id = BlockId::of_index(index);
-        let made: Vec<(ScopeId, SharingState)> = (block.nodes.iter())
-            .filter_map(|node| match node {
-                Node::EliminatedBlock { block: made, .. } => {
-                    let retains = (graph.scope(block.scope).makes.iter())
-                        .any(|known| known.block == *made && known.retains);
-                    retains.then_some((block.scope, SharingState::Noted))
-                }
+        let makes = (block.nodes.iter()).any(|node| {
+            matches!(
+                node,
                 Node::Frame {
                     scope: ScopeId::ROOT,
                     instruction: instruction @ SnapshotInstruction::MakeClosure { .. },
                     ..
-                } => (instruction.retains()).then_some((ScopeId::ROOT, SharingState::Open)),
-                _ => None,
-            })
-            .collect();
-        let made = |scope: ScopeId| {
-            let own = made.iter().filter(|(maker, _)| *maker == scope);
-            own.map(|(_, state)| *state).max().unwrap_or_default()
-        };
+                } if instruction.retains()
+            )
+        });
+        let left = graph.state_in(id);
         for successor in block.successors() {
-            let entered = graph.block(successor);
-            for (scope, state) in &graph.ways[entered.stands_at.way().0 as usize].states {
-                // At an inlined scope's entry its frame is not laid yet.
-                let begins = entered.scope == *scope && entered.stands_at.scope() != *scope;
-                let left = graph.state_in(id, *scope).filter(|_| !begins);
-                let agrees = match left {
-                    Some(left) => {
-                        *state == left.max(made(*scope)) || arrives[index] && *state >= left
-                    }
-                    None => *state == SharingState::Free,
-                };
-                if !agrees {
-                    return Err(VerifyError::WaysDisagree {
-                        predecessor: id,
-                        successor,
-                        scope: *scope,
-                    });
+            let entered = graph.state_in(successor);
+            let agrees = match (left, entered) {
+                (None, None) => true,
+                (Some(SharingState::Open), Some(entered)) => entered == SharingState::Open,
+                (Some(SharingState::Free), Some(entered)) => {
+                    (entered == SharingState::Open) == makes
+                        || arrives[index] && entered == SharingState::Open
                 }
+                (None, Some(_)) | (Some(_), None) => false,
+            };
+            if !agrees {
+                return Err(VerifyError::WaysDisagree {
+                    predecessor: id,
+                    successor,
+                });
             }
         }
     }

@@ -41,6 +41,7 @@ use std::rc::Rc;
 
 use crate::Value;
 
+use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::debugger::stepping::{self, Holder};
 use crate::heap::header_words::HeaderWords;
@@ -610,11 +611,10 @@ struct ScopeRead<'left> {
     offset: u16,
     receiver: Held,
     runs: Option<Held>,
-    /// Each register it needs, numbered in the physical frame, those only a
-    /// block that names them by reference still reads among them where the
-    /// scope made one.
+    /// Each register it needs and each that only a block may still read,
+    /// numbered in the physical frame, ascending.
     registers: Vec<(u16, Held)>,
-    /// Whether it made such a block.
+    /// Whether the code says that a block names its registers by reference.
     retains: bool,
 }
 
@@ -634,8 +634,6 @@ fn read_places<'left>(
     register_base: StackPosition,
     (installed, copy, point): (&'left Installed, &'left OptimizedMetadata, &Point),
 ) -> FrameRead<'left> {
-    let argument_count = installed.code.argument_count;
-    let frame = register_base.header(argument_count);
     let mut places = Places {
         register_base,
         raw_area: register_base.register(installed.layout.raw_start),
@@ -647,19 +645,16 @@ fn read_places<'left>(
         .map(|scope| {
             let inlined = copy.inlined_scope(scope.scope);
             let offset = inlined.map_or(0, |inlined| inlined.offset);
-            let mut registers: Vec<(u16, Held)> = Vec::with_capacity(scope.registers.len());
-            let mut read = |registers: &mut Vec<_>, listed: &[(u16, DescribedPlace)]| {
-                for (register, place) in listed {
-                    registers.push((offset + *register, places.read(mutator, *place)));
-                }
-            };
-            read(&mut registers, &scope.registers);
-            let retained = scope.retained.as_ref().filter(|retained| {
-                let slot = retained.noted.slot.position(frame, argument_count);
-                mutator.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
-            });
-            if let Some(retained) = retained {
-                read(&mut registers, &retained.registers);
+            let mut registers: Vec<(u16, Held)> = (scope.registers.iter())
+                .map(|(register, place)| (offset + *register, places.read(mutator, *place)))
+                .collect();
+            if !scope.shared.is_empty() {
+                let words = scope.shared.iter().map(|register| {
+                    let place = DescribedPlace::Tagged(FrameSlot(*register));
+                    (*register, places.read(mutator, place))
+                });
+                registers.extend(words);
+                registers.sort_unstable_by_key(|(register, _)| *register);
             }
             ScopeRead {
                 number: scope.scope,
@@ -670,7 +665,7 @@ fn read_places<'left>(
                 receiver: places.read(mutator, scope.receiver),
                 runs: scope.runs.map(|place| places.read(mutator, place)),
                 registers,
-                retains: scope.retains || retained.is_some(),
+                retains: scope.retains,
             }
         })
         .collect();
@@ -751,6 +746,8 @@ pub(super) fn set_apart(
             let of_scope = register - scope.offset;
             let word = match KeptOfScopes::found_for(&written, *register) {
                 Some(word) => word,
+                // One only a block may still read may be dropped.
+                None if let Held::Word(word) = held => *word,
                 None => {
                     let value = making.value(mutator, described, *held);
                     mutator.heap.machine_word_of(value)
@@ -770,6 +767,25 @@ pub(super) fn set_apart(
             }
         }
         (mutator.heap).keep_scope_apart(object, scope.code, &registers);
+    }
+    // Every block is made by now. The frame leaves the code at its callee's
+    // return, so that what it needs is what the interpreter's frames do.
+    let delivers = matches!(point.result, ResultKind::Tagged(_));
+    for (index, scope) in scopes.iter().enumerate() {
+        if making.retain.contains(&scope.number) {
+            let object = (making.objects.iter()).find(|(number, _)| *number == scope.number);
+            let (_, object) = object.expect("internal: each scope has its object by now");
+            let asked = if index > 0 || delivers {
+                Asked::InSend { retaining: true }
+            } else {
+                Asked::Before { retaining: true }
+            };
+            (mutator.heap).leave_scope_apart_to_blocks(
+                *object,
+                scope.code,
+                (scope.program_counter, asked),
+            );
+        }
     }
     let mut kept = kept.borrow_mut();
     kept.objects = (making.objects.iter())
@@ -1348,8 +1364,6 @@ fn write_headers(
         if let Some(Found::Word(closure)) = scope.runs.map(&found) {
             mutator.heap.set_walked_word(operand, closure);
         }
-        // The description says which word notes it, read before any was
-        // written.
         if scope.retains {
             mutator.heap.retain_registers(activation);
         }
@@ -1721,7 +1735,6 @@ pub(crate) fn machine_frame(
         index: _,
         described: _,
         layout,
-        notes_retained,
     } = installed;
     let kind = match (method, code.kind) {
         (Some(method), _) => MachineKind::method(method.selector),
@@ -1741,7 +1754,6 @@ pub(crate) fn machine_frame(
         addresses_own_slots: code.addresses_own_slots,
         reifies: *reifies,
         inlined: false,
-        notes_retained: *notes_retained,
         kept: layout.kept,
         caller: pushed_by(heap, caller),
     }
@@ -1783,7 +1795,6 @@ fn scope_frame(
         addresses_own_slots: scope.code.addresses_own_slots,
         reifies: false,
         inlined: true,
-        notes_retained: false,
         kept: HeaderWords::ALL,
         caller: pushed_by(heap, Some(caller)),
     }
@@ -2208,8 +2219,6 @@ fn rebuild_walked(
         ),
     };
     let trapped = exits && note_trap(mutator, installed, frame);
-    #[cfg(test)]
-    let slots = super::inlining_tests::words_of_optimized(mutator, installed, frame);
     let left = LeftFrame {
         frame,
         installed,
@@ -2224,12 +2233,7 @@ fn rebuild_walked(
     let inlined = inlined_depth(&point);
     #[cfg(test)]
     if exits {
-        super::inlining_tests::note_left_at_poll(
-            mutator,
-            (installed, address),
-            &copy,
-            (frame, slots),
-        );
+        super::inlining_tests::note_left_at_poll(mutator, (installed, address), &copy, frame);
     }
     // A refused push counts against the copy, as any exit inside one of its
     // scopes does.
@@ -2328,8 +2332,6 @@ pub(crate) fn materialize_at_entry(
         "internal: the entry frame an exit left has no record"
     );
     let trapped = note_trap(mutator, &installed, frame);
-    #[cfg(test)]
-    let slots = super::inlining_tests::words_of_optimized(mutator, &installed, frame);
     let inlined = inlined_depth(&point);
     let left = LeftFrame {
         frame,
@@ -2347,7 +2349,7 @@ pub(crate) fn materialize_at_entry(
         go_on_interpreted_where_the_copy_loops(mutator, (&installed, &copy), &point, frame);
     }
     #[cfg(test)]
-    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, (frame, slots));
+    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, frame);
     if inlined == 0 {
         return None;
     }

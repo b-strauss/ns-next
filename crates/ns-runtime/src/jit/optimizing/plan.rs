@@ -92,16 +92,16 @@ pub(crate) const BLOCK_ARGUMENT_BONUS: u32 = 35;
 /// DeltaBlue 5% slower at 4,000 and 12,000 (`docs/design/execution.md`,
 /// "What inlining moved").
 pub(crate) const COMPILE_LIMIT: u32 = 2_000;
-/// The most steps a compile lays out once more to keep a scope's variables in
-/// machine registers until a block shares them (`split`): every way past a
-/// making is a copy of what follows it, and ways of scopes inlined into one
-/// another multiply. It bounds the graph, and with it the machine code and the
+/// The most steps a compile lays out once more to keep its body's variables in
+/// machine registers until a block shares them (`split`): the way past a
+/// making is a copy of what follows it, and one more of the rest of each loop
+/// around it. It bounds the graph, and with it the machine code and the
 /// time and memory of every pass, to this many steps past what `COMPILE_LIMIT`
-/// lays out, and how many of them are looked at to decide, a scope: one that
+/// lays out, and how many of them are looked at to decide: a body that
 /// would pass it keeps such a variable in its own word from its entry on. What
 /// counts is what the layout adds, a step from its second copy on, so that a
-/// scope whose every way makes the block splits whatever is left. A limit of 0
-/// is no split at all, of such a scope neither.
+/// body whose every way makes the block splits whatever the limit. A limit of 0
+/// is no split at all, of such a body neither.
 pub(crate) const SPLIT_LIMIT: u32 = 2_000;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;
@@ -141,9 +141,9 @@ thread_local! {
     static SPLITS_UP_TO: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
-/// While it lives, every compile of this thread keeps the ways of its scopes
-/// apart up to the limit it was made with: none at 0, so that a scope notes a
-/// block it made as one over `SPLIT_LIMIT` does.
+/// While it lives, every compile of this thread keeps the ways of its body
+/// apart up to the limit it was made with: none at 0, as one over `SPLIT_LIMIT`
+/// has none.
 #[cfg(test)]
 pub(crate) struct SplitUpTo(Option<u32>);
 
@@ -4074,7 +4074,7 @@ mod tests {
         else {
             panic!("a closure");
         };
-        assert_eq!(copied, &vec![0], "the block copies twice:'s parameter");
+        assert_eq!(copied[..], [0], "the block copies twice:'s parameter");
         assert!(matches!(
             plan.blocks[&(twice, copying)],
             BlockPlan::Eliminated(_)

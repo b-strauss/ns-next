@@ -1395,14 +1395,17 @@ An activation may run while its registers lie apart from their positions on the
 stack, in a register array a row of the suspension table names, together with
 the word the frame object has when they do not. Such an activation runs as any
 other: its frame object answers it as running, and no suspension counts it. All
-its registers lie there, the dead word for each it needs no more, and what the
-stack holds at their positions is read for this activation by nothing and
-followed for it by no collection; an argument's word there is still its
-caller's. Every reader and writer of an activation's registers from outside its
-own code -- an outer access in either tier, a walk of the stack, the debugger --
-asks the array first. A frame of optimized code that stands is set apart whole:
-the registers of every scope it holds, each scope with a frame object, and a
-block or a `Float64` its code made no object of made once for all that hold it.
+its registers lie there, the dead word for each it needs no more and no block
+names, one a block names being the blocks'
+([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)),
+and what the stack holds at their positions is read for this activation by
+nothing and followed for it by no collection; an argument's word there is still
+its caller's. Every reader and writer of an activation's registers from outside
+its own code -- an outer access in either tier, a walk of the stack, the
+debugger -- asks the array first. A frame of optimized code that stands is set
+apart whole: the registers of every scope it holds, each scope with a frame
+object, and a block or a `Float64` its code made no object of made once for all
+that hold it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2663,36 +2666,38 @@ would push its activation -- by the exit, or for a frame an exit left standing
 by whoever has it written -- and nothing but a collection, a move of the
 objects, a compaction, the divorce of a frame that ends and a reader that asks
 the description looks into it before. The code itself writes none of them for
-that: the point's description names, for every register the frame still needs, a
-block that reads it by reference taken as made where the body can make one, the
-place that holds its value -- the slot the value has, the word its caller left
-an argument in, a constant, the register's own word where blocks share it
+that: the point's description names, for every register the frame still needs,
+the place that holds its value -- the slot the value has, the word its caller
+left an argument in, a constant, the register's own word where blocks share it
 (`vm.machine.registers-held-between-frame-nodes`), an eliminated block, or,
 where nothing ran since that may change a machine register, at a poll, a trap
 and a frame node whose instruction runs again, the machine or float register
-that holds it -- from which an exit writes the frame word. A register the
-description does not name is one the frame needs no more, in which the code may
-have stored nothing: whatever writes a frame at a point it describes drops every
-such register of the frame and its inlined scopes, but the arguments the body's
-own sender stored, so that no reader of a frame meets a word that is no value of
-it. At the code's entry the description names no register past the header, and
-an exit there fills them as a push does. Where the frame waits for a callee, the
-description names none from the callee's header on, not even while a debugger
-keeps every variable: in the interpreter's frame they are the callee's. It names
-an argument the frame reads again once the callee has returned, whose value is
-the word the callee has as that argument. A frame that is written is marked to
-retain its registers exactly where the interpreter would have marked it. The
-point says it, where the code of a scope that has made a block naming them is
-another than that of the same scope before it did; elsewhere the scope notes the
-block it eliminated in its flags word, by a store. The flags word of a frame
-whose own body may give it an object says it too, for the divorce. Whatever
-writes the header of a frame, or takes its registers as it ends, keeps the mark.
-Where the frame has no word of its own body's current class, which no
-instruction of its code reads then, that class is the receiver of a factory's
-frame, the class of the frame a block's closure captured, and else so many
-superclasses above its receiver's as the copy was compiled for; an install and a
-bulk forward have it kept in the frame's record before they change what it is
-found from.
+that holds it -- from which an exit writes the frame word. Where the body has
+made a block that names registers by reference, the description lists beside
+them each such register the frame needs no more, whose word may be a block's
+([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)).
+An eliminated block that is live has its home need what it names as well as what
+it copied. A register the description does not name is one the frame needs no
+more, in which the code may have stored nothing: whatever writes a frame at a
+point it describes drops every such register of the frame and its inlined
+scopes, but the arguments the body's own sender stored, so that no reader of a
+frame meets a word that is no value of it. At the code's entry the description
+names no register past the header, and an exit there fills them as a push does.
+Where the frame waits for a callee, the description names none from the callee's
+header on, not even while a debugger keeps every variable: in the interpreter's
+frame they are the callee's. It names an argument the frame reads again once the
+callee has returned, whose value is the word the callee has as that argument. A
+frame that is written is marked to retain its registers exactly where a block
+that names them exists or is made as the frame is written: the point says so, in
+the code past such a block's making, or by the block it describes. A block the
+code eliminated and needs no more marks nothing. The flags word of a frame whose
+own body may give it an object says it too, for the divorce. Whatever writes the
+header of a frame, or takes its registers as it ends, keeps the mark. Where the
+frame has no word of its own body's current class, which no instruction of its
+code reads then, that class is the receiver of a factory's frame, the class of
+the frame a block's closure captured, and else so many superclasses above its
+receiver's as the copy was compiled for; an install and a bulk forward have it
+kept in the frame's record before they change what it is found from.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2719,13 +2724,14 @@ every variable is kept (`runtime.memory.variable-lifetime`), every variable,
 since a block a debugger's evaluation makes names those of a body that makes
 none too --, in the code past the making of one that names registers or that a
 frame a block shares its registers with comes in at, and in all the code of a
-scope that is not split and may make a block or take in such a frame. A frame
+body that is not split and may make a block or take in such a frame. A frame
 node may run such a block, so the register lives in its own frame word: it is
 stored there where that code begins, every assignment stores it there at once, a
 `Float` for a `Float64`, a description names the word, and past a frame node or
-a merge the register is read from it again. Where the register holds a block that
-was eliminated, the word says nothing: the register is that block to the code and
-to the descriptions, until a making drops it or an instruction writes it.
+a merge the register is read from it again. Where the register holds a block
+that was eliminated, the word says nothing: the register is that block to the
+code and to the descriptions, until an instruction writes it or nothing needs it
+any more.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2862,11 +2868,11 @@ code runs it:
   code leaves at the instruction that makes it, and the exit writes the
   scope as an activation, over which it is made.
 
-Where such a block reads its home's registers by reference, the home's frame
-retains them from there on, a block nobody made included -- marked so, or in
-optimized code by the point it stands at, from which whatever writes the frame
-marks it --, and as machine code pops a reified frame so marked, its divorce
-keeps them for the frame object.
+Where such a block is made and reads its home's registers by reference, the
+home's frame retains them from there on -- marked so, or in optimized code by
+the point it stands at, from which whatever writes the frame marks it --, and as
+machine code pops a reified frame so marked, its divorce keeps them for the
+frame object. A block nobody made has its home retain nothing.
 
 Protects:
 [`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions),
@@ -2993,15 +2999,13 @@ the graph and allocation the code was emitted from rather than listed by hand:
 each activation between is the scope the head stands in -- its body, the copy's
 own being the one the copy was found through, instruction, register position,
 feedback base and delivering continuation -- none of the activations inlined is
-reified, each is marked to retain its registers exactly where the head entered
-lies on a way of its scope that has made a block naming them, or its scope's one
-way decides by its run whether it did, and one that is marked and has its object
-enters a way whose code finds those registers in their words, where no register
-a block of the body names holds a block the compile eliminated or a value one
-copies, so that a block made elsewhere writes no register the copy describes by
-a value instead of its word; one marked without an object, whose block other
-code eliminated and nothing can run, enters the way that keeps them in registers
-where the head has one; each scope's receiver, entered application and current
+reified, one an inlined scope takes is not marked to retain its registers, and
+the copy's own is marked exactly where the head entered lies on the way past the
+making of a block naming them, or its code has one way alone; one that is marked
+enters code that finds those registers in their words, where no register a block
+of the body names holds a block the compile eliminated or a value one copies, so
+that a block made elsewhere writes no register the copy describes by a value
+instead of its word; each scope's receiver, entered application and current
 class are those the copy was compiled for, the copy is the one the outermost
 frame's key names, or the uncustomized one where the body has no customized copy
 installed for any key, of the frame words bound to a value live at the head
@@ -3012,57 +3016,56 @@ running Newspeak -- which the entry decodes into the value unchecked, and every
 two bound to one value hold the same word, or two `Float`s of the same bits, and
 the room the copy's frame needs is there. A word only a block naming the frame's
 registers by reference may still read is held to nothing, since the frame may
-have dropped it, one that made a block since too: that a frame made a block does
-not say which, and what no block it can still make names is dropped before it
-makes the next. The code takes it at the head for no more than a word, a value
-of the register's own, and so leaves a dropped one dropped. What the code
-assumes is what every way into the head brings, never what a back edge knows of
-its own values. The copy's frame is laid out otherwise than the interpreter's
-and lies in its place, so the frame and those above it that the copy inlines are
-copied first, past the larger of the copy's frame and the one an exit writes,
-and the entry reads the copy alone: it brings each phi from its own register's
-word, in the kind the phi has, every other value live at the head from a word
-the frame kept or a constant, each stored into the slot the head takes it in --
-a `Float64` decoded there --, and the words the code finds by the interpreter's
-number each to its place, and goes to the head itself. The words copied are read
-by nothing afterwards, and nothing collects before. A head where a value the
-code reads on lies in no such word has no entry. A head whose scopes hold a
-block the compile eliminated, or run one, takes no such frame; a poll at a
-loop's head describes the looping scope at the head's own instruction, its first
-included -- which neither lowering makes a loop's head, but a body an image
-carries may -- since a backward jump to a scope's first instruction stands past
-the inlined scope's entry, which a poll describes at the sender's send. A frame
-that goes on interpreted tries the switch at its next backward jump into machine
-code, and one that leaves baseline code for a safepoint at a backward jump's
-poll at that jump. Any other frame going on in baseline code tries once its
-body's budget has run out, which the install of a copy has it do at once. An
-arming that a held-out frame took and that is made again (below) keeps the wait
-it replaced: its run-out, a frame switched or not, puts back what was left of
-it, less what was spent, and requests no optimization unless that wait ran out
-as well, so that it puts off the copy of no other key. Until that run-out
-nothing else that arms or parks the body's budget ends the arming, but changes
-the kept wait alone, unless a copy of the body is freed and none that runs it is
-left, or the body's machine code is freed, or a trap holds a frame of the body
-out of its copy, which ends an install's arming too, the budget back at the wait
-the arming replaced. But a frame a trap threw out of a copy, the one that
-trapped or a caller that ran the same copy, enters that copy at no loop's head,
-a loop of a body the copy inlined among them, before its own body's budget has
-run out of its own wait, whichever activation runs it out: until then it is as
-if the frame had no such copy, while another copy, one installed in that one's
-place included, takes it as it takes any frame. A body past the last budget row
-has no wait, and none of its frames is held out. The run-out of an arming is not
-that of the wait: such a frame that takes one at a backward jump neither
-switches on it nor leaves its code for it, and the arming stands again whenever
-the frame does not run the body's baseline code -- whichever way that stretch of
-machine code ended, by an exit or by the frame's return --, the wait beside it
-less what the frame spent, unless what ends any arming ended it. That a frame is
-held out is its activation's alone: it goes with it into a suspension and back,
-ends at its pop, holds for no activation pushed at its offset later, and is
-written into no image. A refused frame goes on in baseline code. Where there was
-no room, it tries again when its body's budget runs out. Where its own copy took
-a word for a kind, a constant or another word's value the frame does not hold
-there, or has no poll at the head, or none on a way of frames that share their
-registers as this one does, the refusal leads to a copy in that one's place
+have dropped it, or a collection that found no such block. The code takes it at
+the head for no more than a word, a value of the register's own, and so leaves a
+dropped one dropped. What the code assumes is what every way into the head
+brings, never what a back edge knows of its own values. The copy's frame is laid
+out otherwise than the interpreter's and lies in its place, so the frame and
+those above it that the copy inlines are copied first, past the larger of the
+copy's frame and the one an exit writes, and the entry reads the copy alone: it
+brings each phi from its own register's word, in the kind the phi has, every
+other value live at the head from a word the frame kept or a constant, each
+stored into the slot the head takes it in -- a `Float64` decoded there --, and
+the words the code finds by the interpreter's number each to its place, and goes
+to the head itself. The words copied are read by nothing afterwards, and nothing
+collects before. A head where a value the code reads on lies in no such word has
+no entry. A head whose scopes hold a block the compile eliminated, or run one,
+takes no such frame; a poll at a loop's head describes the looping scope at the
+head's own instruction, its first included -- which neither lowering makes a
+loop's head, but a body an image carries may -- since a backward jump to a
+scope's first instruction stands past the inlined scope's entry, which a poll
+describes at the sender's send. A frame that goes on interpreted tries the
+switch at its next backward jump into machine code, and one that leaves baseline
+code for a safepoint at a backward jump's poll at that jump. Any other frame
+going on in baseline code tries once its body's budget has run out, which the
+install of a copy has it do at once. An arming that a held-out frame took and
+that is made again (below) keeps the wait it replaced: its run-out, a frame
+switched or not, puts back what was left of it, less what was spent, and
+requests no optimization unless that wait ran out as well, so that it puts off
+the copy of no other key. Until that run-out nothing else that arms or parks the
+body's budget ends the arming, but changes the kept wait alone, unless a copy of
+the body is freed and none that runs it is left, or the body's machine code is
+freed, or a trap holds a frame of the body out of its copy, which ends an
+install's arming too, the budget back at the wait the arming replaced. But a
+frame a trap threw out of a copy, the one that trapped or a caller that ran the
+same copy, enters that copy at no loop's head, a loop of a body the copy inlined
+among them, before its own body's budget has run out of its own wait, whichever
+activation runs it out: until then it is as if the frame had no such copy, while
+another copy, one installed in that one's place included, takes it as it takes
+any frame. A body past the last budget row has no wait, and none of its frames
+is held out. The run-out of an arming is not that of the wait: such a frame that
+takes one at a backward jump neither switches on it nor leaves its code for it,
+and the arming stands again whenever the frame does not run the body's baseline
+code -- whichever way that stretch of machine code ended, by an exit or by the
+frame's return --, the wait beside it less what the frame spent, unless what
+ends any arming ended it. That a frame is held out is its activation's alone: it
+goes with it into a suspension and back, ends at its pop, holds for no
+activation pushed at its offset later, and is written into no image. A refused
+frame goes on in baseline code. Where there was no room, it tries again when its
+body's budget runs out. Where its own copy took a word for a kind, a constant or
+another word's value the frame does not hold there, or has no poll at the head,
+or none on a way of frames that share their registers as this one does, the
+refusal leads to a copy in that one's place
 ([`vm.machine.refusal-is-feedback`](#r-vm.machine.refusal-is-feedback)). But a
 frame reified among the activations a copy would inline, which none takes while
 it lives, is not sent to try, nor a reified frame no copy of its body's plan can
@@ -3101,20 +3104,17 @@ While a block that names a variable of a running scope by reference exists, that
 variable lies in one place every reader finds from the scope's frame object: its
 fixed slot, or the array of a frame that leaves its code. Optimized code holds
 its value in a register from one call to the next at most. Before the scope
-makes such a block, and past the making of one the compile eliminated, the
+makes such a block, and past the place of one the compile eliminated, the
 variable is a value like any other. Where the code past the making is another
 copy of the same steps, no way leads from it back into the code before the
 making while the scope's activation runs, a loop's next turn included, and every
-such variable is in its slot where that code begins. A register that held a
-block the compile eliminated, and that nothing before the making needed any
-more, holds a dropped variable's word from there on, whichever way led there:
-the code, what a point's description names and what an exit makes agree on it.
-An exit past the making of a block, for a `Float64` boxed on the way out among
-them, is described as past it: the register the making wrote holds the block.
-A scope whose steps past
-its makings are more than a compile may lay out once more has one copy, in which
-the variables a block it may make could name lie in their slots from the scope's
-entry on.
+such variable is in its slot where that code begins. An exit past the making of
+a block, for a `Float64` boxed on the way out among them, is described as past
+it: the register the making wrote holds the block. A body whose steps past its
+makings are more than a compile may lay out once more has one copy, in which the
+variables a block it may make could name lie in their slots from the entry on.
+Only the body a copy is of makes such a block in its code: at an inlined scope's
+making the frame leaves the copy.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -3127,26 +3127,25 @@ or because the copy has no poll at the head, or none for a frame that shares its
 registers as this one does, is recorded for the copy's key and the head: each
 register that failed with what it held, one the code holds to the word of
 another that failed among them, that the head was reached, and whether the frame
-retains its registers for a block other code eliminated or for one that was
-made. A record only climbs: from nothing to a `SmallInteger`, a Boolean or a
-`Float`, where every refused frame brought one, and from there to any value; and
-from a frame that retains nothing to one whose block was eliminated and to one
-whose block was made. The compiles for that key read it, and no other compile,
-and read it as layout alone: at the head and at every loop around it each
-recorded register is a value of its own, of the kind recorded at most, or is
-read from the frame's word, no site on the way to a head that was reached is
-taken for one that never ran, and a head that a frame retaining its registers
-came to has a way for it, though no block the code makes leads there. The
-compile that reads it takes the place of the copy that refused, once the body
-has run four times as long as the copy waited for, and a loop's head asks for at
-most two a key, the second after four times the first one's wait; a head no
-compile has helped, or whose compile was refused, asks for none. None raises the
-copy's version, and a key that refused no frame is compiled as if nothing were
-recorded. The old copy serves every frame until the new one is installed, and
-every way into it then enters the new one; a frame that stands in the old copy
-goes on there, and its code is kept as long as one does. A refusal by the copy
-of a caller that inlines the loop is not recorded and compiles that caller no
-second time: the frame's body gets a copy of its own.
+retains its registers for a block. A record only climbs: from nothing to a
+`SmallInteger`, a Boolean or a `Float`, where every refused frame brought one,
+and from there to any value; and from a frame that retains nothing to one that
+does. The compiles for that key read it, and no other compile, and read it as
+layout alone: at the head and at every loop around it each recorded register is
+a value of its own, of the kind recorded at most, or is read from the frame's
+word, no site on the way to a head that was reached is taken for one that never
+ran, and a head that a frame retaining its registers came to has a way for it,
+though no block the code makes leads there. The compile that reads it takes the
+place of the copy that refused, once the body has run four times as long as the
+copy waited for, and a loop's head asks for at most two a key, the second after
+four times the first one's wait; a head no compile has helped, or whose compile
+was refused, asks for none. None raises the copy's version, and a key that
+refused no frame is compiled as if nothing were recorded. The old copy serves
+every frame until the new one is installed, and every way into it then enters
+the new one; a frame that stands in the old copy goes on there, and its code is
+kept as long as one does. A refusal by the copy of a caller that inlines the
+loop is not recorded and compiles that caller no second time: the frame's body
+gets a copy of its own.
 
 Protects:
 [`semantics.send.ordinary`](language/semantics.md#r-semantics.send.ordinary),
@@ -3762,20 +3761,20 @@ not served under the frames either, but at the safepoint after that exit.
 
 The collection reads and rewrites, of each frame, exactly the words that the
 code at its return address, or at the stop, needs: those the description of
-optimized code names, a register only a block reads by reference where the frame
-made such a block, and in baseline code every register the frame needs at its
-program counter, its receiver, its class and the object and closure its code
-reads, in optimized code the word every tagged value lies in that its code goes
-on with ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), and at the stop
-itself every machine register that holds such a value; while every variable is
-kept for a debugger, in baseline code every register but one a callee left
-something in. A word no frame of the stretch needs names no object that anything
-reads afterwards: a build with debug assertions writes a word there that names
-none. The word of a register that stands for a block the code never made is such
-a word: the description names the block. Every body a frame stands in, the
-stopped one and unlinked ones included, is kept through the safepoint, and what
-its frames name by number -- code ids, bases of feedback, guards and levels --
-is not reclaimed. Below the stretch's entry frame the trace goes on with the
+optimized code names, for all but a marking those it lists for the blocks
+besides, and in baseline code every register the frame needs at its program
+counter, its receiver, its class and the object and closure its code reads, in
+optimized code the word every tagged value lies in that its code goes on with
+([`vm.machine.raw-area`](#r-vm.machine.raw-area)), and at the stop itself every
+machine register that holds such a value; while every variable is kept for a
+debugger, in baseline code every register but one a callee left something in. A
+word no frame of the stretch needs names no object that anything reads
+afterwards: a build with debug assertions writes a word there that names none.
+The word of a register that stands for a block the code never made is such a
+word: the description names the block. Every body a frame stands in, the stopped
+one and unlinked ones included, is kept through the safepoint, and what its
+frames name by number -- code ids, bases of feedback, guards and levels -- is
+not reclaimed. Below the stretch's entry frame the trace goes on with the
 interpreter's frames, and where others stand below one of those, with them.
 
 Where a frame has a record ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)),

@@ -1430,9 +1430,8 @@ impl MacroAssembler {
         self.load_frame_slot(target, slot, register);
     }
 
-    /// `load_entering_register` of a word that may be dead -- one only a block
-    /// may still read (`optimizing::metadata::HeadSource::MayBeDropped`) -- or that
-    /// is no value. Keeps the flags and every scratch register.
+    /// `load_entering_register` of a word that is no value: a guard
+    /// or a level (`optimizing::metadata::head_scope_words`). Keeps the flags and every scratch register.
     pub(crate) fn load_entering_word(&mut self, target: Register, register: u16) {
         let slot = self.entering_slot(register);
         self.assembler.load(Width::Word64, target, slot);
@@ -1447,9 +1446,7 @@ impl MacroAssembler {
     }
 
     /// `target :=` the frame word of the physical frame's register
-    /// `physical`, which may be dead -- a loop's head reads one only a block
-    /// may still read (`optimizing::metadata::HeadSource::MayBeDropped`) -- or
-    /// which is read while the idiom scratch register, which the check of
+    /// `physical`, which is read while the idiom scratch register, which the check of
     /// `load_physical_register` computes in, holds the value a cycle of moves
     /// saved. Keeps the flags and every scratch register.
     pub(crate) fn load_physical_unchecked_word(&mut self, target: Register, physical: u16) {

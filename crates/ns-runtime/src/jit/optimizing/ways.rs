@@ -2,14 +2,14 @@
 //! (`docs/design/execution.md`, "The graph splits where a block shares its
 //! variables").
 //!
-//! The program counter alone does not say it. A graph that keeps the ways of a
-//! scope apart comes by one instruction more than once: on one way a register
-//! still holds a block the compile eliminated, on another the making of a second
-//! block has dropped it; on one a block may still read a variable, on another
-//! none was made. So the tables that go by the instruction (`ByCounter`) are
-//! nobody's but this module's, and a frame is asked instead, which knows its way
-//! and every scope it stands in (`FrameAt`). The builder binds by it, the
-//! liveness keeps by it, the descriptions name by it and the replay checks by it.
+//! The program counter alone does not say it. A frame inlined into others keeps
+//! what they need, an eliminated block keeps what it copied and what it names,
+//! and a graph that keeps the ways of the body apart comes by one instruction
+//! more than once, on one way with registers a block shares, on another with
+//! none. So the tables that go by the instruction (`ByCounter`) are nobody's but
+//! this module's, and a frame is asked instead, which knows its way and every
+//! scope it stands in (`FrameAt`). The builder binds by it, the liveness keeps
+//! by it, the descriptions name by it and the replay checks by it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -18,138 +18,56 @@ use std::sync::Arc;
 use crate::bytecode::InlinedLifetime;
 use crate::bytecode::leftovers::{self, SortedRanges};
 
-use super::graph::{GraphScope, Split};
+use super::graph::GraphScope;
 use super::places::StandingPlace;
 use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::{DeadSets, Snapshot};
 
-/// Which blocks naming its registers by reference a scope's activation has
-/// made on the way to a block of the graph, for a scope whose ways the graph
-/// keeps apart (`docs/design/execution.md`, "The graph splits where a block
-/// shares its variables"). It only rises while the activation runs.
+/// Whether the body's own frame shares registers with a block that names them by
+/// reference (`docs/design/execution.md`, "The graph splits where a block shares
+/// its variables"). It only rises while the activation runs, and only a block
+/// that is made raises it: one the compile eliminated is read and written by the
+/// code alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) enum SharingState {
-    /// None: no register is anyone's but the code's.
+    /// With none: no register is anyone's but the code's.
     #[default]
     Free,
-    /// One the compile eliminated: the activation keeps what such a block
-    /// names, and nobody but the code reads or writes it.
-    Noted,
-    /// One that was made: the registers blocks share lie in their own words.
+    /// With one that was made: the registers blocks name lie in their own words.
     Open,
 }
 
-/// What the way to a block of the graph says of the frame there: the state of
-/// each scope whose ways the graph keeps apart, of those the block stands in,
-/// outermost first; and which registers it dropped an eliminated block in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub(crate) struct SharingWay {
-    pub(crate) states: Vec<(ScopeId, SharingState)>,
-    /// The physical registers, ascending, whose variable a making on some way
-    /// to the block found needed no more, and that nothing has written since:
-    /// they hold the word of a dropped one, whatever the plan found in them
-    /// (`FrameAt::block_in`, `Flat::find_dropped`).
-    dropped: Vec<u16>,
-}
+/// What the way to a block of the graph says of the body's own frame: its state,
+/// or, where the graph does not keep the ways apart, nothing. No other scope has
+/// one, since the code makes no block of an inlined scope that names its
+/// registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct SharingWay(pub(crate) Option<SharingState>);
 
 impl SharingWay {
-    /// The state of `scope` on the way; `None` for one whose ways are not kept
-    /// apart.
-    pub(crate) fn state_of(&self, scope: ScopeId) -> Option<SharingState> {
-        (self.states.iter())
-            .find(|(id, _)| *id == scope)
-            .map(|(_, state)| *state)
-    }
-
-    /// The way on which each scope is in the state `states` says, nothing dropped.
-    pub(crate) fn in_states(states: Vec<(ScopeId, SharingState)>) -> SharingWay {
-        SharingWay {
-            states,
-            dropped: Vec::new(),
-        }
-    }
-
-    /// The way that dropped `dropped`, ascending, and is otherwise this one.
-    pub(crate) fn having_dropped(&self, dropped: Vec<u16>) -> SharingWay {
-        SharingWay {
-            states: self.states.clone(),
-            dropped,
-        }
-    }
-
-    /// The physical registers the way dropped an eliminated block in, ascending.
-    pub(crate) fn dropped(&self) -> &[u16] {
-        &self.dropped
-    }
-
-    /// Whether `scope`, one of `scopes`, retains its registers on the way.
-    /// `retaining` is `Graph::retaining`.
-    pub(crate) fn retention(
-        &self,
-        (scopes, retaining): (&[GraphScope], bool),
-        scope: ScopeId,
-    ) -> Retention {
-        match self.state_of(scope) {
-            Some(SharingState::Free) => Retention::None,
-            Some(state) => Retention::Made(state),
-            None if run_decides_retention((scopes, retaining), scope) => Retention::ByRun,
-            None => Retention::None,
-        }
-    }
-
     /// The registers of `shared` that lie in their own words on the way: all of
-    /// them, but none where the body's own scope has made no block that names
-    /// one.
-    pub(crate) fn shared_of<'shared>(
-        &self,
-        shared: &'shared SortedRanges,
-    ) -> &'shared SortedRanges {
+    /// them, but none where the body has made no block that names one.
+    pub(crate) fn shared_of(self, shared: &SortedRanges) -> &SortedRanges {
         static NONE: SortedRanges = SortedRanges::none();
-        match self.state_of(ScopeId::ROOT) {
-            Some(SharingState::Free | SharingState::Noted) => &NONE,
+        match self.0 {
+            Some(SharingState::Free) => &NONE,
             Some(SharingState::Open) | None => shared,
         }
     }
-}
 
-/// A way of a graph, by its number in `Graph::ways`: 0 the one that keeps no
-/// scope apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub(crate) struct WayId(pub(crate) u32);
-
-/// Whether the activation of a scope retains its registers for a block that
-/// names them by reference, as the code knows it at a block of the graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Retention {
-    /// It made none.
-    None,
-    /// The run decides it, and a word of the frame says it
-    /// (`Node::NoteRetained`, `closures::make_closure`).
-    ByRun,
-    /// It made one, as the block's way says.
-    Made(SharingState),
-}
-
-impl Retention {
-    /// Whether code in which a scope retains its registers as `self` says goes
-    /// on right in an activation that shares its own as `sharing` says: a
-    /// description names what a block may still read where it retains them alone,
-    /// and an activation without one would keep more than it has to.
+    /// Whether code on this way goes on right in an activation of `scope` that
+    /// shares its registers as `sharing` says: one that shares none may go on in
+    /// code that does, since what it has in them lies in their words all the
+    /// same, but where the ways are kept apart it has a way of its own; and one
+    /// that shares its own goes on in no code that keeps them in registers.
+    /// `shares` is whether the graph's code shares any (`Graph::shared`).
     #[cfg(ns_jit)]
-    pub(crate) fn takes(self, sharing: SharingState) -> bool {
-        match self {
-            Retention::None => sharing == SharingState::Free,
-            Retention::ByRun => true,
-            Retention::Made(most) => sharing != SharingState::Free && sharing <= most,
-        }
-    }
-
-    /// Whether `self` is the way of exactly such an activation.
-    #[cfg(ns_jit)]
-    pub(crate) fn is_of(self, sharing: SharingState) -> bool {
-        match self {
-            Retention::Made(most) => sharing == most,
-            Retention::None | Retention::ByRun => self.takes(sharing),
+    pub(crate) fn takes(self, scope: ScopeId, sharing: SharingState, shares: bool) -> bool {
+        match (self.0, sharing) {
+            _ if scope != ScopeId::ROOT => sharing == SharingState::Free,
+            (Some(state), _) => state == sharing,
+            (None, SharingState::Free) => true,
+            (None, SharingState::Open) => shares,
         }
     }
 }
@@ -165,13 +83,10 @@ pub(crate) type EliminatedBefore = Vec<Vec<(u16, EliminatedId)>>;
 pub(crate) struct ByCounter {
     /// Those its frame needs no more, in its own numbering (`Snapshot::dead`).
     dead: Arc<DeadSets>,
-    /// Those the collector's pre-pass may drop in it (`Snapshot::nilled`).
-    nilled: Option<Arc<DeadSets>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`Snapshot::inlined_lifetimes`).
     inlined_lifetimes: Box<[InlinedLifetime]>,
-    /// Those the plan found an eliminated block in, on every way that did not
-    /// drop it since.
+    /// Those the plan found an eliminated block in.
     eliminated_before: EliminatedBefore,
 }
 
@@ -179,7 +94,6 @@ impl ByCounter {
     pub(crate) fn of_body(snapshot: &Snapshot, eliminated_before: EliminatedBefore) -> ByCounter {
         ByCounter {
             dead: Arc::clone(&snapshot.dead),
-            nilled: snapshot.nilled.clone(),
             inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
             eliminated_before,
         }
@@ -191,15 +105,15 @@ impl ByCounter {
         (self.eliminated_before.iter().flatten()).map(|(register, _)| *register)
     }
 
+    /// The registers of the inlined blocks whose stretches have ended at
+    /// `program_counter`.
+    fn ended(&self, program_counter: u32) -> Vec<Range<u16>> {
+        leftovers::with_ended_temporaries(Vec::new(), &self.inlined_lifetimes, program_counter)
+    }
+
     /// How many stretches the body's inlined blocks' registers have.
     pub(crate) fn stretch_count(&self) -> u64 {
         self.inlined_lifetimes.len() as u64
-    }
-
-    /// Whether a frame of the body needs more registers once it made a block
-    /// that names them by reference.
-    pub(crate) fn keeps_more_for_blocks(&self) -> bool {
-        self.nilled.is_some()
     }
 
     /// Has `register` hold `block` before the instruction at `program_counter`.
@@ -209,21 +123,6 @@ impl ByCounter {
     }
 }
 
-/// Whether the run of the code decides whether a frame of `scope` retains its
-/// registers: where the scope notes a block the compile eliminated, and in the
-/// body's own scope, where a `MakeClosure` the code runs makes one that names
-/// registers (`retaining`, `Graph::retaining`). In any other scope a
-/// `MakeClosure` leaves the copy; a frame marked elsewhere is refused at a loop's
-/// head (`jit::switch_refusal`).
-pub(crate) fn run_decides_retention(
-    (scopes, retaining): (&[GraphScope], bool),
-    scope: ScopeId,
-) -> bool {
-    let scope_of = &scopes[scope.0 as usize];
-    scope_of.notes_retained()
-        || retaining && scope == ScopeId::ROOT && scope_of.split != Split::Ways
-}
-
 /// A frame of a graph where it stands: on its way, at an instruction of a scope,
 /// each scope it is inlined into in the send it is inlined at. What each register
 /// holds there is asked of it. One of a graph that knows no scope answers that
@@ -231,21 +130,17 @@ pub(crate) fn run_decides_retention(
 #[derive(Clone, Copy)]
 pub(crate) struct FrameAt<'graph> {
     scopes: &'graph [GraphScope],
-    /// `Graph::retaining`.
-    retaining: bool,
-    way: &'graph SharingWay,
     place: StandingPlace,
     standing: Standing,
 }
 
-/// A scope a frame stands in, with the frame's way: `FrameAt::outward`.
+/// A scope a frame stands in: `FrameAt::outward`.
 #[derive(Clone, Copy)]
 pub(crate) struct StandsIn<'graph> {
     pub(crate) scope: ScopeId,
     pub(crate) owner: &'graph GraphScope,
     pub(crate) program_counter: u32,
     standing: Standing,
-    way: &'graph SharingWay,
 }
 
 impl<'graph> StandsIn<'graph> {
@@ -254,10 +149,7 @@ impl<'graph> StandsIn<'graph> {
     fn blocks(self) -> impl Iterator<Item = (u16, EliminatedId)> + 'graph {
         let tables = &self.owner.by_counter;
         let planned = tables.eliminated_before.get(self.program_counter as usize);
-        (planned.into_iter().flatten().copied()).filter(move |(register, _)| {
-            let physical = self.owner.offset.saturating_add(*register);
-            self.way.dropped.binary_search(&physical).is_err()
-        })
+        planned.into_iter().flatten().copied()
     }
 
     /// The eliminated block the scope's `register` holds there, if it holds one.
@@ -269,18 +161,14 @@ impl<'graph> StandsIn<'graph> {
 }
 
 impl<'graph> FrameAt<'graph> {
-    /// The frame of `scopes`, `retaining` being `Graph::retaining`, that stands at
-    /// `place`, whose way is one of `ways`.
+    /// The frame of `scopes` that stands at `place`.
     pub(crate) fn new(
-        (scopes, retaining): (&'graph [GraphScope], bool),
-        ways: &'graph [SharingWay],
+        scopes: &'graph [GraphScope],
         place: StandingPlace,
         standing: Standing,
     ) -> FrameAt<'graph> {
         FrameAt {
             scopes,
-            retaining,
-            way: &ways[place.way().0 as usize],
             place,
             standing,
         }
@@ -294,7 +182,6 @@ impl<'graph> FrameAt<'graph> {
                 owner,
                 program_counter,
                 standing,
-                way: self.way,
             })
         };
         let innermost = there(
@@ -316,20 +203,8 @@ impl<'graph> FrameAt<'graph> {
         within.block_in(register - within.owner.offset)
     }
 
-    /// Whether the activation of `scope` retains its registers there.
-    fn retention(self, scope: ScopeId) -> Retention {
-        self.way.retention((self.scopes, self.retaining), scope)
-    }
-
-    /// The physical registers whose words hold nothing of a value any more for
-    /// optimized code that goes on from there: those dead and those of the
-    /// inlined blocks whose stretches have ended (`Asked::Lost`).
-    pub(crate) fn lost(self) -> SortedRanges {
-        self.registers(Asked::Lost)
-    }
-
-    /// The physical registers whose words the collector's pre-pass may drop:
-    /// those nothing needs any more, the scope's own, and every register past the
+    /// The physical registers the frame needs no more there: those no
+    /// instruction needs any more, the scope's own, and every register past the
     /// highest it names, where no frame lies -- what a callee inlined there left,
     /// past the sender's own; for each scope it is inlined into, that scope's own
     /// in the send it is inlined at, among the registers below the slots the send
@@ -338,40 +213,17 @@ impl<'graph> FrameAt<'graph> {
     ///
     /// An argument of an inlined scope is its sender's slot, one word, and so
     /// dead only where neither needs it. A register whose value a live
-    /// eliminated block copied is not dead, whatever its home's instructions
-    /// still read: the exit makes the closure from it, and a block that runs
-    /// keeps every value it captured (`r[runtime.memory.variable-lifetime]`).
-    pub(crate) fn nilled(self) -> SortedRanges {
-        self.registers(Asked::Nilled)
-    }
-
-    /// The physical registers the frame needs no more where, of its scopes whose
-    /// run decides it, `retaining` alone made a block naming its registers by
-    /// reference, or none did (`Asked::Unneeded`).
-    pub(crate) fn unneeded(self, retaining: Option<ScopeId>) -> SortedRanges {
-        let retains =
-            |id| retaining == Some(id) || matches!(self.retention(id), Retention::Made(_));
-        self.registers(Asked::Unneeded { retains: &retains })
-    }
-
-    /// The physical registers no description names there: those the frame needs
-    /// no more whichever of its scopes made a block naming registers by
-    /// reference, where the run of the code decides it, and with those that did
-    /// where the way does. The builder, the liveness and the descriptions ask
-    /// this one function, so that a register has a value wherever a description
-    /// names it, and a value lives no longer than something names or reads it
-    /// (`r[runtime.memory.variable-lifetime]`).
-    pub(crate) fn unnamed(self) -> SortedRanges {
-        let mut unnamed = self.unneeded(None);
-        for each in self.outward() {
-            if self.retention(each.scope) == Retention::ByRun {
-                unnamed = unnamed.within(&self.unneeded(Some(each.scope)));
-            }
-        }
-        unnamed
-    }
-
-    fn registers(self, asked: Asked<'_>) -> SortedRanges {
+    /// eliminated block copied, or that it names, is not dead, whatever its
+    /// home's instructions still read: the exit makes the closure from it, and a
+    /// block that runs keeps every value it captured
+    /// (`r[runtime.memory.variable-lifetime]`). What a block that was made names
+    /// is the block's (`FrameAt::shared`).
+    ///
+    /// The builder, the liveness, the collector's pre-pass and the descriptions
+    /// ask this one function, so that a register has a value wherever a
+    /// description names it, and a value lives no longer than something names or
+    /// reads it.
+    pub(crate) fn unneeded(self) -> SortedRanges {
         let chain: Vec<StandsIn<'_>> = self.outward().collect();
         if chain.is_empty() {
             return SortedRanges::default();
@@ -380,7 +232,7 @@ impl<'graph> FrameAt<'graph> {
         // each may hold another in a register it copied.
         let mut live: Vec<EliminatedId> = Vec::new();
         loop {
-            let mut found = chain_registers_at(&chain, asked, &live);
+            let mut found = chain_registers_at(&chain, &live);
             let known = live.len();
             for (each, dead) in chain.iter().zip(found.each()) {
                 let held = (each.blocks())
@@ -412,6 +264,24 @@ impl<'graph> FrameAt<'graph> {
             return SortedRanges::from_ranges(registers);
         }
     }
+
+    /// Of `shared`, the registers blocks share with the code (`Graph::shared`),
+    /// those that only a block the frame made may still read there: the frame
+    /// needs them no more itself (`unneeded` is what `FrameAt::unneeded`
+    /// answered), and no stretch of an inlined block's temporary has ended in
+    /// one. Whether such a block is left is not known to the code, and so a
+    /// description lists them apart from what the frame needs
+    /// (`r[vm.heap.shared-registers-traced-through-closures]`).
+    pub(crate) fn shared(self, shared: &SortedRanges, unneeded: &SortedRanges) -> SortedRanges {
+        let named = self.place.way().shared_of(shared);
+        let root = self.outward().last().filter(|_| !named.is_empty());
+        let Some(root) = root else {
+            return SortedRanges::default();
+        };
+        let ended = root.owner.by_counter.ended(root.program_counter);
+        let unneeded = named.within(unneeded);
+        SortedRanges::from_ranges(leftovers::ranges_beside(&unneeded, ended))
+    }
 }
 
 /// How a frame stands at an instruction.
@@ -421,31 +291,6 @@ pub(crate) enum Standing {
     Before,
     /// The callee of the instruction runs and will deliver to it.
     InSend,
-}
-
-/// Which registers `FrameAt::registers` answers.
-#[derive(Clone, Copy)]
-enum Asked<'asked> {
-    /// Those of `ByCounter::dead`, and the registers of the inlined blocks
-    /// whose stretches have ended, which `dead` leaves out since a stretch
-    /// does not follow control flow
-    /// (`r[vm.compiler.inlined-temporaries-fresh]`). A frame word `Nilled`
-    /// holds beside these is one only a block reading the frame by reference
-    /// may still read: the pre-pass keeps it where the frame made such a
-    /// block, and where it drops it, nobody reads the word.
-    Lost,
-    /// Those the collector's pre-pass may drop, and so no fewer: in a frame
-    /// that made no block naming its registers by reference, all it needs
-    /// no more in that form, and the registers of the inlined blocks whose
-    /// stretches have ended.
-    Nilled,
-    /// Those a frame needs no more where the scopes `retains` says, and no
-    /// other, made a block naming its registers by reference, whichever
-    /// blocks the compile eliminated: what a description lists the rest of,
-    /// those a scope needs only if its run made one apart from every scope's.
-    Unneeded {
-        retains: &'asked dyn Fn(ScopeId) -> bool,
-    },
 }
 
 /// What `chain_registers_at` found, in one allocation, since a compile asks
@@ -477,15 +322,11 @@ impl ChainRegisters {
     }
 }
 
-/// Each scope of `chain`'s own registers `asked` asks for, in the physical
+/// Each scope of `chain`'s own registers it needs no more, in the physical
 /// numbering, the eliminated blocks of `live` being live: its arguments
 /// among them only where its sender needs them no more either. A scope's
 /// are ascending and disjoint.
-fn chain_registers_at(
-    chain: &[StandsIn<'_>],
-    asked: Asked<'_>,
-    live: &[EliminatedId],
-) -> ChainRegisters {
+fn chain_registers_at(chain: &[StandsIn<'_>], live: &[EliminatedId]) -> ChainRegisters {
     let mut found = ChainRegisters {
         ranges: Vec::with_capacity(16),
         starts: Vec::with_capacity(chain.len()),
@@ -494,17 +335,21 @@ fn chain_registers_at(
     for each in chain.iter().rev() {
         let (owner, program_counter) = (each.owner, each.program_counter);
         let tables = &owner.by_counter;
-        let made = owner.makes.iter().filter(|made| live.contains(&made.block));
-        let retains = made.clone().any(|made| made.retains);
-        let sets = match (asked, &tables.nilled) {
-            (Asked::Nilled, Some(nilled)) if !retains => nilled,
-            (Asked::Unneeded { retains }, Some(nilled)) if !retains(each.scope) => nilled,
-            _ => &tables.dead,
-        };
         let mut own = Cow::Borrowed(match each.standing {
-            Standing::Before => sets.before(program_counter),
-            Standing::InSend => sets.in_send(program_counter),
+            Standing::Before => tables.dead.before(program_counter),
+            Standing::InSend => tables.dead.in_send(program_counter),
         });
+        let made = || owner.makes.iter().filter(|made| live.contains(&made.block));
+        let named: Vec<Range<u16>> = (made().flat_map(|made| made.named.iter()))
+            .cloned()
+            .collect();
+        if !named.is_empty() {
+            let named = SortedRanges::from_ranges(named);
+            own = Cow::Owned(leftovers::ranges_beside(&own, named.iter().cloned()));
+        }
+        // A stretch that has ended takes its register from a block that names
+        // it, as it does in the interpreter's frame, though not the value a
+        // block copied.
         if !tables.inlined_lifetimes.is_empty() {
             own = Cow::Owned(leftovers::with_ended_temporaries(
                 own.into_owned(),
@@ -512,7 +357,9 @@ fn chain_registers_at(
                 program_counter,
             ));
         }
-        let mut kept: Vec<u16> = made.flat_map(|made| made.copied.iter().copied()).collect();
+        let mut kept: Vec<u16> = made()
+            .flat_map(|made| made.copied.iter().copied())
+            .collect();
         if !kept.is_empty() {
             kept.sort_unstable();
             own = Cow::Owned(leftovers::ranges_without(&own, &kept));
@@ -563,7 +410,7 @@ mod tests {
     fn a_callee_s_dead_arguments_are_joined_within_what_both_hold() {
         use std::sync::Arc;
 
-        use super::{Asked, ByCounter, SharingWay, Standing, StandsIn, chain_registers_at};
+        use super::{ByCounter, Standing, StandsIn, chain_registers_at};
         use crate::jit::optimizing::graph::{GraphScope, ScopeId};
         use crate::jit::optimizing::snapshot::DeadSets;
 
@@ -591,20 +438,17 @@ mod tests {
                 striped(half).collect(),
             ),
         ];
-        let way = SharingWay::default();
         let stands_in = |scope: ScopeId, standing| StandsIn {
             scope,
             owner: &scopes[scope.0 as usize],
             program_counter: 0,
             standing,
-            way: &way,
         };
         let found = chain_registers_at(
             &[
                 stands_in(ScopeId(1), Standing::Before),
                 stands_in(ScopeId::ROOT, Standing::InSend),
             ],
-            Asked::Lost,
             &[],
         );
         let shared: Vec<_> = striped(REGISTERS)

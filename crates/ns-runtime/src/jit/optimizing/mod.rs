@@ -149,10 +149,10 @@ pub(crate) fn compile_tree_explained(
 pub(crate) struct PlanDecisions {
     pub(crate) inlined: Vec<(crate::heap::CodeId, u32, crate::heap::CodeId)>,
     pub(crate) declined: Vec<plan::Declined>,
-    /// The body of each scope that makes a block naming its registers, or that
-    /// a frame sharing them arrives in, and whether the graph keeps the scope's
-    /// ways apart (`split`), not where that would be over the limit.
-    pub(crate) splits: Vec<(crate::heap::CodeId, bool)>,
+    /// Where the body makes a block naming its registers, or a frame sharing
+    /// them arrives: whether the graph keeps its ways apart (`split`), not where
+    /// that would be over the limit.
+    pub(crate) split: Option<bool>,
     /// The scopes the code lays out, in the order of the plan's scopes,
     /// numbered from 0 without a gap.
     pub(crate) scopes: Vec<PlannedScope>,
@@ -320,10 +320,11 @@ fn compile_planned(
             })
             .collect(),
         declined,
-        splits: (graph.scopes.iter().zip(&laid_out))
-            .filter(|(scope, laid_out)| **laid_out && scope.split != graph::Split::Never)
-            .map(|(scope, _)| (scope.code_id, scope.split == graph::Split::Ways))
-            .collect(),
+        split: match graph.split {
+            graph::Split::Never => None,
+            graph::Split::Ways => Some(true),
+            graph::Split::OverLimit => Some(false),
+        },
         scopes: laid_out_planned,
         arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
@@ -435,7 +436,7 @@ fn compile_planned(
                 .descriptions
                 .tagged_slots(stand.point, description::Way::Again)
                 .expect("internal: an exit's point is described");
-            let mut listed: Vec<u16> = described.always.slots().map(|slot| slot.0).collect();
+            let mut listed: Vec<u16> = described.needed.slots().map(|slot| slot.0).collect();
             listed.sort_unstable();
             let words = values
                 .words
@@ -486,7 +487,6 @@ fn compile_planned(
         instructions_end,
         reifies: graph.reifying,
         takes_kept_blocks: graph.takes_kept_blocks,
-        notes_retained: (graph.scopes.first()).is_some_and(graph::GraphScope::notes_retained),
         metadata,
         descriptions,
         sites,
@@ -506,7 +506,6 @@ fn compile_planned(
             .collect(),
         deepest_chain: plan.deepest_chain,
         layout,
-        #[cfg(debug_assertions)]
         shared: graph.shared.clone(),
         relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated),
         eliminated,
@@ -813,7 +812,7 @@ pub(crate) fn test_snapshot_within(
 /// The snapshot of `code`, no site of which has run.
 #[cfg(test)]
 pub(crate) fn test_snapshot_of(code: &crate::bytecode::CompiledCode) -> snapshot::Snapshot {
-    let (dead, nilled) = snapshot::dead_sets_of(
+    let dead = snapshot::dead_sets_of(
         code,
         false,
         &crate::bytecode::leftovers::KeptSets::default(),
@@ -832,7 +831,6 @@ pub(crate) fn test_snapshot_of(code: &crate::bytecode::CompiledCode) -> snapshot
             })
             .collect(),
         dead,
-        nilled,
         #[cfg(ns_jit)]
         evidence: snapshot::evidence_of(code, false),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
@@ -985,6 +983,7 @@ pub(crate) fn test_tree(
 ) -> tree::SnapshotTree {
     tree::SnapshotTree {
         root_named: tree::named_of_snapshot(&root),
+        keeps_every_variable: false,
         root,
         sites: sites
             .into_iter()
@@ -1659,31 +1658,6 @@ mod tests {
         }
     }
 
-    /// A `Float` that two registers keep for blocks alone, one of them a slot of
-    /// two activations, may be dropped from either while the other holds it. A
-    /// frame enters there all the same, each register a value of its own.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn a_frame_enters_where_two_scopes_retain_a_float() {
-        use crate::jit::macro_assembler::{Abi, Roles};
-
-        let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
-        let plan = super::plan::plan(&tree, super::Speculation::Traps);
-        let mut graph = super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps)
-            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
-        super::represent::choose_representations(&mut graph, super::Speculation::Traps);
-        let (allocation, metadata) =
-            super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()))
-                .expect("a map names every slot");
-        let entries = super::metadata::entries_where_two_registers_are_kept_for_blocks(
-            &graph,
-            &allocation,
-            &metadata,
-        );
-        assert!(!entries.is_empty(), "a poll holds such registers");
-        assert!(entries.iter().all(|entered| *entered), "{entries:?}");
-    }
-
     /// A conditional inside a block split at its fallback paths makes the
     /// block's vector where its receiver was no Boolean and jumps into the
     /// block's second copy, whose first send is the one that path runs
@@ -1846,61 +1820,4 @@ mod tests {
             "{inlined_cells} cells beside inlined scopes, {closures} closures"
         );
     }
-
-    /// `run:`'s loop hands `inner:turns:` its `x`, which the variable `y`
-    /// there names too: `x` and `y` are each named by a block of their own
-    /// scope by reference and read by nothing else at `inner:turns:`'s
-    /// loop.
-    const A_FLOAT_TWO_SCOPES_HOLD: &str = indoc! {"
-        class Subject = Object new (
-          |
-            keeper = Keeper new.
-            yes = true.
-          |
-        ) (
-          class Keeper = Object new () (
-            public ifTrue: block = (
-              ^nil.
-            )
-          )
-          public inner: value turns: turns = (
-            |
-              y ::= value.
-              turn ::= 0.
-            |
-            yes ifTrue: [
-              y:: value.
-              y
-            ].
-            [turn < turns] whileTrue: [turn:: turn + 1].
-            ^3.
-          )
-          public middle: value turns: turns = (
-            | z ::= value. |
-            keeper ifTrue: [
-              z:: value.
-              z
-            ].
-            ^self inner: z turns: turns.
-          )
-          public run: count = (
-            |
-              x ::= 0.5.
-              base ::= 0.5.
-              sum ::= 0.
-              index ::= 0.
-            |
-            [index < count] whileTrue: [
-              index:: index + 1.
-              base:: base + 1.0.
-              x:: base * 2.0.
-              sum:: sum + (self middle: x turns: 4).
-            ].
-            ^sum.
-          )
-          public run = (
-            ^run: 50.
-          )
-        )
-    "};
 }

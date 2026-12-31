@@ -38,7 +38,6 @@ use crate::interpreter::Mutator;
 use super::leaving::{LeavingFrame, LeavingRecords};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::{WalkCompiled, WalkedFrame, return_address_of};
-use super::optimizing::description::NotedWord;
 use super::optimizing::emit::StandingExit;
 use super::stubs::{BlockWord, ExitKind, REFUSED_AT_THE_BOUND, SavedRegisters};
 use super::{BodyIndex, Called, OptimizedMetadata, Resumption, ReturnCall};
@@ -341,11 +340,8 @@ struct FrameMap {
     needed: Range<usize>,
     unneeded: Range<usize>,
     /// Those only blocks may still read, with the registers' numbers, of a
-    /// frame that made one; for baseline code alone.
+    /// frame that made one.
     shared: Option<SharedRegisters>,
-    /// The words it needs where it says so itself: a range of
-    /// `Description::noted`.
-    noted: Range<usize>,
 }
 
 /// Registers of a frame as a map in `Description::words` and by their
@@ -373,7 +369,6 @@ pub(crate) struct Description {
     /// it was never pushed.
     frames: Vec<Frame>,
     words: Vec<u64>,
-    noted: Vec<(NotedWord, Range<usize>)>,
     /// The site of the frame the walk stands at.
     site: u32,
     /// Where the words begin of its callee (`FrameMap::callee_from`).
@@ -382,8 +377,7 @@ pub(crate) struct Description {
     waits: Awaits,
     /// The frame the interpreter pushed, if it entered the stretch by one:
     /// its header says whether it keeps its registers for a block whatever
-    /// its body, since the interpreter may have made the block before, in a
-    /// copy that noted it.
+    /// its body, since the interpreter may have made the block before.
     pushed: Option<StackPosition>,
 }
 
@@ -462,7 +456,6 @@ impl FrameMap {
             needed: 0..0,
             unneeded: 0..0,
             shared: None,
-            noted: 0..0,
         }
     }
 
@@ -520,7 +513,6 @@ impl Description {
         self.maps.clear();
         self.frames.clear();
         self.words.clear();
-        self.noted.clear();
         self.site = NONE;
     }
 
@@ -590,47 +582,52 @@ impl Description {
         self.fill_baseline(mutator, &asking);
     }
 
-    /// The words the maps of optimized code list, and the frame's own
-    /// arguments, which are its sender's slots, as those it has no use for:
-    /// what neither lists goes, an argument not while a debugger's evaluation
-    /// runs, which may name one it was shown. No other word of it does, since whoever
-    /// writes the interpreter's frame from it writes every register
-    /// (`materialize::rebuild`); a debug build drops those too
-    /// (`undescribed`).
+    /// The words the maps of optimized code list -- those the frame needs and
+    /// those only its blocks may still read --, and as those it has no use for
+    /// the frame's own arguments, which are its sender's slots, and the words
+    /// of every other register blocks share: what no list names goes, so that
+    /// none of them ever holds a word no trace kept current. While a
+    /// debugger's evaluation runs, which may name an argument or a shared
+    /// register it was shown, the frame keeps them all. No other word goes
+    /// here, since whoever writes the interpreter's frame from it writes every
+    /// register (`materialize::rebuild`).
     fn fill_optimized(&mut self, mutator: &Mutator<'_>, index: usize) {
         let map = &mut self.maps[index];
         let (copy, offset) = copy_and_offset(mutator, map);
         let Some(tagged) = copy.descriptions.tagged_slots(offset) else {
             unreachable!("internal: every address optimized code is left at is described");
         };
-        let keeps_arguments = mutator.heap.drops_no_variable();
-        map.needed = if keeps_arguments {
+        if mutator.heap.drops_no_variable() {
             let mut needed = Vec::new();
             add_map_of(&mut needed, 0..u32::from(map.argument_count));
-            needed.resize(needed.len().max(tagged.always.words().len()), 0);
-            for (word, listed) in needed.iter_mut().zip(tagged.always.words()) {
-                *word |= listed;
+            for listed in [tagged.needed, tagged.shared] {
+                let listed = listed.words();
+                needed.resize(needed.len().max(listed.len()), 0);
+                for (word, listed) in needed.iter_mut().zip(listed) {
+                    *word |= listed;
+                }
             }
-            add_map_words(&mut self.words, &needed, map.callee_from)
+            map.needed = add_map_words(&mut self.words, &needed, map.callee_from);
         } else {
-            add_map_words(&mut self.words, tagged.always.words(), map.callee_from)
-        };
-        let first = self.noted.len();
-        for (noted, slots) in tagged.retained() {
-            let words = add_map_words(&mut self.words, slots.words(), map.callee_from);
-            self.noted.push((noted, words));
+            map.needed = add_map_words(&mut self.words, tagged.needed.words(), map.callee_from);
+            // A frame that made no block over its registers has no object that
+            // could say which of them one names: they go with the others.
+            if map.retaining && !tagged.shared.words().is_empty() {
+                let words = add_map_words(&mut self.words, tagged.shared.words(), map.callee_from);
+                let numbers = tagged.shared.slots().map(|slot| slot.0..slot.0 + 1);
+                map.shared = Some((words, numbers.collect()));
+            }
         }
-        map.noted = first..self.noted.len();
-        let arguments = 0..if keeps_arguments {
+        let arguments = u32::from(map.argument_count);
+        let shared = (copy.shared.iter().cloned().flatten())
+            .map(u32::from)
+            .filter(|register| *register >= arguments);
+        let arguments = 0..if mutator.heap.drops_no_variable() {
             0
         } else {
-            u32::from(map.argument_count)
+            arguments
         };
-        #[cfg(not(debug_assertions))]
-        let unneeded = arguments;
-        #[cfg(debug_assertions)]
-        let unneeded = arguments.chain(undescribed(mutator, map));
-        map.unneeded = add_map_of(&mut self.words, unneeded);
+        map.unneeded = add_map_of(&mut self.words, arguments.chain(shared));
     }
 
     /// Fills the maps of baseline code whose bodies keep no answer yet:
@@ -697,11 +694,9 @@ impl Description {
                 }
             }
             if !apart.is_empty() && apart.contains(&FromOutermost::from(*registers)) {
-                let noted = self.noted[map.noted.clone()].iter();
                 let shared = map.shared.iter().map(|(words, _)| words.clone());
                 let ranges = [map.needed.clone(), map.unneeded.clone()].into_iter();
-                let ranges = ranges.chain(shared);
-                for words in ranges.chain(noted.map(|(_, words)| words.clone())) {
+                for words in ranges.chain(shared) {
                     standing.add_unneeded(*registers, &self.words[words]);
                 }
                 continue;
@@ -713,11 +708,6 @@ impl Description {
                 let object =
                     registers.register(u32::from(Heap::reified_register(map.argument_count)));
                 standing.add_shared(*registers, (words, numbers), object);
-            }
-            for (noted, words) in &self.noted[map.noted.clone()] {
-                if holds(mutator, *registers, map, *noted) {
-                    standing.mark_words(*registers, &self.words[words.clone()]);
-                }
             }
         }
     }
@@ -751,19 +741,6 @@ fn add_map_of(words: &mut Vec<u64>, numbers: impl Iterator<Item = u32>) -> Range
         words[index] |= 1 << (number % u64::BITS);
     }
     start..words.len()
-}
-
-/// Whether the frame whose register 0 lies at `registers` says in `noted`
-/// that a scope of it made a block.
-fn holds(
-    mutator: &Mutator<'_>,
-    registers: StackPosition,
-    map: &FrameMap,
-    noted: NotedWord,
-) -> bool {
-    let count = map.argument_count;
-    let slot = noted.slot.position(registers.header(count), count);
-    mutator.heap.walked_word(slot) >> noted.bit & 1 == 1
 }
 
 /// Fills `map`, of frames of `body`'s baseline code, which was compiled from
@@ -1100,13 +1077,12 @@ fn mark_refused_send(
     let Some(point) = copy.descriptions.refused(offset) else {
         unreachable!("internal: a call that can be refused is described for it");
     };
-    let holds = |noted: NotedWord| holds(mutator, registers, map, noted);
     // The call's template left the operands its registers hold where they were.
-    point.each_tagged_register(holds, |number| {
+    point.each_tagged_register(|number| {
         let word = SavedRegisters::word_of(number);
         standing.add_register(word, mutator.jit.block.get(word));
     });
-    point.each_tagged_word(holds, |slot| {
+    point.each_tagged_word(|slot| {
         let number = u32::from(slot.0);
         if map.owns(number) {
             standing.mark(registers.register(number));
@@ -1284,19 +1260,6 @@ fn copy_and_offset(mutator: &Mutator<'_>, map: &FrameMap) -> (Rc<OptimizedMetada
         unreachable!("internal: optimized code keeps its metadata while a frame stands in it");
     };
     found
-}
-
-/// The words of a frame of optimized code past its arguments that the code
-/// finds by a register's number, those of the registers blocks share, for the
-/// check that it reads none that no map lists here. A value's slot is left out,
-/// which the allocation's replay holds the code to.
-#[cfg(debug_assertions)]
-fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> Vec<u32> {
-    let (copy, _) = copy_and_offset(mutator, map);
-    (copy.shared.iter().cloned().flatten())
-        .filter(|register| *register >= map.argument_count)
-        .map(u32::from)
-        .collect()
 }
 
 /// How many words of the activation stack the stretch that stands lies on,

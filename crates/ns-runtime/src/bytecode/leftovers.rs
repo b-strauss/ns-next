@@ -66,9 +66,10 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use crate::hash::IdentityMap;
-use crate::jit::optimizing::snapshot::DeadForms;
+use crate::jit::optimizing::snapshot::DeadSets;
 
 use super::{
     CodeKind, CompiledCode, HEADER_REGISTERS, INSTRUCTION_LIMIT, InlinedLifetime, Instruction,
@@ -803,7 +804,7 @@ impl KeptSets {
         names
     }
 
-    /// Has `code` keep `forms`, found under `keeps_every_variable`, for the
+    /// Has `code` keep `sets`, found under `keeps_every_variable`, for the
     /// next optimizing compile that looks at it, in place of those it kept,
     /// where what is held for good leaves room for them. A body that finds
     /// none keeps none, and each compile finds them afresh, which costs a
@@ -812,20 +813,20 @@ impl KeptSets {
         &self,
         code: &CompiledCode,
         keeps_every_variable: bool,
-        forms: &DeadForms,
+        sets: &Arc<DeadSets>,
     ) {
         self.forget_dead_sets(code);
-        let held = self.for_good.get().saturating_add(room_of_forms(forms));
+        let held = self.for_good.get().saturating_add(sets.room());
         if held <= ANSWER_LIMIT {
             self.for_good.set(held);
-            code.jit.keep_dead_sets(keeps_every_variable, forms);
+            code.jit.keep_dead_sets(keeps_every_variable, sets);
         }
     }
 
     /// Forgets the dead sets `code` keeps, and gives their room back.
     fn forget_dead_sets(&self, code: &CompiledCode) {
-        if let Some(forms) = code.jit.forget_dead_sets() {
-            let left = self.for_good.get().saturating_sub(room_of_forms(&forms));
+        if let Some(sets) = code.jit.forget_dead_sets() {
+            let left = self.for_good.get().saturating_sub(sets.room());
             self.for_good.set(left);
         }
     }
@@ -852,11 +853,6 @@ impl KeptSets {
         code.register_sets.clear();
         self.forget_dead_sets(code);
     }
-}
-
-/// How much room `forms` take, in ranges.
-fn room_of_forms((dead, nilled): &DeadForms) -> u64 {
-    dead.room() + nilled.as_ref().map_or(0, |nilled| nilled.room())
 }
 
 /// A copy of a body is asked afresh.
@@ -1373,7 +1369,7 @@ fn first_named(code: &CompiledCode) -> u16 {
 /// instruction and those registers, sorted disjoint ranges, which every
 /// maker of a block shares.
 #[derive(Default)]
-struct NamedByBlocks(BTreeMap<u32, Rc<[Range<u16>]>>);
+struct NamedByBlocks(BTreeMap<u32, Arc<SortedRanges>>);
 
 impl NamedByBlocks {
     /// What the block the instruction at `here` makes names.
@@ -1399,18 +1395,18 @@ impl NamedByBlocks {
 /// body keeps: what a closure of the block keeps of the frame it was made in
 /// (`heap/shared_registers.rs`).
 pub(crate) struct NamesOfBlocks {
-    named: HashMap<usize, Rc<[Range<u16>]>>,
+    named: HashMap<usize, Arc<SortedRanges>>,
     /// What a block is taken to name that the body does not make: every
     /// register, so that none is dropped a closure may read.
-    unknown: Rc<[Range<u16>]>,
+    unknown: Arc<SortedRanges>,
 }
 
 impl NamesOfBlocks {
     /// What `block` names, sorted disjoint ranges.
-    pub(crate) fn named_by(&self, block: &Rc<CompiledCode>) -> &[Range<u16>] {
+    pub(crate) fn named_by(&self, block: &Rc<CompiledCode>) -> &Arc<SortedRanges> {
         self.named
             .get(&Rc::as_ptr(block).addr())
-            .map_or(&self.unknown[..], |named| named)
+            .unwrap_or(&self.unknown)
     }
 
     /// How much of `KeptSets`' room they take, in ranges.
@@ -1422,7 +1418,7 @@ impl NamesOfBlocks {
     }
 }
 
-fn names_of_blocks(code: &CompiledCode) -> NamesOfBlocks {
+pub(crate) fn names_of_blocks(code: &CompiledCode) -> NamesOfBlocks {
     let mut names = NamesOfBlocks {
         named: HashMap::new(),
         unknown: kept(std::iter::once(0..code.register_count)),
@@ -1433,7 +1429,7 @@ fn names_of_blocks(code: &CompiledCode) -> NamesOfBlocks {
             // The block of a fallback closure's body reads no register of its
             // frame, but of the frame it stands in for.
             let named = if code.stands_in() {
-                Rc::default()
+                Arc::default()
             } else {
                 blocks.made(made.code)
             };
@@ -1510,11 +1506,9 @@ pub(crate) fn named_by_any_block(code: &CompiledCode) -> SortedRanges {
 }
 
 /// `ranges`, written out once for all that share them.
-fn kept(ranges: impl IntoIterator<Item = Range<u16>>) -> Rc<[Range<u16>]> {
-    let ranges: Rc<[Range<u16>]> = ranges
-        .into_iter()
-        .filter(|range| !range.is_empty())
-        .collect();
+fn kept(ranges: impl IntoIterator<Item = Range<u16>>) -> Arc<SortedRanges> {
+    let ranges = ranges.into_iter().filter(|range| !range.is_empty());
+    let ranges = Arc::new(SortedRanges(ranges.collect()));
     #[cfg(test)]
     tests::NAMES_KEPT.set(tests::NAMES_KEPT.get() + ranges.len());
     ranges
@@ -1551,9 +1545,9 @@ struct BlockNames<'code> {
     found: HashMap<BlockAtLevel, Rc<[u16]>>,
     /// What each block the analysed body makes names, as ranges, by the
     /// block's address.
-    made: HashMap<usize, Rc<[Range<u16>]>>,
+    made: HashMap<usize, Arc<SortedRanges>>,
     /// Every argument and named local, for a block past a limit.
-    every_named: Rc<[Range<u16>]>,
+    every_named: Arc<SortedRanges>,
     instructions_left: usize,
     registers_left: usize,
     made_left: u64,
@@ -1585,11 +1579,11 @@ impl<'code> BlockNames<'code> {
     /// What `block` names for one `MakeClosure` of the analysed body, which
     /// pays for all of it however often the block was made before: whatever
     /// goes over the makers goes over these ranges once for each.
-    fn made(&mut self, block: &Rc<CompiledCode>) -> Rc<[Range<u16>]> {
+    fn made(&mut self, block: &Rc<CompiledCode>) -> Arc<SortedRanges> {
         let address = Rc::as_ptr(block).addr();
         if !self.made.contains_key(&address) {
             let Some(registers) = self.named_by(block) else {
-                return Rc::clone(&self.every_named);
+                return Arc::clone(&self.every_named);
             };
             self.made.insert(address, kept(ranges_of(&registers)));
         }
@@ -1597,9 +1591,9 @@ impl<'code> BlockNames<'code> {
         match self.made_left.checked_sub(ranges.len() as u64) {
             Some(left) => {
                 self.made_left = left;
-                Rc::clone(ranges)
+                Arc::clone(ranges)
             }
-            None => Rc::clone(&self.every_named),
+            None => Arc::clone(&self.every_named),
         }
     }
 

@@ -9,10 +9,11 @@ use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, DispatchId, FrameFields,
     FrameReference, Heap, ObjectReference, Value, Word, frame_field, frame_header, frames,
 };
+use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CodeKind, CompiledCode, UnwindMarker};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::materialize::{Described, ScopeAt};
-use crate::jit::optimizing::description::{DescribedPlace, RawSlot};
+use crate::jit::optimizing::description::{DescribedPlace, FrameSlot, RawSlot};
 use crate::types::{ActivationKind, FrameKind};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -354,6 +355,23 @@ impl<'gc> Heap<'gc> {
         self.keep_registers_apart(object, count, registers);
     }
 
+    /// Leaves to the blocks that name them those registers of the scope kept
+    /// apart in `object` that only they may still read where it stands, as a
+    /// suspension does.
+    pub(crate) fn leave_scope_apart_to_blocks(
+        &mut self,
+        object: FrameReference<'gc>,
+        code: &Rc<CompiledCode>,
+        (program_counter, asked): (u32, Asked),
+    ) {
+        self.keep_registers_asked(code, &[(program_counter, asked)]);
+        let shared = (self.registers_answered(code, program_counter, asked).shared).clone();
+        let super::Married::Row(row) = self.married(object) else {
+            unreachable!("internal: a scope kept apart has a row");
+        };
+        self.suspensions.leave_to_blocks(row, shared);
+    }
+
     /// What a scope that was set apart runs on and holds, whose object the word
     /// `object` names, and makes it one whose registers lie on the stack
     /// again, where whoever asks writes them.
@@ -672,22 +690,12 @@ impl<'gc> ReadScope<'_, 'gc> {
             return kept.borrow().retain.contains(&self.scope.number());
         }
         if self.running.is_own() {
-            let installed = &self.frame.described.installed;
-            let notes = installed.reifies || installed.notes_retained;
+            let reifies = self.frame.described.installed.reifies;
             return self.scope.said.retains
-                || (notes || self.frame.pushed.is_some())
+                || (reifies || self.frame.pushed.is_some())
                     && (self.heap.walked_flags(self.running.frame())).retains_registers;
         }
-        self.scope.said.retains || self.keeps_retained()
-    }
-
-    /// Whether its code notes that it made such a block, so that it keeps what
-    /// that one alone still reads.
-    fn keeps_retained(self) -> bool {
-        (self.scope.said.retained.as_ref()).is_some_and(|retained| {
-            let slot = (self.frame.registers).register(u32::from(retained.noted.slot.0));
-            self.heap.walked_word(slot) >> retained.noted.bit & 1 == 1
-        })
+        self.scope.said.retains
     }
 
     /// The frame object made of it, if one was: while it stood, or before
@@ -707,17 +715,14 @@ impl<'gc> ReadScope<'_, 'gc> {
         Some(self.heap.frame_handle(object))
     }
 
-    /// Where the code says `register` lies; `None` for one the scope needs no
-    /// more.
+    /// Where the code says `register` lies: one the scope needs, or one that a
+    /// block it made may still read, in its own word. `None` for any other.
     fn described_place(self, register: u16) -> Option<DescribedPlace> {
-        let listed = |registers: &[(u16, DescribedPlace)]| {
-            let found = registers.binary_search_by_key(&register, |(number, _)| *number);
-            found.ok().map(|index| registers[index].1)
-        };
         let said = self.scope.said;
-        listed(&said.registers).or_else(|| {
-            let retained = said.retained.as_ref().filter(|_| self.keeps_retained())?;
-            listed(&retained.registers)
+        let found = (said.registers).binary_search_by_key(&register, |(number, _)| *number);
+        found.ok().map(|index| said.registers[index].1).or_else(|| {
+            let is_shared = said.shared.binary_search(&register).is_ok() && self.retains();
+            is_shared.then_some(DescribedPlace::Tagged(FrameSlot(register)))
         })
     }
 

@@ -14,7 +14,7 @@ use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
-use crate::jit::optimizing::graph::Retention;
+use crate::jit::optimizing::graph::SharingWay;
 use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
 /// A frame of optimized code an exit at a poll made the interpreter's, its
@@ -38,20 +38,6 @@ pub(crate) struct LeftAtPoll {
     start: u32,
     /// The words of the physical frame's registers once it was rebuilt.
     words: Vec<u64>,
-    /// The words of its frame as its code left them.
-    slots: Vec<u64>,
-}
-
-/// The words of `frame`, which runs `installed`, optimized code.
-pub(crate) fn words_of_optimized(
-    mutator: &Mutator<'_>,
-    installed: &crate::jit::Installed,
-    frame: crate::heap::walk::PhysicalFrame,
-) -> Vec<u64> {
-    let base = frame.register_base(installed.code.argument_count);
-    (0..installed.layout.extent)
-        .map(|word| mutator.heap.walked_word(base.register(word)))
-        .collect()
 }
 
 /// What a test runs on such a frame before it may switch
@@ -64,7 +50,7 @@ pub(crate) fn note_left_at_poll(
     mutator: &mut Mutator<'_>,
     (installed, address): (&crate::jit::Installed, usize),
     copy: &std::rc::Rc<crate::jit::OptimizedMetadata>,
-    (physical, slots): (crate::heap::walk::PhysicalFrame, Vec<u64>),
+    physical: crate::heap::walk::PhysicalFrame,
 ) {
     use crate::jit::stubs::{BlockWord, ExitKind};
 
@@ -98,7 +84,6 @@ pub(crate) fn note_left_at_poll(
         offset,
         start,
         words,
-        slots,
     });
 }
 
@@ -146,7 +131,7 @@ pub(crate) struct Recorder {
     /// the body of the copy's frame, how many activations between them
     /// the copy inlined, whether the copy's frame came marked to retain
     /// its registers, and how those on the way it entered retain them.
-    pub(super) optimized_switches: Vec<(CodeId, CodeId, u16, bool, Retention)>,
+    pub(super) optimized_switches: Vec<(CodeId, CodeId, u16, bool, SharingWay)>,
     /// Each walk an exit made over the compiled frames of its stretch
     /// (`materialize::walk_exit`).
     walks: Vec<RecordedWalk>,
@@ -575,14 +560,14 @@ pub(crate) fn record_optimized_switch(
     mutator: &mut Mutator<'_>,
     (innermost, physical): (ActivationReference, ActivationReference),
     inlined: u16,
-    retention: Retention,
+    way: SharingWay,
 ) {
     let switch = (
         mutator.heap.activation_code_id(innermost),
         mutator.heap.activation_code_id(physical),
         inlined,
         mutator.heap.retains_registers(physical),
-        retention,
+        way,
     );
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.optimized_switches.push(switch);
@@ -4315,28 +4300,28 @@ fn record_the_mark(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
     MARKS.with_borrow_mut(|marks| marks.insert((inlined, bound == 100_000, mark)));
 }
 
-/// The word that says whether a scope made a block naming its registers
-/// by reference says no at every poll of one that made none, whatever
-/// the frames that lay there before left in it, and yes where it did:
-/// in a scope a copy inlined, whose word no push wrote, as in the
-/// copy's own, whose prologue writes none in a build without debug
-/// assertions. What a description names the word by rests on it.
+/// The frame an exit at a poll writes is marked as one whose registers a
+/// block names only where such a block is live, which none is past the callee
+/// that evaluated it: whatever the frames that lay there before left in the
+/// word, and whether the frame's run evaluated one, in a scope a copy inlined,
+/// whose word no push wrote, as in the copy's own, whose prologue writes none
+/// in a build without debug assertions.
 // spec: runtime.memory.variable-lifetime
 #[test]
-fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
+fn an_exit_marks_no_frame_for_a_block_that_is_gone() {
     // Each stress mode changes which code runs.
     if a_stress_mode_is_on() {
         return;
     }
-    run_making_a_block_or_not(record_the_mark, &[]);
+    run_making_a_block_or_not(record_the_mark);
     let marks: Vec<(bool, bool, bool)> = MARKS.take().into_iter().collect();
     assert_eq!(
         marks,
         [
             (false, false, false),
-            (false, true, true),
+            (false, true, false),
             (true, false, false),
-            (true, true, true)
+            (true, true, false)
         ]
     );
 }
@@ -4344,21 +4329,9 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
 /// Runs `A_BLOCK_MADE_OR_NOT`'s methods, with and without the block, until
 /// their copies stand -- `heavily:until:`'s its own, `lightly:until:`'s
 /// inlined -- and then twice more with `hook` on the frame every exit at a
-/// poll made the interpreter's, the methods `interpreted` without machine code.
-fn run_making_a_block_or_not(hook: PollHook, interpreted: &[&str]) {
-    let (mut interpreter, class, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
-    interpreter.enter(|mutator| {
-        for selector in interpreted {
-            let selector = Symbol::intern(selector);
-            let code = crate::interpreter::method_code(
-                mutator,
-                &class,
-                crate::interpreter::inline_cache::MethodSide::Instance,
-                selector,
-            );
-            code.expect("the method").jit.refuse();
-        }
-    });
+/// poll made the interpreter's.
+fn run_making_a_block_or_not(hook: PollHook) {
+    let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
     interpreter.set_every_safepoint_exits(true);
     interpreter.set_stress(StressMode::ReenterLoops, true);
     let run = |interpreter: &mut Interpreter| {
@@ -4372,9 +4345,11 @@ fn run_making_a_block_or_not(hook: PollHook, interpreted: &[&str]) {
             // Every frame of the run lies where one that made a block left
             // its word.
             let divorce = Heap::machine_divorce(0);
-            let marked =
-                divorce.no_flags | u64::from(divorce.retains_registers_bit.cast_unsigned());
-            interpreter.enter(|mutator| mutator.heap.fill_above_the_top(1_000, marked));
+            interpreter.enter(|mutator| {
+                let unmarked = mutator.heap.machine_word_of(crate::Value::small_integer(0));
+                let marked = unmarked | u64::from(divorce.retains_registers_bit.cast_unsigned());
+                mutator.heap.fill_above_the_top(1_000, marked);
+            });
             assert_eq!(send_for_integer(interpreter, &instance, selector), turns);
         }
     };
@@ -4950,13 +4925,11 @@ mod polls {
     mod rebuilds {
         use super::*;
         use crate::Value;
-        use crate::heap::Word;
         use crate::heap::walk::StackPosition;
         use crate::jit::Resumption;
         use crate::jit::materialize::{FrameHeader, LeftFrame, rebuild};
         use crate::jit::optimizing::description::{
-            DescribedPlace, FrameSlot, NotedWord, Point, RawSlot, ResultKind, RetainedRegisters,
-            VirtualObject,
+            DescribedPlace, FrameSlot, Point, RawSlot, ResultKind, VirtualObject,
         };
         use crate::jit::stubs::SavedRegisters;
 
@@ -5284,176 +5257,6 @@ mod polls {
             rebuilding_at_polls(two_words_swapped);
         }
 
-        fn a_noted_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
-            let Some(right) = point_inside_to_do(mutator, stopped) else {
-                return;
-            };
-            let offset = innermost_offset(stopped, &right);
-            let base = Heap::register_base_position(
-                mutator.heap.activation_register_base(stopped.physical),
-            );
-            let [first, noted] = TEMPORARIES;
-            let slot = |register: u16| base.register(u32::from(offset + register));
-            let before = mutator.heap.walked_word(slot(noted));
-            for made in [false, true] {
-                let mut point = right.clone();
-                let innermost = &mut point.scopes[0];
-                innermost
-                    .registers
-                    .retain(|(each, _)| *each != first && *each != noted);
-                innermost.retained = Some(RetainedRegisters {
-                    noted: NotedWord {
-                        slot: FrameSlot(offset + noted),
-                        bit: 9,
-                    },
-                    registers: vec![(
-                        first,
-                        DescribedPlace::Constant(crate::heap::Immediate::boolean(true).bits()),
-                    )],
-                });
-                mutator
-                    .heap
-                    .set_walked_word(slot(noted), u64::from(made) << 9);
-                rebuilt(
-                    mutator,
-                    stopped,
-                    (&point, &[]),
-                    None,
-                    |mutator, _, resumption| {
-                        let Resumption::Interpreted { activation, .. } = resumption else {
-                            panic!("the interpreter goes on");
-                        };
-                        assert_eq!(mutator.heap.retains_registers(activation), made);
-                        let expected = if made {
-                            crate::heap::Immediate::boolean(true).bits()
-                        } else {
-                            Word::DEAD_REGISTER_BITS
-                        };
-                        assert_eq!(mutator.heap.walked_word(slot(first)), expected);
-                    },
-                );
-            }
-            mutator.heap.set_walked_word(slot(noted), before);
-        }
-
-        /// A register only a block naming its frame's registers by
-        /// reference still reads is written, and the frame marked to keep
-        /// it, where the word the description names says the frame made such
-        /// a block, and dropped where it made none.
-        // spec: runtime.memory.variable-lifetime
-        // spec: vm.activation.dead-registers-nilled
-        #[test]
-        fn a_scope_keeps_its_registers_for_a_block_only_where_it_made_one() {
-            rebuilding_at_polls(a_noted_block);
-        }
-
-        thread_local! {
-            /// Whether each root frame `the_root_s_noted_block` rebuilt had
-            /// made its block.
-            static ROOTS: std::cell::RefCell<std::collections::BTreeSet<bool>> =
-                const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
-        }
-
-        fn the_root_s_noted_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
-            // Not one that came in with an object, which the exit left as it was.
-            if stopped.scopes != 1 || mutator.heap.activation_reified(stopped.physical).is_some() {
-                return;
-            }
-            let (copy, installed) = (&stopped.copy, &stopped.installed);
-            let point = copy.descriptions.point(stopped.offset);
-            let point = point.expect("described");
-            let Some(retained) = &point.scopes[0].retained else {
-                return;
-            };
-            assert!(!retained.registers.is_empty(), "the block reads `count`");
-            let argument_count = installed.code.argument_count;
-            let divorce = Heap::machine_divorce(argument_count);
-            assert_eq!(retained.noted.slot, FrameSlot(divorce.flags_register));
-            assert_eq!(1 << retained.noted.bit, divorce.retains_registers_bit);
-            let frame = Heap::physical_frame_of(stopped.physical);
-            let base = frame.register_base(argument_count);
-            // `bound`, the second argument, says which run it is
-            // (`A_BLOCK_MADE_OR_NOT`).
-            let registers = mutator.heap.activation_register_base(stopped.physical);
-            let bound = mutator.heap.register(registers, 1).as_small_integer();
-            let made = bound == Some(100_000);
-            let caller = ScopeCursor::standing(stopped.physical)
-                .below(&mutator.heap)
-                .expect("a method sent it")
-                .standing_activation();
-            let words: Vec<u64> = (0..)
-                .map(|register| base.register(register))
-                .take(usize::try_from(installed.layout.room()).expect("a small frame"))
-                .map(|slot| mutator.heap.walked_word(slot))
-                .collect();
-            // The stack as the walk of an exit finds it, before the frame
-            // machine code pushed is the interpreter's: folded while its header
-            // is one still, whose words the code may have put values in.
-            mutator.heap.fold_inlined_scopes(caller, 1);
-            for (register, bits) in (0..).zip(&stopped.slots) {
-                mutator.heap.set_walked_word(base.register(register), *bits);
-            }
-            // Its class is found from the receiver, which a collection since
-            // may have moved.
-            let receiver = Heap::receiver_register(argument_count);
-            (mutator.heap).set_walked_word(
-                base.register(u32::from(receiver)),
-                words[usize::from(receiver)],
-            );
-            let left = LeftFrame {
-                frame,
-                installed,
-                copy,
-                header: FrameHeader::Unwritten {
-                    caller: Heap::physical_frame_of(caller),
-                },
-                record: None,
-            };
-            let Resumption::Interpreted { activation, .. } = rebuild(mutator, &left, &point, None)
-            else {
-                panic!("the interpreter goes on");
-            };
-            mutator.heap.adjust_counted_depth(1);
-            assert!(activation.same(stopped.physical));
-            assert_eq!(mutator.heap.retains_registers(activation), made);
-            for (register, place) in &retained.registers {
-                let DescribedPlace::Tagged(slot) = place else {
-                    panic!("`count` lies in a word of the frame: {place:?}");
-                };
-                let expected = if made {
-                    stopped.slots[usize::from(slot.0)]
-                } else {
-                    Word::DEAD_REGISTER_BITS
-                };
-                let word = mutator
-                    .heap
-                    .walked_word(base.register(u32::from(*register)));
-                assert_eq!(word, expected);
-            }
-            for (register, bits) in (0..).zip(words) {
-                mutator.heap.set_walked_word(base.register(register), bits);
-            }
-            ROOTS.with_borrow_mut(|roots| roots.insert(made));
-        }
-
-        /// So does the frame's own scope, whose mark is a bit of the header
-        /// word its code noted it in, and which the rebuilt frame's header is
-        /// written from (`Heap::write_machine_frame`), where the walk of an
-        /// exit finds a frame machine code pushed.
-        // spec: runtime.memory.variable-lifetime
-        // spec: vm.activation.dead-registers-nilled
-        #[test]
-        fn a_frame_keeps_its_registers_for_a_block_only_where_it_made_one() {
-            let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
-            // Each stress mode changes which code runs.
-            if a_stress_mode_is_on() {
-                return;
-            }
-            run_making_a_block_or_not(the_root_s_noted_block, &["runLightly", "runHeavily"]);
-            let roots: Vec<bool> = ROOTS.take().into_iter().collect();
-            assert_eq!(roots, [false, true]);
-        }
-
         fn a_delivered_result(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
             let Some(mut point) = point_inside_to_do(mutator, stopped) else {
                 return;
@@ -5721,7 +5524,7 @@ mod polls {
     }
 
     /// `hold_an_array` for a frame that made a block reading its registers
-    /// by reference, as its own copy's code would have noted it.
+    /// by reference.
     fn hold_an_array_for_a_block(mutator: &mut Mutator<'_>, stopped: &LeftAtPoll) {
         let innermost = mutator.heap.top_activation().expect("the frame stands");
         mutator.heap.retain_registers(innermost);
@@ -5729,14 +5532,13 @@ mod polls {
     }
 
     /// A frame that made a block reading its registers by reference is
-    /// folded into no copy whose code makes none in its scope: the copy's
-    /// exits write the scope's header without the mark, and the collector
-    /// would drop what the block still reads. One that made none is folded,
+    /// folded into no copy: the copy's code keeps an inlined scope's registers
+    /// for itself, and would not see what the block writes. One that made none is folded,
     /// and its variable let go.
     // spec: vm.machine.switch-into-optimized-code
     // spec: runtime.memory.variable-lifetime
     #[test]
-    fn a_frame_that_retains_its_registers_is_folded_into_no_scope_that_notes_none() {
+    fn a_frame_that_retains_its_registers_is_folded_into_no_scope() {
         for (hook, retained) in [
             (hold_an_array as PollHook, false),
             (hold_an_array_for_a_block, true),
@@ -8433,139 +8235,6 @@ fn a_body_with_too_many_dead_registers_is_neither_optimized_nor_inlined() {
             }
         }
     }
-}
-
-/// A copy that eliminated a block reading its registers by reference, live
-/// at no interrupt point, notes that its frame made it: its metadata says so
-/// though it describes no point. Compiled code makes such a block only where
-/// a guard, a point, follows it, so here the block of the method's tree is
-/// exchanged for one that writes `value` in the method's frame.
-// spec: vm.machine.optimized-frame-is-interpreters
-#[test]
-fn a_copy_without_a_point_notes_the_block_it_eliminated() {
-    let _limit = crate::jit::optimizing::plan::SplitUpTo::new(0);
-    use crate::bytecode::{CompiledCode, Instruction};
-    use crate::jit::optimizing::plan::Limits;
-    use crate::jit::optimizing::snapshot::{
-        Customization, RangesLeft, Snapshot, SnapshotInstruction,
-    };
-    use crate::jit::optimizing::tree::SnapshotTree;
-
-    const SOURCE: &str = indoc! {"
-        class Subject usingPlatform: platform = Object new () (
-          public pass: block = (
-            ^self
-          )
-
-          public run = (
-            | value ::= 7. |
-            self pass: [value:: 8].
-            ^value
-          )
-        )
-    "};
-    const VALUE: u16 = crate::bytecode::HEADER_REGISTERS;
-    let (mut interpreter, class, instance) = subject_of(SOURCE, true);
-    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 7);
-    interpreter.enter(|mutator| {
-        let code = crate::interpreter::method_code(
-            mutator,
-            &class,
-            MethodSide::Instance,
-            Symbol::intern("run"),
-        )
-        .expect("the method");
-        let base = mutator.caches.known_base(&code).expect("it ran");
-        // The copy for the receiver's application sends to `self` unguarded.
-        let receiver = mutator.fetch(&instance);
-        let object = receiver.as_object().expect("an object");
-        let current_class = mutator.heap.object_class(object);
-        let application = mutator
-            .heap
-            .class_application(current_class)
-            .expect("an instance's class");
-        let customization = crate::jit::CustomizationKey::of_activation(
-            &mutator.heap,
-            receiver,
-            Some(current_class),
-        )
-        .and_then(|key| Customization::entered_at(&mutator.heap, key, &application));
-        assert!(customization.is_some());
-        let mut tree = SnapshotTree::take(
-            &code,
-            &mut mutator.heap,
-            &mutator.caches,
-            base,
-            customization,
-            &Limits::STANDARD,
-        )
-        .expect("a compiled body is snapshotted");
-        let block = std::rc::Rc::new(CompiledCode::new(
-            crate::bytecode::CodeKind::Block,
-            vec![
-                Instruction::LoadSelf { destination: VALUE },
-                Instruction::StoreOuterLocal {
-                    depth: 1,
-                    index: VALUE,
-                    source: VALUE,
-                },
-                Instruction::ImplicitReturn { register: VALUE },
-            ],
-            0,
-            VALUE + 1,
-            0,
-            Vec::new(),
-            ns_syntax::Span::new(0, 0),
-        ));
-        assert!(block.outer_reach > 0);
-        let snapshot = Snapshot::take(
-            &block,
-            &mut mutator.heap,
-            &mutator.caches,
-            base,
-            None,
-            &mut RangesLeft::of_a_compile(),
-        )
-        .expect("a compiled body is snapshotted");
-        for instruction in &mut tree.root.instructions {
-            if let SnapshotInstruction::MakeClosure {
-                block,
-                copied,
-                retains,
-                ..
-            } = instruction
-            {
-                *block = snapshot.code_id;
-                copied.clear();
-                *retains = true;
-            }
-        }
-        // The body's own code says nothing of the block put there.
-        tree.root.evidence = None;
-        tree.blocks = std::collections::HashMap::from([(snapshot.code_id, snapshot)]);
-        let mut optimized = crate::jit::optimizing::compile_tree(
-            &tree,
-            crate::jit::macro_assembler::MacroAssembler::new(
-                crate::jit::macro_assembler::Abi::host(),
-            ),
-            crate::jit::baseline::BodyRole::Method,
-            false,
-            crate::jit::optimizing::Speculation::Traps,
-        )
-        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
-        assert_eq!(optimized.eliminated.len(), 1, "the block is eliminated");
-        assert!(
-            !optimized
-                .metadata
-                .points
-                .iter()
-                .any(crate::jit::optimizing::metadata::InterruptPoint::stands_for_more_than_its_activation),
-            "no point needs the walk"
-        );
-        let metadata = crate::jit::optimized_metadata(&mutator.heap, &mut optimized)
-            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
-        assert!(metadata.notes_retained);
-    });
 }
 
 /// Every kind of body with a call to come back from -- a method, a block,

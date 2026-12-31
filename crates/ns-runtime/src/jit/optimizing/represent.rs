@@ -2094,7 +2094,7 @@ mod tests {
         let registers_of = |tree: &SnapshotTree| {
             HEADER_REGISTERS..u16::try_from(tree.root.register_count()).expect("a frame")
         };
-        let states = [SharingState::Free, SharingState::Noted, SharingState::Open];
+        let states = [SharingState::Free, SharingState::Open];
         let arrivals = |head: u32, registers, sharing| LoopArrivals {
             head,
             reached: false,
@@ -2114,7 +2114,7 @@ mod tests {
                                 let kind = (usize::from(register) + turn) % KINDS.len();
                                 (register, KINDS[kind])
                             });
-                        arrivals(*head, registers.collect(), states[(turn + place) % 3])
+                        arrivals(*head, registers.collect(), states[(turn + place) % 2])
                     })
                     .collect();
                 holds(&tree);
@@ -2934,9 +2934,9 @@ mod tests {
     }
 
     /// A graph that makes a block of the body's own scope and does not say
-    /// that it may is refused, as is one that says so of the block but not
-    /// that it names registers by reference; one that says so and makes none
-    /// is taken, since a fold may have cut the block off.
+    /// that it may is refused, as is one that says so but keeps a register the
+    /// block names wherever it likes; one that says so and makes none is taken,
+    /// since a fold may have cut the block off.
     #[cfg(ns_jit)]
     // spec: vm.machine.reify-only-in-twin
     #[test]
@@ -2947,34 +2947,33 @@ mod tests {
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
         use crate::jit::optimizing::verify::VerifyError;
 
-        let replayed_saying = |source: &str, said: (bool, bool)| {
+        let replayed_saying = |source: &str, reifying: bool, shares: bool| {
             let mut graph = represented(&tree_of_run(source, "capture:"));
-            let made = graph.makes_own_block();
-            assert_eq!((graph.reifying, graph.retaining), made);
-            (graph.reifying, graph.retaining) = said;
+            let (makes, _) = graph.makes_own_block();
+            assert_eq!(graph.reifying, makes);
+            graph.reifying = reifying;
+            if !shares {
+                graph.shared = Default::default();
+            }
             let lives = intervals(&graph, &block_order(&graph));
             let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
             let described = metadata(&graph, &allocation);
-            let verdict = verify_allocation(&graph, &allocation, &described, &lives);
-            (made, verdict)
+            (
+                makes,
+                verify_allocation(&graph, &allocation, &described, &lives),
+            )
         };
-        let undeclared = Err(VerifyError::OwnBlockUndeclared);
-        for (source, made) in [(ESCAPING, (true, false)), (SHARING, (true, true))] {
-            assert_eq!(replayed_saying(source, made), (made, Ok(())));
+        for source in [ESCAPING, SHARING] {
+            assert_eq!(replayed_saying(source, true, true), (true, Ok(())));
             assert_eq!(
-                replayed_saying(source, (false, false)),
-                (made, undeclared.clone())
+                replayed_saying(source, false, true),
+                (true, Err(VerifyError::OwnBlockUndeclared))
             );
         }
-        assert_eq!(
-            replayed_saying(SHARING, (true, false)),
-            ((true, true), undeclared)
-        );
+        let (_, unshared) = replayed_saying(SHARING, true, false);
+        assert!(unshared.is_err());
         let without = ESCAPING.replace("saved:: [self]", "saved:: self");
-        assert_eq!(
-            replayed_saying(&without, (true, false)),
-            ((false, false), Ok(()))
-        );
+        assert_eq!(replayed_saying(&without, true, true), (false, Ok(())));
     }
 
     /// What the float operations read, apart by whether a block

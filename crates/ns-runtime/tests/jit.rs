@@ -4373,9 +4373,12 @@ ns_runtime::for_each_lowering! {
             ("assignedByABlock:", false),
             ("held:", true),
         ] {
-            // Optimized code keeps what the frame's blocks may read as long as
-            // the frame stands.
-            for tier in ["interpreted", "baseline"] {
+            for tier in [
+                "interpreted",
+                "baseline",
+                "optimized",
+                "optimized, then baseline",
+            ] {
                 let (mut interpreter, class) = load_with(LIFETIMES, lowering);
                 match tier {
                     "interpreted" => interpreter.set_jit_enabled(false),

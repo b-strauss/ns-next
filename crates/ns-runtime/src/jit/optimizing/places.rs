@@ -14,14 +14,14 @@
 
 use super::graph::{Block, BlockId, End, Graph, Node, ValueKind};
 use super::plan::ScopeId;
-use super::ways::WayId;
+use super::ways::SharingWay;
 
 /// Where a frame stands in a graph: at an instruction of a scope, on a way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct StandingPlace {
     scope: ScopeId,
     program_counter: u32,
-    way: WayId,
+    way: SharingWay,
 }
 
 impl StandingPlace {
@@ -32,7 +32,7 @@ impl StandingPlace {
     /// (`nobody_puts_a_place_together` holds it to that).
     pub(super) fn before_a_step(
         (scope, program_counter): (ScopeId, u32),
-        way: WayId,
+        way: SharingWay,
     ) -> StandingPlace {
         StandingPlace {
             scope,
@@ -49,7 +49,7 @@ impl StandingPlace {
         self.program_counter
     }
 
-    pub(crate) fn way(self) -> WayId {
+    pub(crate) fn way(self) -> SharingWay {
         self.way
     }
 
@@ -57,12 +57,12 @@ impl StandingPlace {
     /// by hand, which has one way.
     #[cfg(test)]
     pub(crate) fn by_hand(program_counter: u32) -> StandingPlace {
-        StandingPlace::before_a_step((ScopeId::ROOT, program_counter), WayId::default())
+        StandingPlace::before_a_step((ScopeId::ROOT, program_counter), SharingWay::default())
     }
 
     /// The same instruction on another way, which a test doctors a graph with.
     #[cfg(all(test, ns_jit, debug_assertions))]
-    pub(crate) fn doctored(self, way: WayId) -> StandingPlace {
+    pub(crate) fn doctored(self, way: SharingWay) -> StandingPlace {
         StandingPlace { way, ..self }
     }
 }
@@ -122,7 +122,7 @@ impl Block {
     /// Otherwise the last step is done, and past every node the frame stands where
     /// the successor begins, if that is of the block's scope and way. On another
     /// way the block's end is not where that begins: a register the last step
-    /// wrote is what it wrote there, and dropped here. And another scope's begins
+    /// wrote is what it wrote there, and here lies in its own word. And another scope's begins
     /// only where an inlined scope returns or is entered. The conversion is then
     /// made before the last step, whose exit runs that step again.
     pub(crate) fn exit_at_end(&self, successor: Option<&Block>) -> (usize, StandingPlace) {

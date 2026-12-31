@@ -251,6 +251,7 @@ use std::cell::{Cell, RefCell};
 #[cfg(ns_jit)]
 use std::collections::{BTreeMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use ns_memory::{CodeOffset, CodeWriter, EntryBlock};
 
@@ -1053,7 +1054,7 @@ pub(crate) struct JitSlot {
     /// compile that looks at the body reads, and whether they were found
     /// while every variable is kept (`optimizing::snapshot::dead_sets_of`):
     /// a function of the body's instructions and of that alone.
-    dead_sets: RefCell<Option<(bool, optimizing::snapshot::DeadForms)>>,
+    dead_sets: RefCell<Option<(bool, Arc<optimizing::snapshot::DeadSets>)>>,
 }
 
 /// What `JitSlot::optimized` and a copy's row hold for a body without
@@ -1197,27 +1198,27 @@ impl JitSlot {
     pub(crate) fn kept_dead_sets(
         &self,
         keeps_every_variable: bool,
-    ) -> Option<optimizing::snapshot::DeadForms> {
+    ) -> Option<Arc<optimizing::snapshot::DeadSets>> {
         let kept = self.dead_sets.borrow();
         kept.as_ref()
             .filter(|(found_under, _)| *found_under == keeps_every_variable)
-            .map(|(_, forms)| forms.clone())
+            .map(|(_, sets)| Arc::clone(sets))
     }
 
-    /// Keeps `forms`, found under `keeps_every_variable`. Called by
+    /// Keeps `sets`, found under `keeps_every_variable`. Called by
     /// `leftovers::KeptSets::keep_dead_sets` alone, which has counted them.
     pub(crate) fn keep_dead_sets(
         &self,
         keeps_every_variable: bool,
-        forms: &optimizing::snapshot::DeadForms,
+        sets: &Arc<optimizing::snapshot::DeadSets>,
     ) {
-        *self.dead_sets.borrow_mut() = Some((keeps_every_variable, forms.clone()));
+        *self.dead_sets.borrow_mut() = Some((keeps_every_variable, Arc::clone(sets)));
     }
 
     /// Forgets what `keep_dead_sets` kept, and answers it, for its count to
     /// be given back.
-    pub(crate) fn forget_dead_sets(&self) -> Option<optimizing::snapshot::DeadForms> {
-        self.dead_sets.take().map(|(_, forms)| forms)
+    pub(crate) fn forget_dead_sets(&self) -> Option<Arc<optimizing::snapshot::DeadSets>> {
+        self.dead_sets.take().map(|(_, sets)| sets)
     }
 }
 
@@ -2071,10 +2072,6 @@ struct InstalledBody {
     /// Whether the body is a block's, whose frame a closure stub lays past
     /// its send's slots (`materialize::caller_of`).
     is_block: bool,
-    /// Whether optimized code notes in its own frame's flags word that it
-    /// made an eliminated block naming the frame's registers by reference
-    /// (`optimizing::graph::Node::NoteRetained`).
-    notes_retained: bool,
     /// What optimized code relied on beyond its own body and its key,
     /// whose change frees it at once; nothing for baseline code.
     dependencies: CopyDependencies,
@@ -4094,8 +4091,6 @@ pub(crate) struct Installed {
     pub(crate) described: bool,
     /// `InstalledBody::layout`.
     pub(crate) layout: FrameLayout,
-    /// `InstalledBody::notes_retained`.
-    pub(crate) notes_retained: bool,
 }
 
 /// The code machine code runs at an address inside it
@@ -4159,14 +4154,7 @@ pub(crate) struct OptimizedMetadata {
     /// Each scope's body, by its `ScopeId`; `None` for the copy's own,
     /// which its installed body names.
     pub(crate) scopes: Vec<Option<InlinedScope>>,
-    /// Whether the copy's own scope notes in its flags word that it made an
-    /// eliminated block naming its registers by reference
-    /// (`optimizing::graph::Node::NoteRetained`). An inlined scope's
-    /// descriptions say so themselves
-    /// (`optimizing::description::RetainedRegisters`).
-    pub(crate) notes_retained: bool,
     /// The registers blocks share, which the code reads in the frame.
-    #[cfg(debug_assertions)]
     pub(crate) shared: crate::bytecode::leftovers::SortedRanges,
 }
 
@@ -4339,7 +4327,6 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         index,
         described: body.described,
         layout: body.layout,
-        notes_retained: body.notes_retained,
     })
 }
 
@@ -6483,12 +6470,6 @@ fn install_body(
         optimized_needed: 0,
         key: None,
         dispatching,
-        #[cfg(ns_jit)]
-        notes_retained: metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.notes_retained),
-        #[cfg(not(ns_jit))]
-        notes_retained: false,
         metadata,
         described,
         deepest_chain: optimized
@@ -7389,21 +7370,18 @@ fn takes_own(
     poll: &optimizing::emit::PollEntry,
     sharing: SharingState,
 ) -> bool {
-    poll.facts.scopes[0].retention.takes(sharing)
+    poll.facts.scopes[0].takes(sharing)
         && (sharing != SharingState::Open || copy.takes_reified(true))
 }
 
-/// How `activation` shares its registers: `Noted` where it made a block that
-/// names them, which other code eliminated, `Open` where one may read and write
-/// them, through its frame object.
+/// How `activation` shares its registers: with a block that names them and may
+/// read and write them through its frame object, or with none.
 #[cfg(ns_jit)]
 fn sharing_of(mutator: &Mutator<'_>, activation: ActivationReference) -> SharingState {
-    if !held::keeps_registers(mutator, activation) {
-        SharingState::Free
-    } else if mutator.heap.activation_reified(activation).is_some() {
+    if held::keeps_registers(mutator, activation) {
         SharingState::Open
     } else {
-        SharingState::Noted
+        SharingState::Free
     }
 }
 
@@ -8833,18 +8811,16 @@ fn trace_inlining(
             },
         ));
     }
-    for &(in_body, apart) in &decisions.splits {
-        if let Some(in_body) = mutator.heap.code(in_body) {
-            mutator.jit.tracer.record(Pending::about(
-                TraceCategory::Inlining,
-                code,
-                PendingKind::Split {
-                    key,
-                    in_body,
-                    apart,
-                },
-            ));
-        }
+    if let Some(apart) = decisions.split {
+        mutator.jit.tracer.record(Pending::about(
+            TraceCategory::Inlining,
+            code,
+            PendingKind::Split {
+                key,
+                in_body: Rc::clone(code),
+                apart,
+            },
+        ));
     }
     let mut no_body = Vec::new();
     for declined in &decisions.declined {
@@ -9066,8 +9042,6 @@ fn optimized_metadata(
         descriptions: std::mem::take(&mut optimized.descriptions),
         by_address,
         scopes,
-        notes_retained: optimized.notes_retained,
-        #[cfg(debug_assertions)]
         shared: std::mem::take(&mut optimized.shared),
     }))
 }
@@ -9629,10 +9603,9 @@ struct OptimizedSwitch {
     room: u32,
     inlined: u16,
     reified: bool,
-    /// How the frames on the way entered retain the registers of the copy's own
-    /// scope.
+    /// The way entered.
     #[cfg(test)]
-    retention: optimizing::graph::Retention,
+    way: optimizing::graph::SharingWay,
 }
 
 /// The installed copy of `activation`'s body for its key -- or the
@@ -9673,8 +9646,7 @@ fn standing_polls<'body>(
     body.polls.iter().filter_map(move |poll| {
         let scopes = &poll.facts.scopes;
         let scope = scopes.first()?;
-        let takes =
-            || (scopes.iter().zip(sharing)).all(|(scope, sharing)| scope.retention.takes(*sharing));
+        let takes = || (scopes.iter().zip(sharing)).all(|(scope, sharing)| scope.takes(*sharing));
         (!poll.facts.refused && scopes.len() == sharing.len() && scope.runs(code_id) && takes())
             .then_some(scope.program_counter)
     })
@@ -9735,7 +9707,7 @@ fn switched_into_optimized(
         inlined,
         reified,
         #[cfg(test)]
-        retention,
+        way,
     } = switch;
     // The copy's frame takes in callers that stood in baseline code, which
     // are the interpreter's for it.
@@ -9763,7 +9735,7 @@ fn switched_into_optimized(
         ));
     }
     #[cfg(test)]
-    inlining_tests::record_optimized_switch(mutator, (innermost, physical), inlined, retention);
+    inlining_tests::record_optimized_switch(mutator, (innermost, physical), inlined, way);
     // The frame runs its body's baseline code no longer, so that the wait its
     // run-out was given (`rearm_for_switch`) is no retry's: the next run-out is
     // another frame's, perhaps of a key that has its own copy to ask for, which
@@ -9888,20 +9860,8 @@ fn switch_into_optimized(
             for poll in standing {
                 match switch_refusal(mutator, body, poll, &chain) {
                     None => {
-                        // A frame whose registers no block reads yet loses them
-                        // on the way of one that shares them.
-                        let its_own =
-                            (chain.iter().zip(&poll.facts.scopes)).all(|(activation, scope)| {
-                                scope.retention.is_of(sharing_of(mutator, *activation))
-                            });
-                        entry = if its_own {
-                            Some(poll)
-                        } else {
-                            entry.or(Some(poll))
-                        };
-                        if its_own {
-                            break;
-                        }
+                        entry = Some(poll);
+                        break;
                     }
                     // What the way for the frame lacks says more than that
                     // another is none.
@@ -9928,9 +9888,7 @@ fn switch_into_optimized(
                             .expect("internal: the search is bounded"),
                         reified,
                         #[cfg(test)]
-                        retention: (poll.facts.scopes.last())
-                            .expect("internal: a poll stands for its own scope")
-                            .retention,
+                        way: poll.facts.scopes[0].way,
                     });
                 }
                 None if refusal.is_none() => {
@@ -9999,19 +9957,14 @@ fn switch_refusal<'gc>(
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
-    // A description lists what a block reading its frame's registers by
-    // reference still reads only on a way of a scope that made one, or for a
-    // scope whose code decides by its run whether it did, and only there does an
-    // inlined scope's header, written afresh at every exit, keep the mark
-    // (`Retention::takes`). The copy's own frame comes marked and not reified
-    // where another copy eliminated the block; one that is reified may hold
-    // a block no code of the copy's made, which reads and writes the
-    // registers it names while the copy runs, and which only the copy's own
-    // return can keep them for: past it nothing reads the frame.
+    // A frame a block shares its registers with goes on only where the code
+    // keeps those in their words (`SharingWay::takes`): a block may read and
+    // write them while the copy runs, and only the copy's own return can keep
+    // them for it past that.
     if chain
         .iter()
         .zip(&facts.scopes)
-        .any(|(activation, scope)| !scope.retention.takes(sharing_of(mutator, *activation)))
+        .any(|(activation, scope)| !scope.takes(sharing_of(mutator, *activation)))
         || (reified && !body.takes_reified(held::keeps_registers(mutator, physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);

@@ -944,12 +944,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 continue;
             }
             let crosses = self.crosses_a_frame(value, defined);
-            // One a block alone may keep lies in its slot, whose word is no
-            // value where the frame made no such block: no register takes it
-            // (`store_retained`).
-            let for_a_block = !intervals.needed_at(value, defined);
             let lies = match phi {
-                Some(_) if for_a_block => true,
                 Some(phi) => {
                     let (all, any) = in_slot(&|way| phi.inputs[way]);
                     if heads_a_loop {
@@ -969,7 +964,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 // Some way lacks it.
                 None => {
                     let (_, any) = in_slot(&|_| value);
-                    for_a_block || crosses && (any || heads_a_loop)
+                    crosses && (any || heads_a_loop)
                 }
             };
             if lies {
@@ -985,9 +980,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 })
             };
             if !lies
-                || !for_a_block
-                    && self.is_read_soon(value, defined)
-                    && (heads_a_loop || brought_in_a_register())
+                || self.is_read_soon(value, defined) && (heads_a_loop || brought_in_a_register())
             {
                 let next = intervals.next_register_use(value, defined);
                 // The phis come first, and then the others by their ids.
@@ -1011,7 +1004,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 .filter(|value| {
                     sets.contains(stored, *value)
                         && !self.is_float(*value)
-                        && intervals.needed_at(*value, defined)
+                        && intervals.live_at(*value, defined)
                         && self.is_read_soon(*value, defined)
                 })
                 .collect();
@@ -1419,7 +1412,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// Records the poll or the trap `kind` of `block` at `position`, and what
     /// a frame that stands there goes on reading.
     fn standing_point(&mut self, position: u32, block: BlockId, kind: PointKind) {
-        let live = |value: &ValueId| self.intervals.needed_at(*value, position);
+        let live = |value: &ValueId| self.intervals.live_at(*value, position);
         let registers = (self.state.machine.iter().zip(self.allocatable))
             .filter(|(value, _)| value.as_ref().is_some_and(live))
             .fold(0, |mask, (_, register)| mask | 1 << register.0);
@@ -1428,32 +1421,11 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         self.point(position, block, kind);
     }
 
-    /// Before a poll or a trap at `position`, where a frame may stand: every
-    /// value a machine register holds for a block alone, which the frame may
-    /// never have made, into its slot and out of the register. The collector
-    /// learns of a slot only where the frame made one
-    /// (`description::RetainedRegisters`), and of a register always, so that a
-    /// register such a value stayed in would hold a stale word past the point.
-    fn store_retained(&mut self, position: u32, moves: &mut Vec<Move>) {
-        if !self.intervals.holds_retained() {
-            return;
-        }
-        for index in 0..self.state.machine.len() {
-            if self.state.machine[index].is_some_and(|value| {
-                self.intervals.live_at(value, position)
-                    && !self.intervals.needed_at(value, position)
-            }) {
-                self.store_away(index, position, moves);
-            }
-        }
-    }
-
-    /// The words of the frame the tagged values lie in that are needed at
-    /// `position` (`Intervals::needed_at`).
+    /// The words of the frame the tagged values lie in that live at `position`.
     fn words_live_at(&self, position: u32) -> Vec<FrameSlot> {
         (self.allocation.sets.values(self.state.stored).into_iter())
             .filter_map(|value| match self.allocation.lies_at(value) {
-                Location::Slot(slot) if self.intervals.needed_at(value, position) => Some(slot),
+                Location::Slot(slot) if self.intervals.live_at(value, position) => Some(slot),
                 _ => None,
             })
             .collect()
@@ -1542,9 +1514,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             } else {
                 self.ensure_register(*operand, use_position, &operands, &mut moves);
             }
-        }
-        if node.trap().is_some() {
-            self.store_retained(use_position, &mut moves);
         }
         let calls_leaf = (self.intervals.leaf_calls)
             .binary_search(&use_position)
@@ -1786,9 +1755,6 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         if let Some(value) = graph.block(block).end.uses() {
             self.ensure_register(value, use_position, &[value], &mut moves);
         }
-        if poll_target(graph, block).is_some() || graph.end_trap(block).is_some() {
-            self.store_retained(use_position, &mut moves);
-        }
         self.push_moves(use_position, moves);
         if poll_target(graph, block).is_some() {
             self.standing_point(use_position, block, PointKind::Poll);
@@ -1997,7 +1963,7 @@ impl Ending {
 /// order: a loop's head asks for as many as there are registers, and not at
 /// every value live there.
 struct NextUses {
-    /// The stretches over which a value is needed and one position is the
+    /// The stretches over which a value is live and one position is the
     /// next that reads it in a register: where the stretch begins, where it
     /// ended, that position and the value. The last to begin first.
     stretches: Vec<(u32, u32, u32, ValueId)>,
@@ -2007,12 +1973,13 @@ struct NextUses {
 }
 
 impl NextUses {
-    /// Of every tagged value but those only a block may need: no register
-    /// takes one (`Allocator::store_retained`). None where no way leads back.
+    /// Of every tagged value. None where no way leads back.
     fn of_intervals(intervals: &Intervals, is_float: impl Fn(ValueId) -> bool) -> NextUses {
         let mut stretches = Vec::new();
-        let needed = intervals.needed.as_ref().unwrap_or(&intervals.ranges);
-        let values = (0..).map(ValueId).zip(&intervals.register_uses).zip(needed);
+        let values = (0..)
+            .map(ValueId)
+            .zip(&intervals.register_uses)
+            .zip(&intervals.ranges);
         for ((value, uses), ranges) in values {
             if intervals.polls.is_empty() || uses.is_empty() || is_float(value) {
                 continue;
@@ -2038,7 +2005,7 @@ impl NextUses {
         }
     }
 
-    /// The first `count` values that `wanted` holds of, needed at `position`
+    /// The first `count` values that `wanted` holds of, live at `position`
     /// and read next in a register before the position `before`, by where that
     /// is and then by their ids.
     fn soonest(

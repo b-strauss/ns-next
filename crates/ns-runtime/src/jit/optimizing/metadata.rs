@@ -21,24 +21,24 @@ use super::allocate::{Allocation, Location, Move, PointPlaces, SlotSpot, Spot, a
 use ns_assembler::{FloatRegister, Register};
 
 use super::description::{
-    DescribedPlace, DescriptionWriter, FrameSlot, NotedWord, Point, PointDescriptions, RawSlot,
-    ResultKind, RetainedRegisters, ScopeDescription, VirtualObject, Way,
+    DescribedPlace, DescriptionWriter, FrameSlot, Point, PointDescriptions, RawSlot, ResultKind,
+    ScopeDescription, VirtualObject, Way,
 };
 use super::evidence::BodyEvidence;
 use super::graph::{
-    BlockId, Graph, HeaderBinding, Node, OwnClass, Retention, ScopeId, Standing, StandingPlace,
-    ValueId, ValueKind, WayId,
+    BlockId, Graph, HeaderBinding, Node, OwnClass, ScopeId, SharingState, SharingWay, Standing,
+    StandingPlace, ValueId, ValueKind,
 };
 use super::liveness::{
     Intervals, PointKind, Positions, Resumes, block_order, intervals, point_of, poll_target,
 };
 use super::plan::EliminatedId;
+use super::snapshot::SnapshotInstruction;
 use super::tries::ValueSet;
 use super::verify::{FloatWords, VerifyError};
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
-use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
-use crate::jit::SharingState;
+use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate, Word};
 use crate::jit::macro_assembler::Roles;
 
 /// One scope an interrupt point stops in: the activation the exit leaves
@@ -254,19 +254,21 @@ fn numbered(objects: &mut Vec<EliminatedId>, block: EliminatedId) -> u16 {
 /// runs again, or, for `Some` of `delivered`, where the value of the call
 /// it made is delivered as that says. Each scope lists the registers the
 /// collector's pre-pass keeps in it there
-/// (`r[vm.activation.dead-registers-nilled]`), which are fewer than the
-/// metadata names: not the registers of an inlined block whose stretch has
-/// ended, in a call, which has its arguments, not those either, and apart
-/// from the others those only a block naming them by reference still
-/// reads, where the run decides whether the frame made one; where the point's
-/// way says that it did, they are among the others.
+/// (`r[vm.activation.dead-registers-nilled]`), which in a call, which has its
+/// arguments, are fewer than the metadata names, and the body's own apart
+/// from them the registers only blocks may still read (`FrameAt::shared`).
 fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<ResultKind>) -> Point {
     let standing = match delivered {
         Some(_) => Standing::InSend,
         None => Standing::Before,
     };
     let frame = graph.frame_at(point.stands_at, standing);
-    let dead = frame.unneeded(None);
+    let dead = frame.unneeded();
+    let shared = if graph.keeps_every_variable {
+        SortedRanges::default()
+    } else {
+        frame.shared(&graph.shared, &dead)
+    };
     // Outermost first, so that a caller's record numbers the blocks it
     // holds alike whatever its callee holds.
     let mut objects: Vec<EliminatedId> = Vec::new();
@@ -288,53 +290,12 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                     DescribedPlace::Tagged(FrameSlot(scope.offset + closure))
                 }),
             };
-            let retaining = noted_word(graph, point.stands_at, stopped.scope)
-                .map(|noted| (noted, frame.unneeded(Some(stopped.scope))));
             let mut registers = Vec::with_capacity(stopped.locations.len());
-            // Those only a block naming them by reference still reads, found
-            // in the same walk: a scope has as many locations as registers.
-            let mut only_for_blocks: Vec<(u16, Location)> = Vec::new();
             for (register, location) in &stopped.locations {
-                if header.contains(register) {
-                    continue;
-                }
-                let physical = scope.offset + *register;
-                if !dead.contains(physical) {
-                    let place = place_of(*location, &mut number_of);
-                    registers.push((*register, place));
-                } else if let Some((_, dead_retaining)) = &retaining
-                    && !dead_retaining.contains(physical)
-                {
-                    only_for_blocks.push((physical, *location));
+                if !header.contains(register) && !dead.contains(scope.offset + *register) {
+                    registers.push((*register, place_of(*location, &mut number_of)));
                 }
             }
-            let retained = retaining.map(|(noted, dead_retaining)| {
-                // The arguments of the callee it waits for are its own
-                // registers as well.
-                let callee = depth.checked_sub(1).map(|within| &point.scopes[within]);
-                let shared = callee.into_iter().flat_map(|callee| {
-                    let argument_count = graph.scope(callee.scope).argument_count;
-                    callee
-                        .locations
-                        .iter()
-                        .filter(move |(register, _)| *register < argument_count)
-                        .map(|(register, location)| (callee.offset + *register, *location))
-                        .filter(|(physical, _)| {
-                            dead.contains(*physical) && !dead_retaining.contains(*physical)
-                        })
-                });
-                RetainedRegisters {
-                    noted,
-                    registers: only_for_blocks
-                        .into_iter()
-                        .chain(shared)
-                        .map(|(physical, location)| {
-                            let place = place_of(location, &mut number_of);
-                            (physical - scope.offset, place)
-                        })
-                        .collect(),
-                }
-            });
             ScopeDescription {
                 scope: scope_number(stopped.scope),
                 program_counter: stopped.program_counter,
@@ -348,11 +309,13 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 guard: (graph.words_of(stopped.scope).own_slots).map(|(guard, _)| FrameSlot(guard)),
                 protected: Vec::new(),
                 registers,
-                retained,
-                retains: matches!(
-                    graph.retention(point.stands_at, stopped.scope),
-                    Retention::Made(_)
-                ),
+                shared: if stopped.scope == ScopeId::ROOT {
+                    shared.iter().cloned().flatten().collect()
+                } else {
+                    Vec::new()
+                },
+                retains: stopped.scope == ScopeId::ROOT
+                    && point.stands_at.way().0 == Some(SharingState::Open),
             }
         })
         .collect();
@@ -370,6 +333,12 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                 Some((stopped.scope, stopped, made_block))
             })
             .expect("internal: a live eliminated block's home stands at the point");
+        if made_block.retains {
+            let home = (scopes.iter_mut())
+                .find(|scope| scope.scope == scope_number(home))
+                .expect("internal: a block's home is a scope of its point");
+            home.retains = true;
+        }
         made.push(VirtualObject::Block {
             code_id: made_block.code_id,
             home: scope_number(home),
@@ -404,26 +373,6 @@ fn located(stopped: &ScopeAtPoint, register: u16) -> Location {
 
 fn scope_number(scope: ScopeId) -> u16 {
     u16::try_from(scope.0).expect("internal: the plan's limits keep a copy's scopes few")
-}
-
-/// The word that says whether a frame of `scope` made a block naming its
-/// registers by reference, where the run of this code decides it
-/// (`Graph::run_decides_retention`): its flags word (`Graph::words_of`), whose
-/// bit the scope's code clears before its first point and sets as it makes
-/// one (`Node::NoteRetained`, `closures::make_closure`), or that the
-/// body's own frame came in with.
-fn noted_word(graph: &Graph, place: StandingPlace, scope: ScopeId) -> Option<NotedWord> {
-    if graph.retention(place, scope) != Retention::ByRun {
-        return None;
-    }
-    let flags = (graph.words_of(scope).flags)
-        .expect("internal: a scope whose run decides what it retains has a word for it");
-    let divorce = Heap::machine_divorce(graph.scope(scope).argument_count);
-    Some(NotedWord {
-        slot: FrameSlot(flags),
-        bit: u8::try_from(divorce.retains_registers_bit.trailing_zeros())
-            .expect("internal: a word has sixty-four bits"),
-    })
 }
 
 /// The tagged words of the body's own header that its code reads and no place
@@ -480,7 +429,7 @@ pub(crate) fn unlisted_words(
             let Some(listed) = metadata.descriptions.tagged_slots(number, Way::Delivered) else {
                 return Vec::new();
             };
-            let listed: Vec<u16> = listed.always.slots().map(|slot| slot.0).collect();
+            let listed: Vec<u16> = listed.needed.slots().map(|slot| slot.0).collect();
             (words.iter().copied())
                 .filter(|word| !listed.contains(word))
                 .collect()
@@ -494,7 +443,7 @@ pub(crate) fn unlisted_words(
 /// fills as a push does (`ResultKind::Entered`).
 fn entry_point(graph: &Graph) -> InterruptPoint {
     let entry = graph.block(BlockId(0));
-    let unnamed = (graph.frame_at(entry.stands_at, Standing::Before)).unnamed();
+    let unnamed = (graph.frame_at(entry.stands_at, Standing::Before)).unneeded();
     let mut point = point_at(
         graph,
         (entry.stands_at, Resumes::Reexecute),
@@ -528,14 +477,18 @@ fn descriptions(
             &unplaced,
         );
     }
-    writer.add(
-        &Point {
-            result: ResultKind::Entered,
-            ..described_point(graph, &entry_point(graph), None)
-        },
-        None,
-        &header,
-    );
+    let mut entry = Point {
+        result: ResultKind::Entered,
+        ..described_point(graph, &entry_point(graph), None)
+    };
+    // Nor of one past the header is there a word yet that a block may read.
+    let first_filled = (graph.scopes.first()).map_or(0, |root| {
+        root.argument_count.saturating_add(HEADER_REGISTERS)
+    });
+    for scope in &mut entry.scopes {
+        scope.shared.retain(|register| *register < first_filled);
+    }
+    writer.add(&entry, None, &header);
     writer.finish()
 }
 
@@ -767,8 +720,8 @@ fn replay(
     // A graph made by hand knows no scope and reifies nothing. One that says
     // it may make a block and makes none is right: a fold may have cut the
     // block off (`Graph::reifying`).
-    let (reifies, retains) = graph.makes_own_block();
-    if !graph.scopes.is_empty() && (reifies && !graph.reifying || retains && !graph.retaining) {
+    let (reifies, _) = graph.makes_own_block();
+    if !graph.scopes.is_empty() && reifies && !graph.reifying {
         return Err(VerifyError::OwnBlockUndeclared);
     }
     let survivors = &allocation.allocatable[..allocation.survive_leaf_calls];
@@ -791,7 +744,6 @@ fn replay(
         unshared: HashSet::new(),
         at_entry: true,
     };
-    let noted_at_tops = noted_at_tops(graph, order);
     // The code's entry, where the frame is the interpreter's.
     if !graph.scopes.is_empty() {
         description(
@@ -799,7 +751,7 @@ fn replay(
             &entry_point(graph),
             None,
             (&metadata.descriptions, metadata.points.len()),
-            (&noted_at_tops[0], &[]),
+            &[],
         )?;
     }
     replay.at_entry = false;
@@ -844,13 +796,17 @@ fn replay(
             replay.place(value, location);
         }
         let nodes = &graph.block(*block).nodes;
-        let mut noted = noted_at_tops[block.index()].clone();
         for (index, node) in nodes.iter().enumerate() {
             let use_position = positions.node_use(*block, index);
             let definition = use_position + 1;
-            note(&mut noted, node);
             apply(&mut replay, allocation, use_position)?;
             if let Node::Frame { reads, .. } = node {
+                if let Some(register) = named_and_not_shared(graph, *block, node) {
+                    return Err(VerifyError::StaleFrameWord {
+                        register,
+                        position: use_position,
+                    });
+                }
                 let (number, point, described) =
                     next_point(&mut points, use_position, PointKind::Frame { node: index })?;
                 interrupt(&replay, point, described)?;
@@ -859,7 +815,7 @@ fn replay(
                     described,
                     result_of(graph, *block, point.kind),
                     (&metadata.descriptions, number),
-                    (&noted, &point.word_slots),
+                    &point.word_slots,
                 )?;
                 operands(&replay, allocation, reads, point)?;
                 past_frame_node(&mut replay, lives, point, definition)?;
@@ -915,7 +871,7 @@ fn replay(
                     described,
                     None,
                     (&metadata.descriptions, number),
-                    (&noted, &[]),
+                    &[],
                 )?;
             }
             if leaf_calls.binary_search(&use_position).is_ok() {
@@ -950,9 +906,10 @@ fn replay(
             }
             if let Node::StoreShared { register, source } = node {
                 let bound = replay.interpreter[usize::from(*register)];
-                if !graph.shared.contains(*register)
-                    || !bound.is_some_and(|bound| replay.is_read_as(bound, *source))
-                {
+                let holds_it = bound.is_some_and(|bound| replay.is_read_as(bound, *source))
+                    || constant_of(graph, *source) == Some(Word::DEAD_REGISTER_BITS)
+                        && begins_sharing_without(graph, (*block, index), *register);
+                if !graph.shared.contains(*register) || !holds_it {
                     return Err(VerifyError::StaleFrameWord {
                         register: *register,
                         position: use_position,
@@ -978,7 +935,7 @@ fn replay(
                 described,
                 None,
                 (&metadata.descriptions, number),
-                (&noted, &[]),
+                &[],
             )?;
             // The code goes on past the poll, where a collection may have left
             // a register it does not name as it was.
@@ -1005,16 +962,16 @@ fn replay(
                 described,
                 None,
                 (&metadata.descriptions, number),
-                (&noted, &[]),
+                &[],
             )?;
         }
         apply(&mut replay, allocation, positions.end_definition(*block))?;
         for successor in graph.block(*block).end.successors() {
-            if let Some(register) = replay.unshared.iter().min()
-                && !graph.shared_in(successor).is_empty()
+            if !graph.shared_in(successor).is_empty()
+                && let Some(register) = left_unshared(graph, successor, &replay.unshared)
             {
                 return Err(VerifyError::StaleFrameWord {
-                    register: *register,
+                    register,
                     position: end_use,
                 });
             }
@@ -1025,6 +982,48 @@ fn replay(
         return Err(VerifyError::Unaligned);
     }
     Ok(())
+}
+
+/// A register the block `node` makes names, if it makes one of the body's own
+/// scope, that the graph does not keep in its own word.
+fn named_and_not_shared(graph: &Graph, block: BlockId, node: &Node) -> Option<u16> {
+    if graph.block(block).scope != ScopeId::ROOT {
+        return None;
+    }
+    let Node::Frame { instruction, .. } = node else {
+        return None;
+    };
+    let SnapshotInstruction::MakeClosure { named, .. } = instruction else {
+        return None;
+    };
+    (named.iter().cloned().flatten()).find(|register| !graph.shared.contains(*register))
+}
+
+/// The first of `unshared` whose word the code had to store before it goes on
+/// in `block`, on a way that shares it: every one but an argument the frame
+/// needs no more, whose word is its sender's.
+fn left_unshared(graph: &Graph, block: BlockId, unshared: &HashSet<u16>) -> Option<u16> {
+    let stands_at = graph.block(block).stands_at;
+    let arguments = graph.scope(ScopeId::ROOT).argument_count;
+    let is_sender_s = |register: u16| {
+        register < arguments
+            && stands_at.scope() == ScopeId::ROOT
+            && (graph.frame_at(stands_at, Standing::Before).unneeded()).contains(register)
+    };
+    (unshared.iter().copied())
+        .filter(|each| !is_sender_s(*each))
+        .min()
+}
+
+/// Whether the node at `index` of `block` stands in a step of the body's own at
+/// which it shares no register yet and needs its `register` no more: a block
+/// made there names it in none that is still to be made, so that its word is a
+/// dropped variable's.
+fn begins_sharing_without(graph: &Graph, (block, index): (BlockId, usize), register: u16) -> bool {
+    let (_, stands_at) = graph.block(block).step_at(index);
+    stands_at.scope() == ScopeId::ROOT
+        && graph.state_in(block) == Some(SharingState::Free)
+        && (graph.frame_at(stands_at, Standing::Before).unneeded()).contains(register)
 }
 
 /// The next of `points`, which must be the one `kind` at `position`.
@@ -1105,9 +1104,7 @@ fn operands(
 
 /// Takes the replay past the frame node at `point`, whose code goes on at
 /// `definition`: no machine register holds anything, and no word of the frame
-/// does but those the point names to the collector and those a value kept for
-/// a block alone lies in, whose slot the description lists apart. Every
-/// tagged value that lives on must lie in one of them, and every `Float64` in
+/// does but those the point names to the collector. Every tagged value that lives on must lie in one of them, and every `Float64` in
 /// its slot.
 fn past_frame_node(
     replay: &mut Replay<'_>,
@@ -1121,10 +1118,7 @@ fn past_frame_node(
         (lives, definition),
         point.position,
     )?;
-    replay.words.retain(|slot, value| {
-        point.word_slots.contains(slot)
-            || lives.live_at(*value, definition) && !lives.needed_at(*value, definition)
-    });
+    (replay.words).retain(|slot, _| point.word_slots.contains(slot));
     let misplaced = |value: &ValueId| VerifyError::Misplaced {
         value: *value,
         position: point.position,
@@ -1197,8 +1191,7 @@ fn define(
 /// to the collector (`allocate::StandingValues`): every word of the frame that
 /// holds a tagged value the code or the frame goes on with, and a machine
 /// register for one no word holds, since a collection leaves any other as it
-/// was, and no register nothing goes on with. A value kept for a block alone
-/// lies in its slot, which the description lists apart.
+/// was, and no register nothing goes on with.
 fn names_values(
     replay: &Replay<'_>,
     allocation: &Allocation,
@@ -1212,7 +1205,7 @@ fn names_values(
     };
     let is_tagged = |value: &ValueId| !replay.graph.is_float(*value);
     for (slot, value) in &replay.words {
-        if is_tagged(value) && lives.needed_at(*value, position) && !named.words.contains(slot) {
+        if is_tagged(value) && lives.live_at(*value, position) && !named.words.contains(slot) {
             return Err(misplaced(value));
         }
     }
@@ -1225,17 +1218,15 @@ fn names_values(
         if !lives.live_at(*value, position) {
             continue;
         }
-        let needed = lives.needed_at(*value, position);
         let lies_in_a_word = replay.words.values().any(|held| held == value)
             || constant_of(replay.graph, *value).is_some();
         // A register given up at the point still holds what now lies in the
         // value's slot, or in a register its leaf call keeps, and is read no
         // more.
-        let lies_in_another = needed
-            && replay.machine.iter().any(|(spot, held)| {
-                held == value && matches!(spot, Spot::Machine(other) if names(*other))
-            });
-        if is_named && !needed || !is_named && !lies_in_a_word && !lies_in_another {
+        let lies_in_another = replay.machine.iter().any(|(spot, held)| {
+            held == value && matches!(spot, Spot::Machine(other) if names(*other))
+        });
+        if !is_named && !lies_in_a_word && !lies_in_another {
             return Err(misplaced(value));
         }
     }
@@ -1243,7 +1234,7 @@ fn names_values(
 }
 
 /// Checks that each word of the frame `named`, which the interrupt point at
-/// `position` names to the collector, holds a tagged value needed at `past`,
+/// `position` names to the collector, holds a tagged value live at `past`,
 /// where the code goes on: the collector traces the word it finds there,
 /// whatever it is.
 fn names_only_words(
@@ -1253,7 +1244,7 @@ fn names_only_words(
     position: u32,
 ) -> Result<(), VerifyError> {
     let holds_word = |slot: &FrameSlot| {
-        (replay.words.get(slot)).is_some_and(|value| lives.needed_at(*value, past))
+        (replay.words.get(slot)).is_some_and(|value| lives.live_at(*value, past))
     };
     match named.iter().find(|slot| !holds_word(slot)) {
         Some(slot) => Err(VerifyError::NamedWithoutWord {
@@ -1270,11 +1261,6 @@ fn names_only_words(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeadSource {
     Frame(u16),
-    /// The word of a register only a block reading the frame by reference may
-    /// still read (`retained_at`), a value of its own at the head: the
-    /// variable's, or what a collection or an exit left in its place,
-    /// `Word::DEAD_REGISTER`, which the code carries on as it is.
-    MayBeDropped(u16),
     Word(u64),
 }
 
@@ -1315,14 +1301,11 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 
 /// The registers of the frame words the frame keeps at the interrupt
 /// point `described`, in the physical frame's numbering: every register
-/// of its chain the collector's pre-pass may not drop (`FrameAt::nilled`),
-/// which the collector traces and keeps current. The
-/// pre-pass drops more than the point leaves unnamed: a point names what a
-/// block may still read wherever the frame may have made one, so that a loop
-/// head's entry reads none of those otherwise
-/// (`r[vm.compiler.inlined-temporaries-fresh]`).
+/// of its chain it still needs (`FrameAt::unneeded`), which the collector
+/// traces and keeps current. What only a block may still read is not among
+/// them, so that a loop head's entry reads none of those.
 fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
-    let nilled = &(graph.frame_at(described.stands_at, Standing::Before)).nilled();
+    let unneeded = &(graph.frame_at(described.stands_at, Standing::Before)).unneeded();
     described
         .scopes
         .iter()
@@ -1330,29 +1313,9 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
             scope
                 .locations
                 .iter()
-                .filter(move |(own, _)| !nilled.contains(scope.offset + own))
+                .filter(move |(own, _)| !unneeded.contains(scope.offset + own))
                 .map(move |(own, _)| scope.offset + own)
         })
-        .collect()
-}
-
-/// The registers the interrupt point `described` names whose frame words the
-/// pre-pass keeps only where the frame made a block naming its registers by
-/// reference (`Heap::retain_registers`), since nobody else reads them any more,
-/// in the physical numbering: none of `kept_at`'s, and none whose stretch has
-/// ended. That a frame made a block does not say that it holds the word: what
-/// no block it can still make names is dropped before it makes the next.
-fn retained_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
-    if (described.scopes.iter())
-        .all(|scope| !(graph.scope(scope.scope).by_counter).keeps_more_for_blocks())
-    {
-        return HashSet::new();
-    }
-    let frame = graph.frame_at(described.stands_at, Standing::Before);
-    let (nilled, lost) = (frame.nilled(), frame.lost());
-    (described.scopes.iter())
-        .flat_map(|scope| (scope.locations.iter()).map(|(own, _)| scope.offset + own))
-        .filter(|register| nilled.contains(*register) && !lost.contains(*register))
         .collect()
 }
 
@@ -1434,14 +1397,6 @@ fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
     held
 }
 
-/// Whether the code takes `value` for no more than a word, so that it may be
-/// what a dropped variable left (`Word::DEAD_REGISTER`).
-fn is_any_word(graph: &Graph, value: ValueId) -> bool {
-    word_of_constant(graph, value).is_none()
-        && !graph.is_float(value)
-        && graph.kind(value) == ValueKind::Unknown
-}
-
 /// What a frame that switches into the code at the loop's head `head`, which
 /// `described`, the point of a poll there, stands at, brings it: every value
 /// live there, each phi's from its own register's word, into the register and
@@ -1452,9 +1407,7 @@ fn is_any_word(graph: &Graph, value: ValueId) -> bool {
 /// brought only where a collection may have dropped that word
 /// (`Heap::trace_stack`), and a constant only into a register. A `Float64` is
 /// decoded from its `Float`, and its cached word is that `Float`, or `nil`
-/// where the code makes another. A register only a block may still read
-/// (`retained_at`) has a value of its own there, brought as the frame holds it,
-/// dropped or not. `None` where a value the code goes on with is in no such word
+/// where the code makes another. `None` where a value the code goes on with is in no such word
 /// and no constant: no frame enters there.
 pub(crate) fn head_restores(
     graph: &Graph,
@@ -1463,7 +1416,6 @@ pub(crate) fn head_restores(
     head: BlockId,
 ) -> Option<Vec<HeadRestore>> {
     let held = held_at(graph, described);
-    let retained = retained_at(graph, described);
     let mut restores = Vec::new();
     for each in values_at_head(graph, allocation, head)? {
         let value = each.value;
@@ -1489,13 +1441,7 @@ pub(crate) fn head_restores(
         } else if (graph.float_words.get(&value)).is_some_and(|word| !word.certain) {
             HeadSource::Word(Immediate::NIL.bits())
         } else {
-            let [register] = each.bound[..] else {
-                return None;
-            };
-            if !retained.contains(&register) || !is_any_word(graph, value) {
-                return None;
-            }
-            HeadSource::MayBeDropped(register)
+            return None;
         };
         restores.push(HeadRestore {
             value,
@@ -1516,12 +1462,9 @@ pub(crate) fn head_scope_words(graph: &Graph, described: &InterruptPoint) -> Vec
         .flat_map(|stopped| {
             let count = graph.scope(stopped.scope).argument_count;
             let words = graph.words_of(stopped.scope);
-            let flags =
-                (words.flags).map(|word| (Heap::machine_divorce(count).flags_register, word));
             let (guard, level) = Heap::own_slot_registers(count);
             let own_slots = (words.own_slots).map(|own| [(guard, own.0), (level, own.1)]);
-            (flags.into_iter())
-                .chain(own_slots.into_iter().flatten())
+            (own_slots.into_iter().flatten())
                 .map(|(register, word)| (stopped.offset + register, word))
         })
         .collect()
@@ -1573,14 +1516,20 @@ pub(crate) struct ScopeFact {
     pub(crate) receiver: Option<ApplicationIndex>,
     pub(crate) entered: Option<ApplicationIndex>,
     pub(crate) class: Option<super::graph::ClassRecipe>,
-    /// Whether the scope's frame retains its registers from the head on, as
-    /// the code knows it (`Graph::retention`): where it knows that it does
-    /// not, its descriptions leave out what only a block reading them by
-    /// reference still reads.
-    pub(crate) retention: Retention,
+    /// The way the head lies on, which says how the body's own frame must
+    /// share its registers, and whether the code shares any
+    /// (`SharingWay::takes`).
+    pub(crate) way: SharingWay,
+    pub(crate) shares: bool,
 }
 
 impl ScopeFact {
+    /// Whether an activation of the scope that shares its registers as `sharing`
+    /// says may go on in the code from the head on.
+    pub(crate) fn takes(&self, sharing: SharingState) -> bool {
+        self.way.takes(self.scope, sharing, self.shares)
+    }
+
     /// Whether the scope's body is the one `code_id` names now, asked of the
     /// activation at the scope's place in a chain as long as the head's: its
     /// last is a frame whose own copy this is, found by its body
@@ -1667,10 +1616,8 @@ pub(crate) type KnownOfScope<'plan> =
 /// a value live at the head whose frame word the frame holds (`held_at`)
 /// names a fact: the first of a value's the value's kind or word, every other
 /// its sameness with those before it. The facts of a value lie together. A
-/// register only a block reading the frame by reference may still read
-/// (`retained_at`) names none: it has a value of its own at the head, which the
-/// code takes for no more than a word (`Builder::only_for_blocks`), so that the
-/// frame enters with what it holds there, a dropped one's word too. A value no
+/// register only a block may still read names none, its word being the
+/// block's. A value no
 /// longer live there asks for nothing: its words stay the frame's own.
 pub(crate) fn entry_facts(
     graph: &Graph,
@@ -1692,7 +1639,8 @@ pub(crate) fn entry_facts(
                 receiver,
                 entered,
                 class: graph.scope(stopped.scope).class,
-                retention: graph.retention(described.stands_at, stopped.scope),
+                way: described.stands_at.way(),
+                shares: !graph.shared.is_empty(),
             }
         })
         .collect();
@@ -1702,10 +1650,6 @@ pub(crate) fn entry_facts(
             .iter()
             .any(|stopped| graph.scope(stopped.scope).block.is_some());
     let held = held_at(graph, described);
-    debug_assert!(
-        blocks_values_are_their_own(graph, allocation, described, head),
-        "internal: a register only a block may still read is a value of its own at a head"
-    );
     let mut words = Vec::new();
     let values = values_at_head(graph, allocation, head).unwrap_or_default();
     let listed: HashSet<ValueId> = values.iter().map(|each| each.value).collect();
@@ -1764,37 +1708,11 @@ pub(crate) fn entry_facts(
     }
 }
 
-/// Whether each register only a block may still read where `described` stands
-/// at the loop's head `head` is bound to a value no other register is, which the
-/// code takes for no more than a word. One the compile's block lies in is no
-/// frame's to bring (`EntryFacts::refused`).
-fn blocks_values_are_their_own(
-    graph: &Graph,
-    allocation: &Allocation,
-    described: &InterruptPoint,
-    head: BlockId,
-) -> bool {
-    let retained = retained_at(graph, described);
-    let values = values_at_head(graph, allocation, head).unwrap_or_default();
-    values.iter().all(|each| {
-        let eliminated = matches!(
-            graph.defining_node(each.value),
-            Some(Node::EliminatedBlock { .. })
-        );
-        let for_blocks = each
-            .bound
-            .iter()
-            .any(|register| retained.contains(register));
-        !for_blocks || eliminated || each.bound.len() == 1 && is_any_word(graph, each.value)
-    })
-}
-
 /// Checks the frame a switch brings into the code at the loop's head `head`,
 /// where `described`, the point of a poll there, stands, as `restores` brings
 /// it. Its words are the interpreter's: one the frame holds (`held_at`) holds
-/// what the head binds the register to, which the facts checked, and one it may
-/// have dropped is brought only to a value that is no more than a word. With what the entry
-/// writes, the head finds everything it assumes (`allocate::Entry`) of every
+/// what the head binds the register to, which the facts checked. With what the
+/// entry writes, the head finds everything it assumes (`allocate::Entry`) of every
 /// value live there, in its register and in its slot.
 fn replay_head_entry(
     graph: &Graph,
@@ -1806,7 +1724,6 @@ fn replay_head_entry(
     let position = allocation.positions.entry(head);
     let misplaced = |value: ValueId| VerifyError::Misplaced { value, position };
     let held = held_at(graph, described);
-    let retained = retained_at(graph, described);
     let values = values_at_head(graph, allocation, head).ok_or(VerifyError::Unaligned)?;
     let root = graph.scope(ScopeId::ROOT);
     // What a word of the frame is known to hold, the body's own receiver being
@@ -1834,11 +1751,6 @@ fn replay_head_entry(
         let brings_it = match &restore.source {
             HeadSource::Frame(register) => {
                 held.contains(register) && is_of(in_word(*register), value)
-            }
-            HeadSource::MayBeDropped(register) => {
-                retained.contains(register)
-                    && in_word(*register) == Some(value)
-                    && is_any_word(graph, value)
             }
             HeadSource::Word(bits) => {
                 let absent = word(value)
@@ -2095,81 +2007,16 @@ fn interrupt(
     Ok(())
 }
 
-/// The scopes whose retention word the code has written: cleared at the
-/// scope's entry (`Node::NoteRetained`), since no push wrote an inlined
-/// scope's.
-type NotedScopes = std::collections::BTreeSet<ScopeId>;
-
-fn note(noted: &mut NotedScopes, node: &Node) {
-    if let Node::NoteRetained {
-        scope,
-        retained: false,
-    } = node
-    {
-        noted.insert(*scope);
-    }
-}
-
-/// For each block of the graph, the scopes among those it stands in whose
-/// retention word every way into it has written. The body's own is written
-/// from the entry on: by the entry's code, or by the frame the code was
-/// entered with.
-fn noted_at_tops(graph: &Graph, order: &[BlockId]) -> Vec<NotedScopes> {
-    let mut tops: Vec<Option<NotedScopes>> = vec![None; graph.blocks.len()];
-    tops[0] = Some(NotedScopes::from([ScopeId::ROOT]));
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for block in order {
-            let Some(mut noted) = tops[block.index()].clone() else {
-                continue;
-            };
-            let laid_out = graph.block(*block);
-            let mut successors = laid_out.end.successors();
-            for node in &laid_out.nodes {
-                note(&mut noted, node);
-                successors.extend(node.fallback());
-            }
-            for successor in successors {
-                // A scope left and entered again writes its word again: what
-                // lay over it meanwhile may have written it too. At its entry
-                // it does not stand yet.
-                let mut standing = NotedScopes::new();
-                let mut next = Some(graph.block(successor).stands_at.scope());
-                while let Some(scope) = next.filter(|_| !graph.scopes.is_empty()) {
-                    if noted.contains(&scope) {
-                        standing.insert(scope);
-                    }
-                    next = graph.scope(scope).parent.map(|(sender, _)| sender);
-                }
-                let top = &mut tops[successor.index()];
-                let met = match &*top {
-                    Some(known) => known.intersection(&standing).copied().collect(),
-                    None => standing,
-                };
-                if top.as_ref() != Some(&met) {
-                    *top = Some(met);
-                    changed = true;
-                }
-            }
-        }
-    }
-    tops.into_iter().map(Option::unwrap_or_default).collect()
-}
-
 /// What a frame stopped at a point needs of its registers, found from what
 /// each body's own code says of its frames (`BodyEvidence`) and the blocks
-/// the frame holds, for one answer to which of its scopes made a block
-/// naming its registers by reference: `retaining`, by its depth in the
-/// chain, or none, beside those of which the point's way says it.
+/// the frame holds.
 struct Needs<'point> {
     graph: &'point Graph,
     described: &'point InterruptPoint,
     evidence: &'point [&'point BodyEvidence],
     in_send: bool,
-    retaining: Option<usize>,
     /// The eliminated blocks the frame needs, whose homes keep what they
-    /// copied.
+    /// copied and what they name.
     live: Vec<EliminatedId>,
 }
 
@@ -2179,14 +2026,12 @@ impl<'point> Needs<'point> {
         described: &'point InterruptPoint,
         evidence: &'point [&'point BodyEvidence],
         in_send: bool,
-        retaining: Option<usize>,
     ) -> Needs<'point> {
         let mut needs = Needs {
             graph,
             described,
             evidence,
             in_send,
-            retaining,
             live: described
                 .scopes
                 .iter()
@@ -2220,21 +2065,16 @@ impl<'point> Needs<'point> {
     fn keeps(&self, depth: usize, register: u16) -> bool {
         let here = &self.described.scopes[depth];
         let owner = self.graph.scope(here.scope);
-        let copied = owner
-            .makes
-            .iter()
-            .any(|made| self.live.contains(&made.block) && made.copied.contains(&register));
-        copied
-            || self.evidence[depth].keeps(
-                here.program_counter,
-                depth > 0 || self.in_send,
-                self.retaining == Some(depth)
-                    || matches!(
-                        self.graph.retention(self.described.stands_at, here.scope),
-                        Retention::Made(_)
-                    ),
-                register,
-            )
+        let evidence = self.evidence[depth];
+        let for_a_block = (owner.makes.iter())
+            .filter(|made| self.live.contains(&made.block))
+            .any(|made| {
+                made.copied.contains(&register)
+                    || made.named.iter().any(|named| named.contains(&register))
+                        && !evidence.has_ended(here.program_counter, register)
+            });
+        for_a_block
+            || evidence.keeps(here.program_counter, depth > 0 || self.in_send, register)
             || (register < owner.argument_count
                 && self.described.scopes.get(depth + 1).is_some_and(|sender| {
                     self.keeps(depth + 1, owner.offset + register - sender.offset)
@@ -2257,20 +2097,19 @@ impl<'point> Needs<'point> {
 /// exit and the collector will read it, by what the bodies' own code says
 /// (`BodyEvidence`) and by nothing the description was written from: for
 /// each `Way` the point has, the chain of scopes; every register the frame
-/// needs that way whichever blocks it made and no other, each in a place
-/// that holds the interpreter's value; apart from them those a scope needs
-/// only where it made a block naming its registers by reference, with the
-/// word that says so, which every way there must have written (`noted`);
+/// needs that way and no other, each in a place that holds the interpreter's
+/// value; apart from them, where the body shares registers, those it needs no
+/// more that a block it made may read; whether each scope made such a block;
 /// each block's closure; the blocks the compile eliminated, each over
 /// places that hold what it copied; and the maps, the tagged words among
-/// all of them, those of the body's own header and the cached words'. A graph made by hand,
-/// whose scopes come of no body, has nothing to be held to.
+/// all of them, those of the body's own header and the cached words'. A graph
+/// made by hand, whose scopes come of no body, has nothing to be held to.
 fn description(
     stopped: &Replay<'_>,
     described: &InterruptPoint,
     result: Option<ResultKind>,
     (descriptions, number): (&PointDescriptions, usize),
-    (noted, words): (&NotedScopes, &[FrameSlot]),
+    words: &[FrameSlot],
 ) -> Result<(), VerifyError> {
     let graph = stopped.graph;
     let innermost = &described.scopes[0];
@@ -2312,20 +2151,18 @@ fn description(
             return disagrees;
         }
         let in_send = way == Way::Delivered;
-        let needs = |retaining| Needs::of_point(graph, described, &evidence, in_send, retaining);
-        let base = needs(None);
-        let mut always: Vec<DescribedPlace> = evidence[evidence.len() - 1]
+        let needs = Needs::of_point(graph, described, &evidence, in_send);
+        let mut needed: Vec<DescribedPlace> = evidence[evidence.len() - 1]
             .header_words(graph.own_class == OwnClass::Held, graph.reifying)
             .into_iter()
             .map(|register| DescribedPlace::Tagged(FrameSlot(register)))
             .collect();
-        always.extend(words.iter().map(|slot| DescribedPlace::Tagged(*slot)));
-        let mut only_retained = Vec::new();
+        needed.extend(words.iter().map(|slot| DescribedPlace::Tagged(*slot)));
+        let mut only_shared: Vec<FrameSlot> = Vec::new();
         let mut end = graph.scope(innermost.scope).top();
-        let mut end_with_arguments = end;
         for (depth, (scope, here)) in point.scopes.iter().zip(&described.scopes).enumerate() {
             let owner = graph.scope(here.scope);
-            let mut kept = base.kept(depth, end);
+            let mut kept = needs.kept(depth, end);
             kept.retain(is_named);
             let words = graph.words_of(here.scope);
             let guard = words.own_slots.map(|(guard, _)| guard);
@@ -2354,91 +2191,53 @@ fn description(
                 if !holds(stopped, point, (place, way), (physical, block)) {
                     return disagrees;
                 }
-                always.push(place);
+                needed.push(place);
             }
-            always.extend(scope.runs);
+            needed.extend(scope.runs);
             let made_as_written = owner
                 .makes
                 .iter()
-                .all(|made| evidence[depth].makes(&made.copied, made.retains));
-            let retention = graph.retention(described.stands_at, here.scope);
-            let run_decides = retention == Retention::ByRun;
-            let makes_own = graph.retaining && here.scope == ScopeId::ROOT;
+                .all(|made| evidence[depth].makes(&made.copied, made.retains, &made.named));
+            let is_own = here.scope == ScopeId::ROOT;
+            let shares = is_own && !stopped.shared.is_empty();
             // A block made outside the code may name its registers too: one of
             // an evaluation, whose frame arrives at a loop.
             let arrives =
-                (owner.arrivals.iter()).any(|arrivals| arrivals.sharing != SharingState::Free);
-            if makes_own && !arrives && !evidence[depth].makes_retaining_block() {
+                (owner.arrivals.iter()).any(|arrivals| arrivals.sharing == SharingState::Open);
+            if shares && !arrives && !evidence[depth].makes_retaining_block() {
                 return disagrees;
             }
+            let shared: Vec<u16> = (0..end - owner.offset)
+                .filter(|register| {
+                    shares
+                        && is_named(register)
+                        && evidence[depth].may_be_named(here.program_counter, *register)
+                        && !needs.keeps(depth, *register)
+                })
+                .collect();
+            let holds_a_block =
+                (owner.makes.iter()).any(|made| made.retains && needs.live.contains(&made.block));
+            let is_open = is_own && described.stands_at.way().0 == Some(SharingState::Open);
             if !made_as_written
-                || scope.retained.is_some() != run_decides
-                || scope.retains != matches!(retention, Retention::Made(_))
+                || scope.shared != shared
+                || scope.retains != (is_open || holds_a_block)
             {
                 return disagrees;
             }
-            if let Some(retained) = &scope.retained {
-                let divorce = Heap::machine_divorce(owner.argument_count);
-                let kept: Vec<u16> = needs(Some(depth))
-                    .kept(depth, end_with_arguments)
-                    .into_iter()
-                    .filter(is_named)
-                    .filter(|register| {
-                        let callee = depth
-                            .checked_sub(1)
-                            .filter(|_| owner.offset + register >= end);
-                        !callee.map_or_else(
-                            || base.keeps(depth, *register),
-                            |callee| base.keeps(callee, owner.offset + register - end),
-                        )
-                    })
-                    .collect();
-                if !noted.contains(&here.scope)
-                    || Some(retained.noted.slot.0) != words.flags
-                    || 1 << retained.noted.bit != divorce.retains_registers_bit
-                    || !lists(&retained.registers, &kept)
-                {
-                    return disagrees;
-                }
-                let mut places = Vec::new();
-                for (register, place) in &retained.registers {
-                    let physical = owner.offset + register;
-                    let holder =
-                        &described.scopes[depth - usize::from(physical >= end && depth > 0)];
-                    let block = eliminated_in(holder, physical - holder.offset);
-                    if !holds(stopped, point, (*place, way), (physical, block)) {
-                        return disagrees;
-                    }
-                    places.push(*place);
-                }
-                only_retained.push((retained.noted, places));
-            }
+            only_shared.extend(shared.into_iter().map(FrameSlot));
             end = owner.offset;
-            end_with_arguments = owner.offset + owner.argument_count;
         }
         for object in &point.objects {
             if !describes_its_block(stopped, (point, way), object, described) {
                 return disagrees;
             }
         }
-        let always = tagged_reached(point, &always);
-        let only_retained: Vec<(NotedWord, Vec<FrameSlot>)> = only_retained
-            .into_iter()
-            .map(|(noted, places)| {
-                let mut words = tagged_reached(point, &places);
-                words.retain(|slot| !always.contains(slot));
-                (noted, words)
-            })
-            .filter(|(_, words)| !words.is_empty())
-            .collect();
         let Some(maps) = descriptions.tagged_slots(number, way) else {
             return disagrees;
         };
-        let written: Vec<(NotedWord, Vec<FrameSlot>)> = maps
-            .retained()
-            .map(|(noted, words)| (noted, words.slots().collect()))
-            .collect();
-        if !maps.always.slots().eq(always) || written != only_retained {
+        if !maps.needed.slots().eq(tagged_reached(point, &needed))
+            || !maps.shared.slots().eq(only_shared)
+        {
             return disagrees;
         }
     }
@@ -2627,7 +2426,7 @@ fn stopped_at(
     graph: &Graph,
     block: BlockId,
     kind: PointKind,
-) -> Result<((ScopeId, u32, WayId), Resumes), VerifyError> {
+) -> Result<((ScopeId, u32, SharingWay), Resumes), VerifyError> {
     let here = graph.block(block);
     let way = here.stands_at.way();
     match kind {
@@ -2761,26 +2560,4 @@ pub(crate) fn replay_with_leaf_calls(
 ) -> Result<(), VerifyError> {
     let lives = intervals(graph, &allocation.positions.order);
     replay(graph, allocation, metadata, &lives, leaf_calls)
-}
-
-/// For each loop's head of `metadata`'s polls where a frame keeps two registers
-/// or more for blocks alone, whether a frame may enter there.
-#[cfg(test)]
-pub(crate) fn entries_where_two_registers_are_kept_for_blocks(
-    graph: &Graph,
-    allocation: &Allocation,
-    metadata: &Metadata,
-) -> Vec<bool> {
-    let mut entries = Vec::new();
-    for (point, places) in metadata.points.iter().zip(&allocation.points) {
-        if places.kind != PointKind::Poll {
-            continue;
-        }
-        let head = poll_target(graph, places.block).expect("a poll's block jumps to a head");
-        let retained = retained_at(graph, point);
-        if retained.len() > 1 {
-            entries.push(head_restores(graph, allocation, point, head).is_some());
-        }
-    }
-    entries
 }

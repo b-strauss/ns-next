@@ -7,7 +7,7 @@ use super::leaving_tests::body;
 use super::macro_assembler::{Abi, MacroAssembler};
 use super::optimizing::build::build_represented;
 use super::optimizing::graph::{
-    BlockId, Graph, Node, Representation, Retention, ScopeId, SharingState, Split, WayId,
+    BlockId, Graph, Node, Representation, SharingState, SharingWay, Split,
 };
 use super::optimizing::plan::{Limits, SplitUpTo, plan, plan_with};
 use super::optimizing::verify::{VerifyError, verify};
@@ -74,15 +74,15 @@ const NOTHING_MADE: &str = indoc! {"
 "};
 
 /// The switches of the frames of `method`, each by whether its frame came marked
-/// and by how the frames of the way it entered retain their registers.
-fn switches_of(subject: &mut Subject, method: &str) -> Vec<(bool, Retention)> {
+/// and by the way it entered.
+fn switches_of(subject: &mut Subject, method: &str) -> Vec<(bool, SharingWay)> {
     let code = subject.code(method);
     subject.interpreter.enter(|mutator| {
         let recorder = mutator.jit.recorder.replace(Recorder::default());
         (recorder.into_iter())
             .flat_map(|recorder| recorder.optimized_switches)
             .filter(|(_, physical, ..)| *physical == code)
-            .map(|(.., marked, retention)| (marked, retention))
+            .map(|(.., marked, way)| (marked, way))
             .collect()
     })
 }
@@ -99,22 +99,23 @@ fn looping(source: &str, lowering: Lowering) -> Subject {
     subject
 }
 
-const OPEN: Retention = Retention::Made(SharingState::Open);
+/// The way of a copy that keeps none apart.
+const ONLY: SharingWay = SharingWay(None);
+const FREE: SharingWay = SharingWay(Some(SharingState::Free));
+const OPEN: SharingWay = SharingWay(Some(SharingState::Open));
 
-/// Whether frames that retain nothing and frames a block may write the registers
+/// Whether frames that share nothing and frames a block may write the registers
 /// of went the way each has: on a way that shares nothing, or on one that does,
-/// or, in a scope that is not kept apart, on its only one.
-fn went_their_ways(switches: &[(bool, Retention)], limit: u32) {
-    for (marked, retention) in switches {
+/// or, in a copy that keeps none apart, on its only one.
+fn went_their_ways(switches: &[(bool, SharingWay)], limit: u32) {
+    for (marked, way) in switches {
         let expected = match (limit, *marked) {
-            (0, _) => [Retention::None, Retention::ByRun],
-            (_, false) => [Retention::None, Retention::None],
+            (0, _) => [ONLY, ONLY],
+            // One that never met a frame that shares has one way.
+            (_, false) => [ONLY, FREE],
             (_, true) => [OPEN, OPEN],
         };
-        assert!(
-            expected.contains(retention),
-            "{limit}, {marked}: {retention:?}"
-        );
+        assert!(expected.contains(way), "{limit}, {marked}: {way:?}");
     }
 }
 
@@ -329,10 +330,10 @@ fn watched(kept: bool) -> String {
 
 crate::for_each_lowering! {
     /// What a collection takes of what a frame held is the same in the
-    /// interpreter, in baseline code, on either way of a copy and in one whose
-    /// scopes are not kept apart: a variable a block may still read keeps its
-    /// object though the copy never made the block, and one that none reads lets
-    /// go of it.
+    /// interpreter, in baseline code, on either way of a copy and in one that
+    /// keeps none apart: a variable a block names keeps its object while the
+    /// block is held, and no longer, whether the copy made the block or never
+    /// did.
     // spec: vm.machine.shared-variable-in-its-slot
     // spec: runtime.memory.variable-lifetime
     fn what_a_weak_array_shows_does_not_depend_on_the_split(lowering) {
@@ -342,11 +343,6 @@ crate::for_each_lowering! {
             subject.interpreter.set_jit_enabled(false);
             let expected = subject.send("run:", 3).answer;
             assert!(lowering == Lowering::Reference || expected != 0, "some are gone");
-            // Optimized code keeps what the frame's blocks may read as long as
-            // the frame stands.
-            if lowering == Lowering::Optimized {
-                continue;
-            }
             let mut subject = Subject::new(&source, lowering, false);
             assert_eq!(subject.send("run:", 3).answer, expected, "{kept}: baseline code");
             subject.warm("run:", 3, expected);
@@ -446,17 +442,6 @@ fn a_block_read_before_another_is_made_keeps_nothing() {
     for called in ["reading", "parting"] {
         let source = READ_BEFORE.replace("CALLED", called);
         let mut subject = Subject::new(&source, Lowering::Optimized, true);
-        // Once a frame made a block, the interpreter keeps every register one of
-        // its body names, and so the block given: what is asked of optimized code
-        // is asked of a frame no mode hands to the interpreter.
-        for mode in [
-            StressMode::InterpretCallees,
-            StressMode::LeaveCallers,
-            StressMode::ForceDeopts,
-            StressMode::DiscardOptimized,
-        ] {
-            subject.interpreter.set_stress(mode, false);
-        }
         subject.warm("turning:", 0, 0);
         assert_eq!(subject.send("turning:", 1).answer, 1, "{called}");
     }
@@ -487,7 +472,7 @@ crate::for_each_lowering! {
                     .flat_map(|copy| &copy.polls)
                     .any(|poll| {
                         let scopes = &poll.facts.scopes;
-                        scopes.len() == 1 && scopes[0].retention == OPEN
+                        scopes.len() == 1 && scopes[0].way == OPEN
                     })
             })
         };
@@ -594,7 +579,7 @@ fn nodes_where(
 ) -> Vec<(BlockId, &Node)> {
     (0..graph.blocks.len())
         .map(BlockId::of_index)
-        .filter(|block| asked(graph.state_in(*block, ScopeId::ROOT)))
+        .filter(|block| asked(graph.state_in(*block)))
         .flat_map(|block| {
             graph.blocks[block.index()]
                 .nodes
@@ -625,7 +610,7 @@ fn a_variable_stays_in_a_register_until_a_block_shares_it() {
     let holds_a_double = |graph: &Graph, asked: &dyn Fn(Option<SharingState>) -> bool| {
         (0..graph.blocks.len()).map(BlockId::of_index).any(|block| {
             let phis = &graph.blocks[block.index()].phis;
-            asked(graph.state_in(block, ScopeId::ROOT))
+            asked(graph.state_in(block))
                 && (phis.iter()).any(|phi| {
                     phi.register.is_some()
                         && graph.representation(phi.value) == Representation::Float64
@@ -655,7 +640,7 @@ fn a_variable_stays_in_a_register_until_a_block_shares_it() {
     assert!(!holds_a_double(&graph, &open));
     let _limit = SplitUpTo::new(0);
     let graph = graph_of(&source, "summing:");
-    assert_eq!(graph.ways.len(), 1);
+    assert_eq!(graph.split, Split::OverLimit);
     let stored = nodes_where(&graph, |_| true);
     assert!(
         stored
@@ -666,26 +651,25 @@ fn a_variable_stays_in_a_register_until_a_block_shares_it() {
 }
 
 /// A block the copy evaluates itself has no word to find a variable in: nothing
-/// is stored, and the way past it, not a word of the frame, says that the frame
-/// keeps what the block names.
+/// is stored, whatever the limit, and the graph has one way, since no frame of
+/// it shares anything past the block.
 // spec: vm.machine.shared-variable-in-its-slot
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn an_inlined_fallback_block_leaves_its_variable_in_a_register() {
     let source = floats("passing", 1);
-    let graph = graph_of(&source, "summing:");
-    let notes = |graph: &Graph| {
-        nodes_where(graph, |_| true)
-            .iter()
-            .any(|(_, node)| matches!(node, Node::NoteRetained { .. }))
-    };
-    assert!(!nodes_where(&graph, |state| state == Some(SharingState::Noted)).is_empty());
-    for (block, node) in nodes_where(&graph, |_| true) {
-        assert!(!reaches_a_word(&graph, node), "{block:?}: {node:?}");
+    for selector in ["summing:", "outside:"] {
+        let sizes = [2_000, 0].map(|limit| {
+            let _limit = SplitUpTo::new(limit);
+            let graph = graph_of(&source, selector);
+            assert_eq!(graph.split, Split::Never);
+            for (block, node) in nodes_where(&graph, |_| true) {
+                assert!(!reaches_a_word(&graph, node), "{block:?}: {node:?}");
+            }
+            graph.blocks.len()
+        });
+        assert_eq!(sizes[0], sizes[1], "{selector}");
     }
-    assert!(!notes(&graph));
-    let _limit = SplitUpTo::new(0);
-    assert!(notes(&graph_of(&source, "summing:")));
 }
 
 /// A way past a block's making leads to no way before it, with the making in one
@@ -694,78 +678,44 @@ fn an_inlined_fallback_block_leaves_its_variable_in_a_register() {
 // spec: vm.machine.shared-variable-in-its-slot
 #[test]
 fn no_graph_leads_back_from_a_way_that_shares() {
-    for receiver in ["keeping", "passing"] {
-        for loops in 1..=3 {
-            let mut graph = graph_of(&floats(receiver, loops), "summing:");
-            let shared = |state: Option<SharingState>| state > Some(SharingState::Free);
-            let heads = |graph: &Graph, shares: bool| {
-                (0..graph.blocks.len())
-                    .map(BlockId::of_index)
-                    .filter(|block| graph.blocks[block.index()].loop_head)
-                    .filter(|block| shared(graph.state_in(*block, ScopeId::ROOT)) == shares)
-                    .count()
-            };
-            // A turn left in a loop's middle is finished apart from the turns
-            // that come in at the head of the loop around it.
-            let past = loops * (loops + 1) / 2;
-            assert_eq!((heads(&graph, false), heads(&graph, true)), (loops, past));
-            let past = (0..graph.blocks.len())
+    for loops in 1..=3 {
+        let mut graph = graph_of(&floats("keeping", loops), "summing:");
+        let heads_of = |graph: &Graph, state: SharingState| -> Vec<BlockId> {
+            (0..graph.blocks.len())
                 .map(BlockId::of_index)
-                .find(|block| {
-                    let block = &graph.blocks[block.index()];
-                    block.loop_head
-                        && shared(
-                            graph.ways[block.stands_at.way().0 as usize].state_of(ScopeId::ROOT),
-                        )
-                })
-                .expect("a head past the making");
-            let free = (graph.ways.iter())
-                .position(|way| way.state_of(ScopeId::ROOT) == Some(SharingState::Free))
-                .expect("a way before it");
-            let head = &mut graph.blocks[past.index()];
-            head.stands_at =
-                (head.stands_at).doctored(WayId(u32::try_from(free).expect("few ways")));
-            let verdict = verify(&graph);
-            assert!(
-                matches!(verdict, Err(VerifyError::WaysDisagree { .. })),
-                "{receiver}, {loops}: {verdict:?}"
-            );
-        }
+                .filter(|block| graph.blocks[block.index()].loop_head)
+                .filter(|block| graph.state_in(*block) == Some(state))
+                .collect()
+        };
+        // A turn left in a loop's middle is finished apart from the turns
+        // that come in at the head of the loop around it.
+        let past = heads_of(&graph, SharingState::Open);
+        assert_eq!(past.len(), loops * (loops + 1) / 2);
+        assert_eq!(heads_of(&graph, SharingState::Free).len(), loops);
+        let head = &mut graph.blocks[past[0].index()];
+        head.stands_at = (head.stands_at).doctored(FREE);
+        let verdict = verify(&graph);
+        assert!(
+            matches!(verdict, Err(VerifyError::WaysDisagree { .. })),
+            "{loops}: {verdict:?}"
+        );
     }
 }
 
-/// A callee whose ways are kept apart ends them where it returns: the scope it
-/// is inlined into goes on on the one way it came.
-// spec: vm.machine.shared-variable-in-its-slot
-#[test]
-fn a_split_callee_does_not_split_its_caller() {
-    let source = floats("passing", 1);
-    let count = |limit: u32| {
-        let _limit = SplitUpTo::new(limit);
-        let graph = graph_of(&source, "outside:");
-        assert_eq!(graph.ways.len() > 1, limit > 0);
-        assert_eq!(graph.scope(ScopeId::ROOT).split, Split::Never);
-        let stands = (graph.blocks.iter())
-            .filter(|block| block.stands_at.scope() == ScopeId::ROOT)
-            .count();
-        (stands, graph.blocks.len())
-    };
-    let ((own, all), (once, once_all)) = (count(2_000), count(0));
-    assert!(own <= once, "{own} blocks of the caller, {once} on one way");
-    assert!(all > once_all);
-}
-
 /// `run:` loops over `statements`, `condition` true at a turn, none at others
-/// and no Boolean, one that evaluates the block it is handed, at one; beside it
+/// and no Boolean, one that keeps the block it is handed, at one; beside it
 /// `methods`.
 fn growing(statements: &str, methods: &str) -> String {
     const SOURCE: &str = indoc! {"
         class Growing = Object new (
-          | passing = Passing new. |
+          | keeping = Keeping new. |
         ) (
-          class Passing = Object new () (
+          class Keeping = Object new (
+            | held ::= nil. |
+          ) (
             public ifTrue: action = (
-              ^action value
+              held:: action.
+              ^0
             )
           )
         METHODS
@@ -774,7 +724,7 @@ fn growing(statements: &str, methods: &str) -> String {
             sum:: start.
             index:: 0.
             [index < 9] whileTrue: [
-              condition:: index = 7 ifTrue: [passing] ifFalse: [index = 2].
+              condition:: index = 7 ifTrue: [keeping] ifFalse: [index = 2].
               STATEMENTS
               index:: index + 1.
             ].
@@ -819,8 +769,8 @@ fn size_of(source: &str, selector: &str) -> [usize; 2] {
 /// Twice the makings beside one another, in one scope or in one inlined for each,
 /// add twice the nodes and twice the code; twice the loops in one another around
 /// a making at most four times, a turn left being laid out once more a loop; and
-/// scopes in one another, each with two, whose ways multiply, never add more than
-/// the limit's steps, a step at most two nodes.
+/// no shape, scopes in one another among them, adds more than the limit's steps,
+/// a step at most two nodes.
 // spec: vm.machine.shared-variable-in-its-slot
 #[test]
 fn a_copy_grows_with_its_makings_and_no_further_than_the_limit() {
@@ -832,7 +782,7 @@ fn a_copy_grows_with_its_makings_and_no_further_than_the_limit() {
             "adding: condition = (| own ::= 1.0. | condition ifTrue: [own:: own + 1.0]. ^own)",
         )
     };
-    let loops = |count: usize| floats("passing", count);
+    let loops = |count: usize| floats("keeping", count);
     let nested = |count: usize| {
         let method = |number: usize| {
             let called = if number + 1 < count {
@@ -873,11 +823,11 @@ fn a_copy_grows_with_its_makings_and_no_further_than_the_limit() {
         };
         for measure in 0..2 {
             // What a body has beside its makings stays as it is, but for the
-            // lengths of jumps and the padding.
+            // padding, and for the lengths of jumps, which each making has.
             for three in sizes.windows(3) {
                 let added = three[1][measure].saturating_sub(three[0][measure]);
                 let next = three[2][measure].saturating_sub(three[1][measure]);
-                assert!(next <= times * added + 32, "{name}: {sizes:?}");
+                assert!(next <= times * added + 32 + next / 32, "{name}: {sizes:?}");
             }
         }
     }

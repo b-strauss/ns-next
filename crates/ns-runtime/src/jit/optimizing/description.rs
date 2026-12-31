@@ -4,9 +4,8 @@
 //! code hands an exit or a leaf, the scopes the frame stands for, each
 //! register they still need and its place, the blocks the compile
 //! eliminated, and which words of the frame are tagged; and apart from
-//! those, where only the run knows whether a scope made a block that names
-//! its registers by reference, what the frame holds for such a block alone
-//! and the word that says whether it does. `Descriptions` is one a copy,
+//! those the registers only blocks may still read, of a frame that shares
+//! them. `Descriptions` is one a copy,
 //! and counts from the copy's start and from the frame's register 0 only:
 //! it holds no address and no handle, so that neither a compaction of the
 //! code zone nor a collection changes it.
@@ -25,7 +24,6 @@ use super::liveness::Resumes;
 use crate::bytecode::UnwindMarker;
 use crate::hash::{IdentityMap, MULTIPLIER};
 use crate::heap::CodeId;
-use crate::heap::walk::{PhysicalFrame, StackPosition};
 
 /// A word of a frame of optimized code, counted from the frame's register
 /// 0. A type of its own beside `StackPosition`, which counts from the
@@ -33,16 +31,6 @@ use crate::heap::walk::{PhysicalFrame, StackPosition};
 /// where a frame of it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FrameSlot(pub(crate) u16);
-
-impl FrameSlot {
-    /// Where the word lies in `frame`, whose body takes `argument_count`
-    /// arguments.
-    pub(crate) fn position(self, frame: PhysicalFrame, argument_count: u16) -> StackPosition {
-        frame
-            .register_base(argument_count)
-            .register(u32::from(self.0))
-    }
-}
 
 /// A word of a frame's raw area, counted as `Location::RawSlot` counts it.
 /// It lies in the frame past every register of it and of its inlined scopes
@@ -109,28 +97,6 @@ pub(crate) struct ProtectedScope {
     pub(crate) registers: Vec<(u16, FrameSlot)>,
 }
 
-/// The word of a frame that says at run time whether a scope of it made a
-/// block naming its registers by reference, and the bit of the tagged word
-/// that does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct NotedWord {
-    pub(crate) slot: FrameSlot,
-    pub(crate) bit: u8,
-}
-
-/// What a scope needs beside its registers where its frame made a block
-/// naming some by reference, and only there
-/// (`r[runtime.memory.variable-lifetime]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RetainedRegisters {
-    /// Whether it made one.
-    pub(crate) noted: NotedWord,
-    /// Each register only such a block still reads, ascending, and its
-    /// place, in the scope's numbering: the arguments of the callee it
-    /// waits for among them, which are its own registers too.
-    pub(crate) registers: Vec<(u16, DescribedPlace)>,
-}
-
 /// A scope a frame stands for at a point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeDescription {
@@ -147,16 +113,18 @@ pub(crate) struct ScopeDescription {
     /// was wrote it into.
     pub(crate) runs: Option<DescribedPlace>,
     pub(crate) protected: Vec<ProtectedScope>,
-    /// Each register the frame still needs whichever blocks it made,
-    /// ascending, and its place; one named neither here nor in `retained`
-    /// is dead.
+    /// Each register the frame still needs, ascending, and its place; one named
+    /// neither here nor in `shared` is dead.
     pub(crate) registers: Vec<(u16, DescribedPlace)>,
-    /// Those it needs only where it made a block naming them by reference,
-    /// for a scope whose run decides whether it does; `None` for one of which
-    /// the code itself says it (`retains`).
-    pub(crate) retained: Option<RetainedRegisters>,
-    /// Whether it made such a block, where the code itself says so
-    /// (`graph::Retention::Made`): `registers` then are all it needs.
+    /// The registers it needs no more that only a block naming them by
+    /// reference may read, ascending, each in its own word of the frame: of
+    /// the body's own scope alone, where the frame made such a block. A full
+    /// collection keeps of them what the blocks it reaches name
+    /// (`r[vm.heap.shared-registers-traced-through-closures]`).
+    pub(crate) shared: Vec<u16>,
+    /// Whether its activation says that a block names its registers by
+    /// reference (`GraphScope`, `SharingState::Open`), as it stands or by a
+    /// block of the point's objects.
     pub(crate) retains: bool,
 }
 
@@ -214,8 +182,7 @@ fn tagged_words_of(
 }
 
 impl Point {
-    /// Every place the point names, but for those only a retaining scope
-    /// needs.
+    /// Every place the point names.
     fn places(&self) -> impl Iterator<Item = DescribedPlace> + '_ {
         self.scopes.iter().flat_map(|scope| {
             std::iter::once(scope.receiver)
@@ -231,58 +198,33 @@ impl Point {
     }
 
     /// The map of every tagged word of the frame a place of the point
-    /// names, but for those only a retaining scope needs.
+    /// names.
     fn tagged_words(&self) -> Vec<u64> {
         tagged_words_of(self.places(), &self.objects)
     }
 
-    /// For each scope whose run decides whether it retains its registers,
-    /// the word that says so and the map of the tagged words it then needs.
-    fn retained_words(&self) -> impl Iterator<Item = (NotedWord, Vec<u64>)> + '_ {
-        self.scopes
-            .iter()
-            .filter_map(|scope| scope.retained.as_ref())
-            .map(|retained| {
-                let places = retained.registers.iter().map(|(_, place)| *place);
-                (retained.noted, tagged_words_of(places, &self.objects))
-            })
+    /// The registers only blocks may still read, each its own word's number in
+    /// the frame.
+    pub(crate) fn shared(&self) -> &[u16] {
+        self.scopes.last().map_or(&[], |own| &own.shared)
     }
 }
 
 impl Point {
     /// Hands `visit` every tagged word of the frame a place of the point
-    /// names, those only a scope that made a block needs where `holds` says
-    /// of the word that notes it that it made one: some more than once.
-    /// Decoded from the point, for the one address in two that has no map of
-    /// its own, the refused call's (`Descriptions::refused`).
-    pub(crate) fn each_tagged_word(
-        &self,
-        holds: impl Fn(NotedWord) -> bool,
-        mut visit: impl FnMut(FrameSlot),
-    ) {
-        let mut visit_all = |words: &[u64]| SlotMap { words }.slots().for_each(&mut visit);
-        visit_all(&self.tagged_words());
-        for (noted, words) in self.retained_words() {
-            if holds(noted) {
-                visit_all(&words);
-            }
-        }
+    /// names. Decoded from the point, for the one address in two that has no map
+    /// of its own, the refused call's (`Descriptions::refused`).
+    pub(crate) fn each_tagged_word(&self, visit: impl FnMut(FrameSlot)) {
+        let words = self.tagged_words();
+        SlotMap { words: &words }.slots().for_each(visit);
     }
 
     /// Hands `visit` every machine register a place of the point names a
     /// tagged word in, as `each_tagged_word` does the words of the frame:
     /// what a frame node's template takes an operand in, which only its exits
     /// and a refused call find there.
-    pub(crate) fn each_tagged_register(
-        &self,
-        holds: impl Fn(NotedWord) -> bool,
-        mut visit: impl FnMut(u8),
-    ) {
-        let retained = (self.scopes.iter())
-            .filter_map(|scope| scope.retained.as_ref())
-            .filter(|retained| holds(retained.noted))
-            .flat_map(|retained| retained.registers.iter().map(|(_, place)| *place));
-        each_place(self.places().chain(retained), &self.objects, |place| {
+    pub(crate) fn each_tagged_register(&self, mut visit: impl FnMut(u8)) {
+        each_place(self.places(), &self.objects, |place| {
             if let DescribedPlace::Register(number) = place {
                 visit(number);
             }
@@ -326,35 +268,11 @@ impl<'descriptions> SlotMap<'descriptions> {
 /// maps holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaggedWords<'descriptions> {
-    /// Those it holds whichever blocks it made.
-    pub(crate) always: SlotMap<'descriptions>,
-    /// How many maps of retained registers follow, and they.
-    retained_count: u64,
-    retained: &'descriptions [u64],
-}
-
-impl<'descriptions> TaggedWords<'descriptions> {
-    /// Beside those, for each scope whose registers only a block naming
-    /// them by reference may keep, the word that says whether the frame
-    /// made one and the tagged words it then holds too, none of which
-    /// `always` names. A scope no word is kept for so has none.
-    pub(crate) fn retained(
-        self,
-    ) -> impl Iterator<Item = (NotedWord, SlotMap<'descriptions>)> + 'descriptions {
-        let mut left = self.retained;
-        (0..self.retained_count).map(move |_| {
-            let (head, rest) = left.split_first().expect(AS_WRITTEN);
-            let (length, noted) = read_map_head(*head);
-            let (words, rest) = rest.split_at(length);
-            left = rest;
-            let narrow = |bits: u64| u16::try_from(bits & u64::from(u16::MAX)).expect(AS_WRITTEN);
-            let noted = NotedWord {
-                slot: FrameSlot(narrow(noted)),
-                bit: u8::try_from(narrow(noted >> u16::BITS)).expect(AS_WRITTEN),
-            };
-            (noted, SlotMap { words })
-        })
-    }
+    /// Those it needs.
+    pub(crate) needed: SlotMap<'descriptions>,
+    /// Those of the registers only blocks may still read
+    /// (`ScopeDescription::shared`), none of which `needed` names.
+    pub(crate) shared: SlotMap<'descriptions>,
 }
 
 /// Which of the two things that can become of a point an address stands
@@ -535,7 +453,7 @@ mod flag {
     pub(super) const DELIVERS: u64 = 1;
     pub(super) const GUARD: u64 = 1 << 1;
     pub(super) const RUNS: u64 = 1 << 2;
-    pub(super) const RETAINED: u64 = 1 << 3;
+    pub(super) const SHARED: u64 = 1 << 3;
     pub(super) const RETAINS: u64 = 1 << 4;
 }
 
@@ -703,8 +621,8 @@ fn write_scope(into: &mut Vec<u8>, scope: &ScopeDescription, sender: u64) {
     if scope.runs.is_some() {
         flags |= flag::RUNS;
     }
-    if scope.retained.is_some() {
-        flags |= flag::RETAINED;
+    if !scope.shared.is_empty() {
+        flags |= flag::SHARED;
     }
     if scope.retains {
         flags |= flag::RETAINS;
@@ -722,10 +640,10 @@ fn write_scope(into: &mut Vec<u8>, scope: &ScopeDescription, sender: u64) {
         write_protected(into, protected);
     }
     write_registers(into, &scope.registers);
-    if let Some(retained) = &scope.retained {
-        write_number(into, u64::from(retained.noted.slot.0));
-        into.push(retained.noted.bit);
-        write_registers(into, &retained.registers);
+    if !scope.shared.is_empty() {
+        let words = (scope.shared.iter())
+            .map(|register| (*register, DescribedPlace::Tagged(FrameSlot(*register))));
+        write_registers(into, &words.collect::<Vec<_>>());
     }
 }
 
@@ -817,34 +735,27 @@ impl DescriptionWriter {
     }
 
     /// Where the maps of `point` begin in the pool: that of the words the
-    /// frame always holds, `unplaced` among them, then for each scope whose
-    /// run decides whether it retains its registers that of the words it
-    /// then holds beside those, left out where there is none.
+    /// frame needs, `unplaced` among them, and behind it that of the registers
+    /// only blocks may still read, of no length where there are none.
     fn maps(&mut self, point: &Point, unplaced: &[FrameSlot]) -> u32 {
-        let mut always = point.tagged_words();
+        let mut needed = point.tagged_words();
         for slot in unplaced {
-            add_slot(&mut always, *slot);
+            add_slot(&mut needed, *slot);
         }
-        let retained: Vec<(NotedWord, Vec<u64>)> = point
-            .retained_words()
-            .map(|(noted, mut beside)| {
-                for (word, known) in beside.iter_mut().zip(&always) {
-                    *word &= !known;
-                }
-                // A map ends with its last word that is not 0.
-                let end = beside.iter().rposition(|word| *word != 0);
-                beside.truncate(end.map_or(0, |last| last + 1));
-                (noted, beside)
-            })
-            .filter(|(_, words)| !words.is_empty())
-            .collect();
-        let mut words = vec![map_head(always.len(), retained.len() as u64)];
-        words.extend(always);
-        for (noted, map) in retained {
-            let noted = u64::from(noted.slot.0) | u64::from(noted.bit) << u16::BITS;
-            words.push(map_head(map.len(), noted));
-            words.extend(map);
+        let mut shared = Vec::new();
+        for register in point.shared() {
+            add_slot(&mut shared, FrameSlot(*register));
         }
+        assert!(
+            needed
+                .iter()
+                .zip(&shared)
+                .all(|(one, other)| one & other == 0),
+            "internal: a word the frame needs is not one for its blocks alone"
+        );
+        let mut words = vec![map_head(needed.len(), shared.len())];
+        words.extend(needed);
+        words.extend(shared);
         shared_or_added(&mut self.written.maps, &mut self.maps, &words)
     }
 }
@@ -921,28 +832,22 @@ fn add_slot(words: &mut Vec<u64>, slot: FrameSlot) {
     words[index] |= 1 << (slot.0 % SLOTS_A_WORD);
 }
 
-/// The word before a map of `length` words in the pool, which holds the
-/// length, at most the 1,024 words that cover every `FrameSlot`, and above
-/// it `beside`: for the first map of an address how many follow it, for
-/// each of those its scope's `NotedWord`.
-fn map_head(length: usize, beside: u64) -> u64 {
-    length as u64 | beside << u16::BITS
-}
-
-/// The length and what stands beside it in the word `map_head` made.
-fn read_map_head(head: u64) -> (usize, u64) {
-    let length = usize::try_from(head & u64::from(u16::MAX)).expect(AS_WRITTEN);
-    (length, head >> u16::BITS)
+/// The word before the maps of an address in the pool: how many words the map
+/// of the needed ones takes, at most the 1,024 that cover every `FrameSlot`,
+/// and above it how many that of the shared ones does.
+fn map_head(needed: usize, shared: usize) -> u64 {
+    needed as u64 | (shared as u64) << u16::BITS
 }
 
 fn read_maps(maps: &[u64], start: u32) -> TaggedWords<'_> {
     let (head, rest) = maps[start as usize..].split_first().expect(AS_WRITTEN);
-    let (length, retained_count) = read_map_head(*head);
-    let (words, retained) = rest.split_at(length);
+    let length = |bits: u64| usize::try_from(bits & u64::from(u16::MAX)).expect(AS_WRITTEN);
+    let (needed, rest) = rest.split_at(length(*head));
     TaggedWords {
-        always: SlotMap { words },
-        retained_count,
-        retained,
+        needed: SlotMap { words: needed },
+        shared: SlotMap {
+            words: &rest[..length(*head >> u16::BITS)],
+        },
     }
 }
 
@@ -1087,13 +992,12 @@ impl Reader<'_> {
             runs,
             protected: (0..protected).map(|_| self.protected()).collect(),
             registers: self.registers(),
-            retained: (flags & flag::RETAINED != 0).then(|| RetainedRegisters {
-                noted: NotedWord {
-                    slot: FrameSlot(self.narrow()),
-                    bit: self.byte(),
-                },
-                registers: self.registers(),
-            }),
+            shared: if flags & flag::SHARED == 0 {
+                Vec::new()
+            } else {
+                let words = self.registers().into_iter();
+                words.map(|(register, _)| register).collect()
+            },
             retains: flags & flag::RETAINS != 0,
         };
         (described, sender)

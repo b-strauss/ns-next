@@ -2161,10 +2161,54 @@ fn a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made() {
     assert_eq!(dead_at(&code, false, 16), vec![0, 4, 5]);
     assert_eq!(dead_at(&code, false, 17), vec![0, 1, 4, 5]);
     assert_eq!(dead_at(&code, false, 18), vec![0, 1, 2, 3, 4, 5]);
-    // An activation that made such a block keeps them to its end.
+    // Once such a block may be made, they are never dead but the block's.
     assert_eq!(dead_at(&code, true, 16), Vec::<usize>::new());
     assert_eq!(dead_at(&code, true, 17), Vec::<usize>::new());
     assert_eq!(dead_at(&code, true, 18), vec![0, 1, 2, 3, 4, 5]);
+}
+
+/// What a stretch that ended left in an inlined block's register is no
+/// block's, though one names the register, as only a body the decoder
+/// refuses can have it: a collection would trace what may be a stale handle.
+// spec: vm.heap.shared-registers-traced-through-closures
+// spec: vm.activation.dead-registers-nilled
+#[test]
+fn a_register_whose_stretch_has_ended_is_left_to_no_block() {
+    let named = block(vec![
+        Instruction::LoadOuterLocal {
+            destination: 14,
+            depth: 1,
+            index: 16,
+        },
+        give(14),
+    ]);
+    let mut code = method(
+        2,
+        2,
+        4,
+        vec![
+            load(16),
+            make_closure(18, named, Vec::new()),
+            load(17),
+            give(18),
+        ],
+    );
+    let shared_at = |code: &CompiledCode, program_counter| {
+        let asked = (program_counter, Asked::Before { retaining: true });
+        let answer = answer_all(code, &[asked], Ended::Added, &Cell::new(false)).0;
+        (flattened(&answer[0].dead), flattened(&answer[0].shared))
+    };
+    let (dead, shared) = shared_at(&code, 2);
+    assert!(!dead.contains(&16));
+    assert_eq!(shared, [16]);
+    code.inlined_lifetimes = [InlinedLifetime {
+        registers: 16..17,
+        instructions: 0..2,
+    }]
+    .into();
+    let (dead, shared) = shared_at(&code, 2);
+    assert!(dead.contains(&16));
+    assert_eq!(shared, Vec::<u16>::new());
 }
 
 #[test]
@@ -3228,10 +3272,10 @@ fn every_body_there_is_fits_one_compile() {
         |label, code| {
             bodies += 1;
             most_tainted = most_tainted.max(tainted_ranges(code));
-            let Some((dead, nilled)) = dead_sets_of(code, false, &kept, &mut left) else {
+            let Some(dead) = dead_sets_of(code, false, &kept, &mut left) else {
                 panic!("{label} is refused after {bodies} bodies");
             };
-            let ranges = dead.range_count() + nilled.map_or(0, |nilled| nilled.range_count());
+            let ranges = dead.range_count();
             held += ranges;
             let count = code.instruction_count() as u64;
             most_an_instruction = most_an_instruction.max(ranges.div_ceil(count.max(1)));
@@ -3279,7 +3323,7 @@ fn a_body_keeps_its_dead_registers_apart_by_what_is_kept() {
         };
         assert_eq!(&found(&code, keeps_every_variable), wanted);
     }
-    let held = needed.0.range_count() + needed.1.map_or(0, |nilled| nilled.range_count());
+    let held = needed.range_count();
     assert!(code.jit.kept_dead_sets(false).is_some());
     assert!(dead_sets_of(&code, false, &kept, &mut RangesLeft::with(held)).is_some());
     assert!(dead_sets_of(&code, false, &kept, &mut RangesLeft::with(held - 1)).is_none());
@@ -3294,14 +3338,14 @@ fn a_body_keeps_its_dead_registers_apart_by_what_is_kept() {
 // spec: image.untrusted
 #[test]
 fn a_full_room_keeps_no_dead_registers_and_changes_none() {
-    use crate::jit::optimizing::snapshot::{DeadSets, RangesLeft, dead_sets_of};
+    use crate::jit::optimizing::snapshot::{RangesLeft, dead_sets_of};
     let found = |code: &CompiledCode, kept: &KeptSets| {
         dead_sets_of(code, false, kept, &mut RangesLeft::of_a_compile()).expect("a small body")
     };
     let first = retaining_in_stripes(40);
     let kept = KeptSets::default();
     let wanted = found(&first, &kept);
-    let room = wanted.0.room() + wanted.1.as_deref().map_or(0, DeadSets::room);
+    let room = wanted.room();
     assert!(first.jit.kept_dead_sets(false).is_some());
     assert_eq!(kept.held_for_good(), room, "what is kept is counted");
 
@@ -3327,8 +3371,7 @@ fn a_full_room_keeps_no_dead_registers_and_changes_none() {
     for _ in 0..3 {
         let every = dead_sets_of(&code, true, &kept, &mut RangesLeft::of_a_compile())
             .expect("a small body");
-        assert!(every.1.is_none());
-        assert_eq!(kept.held_for_good(), every.0.room());
+        assert_eq!(kept.held_for_good(), every.room());
         found(&code, &kept);
         assert_eq!(kept.held_for_good(), room);
     }
