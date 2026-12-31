@@ -5415,7 +5415,9 @@ an exception stop comes only after a fast path answered the
 [issue 170](../issues/0170-caught-and-uncaught-exception-breakpoints-share-one-class.md),
 caught and uncaught exception breakpoints share one class list;
 [issue 399](../issues/0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md),
-going on from an uncaught `MessageNotUnderstood` ends the run.
+going on from an uncaught `MessageNotUnderstood` ends the run;
+[issue 463](../issues/0463-an-evaluation-before-a-caught-exceptions-stop-loses-the-stop.md),
+an evaluation before a caught exception's stop loses the stop.
 
 ### Restart frame and force return
 
@@ -7166,7 +7168,9 @@ install;
 the plugin's memory panel and split-debugger actions are tested by hand
 only;
 [issue 283](../issues/0283-plugin-debugger-test-timed-out-once-under-load.md),
-a plugin debugger test timed out once under load.
+a plugin debugger test timed out once under load;
+[issue 464](../issues/0464-closing-the-plugins-dap-connection-can-throw-while-an-answer-arrives.md),
+closing the plugin's DAP connection can throw while an answer arrives.
 
 ## The order of building it
 

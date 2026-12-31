@@ -65,6 +65,10 @@ fixed seeds; the many run by hand and every night.
   weight, or one command of the debugger's in
   `crates/ns-runtime/tests/generated_programs.rs`. The table a run prints
   says how often each construct ran; one that never ran fails the run.
+- **The generator has to be able to reach a defect's shape, not to find
+  the defect in every run** (decided with the user 2026-12-31): some run
+  finds it in time. No weight, seed or run length is tuned so that a
+  known defect put back shows each time.
 - **Each failure becomes one small test of its own**, written by hand for
   the cause; the seed is never pinned in its place, since the next change
   to the generator makes another program of it. The run prints the

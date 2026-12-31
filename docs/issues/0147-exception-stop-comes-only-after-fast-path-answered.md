@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-14
 origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. Stage 4 of the debugger, built 2026-11-14."
+related: [463]
 ---
 
 ### What happens

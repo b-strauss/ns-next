@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-18
 origin: "Noted 2026-11-18, with the trace's stage 1."
+related: [464]
 ---
 
 ### What happens
