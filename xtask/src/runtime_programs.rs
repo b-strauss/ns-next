@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn a_program_that_failed_or_whose_process_died_is_named() {
-        let directory = tempfile_directory();
+        let directory = temporary_directory("failures");
         let said = "seed 4: it\n  repeat: again 4\n  whole:  all 4\n";
         std::fs::write(directory.join("check-4.txt"), said).expect("written");
         let running = |check: &str, seed: u64| {
@@ -664,7 +664,7 @@ mod tests {
     /// A call that runs holds the lock its checks look at, against another call too.
     #[test]
     fn a_call_holds_its_lock_while_it_runs() {
-        let directory = tempfile_directory().join("lock");
+        let directory = temporary_directory("lock");
         let path = directory.join("call.lock");
         let held = lock(&path).expect("free");
         assert!(lock(&path).is_err());
@@ -676,9 +676,12 @@ mod tests {
         std::fs::remove_dir_all(&directory).expect("removed");
     }
 
-    fn tempfile_directory() -> std::path::PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("ns-next-runtime-programs-{}", std::process::id()));
+    /// A directory of the test's own, which it removes.
+    fn temporary_directory(test: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "ns-next-runtime-programs-{test}-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&directory).expect("created");
         directory
     }
