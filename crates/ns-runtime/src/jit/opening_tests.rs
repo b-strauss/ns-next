@@ -417,7 +417,7 @@ crate::for_each_lowering! {
 /// The seeds of the programs whose ways every run of the suite parts: with either
 /// of two defects put back, a branch's ways left without blocks of their own and a
 /// dropped block still described, some of them fail.
-const PARTED_SEEDS: std::ops::Range<u64> = 5080..5086;
+const PARTED_SEEDS: std::ops::Range<u64> = 5107..5113;
 
 /// The program of a seed whose callee that never leaves its caller reads the
 /// block it is given before it makes one of its own, where the condition is no
@@ -440,7 +440,7 @@ fn reading_a_block_before_a_making(seed: u64, left_out: &LeftOut) -> String {
     replaced(
         source,
         "with: condition with: 7 with: sum]",
-        "with: (self mostly: i of: turn or: passing) with: 7 with: sum]",
+        "with: (self mostly: i of: turn or: passer) with: 7 with: sum]",
     )
 }
 
@@ -505,7 +505,7 @@ crate::for_each_lowering! {
             })
         });
         println!("{altered} compiles altered");
-        if !seeds.is_asked_for && !a_stress_mode_is_on() {
+        if seeds.have_to_reach() && !a_stress_mode_is_on() {
             assert!(altered > 0);
         }
     }

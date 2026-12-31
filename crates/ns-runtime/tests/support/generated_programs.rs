@@ -1015,7 +1015,7 @@ pub(crate) fn program(seed: u64, left_out: &LeftOut) -> Program {
             arguments: [0, 0, 0, 0, 1, 2, 4, 6][dice.roll(8)] * usize::from(number > 0),
         })
         .collect();
-    let fuel = 12 + dice.roll(30);
+    let fuel = 22 + dice.roll(30);
     let mut generator = Generator {
         dice,
         left_out: &left_out.parts,

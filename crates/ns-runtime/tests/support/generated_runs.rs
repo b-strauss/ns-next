@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// How many programs make a run that has to have run every construct. Of 3,000
-/// programs the rarest runs in 82, so that a sound run of this many misses it six
+/// programs the rarest runs in 83, so that a sound run of this many misses it five
 /// times in a hundred million, and one of all of them less than once in a million
 /// (the sum of `(1 - share)^600`). A run says which ran in the fewest programs:
 /// one that ran in far fewer than 27 of 1,000 is to be made likelier.

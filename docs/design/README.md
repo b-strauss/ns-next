@@ -825,7 +825,7 @@ program edited while it runs. It always ends -- every call takes one from a
 budget only the run itself fills, a loop counts by a variable no debugger's
 command writes, and a `retry` and a block that calls itself count too. A
 construct whose loop turns often takes more of the budget, so that the work of a
-program has a bound: over 3,000 of them at most 88,000 sends interpreted, four
+program has a bound: over 3,000 of them at most 124,000 sends interpreted, five
 times the mean. Under `COLLECT_HEAP` nearly every one of these is a full
 collection. The program ends and answers one number that every value went into.
 
@@ -838,12 +838,12 @@ collection. The program ends and answers one number that every value went into.
 | `a_generated_program_with_ways_parted_at_random_answers_as_interpreted`, in a debug build | the answers, and the frames opened, of optimized code whose ways are parted and brought together at random ([execution.md](execution.md), "The graph splits where a block shares its variables"), a lowering a test |
 
 A program is one seed, and every check of its build runs it. The suite runs them
-over a few fixed seeds, about 20 seconds of one processor. `generated` runs
+over a few fixed seeds, about 30 seconds of one processor. `generated` runs
 3,000 programs, 1,500 in each build, each half of seeds of its own, so that it
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): 4,000 took
-764 seconds on that day, about three minutes of them the two builds, before the
-checks came to do about four tenths more. The number is fixed and no clock ends
+764 seconds on that day, about three minutes of them the two builds, when a
+program did more work than it does now. The number is fixed and no clock ends
 a run, so that a seed and a number name the same programs everywhere; whoever
 makes a check slower measures again and changes `DEFAULT_COUNT`.
 `NS_NEXT_GENERATED_PROGRAMS` names another number. A run starts at a fresh seed,
@@ -852,7 +852,7 @@ each construct ran and how many methods with it had optimized code, and how
 often optimized code split a scope it had inlined (`execution.md`, "The graph
 splits where a block shares its variables"), and fails where one of these never
 happened in 600 programs or more, or where most programs ended early. The rarest
-construct ran in 82 of 3,000 programs, so that a sound run of 600 misses one of
+construct ran in 83 of 3,000 programs, so that a sound run of 600 misses one of
 them all less than once in a million; each run says which construct ran in the
 fewest programs. In one of three programs the debugger has frames return far
 more often than it does anything else, those of blocks first, and the heap is
@@ -982,10 +982,11 @@ once, and a broken build reached `master`.
   time. `cargo xtask stress-plan` shares them out: no platform repeats another's
   seeds, and a build's programs, more than one job runs in an hour, are split
   evenly into as few jobs as that needs. By what 400 programs took on each on
-  2026-12-30, a program takes 4.7 seconds in the debug build on Linux on x64, 1.8
-  on AArch64 and 3.1 on Windows, and 0.8, 0.9 and 1.4 without debug assertions
-  (`estimate`), which makes six, three and five jobs of 42 to 54 minutes, their
-  timeouts three times that.
+  2026-12-30, less a quarter in the debug build, since a program does less work
+  than it did, a program is taken to need 3.5 seconds in the debug build on Linux
+  on x64, 1.4 on AArch64 and 2.3 on Windows, and 0.8, 0.9 and 1.4 without debug
+  assertions (`estimate`), rather too long than too short. That makes five, three
+  and five jobs of 37 to 50 minutes, their timeouts three times that.
   The command that repeats a failed program alone stands in the summary. One
   fresh seed serves the whole night. By hand the workflow's form, or `gh
   workflow run stress.yml --ref <branch> -f …`, names what runs: `os`, the
