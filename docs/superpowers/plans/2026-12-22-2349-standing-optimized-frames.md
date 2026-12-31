@@ -543,6 +543,16 @@ Protects: `semantics.block.closure`, `runtime.memory.variable-lifetime`
 
 `r[runtime.memory.variable-lifetime]` itself does not change. That is why `Noted` exists: the rule may not depend on whether a block was eliminated.
 
+### Task 24d: A block keeps the variables it names, not the frame
+
+Decided by the user on 2026-12-31. Task 24a's review found that a frame which made one by-reference block keeps what any block of its body names, and that the tiers differ in it. A variable such a block names is kept while the block is reachable or runs, as a captured value is, and the frame keeps nothing for blocks. This changes decision 8 of the design, which kept it to the activation's end, and it takes `Noted`, `Node::NoteRetained` and `RetainedRegisters` out of Task 24a.
+
+**Files:** Modify `bytecode/leftovers.rs`, `heap.rs`, `heap/{frames,walk,object,header,compaction,scavenge}.rs`, `interpreter/`, `jit/{closures,materialize}.rs`, `jit/optimizing/`, `image/`; the rules `r[runtime.memory.variable-lifetime]`, `r[vm.activation.dead-registers-nilled]`, `r[vm.activation.divorce-on-pop]`, `r[vm.activation.outer-reach]` and a new one for the weak words; `docs/design/execution.md` (decision 8, "Fallback blocks"), `docs/design/memory.md` ("What the collector traces").
+
+- [ ] The collector: a register only blocks need is a weak word of its frame; a closure that reads by reference and is reached traces the weak words it names; what is left unmarked at the end of a marking becomes the dead word. A scavenge keeps every weak word. A returned or suspended frame's registers follow the same rule. FAIL, implement, PASS. **Commit:** `fix(runtime): a block keeps the variables it names, not its frame`.
+- [ ] The optimizer: two states, `Free` and `Open`; the shared words of an `Open` frame are listed in each description. FAIL, implement, PASS. **Commit:** `perf(jit): optimized code notes no block it does not make`.
+- [ ] Then Task 24a's Steps 6 and 7. A full collection over many such blocks held above deep frames is measured with Step 6.
+
 ### Task 25: Blocks whose captured variable changes are eliminated too
 
 **Files:** Modify `jit/optimizing/plan.rs` (`copied_source_written` goes); `r[vm.machine.eliminated-block-made-once]`.
