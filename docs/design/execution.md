@@ -13388,7 +13388,9 @@ of every frame an observer sees.
   reached the run loop -- the stretch's own entry into machine code, a push's or
   a returned-to frame's within it, a called body's stop below the interpreter's
   send -- and `vm::after_safepoint` asks `jit::back_edge_ready`, which counts
-  the jump the safepoint stopped as any other. Cog never leaves at a poll -- its
+  the jump the safepoint stopped as any other. While the debugger waits for the
+  next push the frame goes on interpreted instead (`debugger.md`, "Step into's
+  held request"). Cog never leaves at a poll -- its
   backward jump calls the interrupt check's trampoline, which returns into the
   code (`cogitX64SysV.c:41045-41052`) -- but here a safepoint is the run loop's
   alone, so the poll exits, and the run loop enters the code again as it does a

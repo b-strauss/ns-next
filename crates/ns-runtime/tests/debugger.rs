@@ -10794,6 +10794,145 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `Passing`'s methods loop before they send on, so that a step into that
+/// passes through one goes back into its optimized copy at the loop's head if
+/// anything lets it; each copy inlined what the method sends on to.
+const PASSING_AFTER_A_LOOP: &str = indoc! {"
+    class PassingOn = Object new (
+      | passing = Passing new. weighed = Weighed new. |
+    ) (
+      class Weighed = Object new () (
+        public weigh: value = (
+          | heavier ::= 0. |
+          heavier:: heavier + value.
+          ^heavier + 1
+        )
+      )
+      class Passing = Weighed new () (
+        public asks: value = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^super weigh: value + turn
+        )
+        public loops: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^weighed weigh: value + turn
+        )
+        public iterates: value to: weighed = (
+          | sum ::= 0. |
+          {1. 2} do: [:each | sum:: sum + each].
+          ^weighed weigh: value + sum
+        )
+        public sendsInALoop: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 1] whileTrue: [turn:: turn + 1].
+          [turn < 4] whileTrue: [turn:: weighed weigh: turn].
+          ^value + turn
+        )
+        public evaluates: value with: block = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^block value: value + turn
+        )
+        public passesOn: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 1] whileTrue: [turn:: turn + 1].
+          ^loops: value to: weighed
+        )
+        public makes: value from: weighedClass = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^weighedClass new weigh: value + turn
+        )
+      )
+      public loops = (
+        ^passing loops: 1 to: weighed
+      )
+      public iterates = (
+        ^passing iterates: 1 to: weighed
+      )
+      public sendsInALoop = (
+        ^passing sendsInALoop: 1 to: weighed
+      )
+      public evaluates = (
+        ^passing evaluates: 1 with: [:value |
+          value + 1]
+      )
+      public passesOn = (
+        ^passing passesOn: 1 to: weighed
+      )
+      public asks = (
+        ^passing asks: 1
+      )
+      public makes = (
+        ^passing makes: 1 from: Weighed
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A step into that passes through a filtered method stops at the first
+    /// statement of what the method sends to after a loop, in every tier: no
+    /// frame it passes goes into a copy that inlined the callee, whose push no
+    /// safepoint would see.
+    // spec: vm.machine.switch-is-safepoint
+    fn a_step_into_past_a_filtered_loop_stops_at_the_callee_s_first_statement(lowering) {
+        let weigh = ("PassingOn/Weighed>>weigh:", "heavier ::= 0.");
+        let cases = [
+            ("loops", weigh),
+            ("iterates", weigh),
+            ("sendsInALoop", weigh),
+            ("evaluates", ("[] in PassingOn>>evaluates", "value + 1")),
+            ("passesOn", weigh),
+            ("asks", weigh),
+            ("makes", ("PassingOn/Weighed class>>new", "Weighed")),
+        ];
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            for (selector, expected) in cases {
+                let (mut interpreter, instance) = instance_of(PASSING_AFTER_A_LOOP, lowering);
+                interpreter.set_jit_enabled(compiles);
+                if compiles {
+                    interpreter.set_jit_compile_at_back_jump(1);
+                    interpreter.set_stress(StressMode::CompileEarly, true);
+                    interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+                }
+                let remote = interpreter.attach_debugger();
+                for _ in 0..30 {
+                    assert_eq!(send_answered(&mut interpreter, &instance, selector), 5);
+                }
+                remote.send(Command::SetStepFilters {
+                    shipped: true,
+                    classes: vec![ClassName {
+                        module: module_named("PassingOn"),
+                        path: vec![String::from("Passing")],
+                    }],
+                });
+                let sends = line_start(PASSING_AFTER_A_LOOP, &format!("^passing {selector}"));
+                set_breakpoints(&remote, "PassingOn", vec![sends]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    |remote| {
+                        expect_step_filters_set(remote);
+                        expect_first_stop(remote, "PassingOn");
+                        step(remote, Command::StepInto);
+                        let stood = standing(remote, PASSING_AFTER_A_LOOP);
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern(selector), &[]),
+                );
+                assert_eq!(
+                    (stood.0.as_str(), stood.1.as_str()),
+                    expected,
+                    "{selector}, {compiles}, {optimizes}"
+                );
+                assert_eq!(answered(&mut interpreter, result), 5);
+            }
+        }
+    }
+}
+
 /// How many of `events` are stops.
 fn stop_count(events: &[Event]) -> usize {
     events
@@ -20103,6 +20242,81 @@ mod restarting {
         let run = String::from("Evaluating>>run");
         let in_block = vec![format!("[] in {run}"), run.clone()];
         assert_eq!(stood, [in_block.clone(), vec![run], in_block]);
+    }
+
+    /// `NOTING`'s runs send `note` first of all, and loop, so that each gets a
+    /// copy.
+    const NOTING: &str = indoc! {"
+        class Noting = Object new () (
+          note = (
+            ^3
+          )
+          public run = (
+            | sum ::= 0. |
+            sum:: self note.
+            [sum < 7] whileTrue: [sum:: sum + 1].
+            ^sum
+          )
+          public runAgain = (
+            | sum ::= 0. |
+            sum:: self note.
+            [sum < 8] whileTrue: [sum:: sum + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    /// A run whose first activation has no metadata, whose copy inlined what it
+    /// sends, stops where it pushes that: for a pause asked before it, and for
+    /// the step the run before left.
+    // spec: vm.machine.switch-is-safepoint
+    #[test]
+    fn a_run_a_stop_waits_for_enters_no_copy_that_inlined_its_callee() {
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            let (mut interpreter, class) = load(NOTING, Lowering::Optimized);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let mut image = without_source(&mut interpreter, &class, "Noting", &instance);
+            let instance = image.roots.remove(0);
+            let mut interpreter = image.interpreter;
+            interpreter.set_jit_enabled(compiles);
+            if compiles {
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_optimization_budget(if optimizes { 20 } else { i64::MAX });
+            }
+            let remote = interpreter.attach_debugger();
+            for _ in 0..200 {
+                assert_eq!(send_answered(&mut interpreter, &instance, "run"), 7);
+                assert_eq!(send_answered(&mut interpreter, &instance, "runAgain"), 8);
+            }
+            remote.pause();
+            let (stood, result, _) = debugged_by(
+                remote,
+                |remote| {
+                    let place = |remote| {
+                        let top = stack_trace(remote).remove(0);
+                        (top.name, top.program_counter)
+                    };
+                    expect_paused(remote);
+                    let mut stood = vec![place(remote)];
+                    step(remote, Command::StepOut);
+                    stood.push(place(remote));
+                    // Out of the run, and on into the next.
+                    step(remote, Command::StepOut);
+                    stood.push(place(remote));
+                    continue_stopped(remote);
+                    stood
+                },
+                || {
+                    let first = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                    assert_eq!(answered(&mut interpreter, first), 7);
+                    interpreter.send(&instance, Symbol::intern("runAgain"), &[])
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 8);
+            let note = (String::from("Noting>>note"), 0);
+            let run = (String::from("Noting>>run"), 3);
+            assert_eq!(stood, [note.clone(), run, note], "{compiles}, {optimizes}");
+        }
     }
 
     /// An `ensure:` whose own `value` errs, and a handler that is no block and

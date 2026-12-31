@@ -4376,6 +4376,16 @@ until a push or a one-shot breakpoint ends the step, and machine code's
 loop-head poll exits at each. The bit is one of `LOWERS_DEPTH_LIMIT`, as the
 pause bit is ("The poll words as atomics"), so that a compiled prologue refuses
 the push and the interpreter's push takes the safepoint before the callee runs.
+A callee that optimized code inlined is entered without a push and without a
+prologue, so while the request is held no frame goes into a copy: a frame that a
+safepoint stops at a loop's head, a filtered method's the step passes through
+above all, goes on interpreted there (`vm::after_safepoint`,
+`debugger::needs_the_interpreters_frames`; `r[vm.machine.switch-is-safepoint]`;
+`a_step_into_past_a_filtered_loop_stops_at_the_callee_s_first_statement`); a
+frame returned to that stands in a copy is made the interpreter's first
+(`held::returned_into`); and the limit of 0 refuses a run's first activation
+every copy that inlines (`jit::entered`;
+`a_run_a_stop_waits_for_enters_no_copy_that_inlined_its_callee`).
 The safepoint recognizes a push by a frame on top whose sender is the stepping
 frame or a block the step flooded for it -- not by a `program_counter` of 0,
 which a backward jump to the stepping body's first instruction, or a frame

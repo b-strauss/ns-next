@@ -2199,7 +2199,7 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     let waits = mutator.heap.collection_requested()
         || mutator.heap.scavenge_requested()
         || mutator.jit.compaction_requested()
-        || super::standing::debugger_needs_the_interpreters_frames(mutator);
+        || crate::debugger::needs_the_interpreters_frames(mutator);
     if waits || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing) {
         peel(mutator, index, true);
         let sender = super::innermost_of_the_interpreter(mutator);

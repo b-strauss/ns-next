@@ -32,7 +32,7 @@ use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{FrameAbove, KeptOfScopes, StandingEntry, StandingFrames};
 use crate::heap::walk::{FromOutermost, StackPosition};
-use crate::heap::{ActivationReference, CodeId, DEBUGGER_COMMANDS, Heap};
+use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 
 use super::leaving::{LeavingFrame, LeavingRecords};
@@ -122,19 +122,8 @@ pub(crate) struct NamedByFrames {
 fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
     let jit = &mutator.jit;
     jit.every_safepoint_exits
-        || debugger_needs_the_interpreters_frames(mutator)
+        || crate::debugger::needs_the_interpreters_frames(mutator)
         || mutator.stress.force_deopts.is_on() && countdown_is_spent(jit)
-}
-
-/// Whether what a debugger asked for needs the topmost frame to be the
-/// interpreter's: any of its request bits but the commands' -- a pause, a
-/// step's held request, an exception's or a breakpoint's stop --, and the
-/// commands' too while an expression is evaluated. Asked at a safepoint, and
-/// where the interpreter returns into frames that stand
-/// (`held::returned_into`), so that a stop is made at the same place there.
-pub(super) fn debugger_needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
-    let debugger = mutator.heap.debugger_bits();
-    debugger & !DEBUGGER_COMMANDS != 0 || debugger != 0 && mutator.breakpoints.evaluating()
 }
 
 /// Has the topmost of the frames that stand leave its code before it goes on, as

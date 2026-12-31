@@ -3572,8 +3572,12 @@ instruction, since machine code polls only at its loops and pushes; and so does
 the frame that machine code the run loop came into returns to, and a callee it
 pushes for the interpreter before that one's first instruction, whether or not
 its entry is counted, wherever the loop came in: at a push, a return, a backward
-jump or past a safepoint the frames stood through. A mirror row whose effect relies on its return being a safepoint
-stays an exit.
+jump or past a safepoint the frames stood through. A frame a safepoint stopped
+at a loop's head goes back into machine code there only once nothing the
+debugger asked for still needs the interpreter's frames: a step into's request
+outlives its safepoints until the next push, and optimized code enters a callee
+it inlined without one. A mirror row whose effect relies on its return being a
+safepoint stays an exit.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron)

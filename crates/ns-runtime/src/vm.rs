@@ -598,7 +598,9 @@ fn checked_evaluation_runs(interpreter: &mut Interpreter) -> bool {
 /// callers among those the copy inlined, goes on in the copy
 /// (`jit::at_back_edge`). Out of line, so that the run loop pays for it only
 /// at a safepoint. A frame the `checked` instantiation goes on with never goes
-/// into machine code.
+/// into machine code, and none does while the debugger waits for the next push
+/// (`debugger::needs_the_interpreters_frames`): what a copy inlined is pushed by
+/// nothing, and baseline code would leave for the safepoint at every turn.
 #[cold]
 #[inline(never)]
 fn after_safepoint(
@@ -612,6 +614,7 @@ fn after_safepoint(
     frame.feedback_base = mutator.heap.activation_feedback_base(frame.activation);
     let switches = !checked
         && at_loop_head
+        && !crate::debugger::needs_the_interpreters_frames(mutator)
         && frame.code.jit.back_edge_is_armed()
         && crate::jit::back_edge_ready(
             mutator,

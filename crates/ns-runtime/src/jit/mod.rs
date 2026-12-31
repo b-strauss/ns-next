@@ -9216,7 +9216,9 @@ pub(crate) fn entered(
     // the stack's room, would not hold is not entered either: its baseline code
     // pushes them one by one, and overflows or grows the stack where the
     // interpreter does, as optimized code's prologue refuses a call for
-    // them (`sends::prologue`).
+    // them (`sends::prologue`). So none that inlines is entered while the
+    // debugger waits for the next push, for which the limit is 0: only a run's
+    // first activation comes here then, any other push takes the safepoint first.
     let key = activation_key(&mutator.heap, code, activation);
     let optimized = mutator
         .jit
@@ -9552,6 +9554,13 @@ pub(crate) fn at_back_edge(
     target: u32,
     floor: StackPosition,
 ) -> Option<Resumption> {
+    // The jump took the safepoint instead, or `vm::after_safepoint` refused:
+    // only the VM's thread sets these two.
+    debug_assert_eq!(
+        mutator.heap.debugger_bits() & (crate::heap::DEBUGGER_STEP | crate::heap::DEBUGGER_STOP),
+        0,
+        "internal: a frame enters no copy at a loop's head while the debugger waits for a push"
+    );
     // `run_machine_code` would answer program counter 0 without room.
     if !mutator.jit.is_entered_here(code)
         || !has_room_to_enter(mutator, |counts| &mut counts.at_a_loop_head)

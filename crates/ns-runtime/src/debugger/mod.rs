@@ -2588,6 +2588,20 @@ impl Interpreter {
     }
 }
 
+/// Whether what a debugger asked for needs the topmost frame to be the
+/// interpreter's: any of its request bits but the commands' -- a pause, a
+/// step's held request, an exception's or a breakpoint's stop --, and the
+/// commands' too while an expression is evaluated. Asked at a safepoint, where
+/// the interpreter returns into frames that stand (`held::returned_into`), so
+/// that a stop is made at the same place there, and where a frame would go back
+/// into machine code once a safepoint is served (`vm::after_safepoint`): a held
+/// request waits for the next push, and a callee a copy inlined is entered by
+/// none (`r[vm.machine.switch-is-safepoint]`).
+pub(crate) fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
+    let debugger = mutator.heap.debugger_bits();
+    debugger & !DEBUGGER_COMMANDS != 0 || debugger != 0 && mutator.breakpoints.evaluating()
+}
+
 /// The signal a termination by the debugger unwinds with, raised in the
 /// top activation: as the termination a leaf raises, it runs every pending
 /// `ensure:` block on its way to the run's floor, and the host's send

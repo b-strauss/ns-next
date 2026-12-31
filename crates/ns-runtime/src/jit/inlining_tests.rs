@@ -9207,9 +9207,9 @@ mod steps_beside_a_shared_copy {
     }
 
     /// The copy of `passOn:` holds the method, `pass`, the handler search and the
-    /// default action, whose loop goes back into it while the step waits for a
-    /// push: the return to `passOn:` meets no safepoint, and the step stops in
-    /// what `passOn:` sends next all the same, in a body without metadata too.
+    /// default action, whose loop stays out of it while the step waits for a
+    /// push: in the copy the return to `passOn:` would meet no safepoint, nor what
+    /// `passOn:` sends next, where the step stops, in a body without metadata too.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_step_into_stops_in_what_its_frame_sends_after_a_return_inside_one_copy() {

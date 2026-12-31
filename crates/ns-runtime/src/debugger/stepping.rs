@@ -2592,43 +2592,12 @@ fn start<'gc>(
         stepping.frame = frame;
         stepping.there = there;
     }
-    if action == StepAction::Into && body.2.is_none() && !top.is_at(taken_in) {
-        see_return_to(mutator, taken_in, frame);
-    }
     if action != StepAction::Out || passed.is_some() {
         flood(mutator, frame, body, passed, statement);
     }
     set_return_point(mutator, frame);
     if action == StepAction::Into {
         hold_request(mutator);
-    }
-}
-
-/// Patches where `scope`, the stepping frame `frame`, goes on once the send it
-/// waits on answers, with a one-shot that does nothing. While the request is held
-/// the program goes from frame to frame through the safepoint, but for those that
-/// share a copy, which a loop's head may go back into: the patch gives up every
-/// copy of the body, so that the step sees the frame on top before it pushes
-/// anything, which may lie where a frame that was there did. The flood sees to
-/// that in a body with metadata.
-///
-/// The case is a method that sends `pass` where no handler is left, stopped for
-/// that exception: a loop in the exception's `defaultAction` goes back into a copy
-/// of the method that inlined all between them, which returns into the method
-/// without a safepoint and goes on to what the method sends next, inlined too, so
-/// that the step runs past it. The handler search always stands between the two, a frame of its own
-/// (`r[vm.machine.observed-never-inlined]`), so that only a test compiles such a
-/// copy (`plan::INLINES_THE_HANDLER_SEARCH`); the step does not rely on it.
-fn see_return_to<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>, frame: Holder) {
-    let (code, after) = (scope.code(&mutator.heap), index_of(mutator, scope) + 1);
-    if after < code.instruction_count() {
-        let one_shot = OneShot {
-            holder: frame,
-            stops: false,
-            records: false,
-            leaves: false,
-        };
-        patch(mutator, &code, after, one_shot);
     }
 }
 
