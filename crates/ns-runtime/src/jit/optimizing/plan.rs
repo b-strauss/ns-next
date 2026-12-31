@@ -27,7 +27,7 @@
 //! scope below it, and the decision made again until nothing changes.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::Symbol;
 use crate::builtins::primitive::{
@@ -44,7 +44,7 @@ use crate::trace_events::InlineDecline;
 use crate::types::BuiltinClass;
 
 use super::Speculation;
-use super::build::{CompiledWay, REGISTER_STEPS_LIMIT, compiled_ways};
+use super::build::{CompiledWay, REGISTER_STEPS_LIMIT, compiled_ways, way_at};
 use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction, WayOn, first_sends};
 use super::tree::{CalleeFacts, ReceiverFacts, SnapshotTree};
 use super::ways::EliminatedBefore;
@@ -565,10 +565,8 @@ pub(crate) struct InliningPlan {
     /// The plan of every send that ran, keyed by its scope and its
     /// program counter. A send that never ran has none and is compiled as
     /// without inlining, a guard that traps where the copy speculates; and
-    /// neither has one that only ways past a trap of its own body lead to.
-    /// Past a send whose every way ends in a trap of an inlined callee a
-    /// send is planned all the same, and the graph never lays its scopes
-    /// out.
+    /// neither has one that only ways past a trap lead to, of its own body or
+    /// of a callee inlined on every way of a send before it.
     pub(crate) sites: HashMap<(ScopeId, u32), SitePlan>,
     /// Every `MakeClosure` of every scope, by its scope and program
     /// counter: eliminated, or created.
@@ -724,8 +722,21 @@ struct Scope<'tree> {
     /// Each instruction's number of enclosing loops.
     loop_depths: Vec<u32>,
     /// What the graph makes of each instruction: a way the feedback says
-    /// never ran ends in a trap, and nothing past it is built.
+    /// never ran ends in a trap, and nothing past it is built, nor past a send
+    /// whose every way is a callee that never comes back
+    /// (`Planner::never_left`).
     ways: Vec<CompiledWay>,
+    /// For each instruction, how many ways from one before it reach it.
+    reached_by: Vec<u32>,
+    /// The sends the graph ends at, whose callees never come back.
+    stops_at: HashSet<u32>,
+    /// `fallback_instructions` of its body.
+    fallback: Vec<bool>,
+    /// How many of its returns the graph builds.
+    returns_built: usize,
+    /// Whether it may come back to its sender: whether the graph builds a
+    /// return of it, or one of its blocks may return from it (`^`).
+    comes_back: bool,
     alive: bool,
     /// Its weight, which the compile's total gives back when it is
     /// dropped.
@@ -909,6 +920,16 @@ fn uses_of(instruction: &SnapshotInstruction) -> Vec<(u16, Use)> {
                 .collect(),
         },
     }
+}
+
+/// Whether `instruction` returns from its activation.
+fn returns(instruction: &SnapshotInstruction) -> bool {
+    matches!(
+        instruction,
+        SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+    )
 }
 
 /// The instructions control may pass to after the one at
@@ -1599,6 +1620,19 @@ impl<'tree> Planner<'tree> {
         if let Some(block) = block {
             self.running.entry(block).or_default().push(id);
         }
+        // Nothing is inlined in it yet, so that every send comes back.
+        let ways = compiled_ways(snapshot, id != ScopeId::ROOT, self.speculation);
+        let mut reached_by = vec![0_u32; ways.len()];
+        let mut returns_built = 0;
+        for (index, way) in ways.iter().enumerate() {
+            if *way == CompiledWay::Runs {
+                returns_built += usize::from(returns(&snapshot.instructions[index]));
+                for next in self.ways_on(snapshot, id, index) {
+                    reached_by[next] += 1;
+                }
+            }
+        }
+        let comes_back = returns_built > 0 || self.may_be_returned_from(snapshot);
         self.scopes.push(Scope {
             plan,
             snapshot,
@@ -1610,7 +1644,12 @@ impl<'tree> Planner<'tree> {
             holdings,
             copied,
             loop_depths: loop_depths(&snapshot.instructions),
-            ways: compiled_ways(snapshot, id != ScopeId::ROOT, self.speculation),
+            ways,
+            reached_by,
+            stops_at: HashSet::new(),
+            fallback: fallback_instructions(&snapshot.instructions),
+            returns_built,
+            comes_back,
             alive: true,
             weight: weight_in(self.tree, snapshot),
         });
@@ -1656,6 +1695,171 @@ impl<'tree> Planner<'tree> {
             program_counter,
             kind,
         });
+    }
+
+    /// Whether a block `snapshot`'s body makes, at whatever depth, holds a `^`,
+    /// which returns from its activation. Each block below is read once, and
+    /// only for a body no return of which is built.
+    fn may_be_returned_from(&self, snapshot: &Snapshot) -> bool {
+        let mut seen: HashSet<CodeId> = HashSet::new();
+        let mut work = vec![snapshot];
+        while let Some(body) = work.pop() {
+            for instruction in &body.instructions {
+                let SnapshotInstruction::MakeClosure { block, .. } = instruction else {
+                    continue;
+                };
+                // One the tree does not hold may hold anything.
+                let Some(block_body) = self.tree.blocks.get(block) else {
+                    return true;
+                };
+                if (block_body.instructions.iter())
+                    .any(|each| matches!(each, SnapshotInstruction::NonLocalReturn { .. }))
+                {
+                    return true;
+                }
+                if seen.insert(*block) {
+                    work.push(block_body);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether every way of the send `key` is a callee inlined that never comes
+    /// back, so that the graph builds nothing past it.
+    fn never_left(&self, key: (ScopeId, u32)) -> bool {
+        let comes_back = |arm: &Option<(DispatchId, ApplicationIndex, ArmPlan)>| {
+            !matches!(arm, Some((_, _, ArmPlan::Inline { callee }))
+                if !self.scopes[callee.index()].comes_back)
+        };
+        self.inlines_every_way(key)
+            && match self.decisions.get(&key) {
+                Some(SiteDecision::Unguarded(arm)) => !comes_back(arm),
+                Some(SiteDecision::TypeCase { arms, .. }) => !arms.iter().any(comes_back),
+                None => false,
+            }
+    }
+
+    /// Where the graph goes on from the instruction at `index` of `snapshot`,
+    /// run by `scope`, but for a jump back: a loop is entered at its head from
+    /// before it, so that what no way from before it reaches is not reached. A
+    /// body that enters one elsewhere has its head taken for reached for good,
+    /// so that the plan looks at more than the graph builds, never at less.
+    fn ways_on(
+        &self,
+        snapshot: &Snapshot,
+        scope: ScopeId,
+        index: usize,
+    ) -> impl Iterator<Item = usize> + use<> {
+        let end = snapshot.instructions.len();
+        let (_, next) = way_at(snapshot, (index, scope != ScopeId::ROOT), self.speculation);
+        next.into_iter()
+            .filter(move |next| *next > index && *next < end)
+    }
+
+    /// Has the graph build nothing past the send at `site`, whose every way is
+    /// a callee that never comes back: what no other way reaches is reached no
+    /// more, and is answered.
+    ///
+    /// A way is taken from an instruction once in a plan, so that all of a
+    /// scope's stops together look at each instruction once.
+    fn leave_out(&mut self, (scope, site): (ScopeId, u32)) -> Vec<u32> {
+        let snapshot = self.scopes[scope.index()].snapshot;
+        let mut left_out = Vec::new();
+        let mut work = vec![site as usize];
+        while let Some(index) = work.pop() {
+            for next in self.ways_on(snapshot, scope, index) {
+                let owner = &mut self.scopes[scope.index()];
+                owner.reached_by[next] -= 1;
+                if owner.reached_by[next] > 0 {
+                    continue;
+                }
+                #[cfg(test)]
+                {
+                    self.looked_at += 1;
+                }
+                left_out.push(program_counter_u32(next));
+                let way = std::mem::replace(&mut owner.ways[next], CompiledWay::Unreached);
+                // One that traps, or that does not come back itself, has no
+                // way on.
+                if way == CompiledWay::Runs {
+                    owner.returns_built -= usize::from(returns(&snapshot.instructions[next]));
+                    if !owner.stops_at.contains(&program_counter_u32(next)) {
+                        work.push(next);
+                    }
+                }
+            }
+        }
+        self.find_whether_it_comes_back(scope);
+        left_out
+    }
+
+    /// Has the graph build again what lies past the send at `site`, which comes
+    /// back now that its callee is not inlined: what is reached again is
+    /// answered. The reverse of `leave_out`, and after every one of them.
+    fn take_in(&mut self, (scope, site): (ScopeId, u32)) -> Vec<u32> {
+        let snapshot = self.scopes[scope.index()].snapshot;
+        let mut taken_in = Vec::new();
+        let mut work = vec![site as usize];
+        while let Some(index) = work.pop() {
+            for next in self.ways_on(snapshot, scope, index) {
+                let (way, _) = way_at(snapshot, (next, scope != ScopeId::ROOT), self.speculation);
+                let owner = &mut self.scopes[scope.index()];
+                owner.reached_by[next] += 1;
+                if owner.reached_by[next] > 1 {
+                    continue;
+                }
+                #[cfg(test)]
+                {
+                    self.looked_at += 1;
+                }
+                taken_in.push(program_counter_u32(next));
+                owner.ways[next] = way;
+                if way == CompiledWay::Runs {
+                    owner.returns_built += usize::from(returns(&snapshot.instructions[next]));
+                    work.push(next);
+                }
+            }
+        }
+        self.find_whether_it_comes_back(scope);
+        taken_in
+    }
+
+    fn find_whether_it_comes_back(&mut self, scope: ScopeId) {
+        let owner = &self.scopes[scope.index()];
+        let comes_back = owner.returns_built > 0 || self.may_be_returned_from(owner.snapshot);
+        self.scopes[scope.index()].comes_back = comes_back;
+    }
+
+    /// Stops the plan past the send `site`, whose callee it has inlined, where
+    /// that never comes back on any way, and past the send of the scope it
+    /// stands in, where that never does now, and so on outward: what was decided
+    /// there is no decision, and what was inlined there is dropped, its room
+    /// given back.
+    fn stop_past(&mut self, site: (ScopeId, u32)) {
+        let mut next = Some(site);
+        while let Some(site) = next.filter(|site| self.never_left(*site)) {
+            let (scope, stop) = site;
+            // Stopped at already, before another candidate of the site or of
+            // the callee was taken.
+            if !self.scopes[scope.index()].stops_at.insert(stop) {
+                break;
+            }
+            for program_counter in self.leave_out(site) {
+                let arms = match self.decisions.remove(&(scope, program_counter)) {
+                    Some(SiteDecision::Unguarded(arm)) => vec![arm],
+                    Some(SiteDecision::TypeCase { arms, .. }) => arms,
+                    None => continue,
+                };
+                for (_, _, arm) in arms.into_iter().flatten() {
+                    if let ArmPlan::Inline { callee } = arm {
+                        self.drop_with_callees(callee, &mut Vec::new());
+                    }
+                }
+            }
+            let owner = &self.scopes[scope.index()];
+            next = owner.plan.parent.filter(|_| !owner.comes_back);
+        }
     }
 
     /// Decides what it can of each send of `scope` that ran -- an arm
@@ -1895,7 +2099,7 @@ impl<'tree> Planner<'tree> {
     fn take(&mut self, candidate: &Candidate) {
         let tree = self.tree;
         let sender = &self.scopes[candidate.scope.index()];
-        if !sender.alive {
+        if !sender.alive || sender.ways[candidate.program_counter as usize] != CompiledWay::Runs {
             return;
         }
         let sender_snapshot: &'tree Snapshot = sender.snapshot;
@@ -2056,6 +2260,7 @@ impl<'tree> Planner<'tree> {
             }
             _ => unreachable!("internal: a candidate's site was decided as its kind"),
         }
+        self.stop_past(key);
     }
 
     /// Whether the body of `block`, inlined at a `value` send, reaches a
@@ -2182,8 +2387,11 @@ impl<'tree> Planner<'tree> {
         // The scopes that create one there.
         let mut creating: BTreeSet<ScopeId> = BTreeSet::new();
         for (index, scope) in self.scopes.iter().enumerate() {
+            if !scope.alive {
+                continue;
+            }
             let id = ScopeId::of_index(index);
-            let fallback = fallback_instructions(&scope.snapshot.instructions);
+            let fallback = &scope.fallback;
             for (program_counter, instruction) in scope.snapshot.instructions.iter().enumerate() {
                 let SnapshotInstruction::MakeClosure { block, .. } = instruction else {
                     continue;
@@ -2202,7 +2410,21 @@ impl<'tree> Planner<'tree> {
                 }
             }
         }
-        let (mut escaping, uses) = self.uses(&eliminated);
+        let mut uses = Uses::default();
+        for block in &eliminated {
+            uses.made_in.entry(block.0).or_default().push(*block);
+        }
+        let every: BTreeMap<ScopeId, Vec<u32>> = (self.scopes.iter().enumerate())
+            .filter(|(_, scope)| scope.alive)
+            .map(|(index, scope)| {
+                let reached = (0..)
+                    .zip(&scope.ways)
+                    .filter(|(_, way)| **way != CompiledWay::Unreached)
+                    .map(|(program_counter, _)| program_counter);
+                (ScopeId::of_index(index), reached.collect())
+            })
+            .collect();
+        let mut escaping = self.uses(&every, &eliminated, &mut uses);
         loop {
             let mut dropped = Vec::new();
             if escaping.is_empty() {
@@ -2224,8 +2446,58 @@ impl<'tree> Planner<'tree> {
                 }
             }
             escaping = self.escaping_with(&escaping, &dropped, &uses);
+            let taken_in = self.senders_gone_on(&dropped);
+            for (scope, taken_in) in &taken_in {
+                if self.makes_a_block_at(*scope, taken_in) {
+                    creating.insert(*scope);
+                }
+            }
+            escaping.extend(self.uses(&taken_in, &eliminated, &mut uses));
             escaping.retain(|block| eliminated.contains(block));
         }
+    }
+
+    /// What the graph builds again of the live senders of the scopes `dropped`,
+    /// where it ended at a send whose callee is sent now and comes back
+    /// (`take_in`), and of those the senders themselves are inlined into, since
+    /// they may come back now. Nothing is planned there, so that every send
+    /// there is sent.
+    fn senders_gone_on(&mut self, dropped: &[ScopeId]) -> BTreeMap<ScopeId, Vec<u32>> {
+        let mut gone_on: BTreeMap<ScopeId, Vec<u32>> = BTreeMap::new();
+        for scope in dropped {
+            let callee = &self.scopes[scope.index()];
+            let mut ended = callee.plan.parent.filter(|_| !callee.comes_back);
+            while let Some(site) = ended {
+                let (sender, program_counter) = site;
+                if !self.scopes[sender.index()].alive
+                    || !self.scopes[sender.index()]
+                        .stops_at
+                        .remove(&program_counter)
+                {
+                    break;
+                }
+                let came_back = self.scopes[sender.index()].comes_back;
+                let taken_in = self.take_in(site);
+                gone_on.entry(sender).or_default().extend(taken_in);
+                let owner = &self.scopes[sender.index()];
+                ended = owner.plan.parent.filter(|_| !came_back && owner.comes_back);
+            }
+        }
+        gone_on
+    }
+
+    /// Whether `scope` makes a block at one of `program_counters`, which the
+    /// plan had left out and so eliminates none of, on a way that ran.
+    fn makes_a_block_at(&self, scope: ScopeId, program_counters: &[u32]) -> bool {
+        let owner = &self.scopes[scope.index()];
+        program_counters.iter().any(|program_counter| {
+            let index = *program_counter as usize;
+            matches!(
+                owner.snapshot.instructions[index],
+                SnapshotInstruction::MakeClosure { .. }
+            ) && owner.ways[index] == CompiledWay::Runs
+                && !owner.fallback[index]
+        })
     }
 
     /// The blocks that escape, or were made in a scope dropped, now that the
@@ -2274,6 +2546,11 @@ impl<'tree> Planner<'tree> {
         if let Some((sender, program_counter)) = owner.plan.parent {
             self.decline(sender, program_counter, Some(callee), reason);
         }
+        self.drop_with_callees(scope, dropped);
+    }
+
+    /// Drops `scope` and every scope below it (`drop_scope`).
+    fn drop_with_callees(&mut self, scope: ScopeId, dropped: &mut Vec<ScopeId>) {
         let mut work = vec![scope];
         while let Some(scope) = work.pop() {
             let owner = &mut self.scopes[scope.index()];
@@ -2343,8 +2620,9 @@ impl<'tree> Planner<'tree> {
         Some(accessed)
     }
 
-    /// Which of `eliminated` escape though every other is eliminated and every
-    /// scope taken is inlined, and what the rest hang on. A way that ends in a
+    /// Which of `eliminated` escape by what the instructions `looked` at do
+    /// though every other is eliminated and every live scope is inlined, and,
+    /// added to `uses`, what the rest hang on. A way that ends in a
     /// trap lets nothing escape (`build::compiled_ways`): at the trap the block
     /// is where an exit finds it on every way there, so the exit materializes
     /// it and the interpreter runs the instruction with it -- C2 reallocates an
@@ -2353,26 +2631,27 @@ impl<'tree> Planner<'tree> {
     ///
     /// One look at each instruction and at each register that holds a block
     /// before it.
-    fn uses(&mut self, eliminated: &BTreeSet<BlockKey>) -> (BTreeSet<BlockKey>, Uses) {
-        let mut uses = Uses::default();
+    fn uses(
+        &mut self,
+        looked: &BTreeMap<ScopeId, Vec<u32>>,
+        eliminated: &BTreeSet<BlockKey>,
+        uses: &mut Uses,
+    ) -> BTreeSet<BlockKey> {
         let mut escaping: Vec<Held> = Vec::new();
         #[cfg(test)]
         let mut looked_at = 0_u64;
-        for block in eliminated {
-            uses.made_in.entry(block.0).or_default().push(*block);
-        }
-        for (index, scope) in self.scopes.iter().enumerate() {
-            let id = ScopeId::of_index(index);
+        for (id, program_counters) in looked {
+            let id = *id;
+            let scope = &self.scopes[id.index()];
             let accessed = self.outer_accessed(scope);
-            for (program_counter, instruction) in scope.snapshot.instructions.iter().enumerate() {
+            for program_counter in program_counters {
+                let program_counter = *program_counter as usize;
+                let instruction = &scope.snapshot.instructions[program_counter];
                 let way = scope.ways[program_counter];
                 let held = &scope.holdings[program_counter];
                 #[cfg(test)]
                 {
                     looked_at += 1 + held.len() as u64;
-                }
-                if way == CompiledWay::Unreached || held.is_empty() {
-                    continue;
                 }
                 for (register, value) in held {
                     // Held on one way and not on another, the block would be
@@ -2448,7 +2727,7 @@ impl<'tree> Planner<'tree> {
                 }
             }
         }
-        (found, uses)
+        found
     }
 
     /// Whether every way through the site `key` inlines its callee: all
@@ -2624,7 +2903,10 @@ impl<'tree> Planner<'tree> {
         let declined = self
             .declined
             .iter()
-            .filter(|(scope, _)| self.scopes[scope.index()].alive)
+            .filter(|(scope, declined)| {
+                let owner = &self.scopes[scope.index()];
+                owner.alive && owner.ways[declined.program_counter as usize] == CompiledWay::Runs
+            })
             .map(|(scope, declined)| Declined {
                 scope: map(*scope),
                 ..*declined
@@ -3883,6 +4165,50 @@ mod tests {
         }
     }
 
+    /// A callee that never comes back has what lies past it left out, and one
+    /// sent after all has it taken in again, each once: twice the sends of one
+    /// look at no more than twice as much.
+    #[test]
+    fn what_lies_past_a_callee_that_never_comes_back_is_looked_at_once_each_way() {
+        let looked_at = |count: usize, refusing: &str| {
+            let ways: String = (0..count)
+                .map(|number| format!("    count = {number} ifTrue: [self refused. ^count + 1].\n"))
+                .collect();
+            let source = PAST_A_CALLEE_THAT_TRAPS
+                .replace(
+                    "    public more:",
+                    &format!(
+                        "    public pass: aBlock = (\n      ^aBlock\n    )\n    \
+                     public many: count = (\n{ways}    ^count\n    )\n    public more:"
+                    ),
+                )
+                .replace("    super zork.", refusing)
+                .replace(
+                    "counter go: 3.",
+                    &(0..=count)
+                        .map(|number| format!("counter many: {number}. "))
+                        .collect::<String>(),
+                );
+            let (mut interpreter, class) = run(&source);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let counter = expect_ok(
+                interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+                "Counter",
+            );
+            let tree = tree_of(&mut interpreter, &counter, "many:", &Limits::STANDARD);
+            let mut planner = super::Planner::new(&tree, Limits::STANDARD, Speculation::Traps);
+            planner.take_candidates();
+            let stops = planner.scopes[ScopeId::ROOT.index()].stops_at.len();
+            assert_eq!(stops, count, "every callee is inlined and stops the plan");
+            planner.decide_blocks();
+            planner.looked_at
+        };
+        for refusing in ["super zork.", "self pass: [2]. super zork."] {
+            let (once, twice) = (looked_at(20, refusing), looked_at(40, refusing));
+            assert!(once > 20 && twice <= 2 * once, "{refusing} {once}, {twice}");
+        }
+    }
+
     /// A body whose locals each hold a block over as many sends: the registers
     /// that hold one, at every instruction, are what the plan keeps, each
     /// looked at once. A plan that would keep more than its limit is refused
@@ -4414,6 +4740,136 @@ mod tests {
         // Without the trap the way is built and the block inlined.
         let plain = plan(&tree, Speculation::None);
         inlined_at(&plain, ScopeId::ROOT, valued);
+    }
+
+    /// `refused` traps before it returns, though its send ran: `super zork`
+    /// runs `Base`'s slot handler, which no cache records. `through` calls it
+    /// on its every way, and so does not come back either. Past the send of
+    /// one, `go:` values a block, sends `more:` and answers.
+    const PAST_A_CALLEE_THAT_TRAPS: &str = indoc! {"
+        class PastACalleeThatTraps = () (
+          class Base = (
+            | doesNotUnderstand ::= nil. |
+          ) ()
+          public class Counter = Base () (
+            public refused = (
+              super zork.
+              ^1
+            )
+            public through = (
+              ^self refused
+            )
+            public more: count = (
+              ^count + 1
+            )
+            public go: count = (
+              self refused.
+              ^[:each | each + 1] value: (self more: count)
+            )
+            public deep: count = (
+              [:each | each + 1] value: count.
+              self through.
+              ^[:each | each + 1] value: (self more: count)
+            )
+            public around: count = (
+              | total ::= 0. |
+              count > 100 ifTrue: [self through] ifFalse: [total:: total + count].
+              ^[:each | each + total] value: (self more: count)
+            )
+          )
+          public run = (
+            | counter = Counter new. |
+            counter go: 3.
+            counter deep: 3.
+            counter around: 101.
+            ^counter around: 3
+          )
+        )
+    "};
+
+    /// The planner stops where a callee it inlines traps on every way of its
+    /// own: nothing is planned past such a send, whose sites are none of the
+    /// plan's, and every scope planned is laid out. A way beside it goes on.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn nothing_is_planned_past_a_callee_that_traps_on_every_way() {
+        let (mut interpreter, class) = run(PAST_A_CALLEE_THAT_TRAPS);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let counter = expect_ok(
+            interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+            "Counter",
+        );
+        for (selector, scopes, more) in
+            [("go:", 2, false), ("deep:", 4, false), ("around:", 5, true)]
+        {
+            let tree = tree_of(&mut interpreter, &counter, selector, &Limits::STANDARD);
+            let planned = plan(&tree, Speculation::Traps);
+            assert_eq!(planned.scopes.len(), scopes, "{selector} {planned:#?}");
+            let after = (ScopeId::ROOT, send_of(&tree.root, "more:"));
+            assert_eq!(planned.sites.contains_key(&after), more, "{selector}");
+            assert!((planned.declined.iter()).all(|each| each.program_counter < after.1 || more));
+            let graph =
+                crate::jit::optimizing::build::build_inlined(&tree, &planned, Speculation::Traps);
+            let laid_out = crate::jit::optimizing::laid_out_scopes(&graph);
+            assert!(laid_out.iter().all(|each| *each), "{selector} {laid_out:?}");
+            // Without the trap every callee returns.
+            let plain = plan(&tree, Speculation::None);
+            assert!(plain.sites.contains_key(&after), "{selector}");
+        }
+    }
+
+    /// `keeping` keeps a block it makes, then traps on every way: the plan
+    /// inlines it, stops past its send, and sends it after all, since its scope
+    /// would create the block. So it comes back as any send does, and what lies
+    /// past it is built with nothing planned: the block `go:` hands on there
+    /// escapes.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn what_lies_past_a_callee_sent_after_all_lets_a_block_escape() {
+        const SENT_AFTER_ALL: &str = indoc! {"
+            class SentAfterAll = () (
+              class Base = (
+                | doesNotUnderstand ::= nil. |
+              ) ()
+              public class Counter = Base () (
+                public pass: aBlock = (
+                  ^aBlock
+                )
+                public keeping = (
+                  self pass: [2].
+                  super zork.
+                  ^1
+                )
+                public go: count = (
+                  | passed = [count]. |
+                  self keeping.
+                  ^(self pass: passed) value
+                )
+              )
+              public run = (
+                ^Counter new go: 3
+              )
+            )
+        "};
+        let (mut interpreter, class) = run(SENT_AFTER_ALL);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let counter = expect_ok(
+            interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+            "Counter",
+        );
+        let tree = tree_of(&mut interpreter, &counter, "go:", &Limits::STANDARD);
+        let planned = plan(&tree, Speculation::Traps);
+        assert_eq!(planned.scopes.len(), 1, "{planned:#?}");
+        let passed = (ScopeId::ROOT, closure_of(&tree.root));
+        assert_eq!(planned.blocks[&passed], BlockPlan::Created);
+        let keeping = code_id_of(&mut interpreter, &counter, "keeping");
+        assert!(declines(
+            &planned,
+            (tree.root.code_id, send_of(&tree.root, "keeping")),
+            keeping,
+            InlineDecline::CreatesABlock
+        ));
+        crate::jit::optimizing::build::build_inlined(&tree, &planned, Speculation::Traps);
     }
 
     const COPIED_INTO: &str = indoc! {"

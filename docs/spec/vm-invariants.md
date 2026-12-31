@@ -2822,10 +2822,10 @@ A send through which the block may be eliminated, one whose every way inlines
 its callee, is a send the graph lays out inline: a site the graph sends -- a
 lexical send past depth 0, whose receiver it does not test, among them -- has no
 inlined scope in the plan, and neither has a send that only ways past a trap of
-its own body lead to, whatever its cache recorded. A compile that lays code out
-more than once by what a scope has made
-(`vm.machine.shared-variable-in-its-slot`) eliminates the same block in every
-copy of its making.
+its own body lead to, or past a callee inlined that traps on its every way,
+whatever its cache recorded. A compile that lays code out more than once by what
+a scope has made (`vm.machine.shared-variable-in-its-slot`) eliminates the same
+block in every copy of its making.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),

@@ -14888,17 +14888,32 @@ a use there lets nothing escape -- the trap's exit makes the block -- as C2
 reallocates an object that escapes only through an uncommon trap; so a block
 handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is eliminated,
 their ways for a receiver that is not what they expect being traps. Nor does the
-plan inline anything at a send that only ways past a trap of its own body lead
+plan inline anything at a send that only ways past a trap lead
 to (`plan::Planner::gather`), though that send may have run: one no cache
 records, a `super` send a slot handler answers, reads as never run, and the
-sends after it as run. The plan does not see that an inlined callee traps on
-every way of its own: past the send it inlines as elsewhere in the sender. Where
-every way of that send ends in a trap of an inlined callee, the graph never lays
-those scopes out; where another way returns, a second arm's or the type-case's
-fallback send, it does. The program sees nothing of it, since the plan and the
-graph's builder read the same ways of the sender, a block's `MakeClosure` among
-them, and the copy's dependencies and metadata name only the scopes laid out;
-the scopes cost the compile the room they are planned in.
+sends after it as run. The trap may be an inlined callee's as well as the body's
+own.
+
+**The plan stops where a callee it inlines never comes back.** A callee none of
+whose returns the graph builds, and none of whose blocks holds a `^`, ends in a
+trap on its every way, and where every way of a send is such a callee, the graph
+builds nothing past it. The plan leaves out what no other way reaches as soon as
+it has inlined the callee (`plan::Planner::stop_past`): nothing is planned
+there, what was planned there already gives its room back, a block used only
+there does not escape by it, and the sender, where it comes back on no way
+either, ends its own sender the same way. A callee sent after all, since its
+block escapes or it creates one, comes back as every send does, and what was
+left out is taken in again with nothing planned in it
+(`plan::Planner::senders_gone_on`). For each instruction the plan keeps how many
+ways from before it reach it, so that a way is left out once and taken in at
+most once, whatever the number of such callees. Over the inlining corpus the
+graphs lay out 13,989 of 14,138 scopes planned, and 12,746 of 14,526 without the
+stop, which left 868 blocks eliminated instead of 785. The scopes still not laid
+out lie past what only the graph knows, a type-case none of whose arms a
+constant's application is. The program sees nothing of one, since the plan and
+the graph's builder read the same ways of the sender, a block's `MakeClosure`
+among them, and the copy's dependencies and metadata name only the scopes laid
+out; it costs the compile the room it is planned in.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's

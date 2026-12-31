@@ -800,7 +800,8 @@ fn guard_of(
 /// instructions (`compiled_ways`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompiledWay {
-    /// No way the graph builds reaches it: it lies past a trap only.
+    /// No way the graph builds reaches it: it lies past traps only, of the
+    /// body's own or of a callee inlined that traps on its every way.
     Unreached,
     /// It traps before it does anything: a send that never ran, or a
     /// block made for one (`guard_of`), whose exit hands the instruction
@@ -822,7 +823,9 @@ pub(crate) enum CompiledWay {
 /// (`plan::Planner::uses`). It answers each instruction a way the
 /// graph may build reaches, a conditional's third way kept even where
 /// an earlier build found its condition a known Boolean, so the plan
-/// may look at more than the graph builds, never at less.
+/// may look at more than the graph builds, never at less. It knows nothing of
+/// the callees inlined: past a send whose callee never comes back nothing is
+/// built either (`plan::Planner::stop_past`).
 pub(crate) fn compiled_ways(
     snapshot: &Snapshot,
     inlined: bool,
@@ -832,21 +835,29 @@ pub(crate) fn compiled_ways(
     let mut ways = vec![CompiledWay::Unreached; instructions.len()];
     let mut work = vec![0_usize];
     while let Some(index) = work.pop() {
-        let Some(instruction) = instructions.get(index) else {
-            continue;
-        };
-        if ways[index] != CompiledWay::Unreached {
+        if index >= instructions.len() || ways[index] != CompiledWay::Unreached {
             continue;
         }
-        let choice = choice_of(snapshot, (index, inlined), speculation);
-        if matches!(choice.guard, Guard::Send { .. }) {
-            ways[index] = CompiledWay::Traps;
-            continue;
-        }
-        ways[index] = CompiledWay::Runs;
-        work.extend(ways_of(choice, instruction, index));
+        let (way, next) = way_at(snapshot, (index, inlined), speculation);
+        ways[index] = way;
+        work.extend(next);
     }
     ways
+}
+
+/// What `compiled_ways` makes of the instruction at `index` where a way reaches
+/// it, and where control goes on from it.
+pub(crate) fn way_at(
+    snapshot: &Snapshot,
+    (index, inlined): (usize, bool),
+    speculation: Speculation,
+) -> (CompiledWay, Vec<usize>) {
+    let choice = choice_of(snapshot, (index, inlined), speculation);
+    if matches!(choice.guard, Guard::Send { .. }) {
+        return (CompiledWay::Traps, Vec::new());
+    }
+    let next = ways_of(choice, &snapshot.instructions[index], index);
+    (CompiledWay::Runs, next.collect())
 }
 
 /// What the feedback makes of the instruction at `index` of `snapshot`, run by
