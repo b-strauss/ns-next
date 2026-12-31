@@ -50,8 +50,13 @@ const QUESTIONS: &str = indoc! {"
         weak = kernel WeakArray new: 4.
         keeper = Keeper new.
         second = Keeper new.
+        ephemeron = kernel Ephemeron new.
+        ClassMirror = platform mirrors ClassMirror.
+        layouts ::= 0.
       |
     ) (
+      class Cell with: number = Object new (| public content = number. |) ()
+
       class Keeper = Object new (| public last ::= nil. |) (
         public ifTrue: action = (
           last:: action.
@@ -286,6 +291,111 @@ const QUESTIONS: &str = indoc! {"
         ^answer * 10 + (held at: 1)
       )
 
+      ephemeron: answered = (
+        ^answered * 100
+          + (ephemeron key isNil ifTrue: [10] ifFalse: [0])
+          + (ephemeron value isNil ifTrue: [1] ifFalse: [0])
+      )
+
+      makeValueNamingItsKey = (
+        | object ::= new: 5 at: 1. |
+        keeper ifTrue: [object:: object. object at: 1].
+        ephemeron key: object.
+        ephemeron value: keeper last.
+        ^0
+      )
+
+      public ephemeronValue = (
+        | answer |
+        makeValueNamingItsKey.
+        answer:: ephemeron: (gone: 1) * 10 + keeper run.
+        keeper forget.
+        ^answer * 1000 + (ephemeron: (gone: 1))
+      )
+
+      public ephemeronValueStanding = (
+        | object ::= new: 5 at: 1. answer |
+        keeper ifTrue: [object:: object. object at: 1].
+        ephemeron key: object.
+        ephemeron value: keeper last.
+        answer:: ephemeron: (gone: 1) * 10 + keeper run.
+        keeper forget.
+        ^answer * 1000 + (ephemeron: (gone: 1))
+      )
+
+      makeKeyNaming = (
+        | object ::= new: 5 at: 1. other ::= new: 6 at: 2. |
+        keeper ifTrue: [object:: object. object at: 1].
+        ephemeron key: keeper last.
+        ephemeron value: other.
+        ^0
+      )
+
+      public ephemeronKey = (
+        | answer |
+        makeKeyNaming.
+        answer:: ephemeron: (gone: 2) * 10 + keeper run.
+        keeper forget.
+        ^answer * 10000 + (ephemeron: (gone: 2))
+      )
+
+      layOutAnew = (
+        | builder = (ClassMirror reflecting: Cell) mixin declaration asBuilder. |
+        layouts:: layouts + 1.
+        builder header source:
+          'class Cell with: number = Object new (| public added' , layouts printString
+            , ' = 7. public content = number. |)'.
+        builder install.
+      )
+
+      watched: number = (
+        | made = Cell with: number. |
+        weak at: 1 put: made.
+        ^made
+      )
+
+      forwarded = (
+        | answer |
+        layOutAnew.
+        answer:: keeper run content * 10
+          + (keeper run == (weak at: 1) ifTrue: [1] ifFalse: [0]).
+        answer:: answer * 10 + (gone: 1).
+        ^answer * 10 + keeper run content
+      )
+
+      makeCell = (
+        | cell ::= watched: 5. |
+        keeper ifTrue: [cell:: cell. cell].
+        ^0
+      )
+
+      public forwardedReturned = (
+        | answer |
+        makeCell.
+        answer:: forwarded.
+        keeper forget.
+        ^answer * 10 + (gone: 1)
+      )
+
+      public forwardedStanding = (
+        | cell ::= watched: 5. answer |
+        keeper ifTrue: [cell:: cell. cell].
+        answer:: forwarded.
+        keeper forget.
+        ^answer * 10 + (gone: 1)
+      )
+
+      public forwardedAndWritten = (
+        | cell ::= watched: 5. own answer |
+        keeper ifTrue: [cell:: cell. cell].
+        second ifTrue: [cell:: Cell with: 8. 0].
+        own:: cell.
+        answer:: forwarded.
+        second run.
+        ^(answer * 10 + keeper run content) * 100
+          + (cell content * 10) + own content
+      )
+
       public oldBlock = (
         | object ::= {1}. answer ::= 0. index ::= 0. |
         keeper ifTrue: [object:: object. object at: 1].
@@ -312,7 +422,7 @@ const QUESTIONS: &str = indoc! {"
 
 /// Each question with what is left of its objects by
 /// `r[runtime.memory.variable-lifetime]`.
-const ANSWERS: [(&str, i64); 13] = [
+const ANSWERS: [(&str, i64); 19] = [
     ("standing", 0),
     ("standingForgotten", 1),
     // The third object goes with the activation, each other with its block.
@@ -331,6 +441,16 @@ const ANSWERS: [(&str, i64); 13] = [
     // An argument is a word of the sender's too, which needs it here no more.
     ("argumentItself", 5107),
     ("oldBlock", 12_345),
+    // An `Ephemeron` whose value is a block that names the key keeps neither.
+    ("ephemeronValue", 500_111),
+    ("ephemeronValueStanding", 500_111),
+    // One keyed by a block keeps its value as long as the block is held.
+    ("ephemeronKey", 5_001_111),
+    // An install that lays a class out anew puts a new object in the place of
+    // each instance, in the variables blocks keep too.
+    ("forwardedReturned", 51_051),
+    ("forwardedStanding", 51_051),
+    ("forwardedAndWritten", 5_105_885),
 ];
 
 /// What each method answers at the last of many turns, whose object alone it
@@ -553,9 +673,13 @@ fn ask(interpreter: &mut Interpreter, subject: &Root, selector: &str, turns: Opt
 
 ns_runtime::for_each_lowering! {
     /// Which objects a program's blocks keep is what the blocks name, however
-    /// they are held and wherever the activation that made them is.
+    /// they are held -- by an `Ephemeron` whose key they are, or name, too --,
+    /// wherever the activation that made them is, and where an install puts
+    /// another object in the place of one they keep.
     // spec: runtime.memory.variable-lifetime
     // spec: vm.heap.shared-registers-traced-through-closures
+    // spec: runtime.memory.ephemeron
+    // spec: runtime.forward-identity
     fn a_block_keeps_the_variables_it_names_and_no_other(lowering) {
         for tier in TIERS {
             for (question, expected) in ANSWERS {

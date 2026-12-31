@@ -17998,3 +17998,135 @@ fn a_float_boxed_past_a_making_leaves_the_frame_the_making_left() {
     }
 }
 
+/// A loop whose `action` holds a block its copy evaluates in line, and which now
+/// and then has a `Keeper` make a block that names `sum`. `rare` is the turn a
+/// keeper keeps the block that writes `action`, on a way no copy compiled before
+/// has met: `touch` runs it from then on, and leaves it by an error, before its
+/// `^`.
+const A_BLOCK_WHERE_ANOTHER_WRITES: &str = indoc! {"
+    class BlockWhereAnotherWrites = Object new () (
+      class Million = Object new () (
+        public value: number = (^1000000)
+      )
+
+      class Keeper = Object new (
+        |
+          kept ::= [3].
+        |
+      ) (
+        public stop = (Error new signal)
+        public touch = (^[kept value] on: Error do: [:error | error return: 3])
+        public ifTrue: action = (
+          kept:: action.
+          ^nil
+        )
+      )
+
+      keep: keeper and: other from: rare to: count = (
+        | action sum ::= 0. index ::= 0. |
+        [index < count] whileTrue: [
+          index:: index + 1.
+          action:: [:number | number + 1].
+          (index = rare ifTrue: [keeper] ifFalse: [false])
+            ifTrue: [action:: Million new. keeper stop. ^sum].
+          (index = 15 ifTrue: [other] ifFalse: [false]) ifTrue: [sum:: sum + 1].
+          keeper touch.
+          sum:: sum + (action value: index).
+        ].
+        ^sum
+      )
+
+      public run = (
+        | keeper = Keeper new. other = Keeper new. |
+        1 to: 40 do: [:each | keep: keeper and: other from: 0 to: 30].
+        ^self keep: keeper and: other from: 100 to: 3000
+      )
+    ) : ()
+"};
+
+/// Once a block that may write a register was made outside the code, its frame
+/// goes on in no code that takes the register for a block it evaluates itself.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_frame_whose_block_writes_where_code_keeps_another_goes_on_right() {
+    let source = A_BLOCK_WHERE_ANOTHER_WRITES;
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_jit_enabled(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_optimization_budget(2_000);
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
+    }
+}
+
+/// `block`, which the code of `turning:round:` evaluates itself, lies in a
+/// register the block of a conditional names, so that the code shares it once a
+/// `Passing` was met. Past there it hands the block to `act:at:`, inlined.
+#[cfg(debug_assertions)]
+const A_BLOCK_IN_A_SHARED_REGISTER: &str = indoc! {"
+    class BlockInASharedRegister = Object new (
+      |
+        passing = Passing new.
+        evaluating = Evaluating new.
+        ignoring = Ignoring new.
+      |
+    ) (
+      class Passing = Object new () (
+        public ifTrue: action = (^action value)
+      )
+
+      class Evaluating = Object new () (
+        public act: block at: index = (^block value: index)
+      )
+
+      class Ignoring = Object new () (
+        public act: block at: index = (^index)
+      )
+
+      turning: start round: round = (
+        | own ::= start. index ::= 0. rare block = [:each | each + start]. |
+        [index < 40] whileTrue: [
+          index:: index + 1.
+          rare:: index + round \\\\ 17 = 3 ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
+          index \\\\ 5 = 0
+            ifTrue: [rare ifTrue: [own:: own + 1]]
+            ifFalse: [
+              own:: own + ((round = 40 ifTrue: [evaluating] ifFalse: [ignoring])
+                act: block at: index)].
+          own:: own + (ignoring act: [:each | ^own + each] at: index).
+        ].
+        ^own
+      )
+
+      public run = (
+        | round ::= 0. total ::= 0. |
+        [round < 100] whileTrue: [
+          round:: round + 1.
+          total:: total + (self turning: round \\\\ 10 round: round) \\\\ 1000003.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+/// A register holds the block the code evaluates itself whatever its word in the
+/// frame says, which a collection drops, since no instruction reads the block
+/// there: what the code hands on past the collection is the block.
+#[cfg(debug_assertions)]
+// spec: vm.machine.shared-variable-in-its-slot
+// spec: vm.machine.eliminated-block-made-once
+#[test]
+fn a_block_code_evaluates_itself_is_read_from_no_word() {
+    let source = A_BLOCK_IN_A_SHARED_REGISTER;
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_jit_enabled(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    for mode in [StressMode::OptimizeEarly, StressMode::MoveObjects] {
+        interpreter.set_stress(mode, true);
+    }
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
+    }
+}
