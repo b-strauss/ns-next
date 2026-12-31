@@ -22,8 +22,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// How many programs make a run that has to have run every construct.
-const LARGE_RUN: u64 = 300;
+/// How many programs make a run that has to have run every construct. Of 3,000
+/// programs the rarest runs in 82, so that a sound run of this many misses it six
+/// times in a hundred million, and one of all of them less than once in a million
+/// (the sum of `(1 - share)^600`). A run says which ran in the fewest programs:
+/// one that ran in far fewer than 27 of 1,000 is to be made likelier.
+const LARGE_RUN: u64 = 600;
 
 /// How long one program may take in all its runs, past which one does not end:
 /// ten times the longest there is on a runner of GitHub's, which is 20 seconds on
@@ -428,7 +432,7 @@ pub(crate) fn check_each(
     let counts = Mutex::new(vec![0; CONSTRUCTS.len()]);
     let optimized = Mutex::new(vec![0; CONSTRUCTS.len()]);
     // How many of the programs ran it at all.
-    let programs_with = [FOOT, ENDED].map(|index| (index, AtomicU64::new(0)));
+    let programs_with: Vec<AtomicU64> = CONSTRUCTS.iter().map(|_| AtomicU64::new(0)).collect();
     let failures = Mutex::new(Vec::new());
     let lengths = Mutex::new(Vec::new());
     let work = |running: &Running| {
@@ -451,14 +455,12 @@ pub(crate) fn check_each(
                     reached.fetch_add(passed.reached, Ordering::Relaxed);
                     for (name, count) in passed.happened {
                         let mut happened = happened.lock().expect("no thread panics with it");
-                        *happened.entry(name).or_insert(0) += count;
+                        let (total, programs) = happened.entry(name).or_insert((0, 0));
+                        *total += count;
+                        *programs += u64::from(count > 0);
                     }
-                    for (index, programs) in &programs_with {
-                        let ran = passed
-                            .constructs
-                            .get(*index)
-                            .is_some_and(|count| *count > 0);
-                        programs.fetch_add(u64::from(ran), Ordering::Relaxed);
+                    for (programs, count) in programs_with.iter().zip(&passed.constructs) {
+                        programs.fetch_add(u64::from(*count > 0), Ordering::Relaxed);
                     }
                     for (counts, more) in [
                         (&counts, &passed.constructs),
@@ -532,8 +534,9 @@ pub(crate) fn check_each(
         println!("{length:>9.1?} {seed}");
     }
     let mut never = Vec::new();
-    for (name, count) in happened.into_inner().expect("no thread panics with it") {
-        println!("{count:>9} {name}");
+    let happened = happened.into_inner().expect("no thread panics with it");
+    for (name, (count, programs)) in happened {
+        println!("{count:>9} {name}, in {programs} programs");
         if count == 0 {
             never.push(name);
         }
@@ -560,7 +563,16 @@ pub(crate) fn check_each(
         seeds.count
     );
     if counts.iter().any(|count| *count > 0) {
-        let [foot, ended] = programs_with.map(|(_, programs)| programs.into_inner());
+        let programs_with: Vec<u64> = (programs_with.into_iter())
+            .map(AtomicU64::into_inner)
+            .collect();
+        let (foot, ended) = (programs_with[FOOT], programs_with[ENDED]);
+        let fewest = (programs_with[..ENDED].iter().zip(CONSTRUCTS)).min_by_key(|(ran, _)| **ran);
+        let (fewest, rarest) = fewest.expect("there are constructs");
+        println!(
+            "{fewest} programs ran the rarest construct, {}",
+            rarest.name
+        );
         println!("{foot} programs signalled below every method, {ended} were ended by an error");
         assert!(
             seeds.count < LARGE_RUN || (foot * 2 > seeds.count && ended * 5 < seeds.count),

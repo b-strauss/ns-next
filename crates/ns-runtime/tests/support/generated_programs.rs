@@ -217,7 +217,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "a long loop",
         2,
-        "b#:: 0. j#:: 0. [j# < 60] whileTrue: [
+        "b#:: 0. fuel:: fuel - 4. j#:: 0. [j# < 60] whileTrue: [
         j#:: j# + 1. b#:: b# + (self tick: j#). j# = 58 ifTrue: [RAN. b#:: b# + NEXT]].",
     ),
     construct(
@@ -284,7 +284,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, in a loop that carries a float",
         4,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1. f#:: f# * 0.5 + 0.25.
         (self mostly: j# of: 33) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT]].
       self noteFloat: f#.",
@@ -292,7 +292,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, in a loop in a loop",
         3,
-        "j#:: 0. [j# < 6] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 6] whileTrue: [
         | w# ::= 0. |
         j#:: j# + 1.
         [w# < 9] whileTrue: [
@@ -305,7 +305,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         "no Boolean after many, three loops deep in a block",
         3,
         "b#:: b# + (self once: [:x# | | y# ::= f#. u# ::= x#. |
-        1 to: 3 do: [:s# | 1 to: 3 do: [:t# |
+        fuel:: fuel - 4. 1 to: 3 do: [:s# | 1 to: 3 do: [:t# |
           | w# ::= 0. |
           [w# < 5] whileTrue: [
             w#:: w# + 1. y#:: y# * 0.5 + 0.25.
@@ -316,14 +316,14 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, in a callee's loop",
         4,
-        "j#:: 0. [j# < 12] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 12] whileTrue: [
         j#:: j# + 1. f#:: (self halve: f# times: j# but: 9) * 0.5].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
     ),
     construct(
         "no Boolean after many, in callees a loop inlines",
         4,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1. f#:: self nudge: f# at: j# but: 33.
         f#:: self nudge: f# * 0.5 at: j# but: 37.
         (self mostly: j# of: 35) ifTrue: [RAN. f#:: f# + 1.0. b#:: b# + NEXT]].
@@ -332,7 +332,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, its block kept",
         4,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1. f#:: f# * 0.5 + 0.25.
         (self mostly: j# of: 33 or: keeper) ifTrue: [RAN. f#:: f# + 1.0. a#:: a# + 1. a#].
         j# = 36 ifTrue: [b#:: b# + keeper again]].
@@ -341,10 +341,10 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean twice after many, in loops one after another",
         3,
-        "j#:: 0. [j# < 20] whileTrue: [
+        "fuel:: fuel - 2. j#:: 0. [j# < 20] whileTrue: [
         j#:: j# + 1. f#:: f# * 0.5 + 0.25.
         (self mostly: j# of: 17) ifTrue: [RAN. f#:: f# + 1.0]].
-      b#:: b# + NEXT. j#:: 0. [j# < 20] whileTrue: [
+      b#:: b# + NEXT. fuel:: fuel - 2. j#:: 0. [j# < 20] whileTrue: [
         j#:: j# + 1. f#:: f# * 0.5 + 0.125.
         (self mostly: j# of: 11 or: keeper) ifTrue: [a#:: a# + 1. f#:: f# + 2.0. 5] ifFalse: [6]].
       self noteFloat: f#.",
@@ -354,9 +354,9 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, in a loop an arm leaves",
         5,
-        "j#:: 0. [j# < 30] whileTrue: [
+        "fuel:: fuel - 5. j#:: 0. [j# < 6] whileTrue: [
         j#:: j# + 1.
-        b#:: b# + (self leave: j# with: j# \\\\ 3 = 0 but: j# \\\\ 14)].
+        b#:: b# + (self leave: j# with: j# \\\\ 3 = 0 but: j# * 2)].
       RAN. b#:: b# + NEXT + (self leave: a# with: COND but: 5).",
     ),
     // Callees light enough to be inlined, whose block one receiver in many has
@@ -366,7 +366,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, given to a tiny callee",
         6,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1. f#:: self more: f# * 0.5 if: (self mostly: j# \\\\ 32 of: 1 or: passer).
         a#:: a# + (self more: 1 if: (self mostly: j# \\\\ 36 of: 1 or: passer))].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
@@ -374,14 +374,14 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, given to a tiny callee that loops",
         5,
-        "j#:: 0. [j# < 30] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 30] whileTrue: [
         j#:: j# + 1. f#:: (self more: f# times: 3 if: (self mostly: j# \\\\ 20 of: 1 or: passer)) * 0.25].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
     ),
     construct(
         "no Boolean after many, given to tiny callees in one another",
         5,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1.
         f#:: self more: f# * 0.5 if: (self mostly: j# \\\\ 26 of: 1 or: passer) then: (self mostly: j# \\\\ 32 of: 1 or: passer)].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
@@ -393,7 +393,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "no Boolean after many, given to a tiny callee whose ways never meet",
         10,
-        "j#:: 0. [j# < 40] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
         j#:: j# + 1. f#:: self either: f# * 0.5 if: (self mostly: j# \\\\ 32 of: 1 or: passer)].
       RAN. self noteFloat: f#. b#:: b# + NEXT.",
     ),
@@ -405,22 +405,22 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     // Returns from the method out of a block.
     construct(
         "a return from a block",
-        2,
+        4,
         "COND ifTrue: [self once: [:x# | | y# ::= x#. | y#:: y# + NEXT. RAN. ^self note: y# + a#]].",
     ),
     construct(
         "a return from a block a loop runs",
-        3,
+        6,
         "b#:: self each: [:x# | a#:: a# + x#. (COND and: [x# > 1]) ifTrue: [RAN. ^a# + NEXT]. x#].",
     ),
     construct(
         "a return from a block's later run",
-        4,
+        8,
         "b#:: self each: [:x# | b#:: b# + NEXT. COND ifTrue: [RAN. ^self note: a# + x#]. x#].",
     ),
     construct(
         "a return from a later run of a block in a block",
-        4,
+        8,
         "b#:: self each: [:x# | self each: [:y# |
         a#:: a# + NEXT. COND ifTrue: [RAN. ^self note: x# + y#]. x# + y#]].",
     ),
@@ -477,7 +477,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     ),
     construct(
         "a return out of an ensure block",
-        1,
+        3,
         "b#:: [NEXT] ensure: [COND ifTrue: [RAN. ^self note: a#]].",
     ),
     construct(
@@ -565,8 +565,8 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     ),
     construct(
         "a block that outlives its method",
-        4,
-        "b#:: b# + NEXT. stored isNil ifFalse: [RAN. b#:: b# + (self run: stored with: INT)].",
+        3,
+        "stored isNil ifTrue: [self keeping: a#]. b#:: b# + NEXT. stored isNil ifFalse: [RAN. b#:: b# + (self run: stored with: INT)].",
     ),
     construct(
         "blocks kept in an array",
@@ -669,7 +669,7 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct(
         "a float a loop stores now and then",
         3,
-        "j#:: 0. [j# < 60] whileTrue: [
+        "fuel:: fuel - 4. j#:: 0. [j# < 60] whileTrue: [
         j#:: j# + 1. j# \\\\ 29 = 3 ifTrue: [RAN. o#:: {j#. f#}]. f#:: f# * 0.5 + 0.25].
       self noteFloat: f#. b#:: b# + NEXT.",
     ),
@@ -698,12 +698,12 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
     construct("a collection", 1, "RAN. MORE platform kernel garbageCollect. b#:: b# + NEXT."),
     construct(
         "a method replaced while it runs",
-        1,
+        3,
         "stops ifTrue: [RAN. self replace]. b#:: b# + NEXT.",
     ),
     construct(
         "an instance laid out anew under its methods",
-        1,
+        3,
         "stops ifTrue: [RAN. self relayout]. b#:: b# + NEXT.",
     ),
     // What `FRAME` counts, which no method holds.
@@ -1001,7 +1001,10 @@ impl Generator<'_> {
 ///
 /// It ends: every call of a method takes one from its budget, `fuel`, so does
 /// every run of a block it kept, and `bottom:`, at whose signals a debugger or
-/// a collection may do most, takes three; no other loop or recursion has a
+/// a collection may do most, takes three. A construct whose loop turns often
+/// takes about one for ten turns, so that no program runs many times as long
+/// as most do, which under stress modes that act at every safepoint is minutes.
+/// No other loop or recursion has a
 /// bound that something else moves.
 pub(crate) fn program(seed: u64, left_out: &LeftOut) -> Program {
     let mut dice = Dice::new(seed);
@@ -1215,6 +1218,7 @@ const FRAME: &str = "
       ^(block value: value) \\\\ 1000
     )
     returning = (^[:x | ^x])
+    keeping: value = (| held ::= value. | stored:: [:x | held:: held + x. held]. ^0)
     compose: first with: second = (^[:x | first value: (second value: x)])
     make: block and: value = (
       | keeps ::= value. |
@@ -1282,7 +1286,7 @@ METHODS
       builder install.
       ^0
     )
-    public warm = (stops:: false. 12 timesRepeat: [self run: DEPTH]. ^0)
+    public warm = (stops:: false. 4 timesRepeat: [self run: DEPTH]. ^0)
     public run = (stops:: true. ^self run: DEPTH)
     public take: handed = (made:: handed. ^0)
     public runAfresh: value = (stored:: nil. ^self run: value)

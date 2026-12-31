@@ -533,7 +533,17 @@ struct Agent {
     /// with no step in progress does machine code return past frames, or go on
     /// in one, that a block of the debugger's reaches.
     runs_on: bool,
+    /// Whether it has frames return far more often than anything else, and mostly
+    /// those of blocks: a loop of machine code below, in a frame that stands, then
+    /// goes on in a value it did not compute.
+    forces_returns: bool,
     source: Arc<str>,
+}
+
+/// Whether the debugger of the program of `seed` has frames return far more
+/// often than it does anything else, in one of three.
+fn forces_returns(seed: u64) -> bool {
+    Dice::new(seed ^ 0xF0CE).roll(3) == 0
 }
 
 /// The most commands of one round.
@@ -1029,6 +1039,7 @@ impl Agent {
             let weight = |(kind, weight): &(Kind, usize)| match kind {
                 Kind::Step if self.runs_on => 3,
                 Kind::Continue if self.runs_on => 18,
+                Kind::ForceNil | Kind::ForceValue if self.forces_returns => 18,
                 _ => *weight,
             };
             let (kind, _) = kinds[self.dice.weighed(kinds.iter().map(weight))];
@@ -1055,7 +1066,12 @@ impl Agent {
             } else {
                 (picked / 2) % generated.len().min(near)
             };
-            let frame = generated[position];
+            let mut frame = generated[position];
+            if self.forces_returns && unwinds {
+                let is_a_block =
+                    |index: &&usize| !matches!(frames[**index].kind, FrameKind::Method { .. });
+                frame = *generated.iter().find(is_a_block).unwrap_or(&frame);
+            }
             let method = method_of(&frames[frame].name)
                 .expect("it is one")
                 .to_owned();
@@ -1122,9 +1138,11 @@ fn debugged_in(
     let mut dice = Dice::new(seed ^ 991);
     let steps = [[14, 1, 5], [3, 4, 12], [3, 16, 1], [1, 1, 1]][dice.roll(4)];
     let runs_on = dice.roll(3) == 0;
+    let forces_returns = !is_of_either_lowering && forces_returns(seed);
     let mut agent = Agent {
         dice,
         runs_on,
+        forces_returns,
         log: Vec::new(),
         left_out: left_out.commands.clone(),
         commands: 0,
@@ -1205,7 +1223,13 @@ ns_runtime::for_each_lowering! {
         ][usize::from(half == "reference")];
         let seeds = Seeds::chosen_or(SEEDS);
         let apart = check_each(test, &seeds, |seed, left_out| {
-            let modes = drawn_modes(seed, MODES);
+            let mut modes = drawn_modes(seed, MODES);
+            // What a return into a frame that stands reads wrong is seen most
+            // where a collection follows.
+            let collects = StressMode::CollectHeap;
+            if forces_returns(seed) && MODES.contains(&collects) && !modes.contains(&collects) {
+                modes.push(collects);
+            }
             let program = (seed, left_out);
             let (expected, _) = debugged(program, false, (lowering, RunBy::Interpreter, &[]));
             let mut reached = 0;

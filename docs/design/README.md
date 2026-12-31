@@ -809,22 +809,25 @@ which gates a change needs is read off the table by hand.
 The group `generated` runs programs made from a seed through `ns-runtime`'s
 checks of them (`xtask/src/runtime_programs.rs`), half of them in the debug
 build and half in the one without debug assertions, whose code a debug build
-does not have; `generated-debug` and `generated-release` are either half
-alone. A program is a class of a few methods that call each other down to a
-depth, each holding an integer, a `Float` no one made an object of, an array
-and a block across its calls, and its body drawn by weight from the table of
-constructs (`crates/ns-runtime/tests/support/generated_programs.rs`,
-`CONSTRUCTS`): returns out of blocks past several methods, through `ensure:`,
-`ifCurtailed:`, handlers and loops, simultaneous temporaries and slots, lazy
-slots, blocks that answer, keep and are given blocks, handlers that resume,
-retry, pass and return, handlers that are no block, errors nothing handles,
-returns out of a block's later runs, conditionals whose receiver is a Boolean
-many times and then none, in the loop itself, in one an inlined arm leaves and
-in callees light enough to be inlined, mixins and `super`, value classes, numbers of every
-kind, and the program edited while it runs. It always ends -- every
-call takes one from a budget only the run itself fills, a loop counts by a
-variable no debugger's command writes, and a `retry` and a block that calls
-itself count too -- and answers one number that every value went into.
+does not have; `generated-debug` and `generated-release` are either half alone.
+A program is a class of a few methods that call each other down to a depth, each
+holding an integer, a `Float` no one made an object of, an array and a block
+across its calls, and its body drawn by weight from the table of constructs
+(`crates/ns-runtime/tests/support/generated_programs.rs`, `CONSTRUCTS`): returns
+out of blocks past several methods, through `ensure:`, `ifCurtailed:`, handlers
+and loops, simultaneous temporaries and slots, lazy slots, blocks that answer,
+keep and are given blocks, handlers that resume, retry, pass and return,
+handlers that are no block, errors nothing handles, returns out of a block's
+later runs, conditionals whose receiver is a Boolean many times and then none,
+in the loop itself, in one an inlined arm leaves and in callees light enough to
+be inlined, mixins and `super`, value classes, numbers of every kind, and the
+program edited while it runs. It always ends -- every call takes one from a
+budget only the run itself fills, a loop counts by a variable no debugger's
+command writes, and a `retry` and a block that calls itself count too. A
+construct whose loop turns often takes more of the budget, so that the work of a
+program has a bound: over 3,000 of them at most 88,000 sends interpreted, four
+times the mean. Under `COLLECT_HEAP` nearly every one of these is a full
+collection. The program ends and answers one number that every value went into.
 
 | Check | Compares |
 |---|---|
@@ -840,18 +843,24 @@ over a few fixed seeds, about 20 seconds of one processor. `generated` runs
 ends within a quarter of an hour on the development machine, its builds after a
 change of the runtime included (decided with the user on 2026-12-30): 4,000 took
 764 seconds on that day, about three minutes of them the two builds, before the
-checks came to do about four tenths more.
-The number is fixed and no clock ends a run, so that a seed and a number name
-the same programs everywhere; whoever makes a check slower measures again and
-changes `DEFAULT_COUNT`. `NS_NEXT_GENERATED_PROGRAMS` names another number. A
-run starts at a fresh seed, which it prints first and `NS_NEXT_GENERATED_SEED`
-repeats, prints how often each construct ran and how many methods with it had
-optimized code, and how often optimized code split a scope it had inlined
-(`execution.md`, "The graph splits where a block shares its variables"), and
-fails where one of these never happened or where most programs ended early.
-The check that opens frames, a unit test, draws the most steps a split may lay
-out from the program's seed -- none, 12, the compiler's own or any number --
-and counts the scopes that were over it as well. A program that fails is made smaller, printed with the command that
+checks came to do about four tenths more. The number is fixed and no clock ends
+a run, so that a seed and a number name the same programs everywhere; whoever
+makes a check slower measures again and changes `DEFAULT_COUNT`.
+`NS_NEXT_GENERATED_PROGRAMS` names another number. A run starts at a fresh seed,
+which it prints first and `NS_NEXT_GENERATED_SEED` repeats, prints how often
+each construct ran and how many methods with it had optimized code, and how
+often optimized code split a scope it had inlined (`execution.md`, "The graph
+splits where a block shares its variables"), and fails where one of these never
+happened in 600 programs or more, or where most programs ended early. The rarest
+construct ran in 82 of 3,000 programs, so that a sound run of 600 misses one of
+them all less than once in a million; each run says which construct ran in the
+fewest programs. In one of three programs the debugger has frames return far
+more often than it does anything else, those of blocks first, and the heap is
+collected often (`CollectHeap`): a frame that stands and is returned into with
+the wrong registers shows itself there. The check that opens frames, a unit
+test, draws the most steps a split may lay out from the program's seed -- none,
+12, the compiler's own or any number -- and counts the scopes that were over it
+as well. A program that fails is made smaller, printed with the command that
 repeats it alone, which carries every variable of the runtime's that was set,
 and written into `target/generated-programs/`, as it failed first and made
 smaller, never into the tree; a program the process died in is named too.
@@ -860,15 +869,16 @@ None hangs unnoticed. A debugger's agent waits 100 seconds for the program to
 stop or to end, and terminates it then, which is a failure like another. A
 program that takes 400 seconds in one check, ten times the longest there is on
 the slowest runner, ends its process, written down first with the line that
-repeats it, since nothing else stops what runs it. After such an end, or a crash,
-the gate goes on with the programs after the ones begun, at most three times a
-build, and fails at its end. The checks look once a second whether the gate that
-started them still runs, by a lock it holds, and end with it. Every check draws
-its stress modes itself, so the groups run under none, and `stress` runs the fixed seeds as it runs every test. Whoever changes
-the JIT, the debugger, the collector or the compiler runs the group before the
-review (the skill `generating-test-inputs`), a large change once with a higher
-number, and every night does on each platform (below); a pull request has no job
-of its own for it.
+repeats it, since nothing else stops what runs it. After such an end, or a
+crash, the gate goes on with the programs after the ones begun, at most three
+times a build, and fails at its end. The checks look once a second whether the
+gate that started them still runs, by a lock it holds, and end with it. Every
+check draws its stress modes itself, so the groups run under none, and `stress`
+runs the fixed seeds as it runs every test. Whoever changes the JIT, the
+debugger, the collector or the compiler runs the group before the review (the
+skill `generating-test-inputs`), a large change once with a higher number, and
+every night does on each platform (below); a pull request has no job of its own
+for it.
 
 ### The gates in the CI
 
