@@ -102,7 +102,11 @@ pub(crate) const COMPILE_LIMIT: u32 = 2_000;
 /// counts is what the layout adds, a step from its second copy on, so that a
 /// body whose every way makes the block splits whatever the limit. A limit of 0
 /// is no split at all, of such a body neither.
-pub(crate) const SPLIT_LIMIT: u32 = 2_000;
+///
+/// Twice `COMPILE_LIMIT`, since one loop around a making adds at most twice its
+/// turn, the rest of the turn and the loop that shares: a compile within that
+/// limit splits in one loop, and what loops in one another add stays bounded.
+pub(crate) const SPLIT_LIMIT: u32 = 2 * COMPILE_LIMIT;
 /// How many times a body may be inlined into a chain it already runs in.
 pub(crate) const RECURSION_LIMIT: u32 = 1;
 /// How much more often a send runs for each loop around it.

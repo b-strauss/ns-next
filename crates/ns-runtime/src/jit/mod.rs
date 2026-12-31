@@ -1723,6 +1723,15 @@ impl Zone {
     fn room(&self) -> u32 {
         self.limit.saturating_sub(self.bodies_start)
     }
+
+    /// Whether the zone could hold `code` with every other body freed.
+    fn holds_when_empty(&self, code: &ns_assembler::Assembled) -> bool {
+        (self.bodies_start)
+            .checked_next_multiple_of(code.alignment.max(BODY_ALIGNMENT))
+            .zip(u32::try_from(code.bytes.len()).ok())
+            .and_then(|(start, length)| start.checked_add(length))
+            .is_some_and(|end| end <= self.limit)
+    }
 }
 
 /// Where each accessor stub lies in the zone
@@ -1808,6 +1817,23 @@ pub(crate) enum Refusal {
     /// panic: the check's source file and line
     /// (`optimizing::internal_failures`).
     Internal(&'static str),
+}
+
+#[cfg(ns_jit)]
+impl Refusal {
+    /// Whether the code or its frame came out larger than something holds, so
+    /// that a smaller copy of the same body may be taken.
+    fn is_for_size(self) -> bool {
+        use ns_assembler::AssemblyError;
+        matches!(
+            self,
+            Refusal::TooManyRegisters
+                | Refusal::TooLarge
+                | Refusal::Unassembled(Some(
+                    AssemblyError::BranchOutOfReach(_) | AssemblyError::CodeTooLarge
+                ))
+        )
+    }
 }
 
 /// A call a compiled frame's return address names, as one lookup finds it
@@ -6343,12 +6369,7 @@ fn install_body(
     // A body the zone could not hold even with every other body freed is
     // refused for good, rather than compacting the zone in vain at every
     // second entry.
-    let end_in_an_empty_zone = zone
-        .bodies_start
-        .checked_next_multiple_of(body.code.alignment.max(BODY_ALIGNMENT))
-        .zip(u32::try_from(body.code.bytes.len()).ok())
-        .and_then(|(start, length)| start.checked_add(length));
-    if end_in_an_empty_zone.is_none_or(|end| end > zone.limit) {
+    if !zone.holds_when_empty(&body.code) {
         return Err(Refusal::TooLarge);
     }
     // The body's data words, its closure sites and its transfers among
@@ -8369,27 +8390,35 @@ fn optimize(
         }
         optimizing::build::run_to_reached_loops(&mut tree.root, speculation);
     }
-    let mut macro_assembler = macro_assembler::MacroAssembler::new(macro_assembler::Abi::host());
-    macro_assembler.set_count_back_edges(settings.counting);
     // The state's, not the baseline body's: a copy is listed if machine
     // code is printed when it is compiled.
     let settings = CompileSettings {
         annotate: mutator.jit.tracer.prints_code(),
         ..settings
     };
-    macro_assembler.set_annotating(settings.annotate);
     // Under the stress mode `DISCARD_OPTIMIZED` the countdown's last point
     // leaves for the safepoint that runs its round
     // (`Stress::invalidation_due`). The entry is a point of the countdown
     // under both: a copy whose callees are all inlined has no other on a path
     // without a loop.
     let countdown = mutator.stress.counts_down();
-    macro_assembler.set_deoptimize_by_countdown(countdown);
-    macro_assembler.set_count_down_at_entry(countdown);
-    #[cfg(test)]
-    macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
-    #[cfg(test)]
-    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Default::default));
+    let state = &mutator.jit;
+    let macro_assembler = || {
+        let abi = macro_assembler::Abi::host();
+        let mut macro_assembler = macro_assembler::MacroAssembler::new(abi);
+        macro_assembler.set_count_back_edges(settings.counting);
+        macro_assembler.set_annotating(settings.annotate);
+        macro_assembler.set_deoptimize_by_countdown(countdown);
+        macro_assembler.set_count_down_at_entry(countdown);
+        #[cfg(test)]
+        macro_assembler.set_refuse_poll_entries(state.refuse_poll_entries);
+        #[cfg(test)]
+        macro_assembler.set_unlisted_words(state.fill_unlisted_words.then(Default::default));
+        macro_assembler
+    };
+    let fits = |code: &ns_assembler::Assembled| {
+        (state.zone.as_ref()).is_none_or(|zone| zone.holds_when_empty(code))
+    };
     // What the copy inlined -- its scopes, type-case arms, eliminated
     // blocks and sites -- counted once it is installed.
     let mut inlined = (0_u64, 0_u64, 0_u64, 0_u64);
@@ -8413,9 +8442,8 @@ fn optimize(
         let (compiled, decisions) = optimizing::compile_tree_explained(
             tree,
             macro_assembler,
-            role,
-            settings.futures_exit,
-            speculation,
+            (role, settings.futures_exit, speculation),
+            fits,
         );
         let described = compiled.and_then(|mut optimized| {
             optimized.layout.holds_every_variable = heap.keeps_every_variable();

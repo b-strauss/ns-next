@@ -15864,12 +15864,14 @@ values lie. The point says whether the frame retains its registers, so that no
 flag is written for it but by the making itself, which gives the frame its
 object, and whose divorce asks the word.
 
-**The limit** (`plan::SPLIT_LIMIT`, 2,000 steps) bounds what a compile lays out
-once more, and with it the graph, the code, and the time and memory of every
-pass. A making after another adds nothing, since the state is reached; *k* loops
-around a making lay out the innermost *k* + 1 times more, since the rest of each
-turn is a copy. So the steps grow with the nesting times the steps in it, and
-only the limit keeps them in hand. They are counted by the walk that finds the
+**The limit** (`plan::SPLIT_LIMIT`, 4,000 steps, twice `COMPILE_LIMIT`) bounds
+what a compile lays out once more, and with it the graph, the code, and the time
+and memory of every pass. A making after another adds nothing, since the state
+is reached; *k* loops around a making lay out the innermost *k* + 1 times more,
+since the rest of each turn is a copy. So one loop adds at most twice its turn,
+and a compile within `COMPILE_LIMIT` splits in it however long it is; with loops
+in one another the steps grow with the nesting times the steps in it, and only
+the limit keeps them in hand. They are counted by the walk that finds the
 layout (`split::Runs::walk`), before anything is laid out: a step counts from
 its second copy on, so that the count is what the layout adds, and a making
 every way passes costs nothing. The walk stops at the limit, having looked at
@@ -15877,6 +15879,35 @@ each run once and at no more copies than the limit. A limit of 0 has nothing
 split. A body that does not fit does not split: its variables lie in their words
 from the entry on. The trace says that the body splits or passes the limit
 (`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).
+
+**What the split gains.** A loop over a `Float` whose rare way makes a block
+runs in 24 to 55% of the time it takes unsplit, two to four times as fast, at
+any length: 80 statements a turn in 27%, and so 160, 1,493 steps, which a limit
+of 2,000 leaves unsplit (16.1 to 4.3 ms); 40 statements a turn eight loops deep
+in 34%. No benchmark program comes near the limit. Of the sixteen Are We Fast
+Yet and Ton80 programs and the nine microbenchmarks one has a body that splits,
+Havlak's `Dictionary>>at:put:` of `Som.ns`, whose copy grows from 12,736 to
+16,256 bytes; it needs at most 500 steps, and its run time stays within 0.4%.
+Measured on the machine of "The Are We Fast Yet benchmarks", every limit in the
+same binary, three pinned builds, the order rotated, six rounds of five
+iterations, nine of three for Havlak.
+
+**What it costs.** One compile of the loop of 160 statements takes 9.1 ms split
+and 4.3 ms unsplit, for 235,392 and 107,584 bytes of code; of 40 statements
+eight loops deep, 12.0 and 1.95 ms. The largest found is a loop of 660 sends that
+each make an object, since a send is the most code a step has: about 15 ms, and
+1,467,072 bytes of the code zone's 16 MiB.
+
+**A copy the split makes too large is compiled without it.** What the split
+adds must cost no body the copy it would have otherwise. `REGISTER_STEPS_LIMIT`
+and the ranges of dead registers are asked before the graph is built, and leave
+the body unsplit where the steps laid out once more pass them. What only the
+finished copy shows -- a value past the last word a description names, a branch
+that does not reach, code larger than the empty zone -- has the body compiled
+once more with a limit of 0 (`compile_tree_explained`, `Refusal::is_for_size`),
+and only that copy's refusal is for good. AArch64 comes to it: its conditional
+branches and literal loads reach 1 MiB, which a loop of 640 sends passes split
+and not unsplit in a debug build, whose code is the larger.
 
 **Ways come together where the bytecode has one way in.** Two copies of an arm's
 entry, one in the turn a block was made in and one in a later turn, go on at one

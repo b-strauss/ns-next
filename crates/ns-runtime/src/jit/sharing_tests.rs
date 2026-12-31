@@ -1,6 +1,7 @@
 //! Programs whose blocks share a scope's variables with optimized code: the way
 //! a frame goes by whether a block names its registers, and what each answers.
 
+use super::Refusal;
 use super::baseline::BodyRole;
 use super::inlining_tests::Recorder;
 use super::leaving_tests::body;
@@ -9,9 +10,12 @@ use super::optimizing::build::build_represented;
 use super::optimizing::graph::{
     BlockId, Graph, Node, Representation, SharingState, SharingWay, Split,
 };
-use super::optimizing::plan::{Limits, SplitUpTo, plan, plan_with};
+use super::optimizing::plan::{COMPILE_LIMIT, Limits, SPLIT_LIMIT, SplitUpTo, plan, plan_with};
+use super::optimizing::tree::SnapshotTree;
 use super::optimizing::verify::{VerifyError, verify};
-use super::optimizing::{Speculation, compile_tree, tree_of_run, tree_of_run_within};
+use super::optimizing::{
+    Speculation, compile_tree, compile_tree_explained, tree_of_run, tree_of_run_within,
+};
 use super::standing_tests::{Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
 use crate::bytecode::CompiledCode;
@@ -130,7 +134,7 @@ crate::for_each_lowering! {
     // spec: vm.machine.switch-into-optimized-code
     fn a_marked_frame_a_copy_has_no_way_for_gets_one(lowering) {
         let expected = 3 + 5 + (0..3000).sum::<i64>();
-        for (limit, warm) in [(2_000, true), (2_000, false), (0, true), (0, false)] {
+        for (limit, warm) in [(SPLIT_LIMIT, true), (SPLIT_LIMIT, false), (0, true), (0, false)] {
             let _limit = SplitUpTo::new(limit);
             let mut subject = looping(NOTHING_MADE, lowering);
             let _debugger = attach_unattended(&mut subject.interpreter);
@@ -222,7 +226,7 @@ crate::for_each_lowering! {
         subject.send("run:", 3);
         let expected = subject.send("run:", 3).answer;
         assert_eq!(subject.send("run:", 3).answer, expected, "it settles");
-        for limit in [2_000, 0] {
+        for limit in [SPLIT_LIMIT, 0] {
             let _limit = SplitUpTo::new(limit);
             let mut subject = looping(MADE_AT_A_TURN, lowering);
             subject.send("run:", 3);
@@ -346,7 +350,7 @@ crate::for_each_lowering! {
             let mut subject = Subject::new(&source, lowering, false);
             assert_eq!(subject.send("run:", 3).answer, expected, "{kept}: baseline code");
             subject.warm("run:", 3, expected);
-            for limit in [2_000, 0] {
+            for limit in [SPLIT_LIMIT, 0] {
                 for reenters in [false, true] {
                     let _limit = SplitUpTo::new(limit);
                     let mut subject = looping(&source, lowering);
@@ -478,10 +482,10 @@ crate::for_each_lowering! {
         };
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
             is_apart(0);
-            is_apart(2_000);
+            is_apart(SPLIT_LIMIT);
             return;
         }
-        let (mut below, mut enough) = (0, 2_000);
+        let (mut below, mut enough) = (0, SPLIT_LIMIT);
         assert!(!is_apart(below) && is_apart(enough));
         while enough - below > 1 {
             let middle = below.midpoint(enough);
@@ -659,7 +663,7 @@ fn a_variable_stays_in_a_register_until_a_block_shares_it() {
 fn an_inlined_fallback_block_leaves_its_variable_in_a_register() {
     let source = floats("passing", 1);
     for selector in ["summing:", "outside:"] {
-        let sizes = [2_000, 0].map(|limit| {
+        let sizes = [SPLIT_LIMIT, 0].map(|limit| {
             let _limit = SplitUpTo::new(limit);
             let graph = graph_of(&source, selector);
             assert_eq!(graph.split, Split::Never);
@@ -831,4 +835,146 @@ fn a_copy_grows_with_its_makings_and_no_further_than_the_limit() {
             }
         }
     }
+}
+
+/// The turn at which the loops of `long` make their block.
+const MADE_AT: i64 = 7;
+/// No turn of theirs.
+const NEVER: i64 = 100;
+
+/// `run:` as `growing` has it, over `count` times `statement` after a
+/// conditional that makes its block at one turn, inside `loops - 1` loops, and
+/// `counted:`, which answers an integer of it, its block made at the turn it is
+/// given.
+fn long(statement: &str, count: usize, loops: usize) -> String {
+    let statements = format!(
+        "condition ifTrue: [sum:: sum + 1.0]. {}",
+        statement.repeat(count)
+    );
+    let methods = "
+        answer: value = (^value)
+
+        public counted: start = (
+          rare:: start.
+          ^((self run: 1.5) * 1000.0) asInteger
+        )
+    ";
+    // Each loop has a turn left when it is first come to.
+    let opened = format!(
+        "[turns < {}] whileTrue: [turns:: turns + 1. index:: 0. ",
+        2 * loops
+    );
+    growing(&statements, methods)
+        .replace(
+            "class Growing = Object",
+            "class Growing usingPlatform: platform = Object",
+        )
+        .replace("| keeping =", &format!("| rare ::= {MADE_AT}. keeping ="))
+        .replace("index = 7 ", "index = rare ")
+        .replace("| sum index condition |", "| sum index condition turns |")
+        .replace("index:: 0.\n", "index:: 0. turns:: 0.\n")
+        .replace(
+            "[index < 9] whileTrue: [",
+            &format!("{}[index < 9] whileTrue: [", opened.repeat(loops - 1)),
+        )
+        .replace("^sum\n", &format!("{}^sum\n", "]. ".repeat(loops - 1)))
+}
+
+/// `long` with an instance made without a platform, as a tree's is.
+fn long_alone(statement: &str, count: usize, loops: usize) -> String {
+    long(statement, count, loops).replace(" usingPlatform: platform", "")
+}
+
+/// A body in one loop splits up to the longest a compile plans, since the loop
+/// adds at most twice its turn. The same turn in a deep nest is over the limit,
+/// lays out nothing again, and answers what the interpreter does.
+// spec: vm.machine.shared-variable-in-its-slot
+#[test]
+fn every_loop_a_compile_plans_splits_and_a_deep_nest_of_it_does_not() {
+    const STATEMENT: &str = "sum:: sum * 0.999 + 0.5. ";
+    let count = 215;
+    let laid_out = |loops: usize, limit: u32| {
+        let _limit = SplitUpTo::new(limit);
+        let graph = graph_of(&long_alone(STATEMENT, count, loops), "run:");
+        let steps = graph.blocks.iter().map(|block| block.step_starts.len());
+        (graph.split, steps.sum::<usize>())
+    };
+    let compile = COMPILE_LIMIT as usize;
+    let (_, once) = laid_out(1, 0);
+    assert!(once <= compile && once > compile - compile / 20, "{once}");
+    let (split, steps) = laid_out(1, SPLIT_LIMIT);
+    assert_eq!(split, Split::Ways);
+    let added = steps - once;
+    assert!(added <= 2 * once && added > compile, "{once}, {added}");
+
+    const LOOPS: usize = 6;
+    let (split, steps) = laid_out(LOOPS, SPLIT_LIMIT);
+    assert_eq!((split, steps), laid_out(LOOPS, 0));
+    assert_eq!(split, Split::OverLimit);
+    for loops in [1, LOOPS] {
+        let source = long(STATEMENT, count, loops);
+        let mut interpreted = Subject::new(&source, Lowering::Optimized, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected = interpreted.send("counted:", MADE_AT).answer;
+        let mut subject = Subject::new(&source, Lowering::Optimized, true);
+        subject.warm("counted:", MADE_AT, expected);
+        let optimized = subject.interpreter.jit_statistics().optimized_bodies;
+        assert!(a_stress_mode_is_on() || optimized > 0);
+    }
+}
+
+/// A copy too large with its ways kept apart is compiled without: for a branch
+/// that reaches a mebibyte, as AArch64's, and for a zone that holds less. One too
+/// large either way is refused.
+// spec: vm.machine.shared-variable-in-its-slot
+#[test]
+fn a_split_copy_too_large_to_install_gives_way_to_the_one_without() {
+    const STATEMENT: &str = "Keeping new. ";
+    const COUNT: usize = 600;
+    let sends = long_alone(STATEMENT, COUNT, 1);
+    let compiled = |tree: &SnapshotTree, abi: Abi, most: usize| {
+        let (copy, decisions) = compile_tree_explained(
+            tree,
+            || MacroAssembler::new(abi),
+            (BodyRole::Method, false, Speculation::Traps),
+            |code| code.bytes.len() <= most,
+        );
+        let split = decisions.expect("it is planned").split;
+        (copy.map(|copy| copy.code.bytes.len()), split)
+    };
+    let tree = tree_of_run(&sends, "run:");
+    let (split, parted) = compiled(&tree, Abi::Windows64, usize::MAX);
+    let split = split.expect("every branch reaches");
+    assert_eq!(parted, Some(true));
+    assert!(split > 1 << 20, "{split}");
+    let (whole, parted) = compiled(&tree, Abi::Aapcs64, usize::MAX);
+    assert!(whole.is_ok(), "{whole:?}");
+    assert_eq!(parted, Some(false));
+    let (whole, parted) = compiled(&tree, Abi::Windows64, split - 1);
+    let whole = whole.expect("the smaller one fits");
+    assert!(whole < split / 2, "{whole}, {split}");
+    assert_eq!(parted, Some(false));
+    let (refused, _) = compiled(&tree, Abi::Windows64, whole - 1);
+    assert_eq!(refused, Err(Refusal::TooLarge));
+
+    // The same in a run, whose zone holds the copy without the split alone. The
+    // block is made by the interpreter, then by the copy: baseline code makes
+    // none, whose twin would leave the copy no room.
+    let source = long(STATEMENT, COUNT, 1);
+    let mut subject = Subject::new(&source, Lowering::Optimized, true);
+    subject.interpreter.set_jit_zone_bytes(split);
+    (subject.interpreter).set_stress(StressMode::CompileEarly, false);
+    let expected = subject.send("counted:", MADE_AT).answer;
+    (subject.interpreter).set_stress(StressMode::CompileEarly, true);
+    subject.warm("counted:", NEVER, expected);
+    let code = body(&mut subject, "run:");
+    let copied = (subject.interpreter).enter(|mutator| {
+        (mutator.jit.bodies.iter()).any(|copy| {
+            copy.is_entrant()
+                && copy.key.is_some()
+                && std::ptr::eq(copy.code.as_ptr(), Rc::as_ptr(&code))
+        })
+    });
+    assert!(a_stress_mode_is_on() || copied);
+    assert_eq!(subject.send("counted:", MADE_AT).answer, expected);
 }

@@ -1524,14 +1524,13 @@ fn reifying_copy_of(tree: &SnapshotTree) -> OptimizedBody {
     let mut macro_assembler = MacroAssembler::new(Abi::host());
     macro_assembler.set_deoptimize_by_countdown(true);
     macro_assembler.set_count_down_at_entry(true);
-    let copy = crate::jit::optimizing::compile_tree_explained(
+    let copy = crate::jit::optimizing::compile_tree(
         tree,
         macro_assembler,
         role_of(&tree.root),
         false,
         Speculation::Traps,
     )
-    .0
     .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
     assert!(copy.reifies, "it makes a block");
     copy

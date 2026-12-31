@@ -3110,8 +3110,9 @@ making while the scope's activation runs, a loop's next turn included, and every
 such variable is in its slot where that code begins. An exit past the making of
 a block, for a `Float64` boxed on the way out among them, is described as past
 it: the register the making wrote holds the block. A body whose steps past its
-makings are more than a compile may lay out once more has one copy, in which the
-variables a block it may make could name lie in their slots from the entry on.
+makings are more than a compile may lay out once more, or whose code with them
+would be larger than can be installed, has one copy, in which the variables a
+block it may make could name lie in their slots from the entry on.
 Only the body a copy is of makes such a block in its code: at an inlined scope's
 making the frame leaves the copy.
 

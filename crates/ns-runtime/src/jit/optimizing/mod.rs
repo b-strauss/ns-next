@@ -107,6 +107,7 @@ pub(crate) fn compile_tree(
         tree,
         macro_assembler,
         (role, futures_exit, speculation),
+        true,
         &mut decisions,
     )
 }
@@ -116,25 +117,42 @@ pub(crate) fn compile_tree(
 /// was emitted or refused; `None` only for a body refused before its
 /// plan was made -- one with more instructions than a program counter of
 /// the map holds -- of which the plan says nothing.
+///
+/// A copy whose ways are kept apart and which is refused for its size, by the
+/// allocation, the assembler or `fits`, which says whether the zone could hold
+/// it, is compiled once more with nothing laid out again, by an assembler of its
+/// own from `macro_assembler`: the split makes a copy up to three times as
+/// large, and must cost no body the copy it would have without it.
 #[cfg(ns_jit)]
 pub(crate) fn compile_tree_explained(
     tree: &tree::SnapshotTree,
-    macro_assembler: crate::jit::macro_assembler::MacroAssembler,
-    role: crate::jit::baseline::BodyRole,
-    futures_exit: bool,
-    speculation: Speculation,
+    macro_assembler: impl Fn() -> crate::jit::macro_assembler::MacroAssembler,
+    (role, futures_exit, speculation): (crate::jit::baseline::BodyRole, bool, Speculation),
+    fits: impl Fn(&ns_assembler::Assembled) -> bool,
 ) -> (
     Result<emit::OptimizedBody, crate::jit::Refusal>,
     Option<PlanDecisions>,
 ) {
-    let mut decisions = None;
-    let compiled = compile_planned(
-        tree,
-        macro_assembler,
-        (role, futures_exit, speculation),
-        &mut decisions,
-    );
-    (compiled, decisions)
+    let compile = |may_split| {
+        let mut decisions = None;
+        let compiled = compile_planned(
+            tree,
+            macro_assembler(),
+            (role, futures_exit, speculation),
+            may_split,
+            &mut decisions,
+        );
+        let compiled = compiled.and_then(|copy| {
+            (fits(&copy.code).then_some(copy)).ok_or(crate::jit::Refusal::TooLarge)
+        });
+        (compiled, decisions)
+    };
+    let (compiled, decisions) = compile(true);
+    let split = (decisions.as_ref()).is_some_and(|decisions| decisions.split == Some(true));
+    match compiled {
+        Err(refusal) if split && refusal.is_for_size() => compile(false),
+        compiled => (compiled, decisions),
+    }
 }
 
 /// What the inlining plan of a compile decided, for the trace's
@@ -263,12 +281,14 @@ fn planned_arms(
 }
 
 /// `compile_tree`'s work, `decisions` filled once the plan of `tree` is
-/// made and its graph built, the callees the plan declined among them.
+/// made and its graph built, the callees the plan declined among them; its
+/// ways kept apart up to the plan's limit only if it `may_split`.
 #[cfg(ns_jit)]
 fn compile_planned(
     tree: &tree::SnapshotTree,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
     (role, futures_exit, speculation): (crate::jit::baseline::BodyRole, bool, Speculation),
+    may_split: bool,
     decisions: &mut Option<PlanDecisions>,
 ) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
     use crate::jit::Refusal;
@@ -285,6 +305,9 @@ fn compile_planned(
     )?;
     let mut plan = plan::plan(tree, speculation);
     let declined = std::mem::take(&mut plan.declined);
+    if !may_split {
+        plan.split_limit = 0;
+    }
     let plan = &plan;
     body.deepest_chain = plan.deepest_chain;
     let mut graph = build::build_inlined_copy(tree, plan, speculation)?;
@@ -1787,7 +1810,7 @@ mod tests {
             let (first, abi) = settings.next().expect("a cycle");
             let (there, here) = (at_bases(tree, first), at_bases(tree, first + SLID_BY));
             let compiled = |tree: &super::tree::SnapshotTree| {
-                let (body, _) = super::compile_tree_explained(
+                let body = super::compile_tree(
                     tree,
                     MacroAssembler::new(abi),
                     role_of(&tree.root),
