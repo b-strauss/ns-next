@@ -15887,25 +15887,26 @@ whose divorce asks the word.
 
 **The limit** (`plan::SPLIT_LIMIT`, 2,000 steps) bounds what a compile lays out
 once more, and with it the graph, the code, and the time and memory of every
-pass. A making after another adds nothing, since the state is reached; *k*
-loops around a making lay out the innermost *k* + 1 times more, since the rest
-of each turn is a copy, and a split scope inlined into a split scope is laid out
-once a way of the outer. So the steps grow with the square of the nesting and
-with the product of the scopes, and only the limit keeps them in hand. They are
-counted before anything is laid out, a scope at a time from the outermost in,
-by the walk that finds the layout (`split::Runs::walk`), kept to the scope: a
-step counts from its second copy on, as often as the scopes around it already
-lay it out, so that the count is what the layout adds, and a making every way
-passes costs nothing. How often is asked of each run, not of the scope's entry:
-two ways of a loop that enter an arm of a type-case, in the turn a block was
-made in and in a later one, are one way past the arm's entry where the arm never
-comes back to the loop. Run by run the ways are every combination of what each
-scope around it is in; `Runs::split` gives the argument. The walk stops at what is left, having looked at each run of the
-scope once and at no more copies than the limit. A limit of 0 has nothing split.
-A scope that does not fit does not split:
+pass. A making after another adds nothing, since the state is reached; *k* loops
+around a making lay out the innermost *k* + 1 times more, since the rest of each
+turn is a copy, and a split scope inlined into a split scope is laid out once a
+way of the outer. So the steps grow with the square of the nesting and with the
+product of the scopes, and only the limit keeps them in hand. They are counted
+before anything is laid out, a scope at a time from the outermost in, by the
+walk that finds the layout (`split::Runs::walk`), kept to the scope: a step
+counts from its second copy on, as often as the scopes around it already lay it
+out, so that the count is what the layout adds, and a making every way passes
+costs nothing. How often is asked of each run, not of the scope's entry: two
+ways of a loop that enter an arm of a type-case, in the turn a block was made in
+and in a later one, are one way past the arm's entry where the arm never comes
+back to the loop. Run by run the ways are every combination of what each scope
+around it is in; `Runs::split` gives the argument. The walk stops at what is
+left, having looked at each run of the scope once and at no more copies than the
+limit. A limit of 0 has nothing split. A scope that does not fit does not split:
 its frame notes the block it made, and in the body's own scope the variables lie
 in their words from the entry on. The trace names each scope that splits or
-passes the limit (`split`, `split-over-limit`; [developer-tool.md](developer-tool.md)).
+passes the limit (`split`, `split-over-limit`;
+[developer-tool.md](developer-tool.md)).
 
 **A frame comes in on its own way** ("On-stack replacement into optimized
 code"). One that retains no registers enters a head that is `Free`; one that
