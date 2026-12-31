@@ -17,7 +17,7 @@
 //!
 //! Two facts about the body are found before the pass, both from the
 //! instructions alone: which registers a description names at each block's
-//! top (`FrameAt::unnamed`), which are all that anything past it reads, so
+//! top (`FrameAt::unneeded`), which are all that anything past it reads, so
 //! that a phi is made only for one of those, and which registers a loop
 //! writes, so that its head takes a phi for each of those it needs before
 //! its back edges are seen.
@@ -2958,7 +2958,8 @@ struct LoopFacts {
     /// What a frame may bring at the head that no way of the graph does, by its
     /// register: what refused frames brought (`Snapshot::arrivals`) -- nothing
     /// at the head of an inlined scope's loop, whose body's own copies take the
-    /// frames. Nothing in a register that holds an eliminated block there, which no frame can bring.
+    /// frames. Nothing in a register that holds an eliminated block there,
+    /// which no frame can bring.
     arrives: HashMap<usize, Arrived>,
     /// The registers something so arrives in at the head or at one of a loop
     /// inside this one: what a pass around it leaves there is that head's phi.
@@ -3122,8 +3123,7 @@ impl<'flat> Builder<'flat> {
         let edges: Vec<Edges> = (0..steps.len())
             .map(|index| edges_of(flat, index, choices[index]))
             .collect();
-        let raises = |step: usize| flat.begins_sharing(step, choices[step]);
-        let (shapes, block_at) = shapes_of(flat, &edges, &raises);
+        let (shapes, block_at) = shapes_of(flat, &edges);
         let block_count = shapes.len();
         let mut builder = Builder {
             flat,
@@ -4608,15 +4608,9 @@ fn runs_of(edges: &[Edges], ends: &dyn Fn(usize) -> bool) -> (Vec<Run>, Vec<usiz
 /// A type-case's ways out each enter a block only it enters: an arm's
 /// entry, or the send it falls through to. A customized copy's
 /// `ReturnSlotIfFilled` ends its run too (`Edges::ends_block`), its block
-/// ending in the slot's return. An edge block follows a step that changes a
-/// scope's state too (`raises`), where other ways enter the next block, so that
-/// whatever a pass puts on that way stands on the way the step leads to. Answers
-/// the shapes and, for each run, the block it begins by its first step.
-fn shapes_of(
-    flat: &Flat<'_>,
-    edges: &[Edges],
-    raises: &dyn Fn(usize) -> bool,
-) -> (Vec<Shape>, HashMap<usize, usize>) {
+/// ending in the slot's return. Answers the shapes and, for each run, the block
+/// it begins by its first step.
+fn shapes_of(flat: &Flat<'_>, edges: &[Edges]) -> (Vec<Shape>, HashMap<usize, usize>) {
     // A block belongs to one way.
     let (runs, _) = runs_of(edges, &|step| {
         (flat.steps.get(step + 1)).is_some_and(|next| next.way != flat.steps[step].way)
@@ -4666,10 +4660,8 @@ fn shapes_of(
         block_of_run[run] = block_count;
         block_count += 1;
         let forks = target.is_some() && next.is_some() || edges[runs[run].0.end - 1].branches;
-        let raises = raises(runs[run].0.end - 1);
         let needs_edge = |successor: Option<usize>| {
-            (forks || raises)
-                && successor.is_some_and(|successor| entered[successor] > 1 || successor <= run)
+            forks && successor.is_some_and(|successor| entered[successor] > 1 || successor <= run)
         };
         let split = [needs_edge(*next), needs_edge(*target)];
         if split.iter().any(|split| *split) {

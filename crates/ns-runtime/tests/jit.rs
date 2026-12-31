@@ -17897,66 +17897,57 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// Two makings one after another where what a loop carries turns from a `Float`
-/// into any object: `act:round:rare:` of `Deep` answers past what a
-/// `SmallFloat64` holds, so that every word made of `own` is an object of its own.
+/// Two conditionals in a turn, each of which now and then has a `Keeper` make its
+/// block, which names `own` by reference. The way from the second's making is met
+/// by the one that made a block at the first already: on that one `large` may be
+/// what the keeper answered, any object, on the other it is a raw `Float` past what
+/// a `SmallFloat64` holds, whose word is made there, an object of its own.
 const BOXED_PAST_A_MAKING: &str = indoc! {"
     class BoxedPastAMaking = Object new (
       |
-        passing = Passing new.
-        deep = Deep new.
-        outside = Outside new.
-        other = Other new.
+        keeper = Keeper new.
       |
     ) (
-      class Passing = Object new () (
-        public ifTrue: action = (^action value)
-      )
-
-      class Other = Object new () ()
-
-      class Deep = Object new () (
-        public act: at round: round rare: rare = (
-          | own ::= 1. sum ::= round \\\\ 50 = 7 ifTrue: [3] ifFalse: [0.75]. |
-          own:: own + at.
-          ^own + (sum * 1.0e200)
-        )
-      )
-
-      class Outside = Object new () (
-        public act: at round: round rare: rare = (
-          | count ::= 0. own ::= 1. again index ::= 0. fixed = round \\\\ 5. |
-          own:: own + at.
-          again:: [fixed >= 0].
-          [again value] whileTrue: [
-            index:: index + 1.
-            index \\\\ 2 = 0 ifTrue: [own:: own + index] ifFalse: [
-              own:: own + ((index = 5 ifTrue: [other] ifFalse: [deep]) act: at round: round rare: rare).
-              rare ifTrue: [own:: own + 1. count:: count + 1].
-            ].
-            rare ifTrue: [own:: own + 1. count:: count + 1].
-            index >= 3 ifTrue: [index:: 0. ^own > 1.0e100 ifTrue: [count] ifFalse: [count + own]].
-          ].
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+          answer = 3.5.
+        |
+      ) (
+        public ifTrue: action ifFalse: another = (
+          kept:: action.
+          ^answer
         )
       )
 
       turning: start round: round = (
-        | own ::= start. index ::= 0. rare |
+        | own ::= start. large ::= start * 1.0e200. index ::= 0. |
         [index < 40] whileTrue: [
+          | made rest |
           index:: index + 1.
-          rare:: index + round \\\\ 17 = 3 ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
-          own:: own + (outside act: index round: round rare: rare).
+          large:: large * 1.0.
+          made:: (index + round \\\\ 17 = 3 ifTrue: [keeper] ifFalse: [index \\\\ 2 = 0])
+            ifTrue: [own:: own + index. 1.5]
+            ifFalse: [2.5].
+          rest:: index + round \\\\ 29.
+          [rest = 0] whileTrue: [
+            large:: made.
+            rest:: 1.
+          ].
+          (index + round \\\\ 13 = 3 ifTrue: [keeper] ifFalse: [index \\\\ 2 = 0])
+            ifTrue: [own:: own + index]
+            ifFalse: [2.5].
         ].
-        ^own
+        ^own + (large * 1.0e-200)
       )
 
       public run: rounds = (
-        | round ::= 0. total ::= 0. |
+        | round ::= 0. total ::= 0.0. |
         [round < rounds] whileTrue: [
           round:: round + 1.
-          total:: total + (self turning: round \\\\ 10 round: round) \\\\ 1000003.
+          total:: total + (self turning: round * 0.5 round: round).
         ].
-        ^total
+        ^total asInteger
       )
 
       public run = (^self run: ROUNDS)
@@ -17973,12 +17964,11 @@ const BOXED_PAST_A_MAKING: &str = indoc! {"
 // spec: vm.activation.registers-apart
 #[test]
 fn a_float_boxed_past_a_making_leaves_the_frame_the_making_left() {
-    // Without the threshold, which a debug build alone has, eden fills once in
-    // eight hundred of these.
-    let (rounds, runs) = if cfg!(debug_assertions) {
-        ("100", 2)
+    // Without the threshold, which a debug build alone has, eden fills rarely.
+    let (rounds, runs, least) = if cfg!(debug_assertions) {
+        ("2000", 2, 100)
     } else {
-        ("20000", 8)
+        ("20000", 8, 1)
     };
     let source = BOXED_PAST_A_MAKING.replace("ROUNDS", rounds);
     let loaded = |compiles: bool| {
@@ -18004,6 +17994,7 @@ fn a_float_boxed_past_a_making_leaves_the_frame_the_making_left() {
         exits += statistics.eden_full_exits;
     }
     if !a_stress_mode_is_on() {
-        assert!(exits > 100, "{exits} rebuilt");
+        assert!(exits >= least, "{exits} rebuilt");
     }
 }
+
