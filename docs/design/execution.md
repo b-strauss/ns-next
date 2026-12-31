@@ -16799,11 +16799,16 @@ cost:
      an `Ephemeron` must not clean up an object whose method runs.
    - A running block keeps every value it captured until it returns, an
      inlined one too.
-   - An activation that made a block reading its registers by reference
-     -- a fallback closure, or any block of the reference lowering --
-     keeps the registers such blocks name. So the rule is fixed by the
-     bytecode and by which of these blocks the activation made, never by
-     the tier.
+   - A block that reads its method's registers by reference -- a fallback
+     closure, or any block of the reference lowering -- keeps the
+     registers it names, itself or through a block inside it, for as long
+     as it is reachable, and the activation keeps none of them for it
+     (decided with the user 2026-12-31; [memory.md](memory.md), "What the
+     collector traces"). So the rule is fixed by the bytecode and by
+     which blocks the program still holds, never by the tier. Rejected:
+     that the activation keeps them to its end once it made such a block,
+     which every tier would have to record wherever it leaves the making
+     out, and which holds an object for a block that is gone.
    - The registers of `on:do:`, `ensure:` and `ifCurtailed:` that the
      runtime reads are kept, and so are the arguments of an activation
      `retry` runs again.

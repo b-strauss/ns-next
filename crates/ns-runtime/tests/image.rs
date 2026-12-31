@@ -12235,6 +12235,94 @@ fn a_decoded_frame_finds_its_arguments_from_its_bodys_argument_count() {
     });
 }
 
+/// An image keeps of a frame's variables what a collection would: those the
+/// written blocks name, through a block that made one of them too, and `nil`
+/// for one only a block nobody holds names. A loaded block reads and writes
+/// its own.
+// spec: vm.heap.shared-registers-traced-through-closures
+// spec: image.graph.record
+#[test]
+fn a_written_frame_keeps_only_the_variables_its_written_blocks_name() {
+    let source = indoc! {"
+        class X = Object new (
+          | keeper = Keeper new. forgetful = Keeper new. |
+        ) (
+          class Keeper = Object new (| public last ::= nil. |) (
+            public ifTrue: block = (last:: block)
+            public forget = (last:: nil)
+          )
+          public keep = (
+            | named ::= 'kept', 'by'. unnamed ::= 'un', 'named'. |
+            keeper ifTrue: [
+              | inside ::= 'in'. |
+              keeper ifTrue: [
+                named:: named.
+                inside:: inside.
+                (named, inside) size
+              ]
+            ].
+            keeper last value.
+            forgetful ifTrue: [unnamed:: unnamed].
+            forgetful forget.
+          )
+          public held = (^keeper last)
+          public again = (^keeper last value)
+        ) : ()
+    "};
+    for lowering in [
+        ns_runtime::Lowering::Optimized,
+        ns_runtime::Lowering::Reference,
+    ] {
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = ns_runtime::resolve(
+            module,
+            Rc::from(source),
+            SourceOrigin::File(PathBuf::from("t.ns")),
+        )
+        .expect("resolve");
+        let mut interpreter = Interpreter::bootstrap_with(lowering);
+        let class = interpreter.load_module(&resolved);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("keep"), &[]),
+            "keep",
+        );
+        let bytes = interpreter.enter(|mutator| {
+            let class = class_reference(mutator, &class);
+            let instance = mutator.fetch(&instance);
+            snapshot_one(mutator, false, "t.ns", class, &[instance]).expect("snapshot")
+        });
+        let mut loaded = image::load(&bytes).expect("load");
+        let held = expect_ok(
+            (loaded.interpreter).send(&loaded.roots[0], Symbol::intern("held"), &[]),
+            "held",
+        );
+        loaded.interpreter.enter(|mutator| {
+            let heap = mutator.heap();
+            let held = object(mutator.fetch(&held));
+            let home = heap.closure_home(held).expect("a block of a method");
+            let made_in = heap.closure_captured_frame(held).expect("a block");
+            assert!(!made_in.same(home), "a block of a block");
+            let texts: Vec<_> = (heap.frame_record(home).temporaries.iter())
+                .filter_map(|register| heap.str_value(register.as_object()?))
+                .collect();
+            assert_eq!(texts, ["keptby"], "{lowering:?}");
+        });
+        for _ in 0..2 {
+            let value = expect_ok(
+                (loaded.interpreter).send(&loaded.roots[0], Symbol::intern("again"), &[]),
+                "again",
+            );
+            loaded.interpreter.enter(|mutator| {
+                assert_eq!(mutator.fetch(&value).as_small_integer(), Some(8));
+            });
+            // Only a build with debug assertions collects between runs.
+            #[cfg(debug_assertions)]
+            loaded.interpreter.collect_now();
+        }
+    }
+}
+
 // spec: image.load.symbols
 // spec: vm.heap.symbol-canonical
 #[test]

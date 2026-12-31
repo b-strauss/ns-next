@@ -1365,7 +1365,9 @@ finds its sources.
 - What a block names by reference in this frame, itself or through a block
   it makes, until the `MakeClosure` that makes it: the frame's
   `retains_registers` flag is set only there. `retaining` is the form for
-  a frame whose flag is set, and keeps those registers throughout.
+  a frame whose flag is set. It answers those of them the frame needs no more
+  in a list of their own, since they are the blocks' to keep
+  ([memory.md](memory.md), "What the collector traces").
 - An access by reference that ends at its own frame, which only a crafted
   image holds, reads its register.
 

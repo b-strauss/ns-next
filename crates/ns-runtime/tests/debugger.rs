@@ -15122,6 +15122,99 @@ mod evaluation {
         ) : ()
     "};
 
+    /// A method whose variables nothing reads past the send the tests stop
+    /// at, and which collects before it runs the block they stored.
+    const STORING_BLOCKS: &str = indoc! {"
+        class Storing usingPlatform: platform = Object new (
+          |
+            kernel = platform kernel.
+            public holder ::= nil.
+          |
+        ) (
+          public run = (
+            | count ::= {41}. |
+            self sink: count.
+            collect.
+            ^holder value at: 1
+          )
+          public returning = (
+            | count ::= {41}. |
+            self sink: count.
+            ^0
+          )
+          public held = (
+            collect.
+            ^holder value at: 1
+          )
+          collect = (
+            kernel garbageCollect.
+            kernel garbageCollect.
+          )
+          sink: value = (
+            ^value size
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A block an expression stored keeps the variable it names, which no
+        /// block of the method does: past the debugger's leaving, in a method
+        /// that goes on and in one that returned.
+        // spec: runtime.memory.variable-lifetime
+        fn a_block_an_evaluation_stored_keeps_what_it_names(lowering) {
+            for stays_attached in [true, false] {
+                for selector in ["run", "returning"] {
+                    let (mut interpreter, class) = interpreted(STORING_BLOCKS, lowering);
+                    let platform = interpreter.platform();
+                    let instance = expect_ok(
+                        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                        "usingPlatform:",
+                    );
+                    let line = if selector == "run" {
+                        "self sink: count.\n    collect."
+                    } else {
+                        "self sink: count.\n    ^0"
+                    };
+                    let offset = line_start(STORING_BLOCKS, line);
+                    let remote = interpreter.attach_debugger();
+                    set_breakpoints(&remote, "Storing", vec![offset]);
+                    let serve = move |remote: &DebugRemote| {
+                        expect_breakpoints(remote, "Storing");
+                        expect_breakpoint_stop(remote);
+                        value_label(remote, 0, "holder:: [count]");
+                    };
+                    let mut run = || interpreter.send(&instance, Symbol::intern(selector), &[]);
+                    let result = if stays_attached {
+                        debugged_by(
+                            remote,
+                            move |remote| {
+                                serve(remote);
+                                continue_stopped(remote);
+                            },
+                            run,
+                        )
+                        .1
+                    } else {
+                        let agent = thread::spawn(move || {
+                            serve(&remote);
+                            // The program goes on without a debugger.
+                            drop(remote);
+                        });
+                        let result = run();
+                        agent.join().expect("the agent serves its stop");
+                        result
+                    };
+                    let expected = if selector == "run" { 41 } else { 0 };
+                    assert_eq!(answered(&mut interpreter, result), expected);
+                    for _ in 0..2 {
+                        let result = interpreter.send(&instance, Symbol::intern("held"), &[]);
+                        assert_eq!(answered(&mut interpreter, result), 41, "{selector}");
+                    }
+                }
+            }
+        }
+    }
+
     /// `EVALUATING` as NewspeakNext writes it, its groups, bodies and
     /// closures in braces.
     const EVALUATING_NEXT: &str = indoc! {"

@@ -1287,9 +1287,11 @@ calling `image::snapshot` between sends, with the Rust call stack already
 unwound and the activation stack empty; the one writer refuses to
 encode otherwise — so every frame in it is dead:
 divorced when its activation returned, or decoded from an earlier image and never
-run. Such a frame has no sender, and holds its registers' values only when
-something could still read them by reference -- its other registers are
-`nil`, written as one byte each -- so a closure brings in the frames it
+run. Such a frame has no sender, and its record holds of its registers' objects
+only those a closure of the image names by reference -- its other registers are
+`nil`, written as one byte each, which the writer decides as a marking does
+(`GraphTable::held_register`; [memory.md](memory.md), "What the collector
+traces") -- so a closure brings in the frames it
 names, the values it copied, and nothing of the call chain that created
 them, and the table never holds a suspended computation.
 

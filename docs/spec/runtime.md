@@ -687,13 +687,9 @@ compiled, never by whether, or how, the body was compiled to machine code.
 Kept beyond that are
 
 - the receiver, `self`, until its activation ends;
-- the values a block captured, a variable it shares with its activation
-  among them, while the block is reachable, and while it runs until it
-  returns;
-- a variable a block reads or writes in the activation itself -- the block
-  of a conditional whose receiver is no Boolean, where it assigns the
-  variable -- from the making of such a block to the activation's end, and
-  for as long as such a block is reachable;
+- the values a block captured and the variables it shares with its
+  activation or reads or writes there, itself or through a block inside it,
+  while the block is reachable, and while it runs until it returns;
 - the arguments of `on:do:`, `ensure:` and `ifCurtailed:`, and so what
   `retry` runs again, until their activation ends;
 - every variable of every activation, to its activation's end, from the

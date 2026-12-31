@@ -347,7 +347,10 @@ over a shipped mixin writing only its superclass and its clause; a
 metaclass's class; a byte array's bytes; a reified mixin's instance side
 and the side it stands for; a frame's kind, its body, its program
 counter, whether it can no longer continue, its receiver, its sender and
-home, its current class and its registers; and a body-less declaration's
+home, its current class and its registers, `nil` for one that names an object
+and that no closure of the graph names by reference
+([`vm.heap.shared-registers-traced-through-closures`](vm-invariants.md#r-vm.heap.shared-registers-traced-through-closures));
+and a body-less declaration's
 class's record followed by its declaration's enclosing object and
 declaring class.
 

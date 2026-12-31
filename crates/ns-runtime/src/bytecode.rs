@@ -894,6 +894,14 @@ impl CompiledCode {
         block.outer_reach > 0 && !self.stands_in
     }
 
+    /// Whether this block's body, or that of a block inside it, reads or
+    /// writes a register of a frame outside it by reference: what the header
+    /// of its closures says (`Header::reads_by_reference`).
+    #[inline(always)]
+    pub(crate) fn reads_by_reference(&self) -> bool {
+        self.outer_reach > 0
+    }
+
     /// What this body is to an evaluated expression (`EvaluationPart`).
     pub(crate) fn evaluation_part(&self) -> EvaluationPart {
         self.evaluation.get()
@@ -995,7 +1003,7 @@ impl CompiledCode {
         &self,
         program_counter: u32,
         asked: leftovers::Asked,
-    ) -> Option<std::cell::Ref<'_, [Range<u16>]>> {
+    ) -> Option<std::cell::Ref<'_, leftovers::RegisterSet>> {
         self.register_sets.kept(program_counter, asked)
     }
 

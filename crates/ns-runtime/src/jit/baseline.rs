@@ -2033,6 +2033,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                     closures::MadeClosure {
                         // `CompiledCode::retains_for`.
                         retains: code.outer_reach > 0 && body.variables_frame.is_none(),
+                        reads_by_reference: code.reads_by_reference(),
                         copied,
                         stands_in: code.stands_in(),
                     },

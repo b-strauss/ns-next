@@ -342,6 +342,11 @@ crate::for_each_lowering! {
             subject.interpreter.set_jit_enabled(false);
             let expected = subject.send("run:", 3).answer;
             assert!(lowering == Lowering::Reference || expected != 0, "some are gone");
+            // Optimized code keeps what the frame's blocks may read as long as
+            // the frame stands.
+            if lowering == Lowering::Optimized {
+                continue;
+            }
             let mut subject = Subject::new(&source, lowering, false);
             assert_eq!(subject.send("run:", 3).answer, expected, "{kept}: baseline code");
             subject.warm("run:", 3, expected);

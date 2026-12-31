@@ -811,7 +811,7 @@ fn header<'gc>(
 /// each at a level a `<:` clause added that applies the body's mixin, as
 /// the runtime enters them, a superclass clause's, a factory's, a shipped
 /// method's, and two top-level frames, the one the other's sender, holding
-/// the kernel's module instance in a register.
+/// the kernel's module instance as its receiver.
 fn every_frame<'gc>(
     mutator: &mut Mutator<'gc>,
     module: ClassReference<'gc>,
@@ -924,10 +924,9 @@ fn every_frame<'gc>(
         .map(|header| Value::object(returned_frame(mutator, header)))
         .collect();
     let kernel = mutator.kernel.expect("the bootstrap made the kernel");
-    let sender =
-        mutator
-            .heap_mut()
-            .allocate_returned_top_level_frame(Value::nil(), &[kernel], None, None);
+    let sender = mutator
+        .heap_mut()
+        .allocate_returned_top_level_frame(kernel, &[], None, None);
     let top_level = mutator.heap_mut().allocate_returned_top_level_frame(
         Value::small_integer(8),
         &[],

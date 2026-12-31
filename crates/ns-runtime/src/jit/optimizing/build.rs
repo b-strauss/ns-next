@@ -3038,6 +3038,7 @@ fn relocate(
             parameter_count,
             copied,
             retains,
+            reads_by_reference,
             stands_in,
         } => SnapshotInstruction::MakeClosure {
             destination: moved(destination),
@@ -3045,6 +3046,7 @@ fn relocate(
             parameter_count,
             copied: all(&copied),
             retains,
+            reads_by_reference,
             stands_in,
         },
     }

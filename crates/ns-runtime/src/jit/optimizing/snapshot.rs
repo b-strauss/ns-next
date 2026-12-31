@@ -314,6 +314,8 @@ pub(crate) enum SnapshotInstruction {
         /// retains them past its return: what optimized code's
         /// `MakeClosure` decides by (`closures::make_closure`).
         retains: bool,
+        /// `CompiledCode::reads_by_reference` of the block.
+        reads_by_reference: bool,
         /// Whether the block's body is a fallback closure's
         /// (`CompiledCode::stands_in`), whose closure names a variables
         /// frame.
@@ -918,6 +920,7 @@ fn convert(
                     .expect("internal: a block takes at most 255 parameters"),
                 copied: copied.clone(),
                 retains,
+                reads_by_reference: code.reads_by_reference(),
                 stands_in: code.stands_in(),
             }
         }

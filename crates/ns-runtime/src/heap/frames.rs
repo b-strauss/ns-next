@@ -1419,14 +1419,12 @@ impl FrameStack {
     /// Word `index` of the committed stack, whatever the top: a word of a
     /// frame machine code pushed, which the stack's top does not cover
     /// until an exit materializes the frame (`jit::materialize`).
-    #[cfg(ns_jit)]
     pub(super) fn committed_word(&self, index: usize) -> u64 {
         self.reservation.suffix_word(index)
     }
 
     /// Writes word `index` of the committed stack, whatever the top, as
     /// `committed_word` reads it.
-    #[cfg(ns_jit)]
     pub(super) fn set_committed_word(&mut self, index: usize, bits: u64) {
         self.reservation.set_suffix_word(index, bits);
     }

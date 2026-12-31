@@ -12,7 +12,7 @@ use super::walk::{PhysicalFrame, StackPosition};
 use super::{
     ActivationReference, ActivationStack, CalleeArguments, Heap, Word, frame_header, frames,
 };
-use crate::bytecode::leftovers::{Asked, KeptSets};
+use crate::bytecode::leftovers::{Asked, KeptSets, RegisterSet};
 use crate::bytecode::{CodeKind, CompiledCode};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,13 @@ pub(crate) struct StandingFrames {
     /// The words a frame has no use for, a bit a word as `tagged`, though
     /// another may have.
     unneeded: Vec<u64>,
+    /// The words only blocks may still read of some frame, a bit a word as
+    /// `tagged`, though another may need them: every trace but a marking
+    /// takes them for tagged (`heap/shared_registers.rs`).
+    shared: Vec<u64>,
+    /// The frames that have such words, each by where the word lies that
+    /// names its object, with their registers' numbers.
+    sharing: Vec<(StackPosition, Rc<[Range<u16>]>)>,
     /// The machine registers that hold tagged words: the entry block's word
     /// each was saved in, and what it holds.
     registers: Vec<(usize, u64)>,
@@ -139,6 +146,8 @@ impl StandingFrames {
             above,
             tagged: Vec::new(),
             unneeded: Vec::new(),
+            shared: Vec::new(),
+            sharing: Vec::new(),
             registers: Vec::new(),
             kept: Vec::new(),
             furthest_rebuilt: 0,
@@ -179,10 +188,24 @@ impl StandingFrames {
         add_words(&mut self.unneeded, number, map);
     }
 
-    /// Whether the word at `position` was said to be tagged.
-    fn is_marked(&self, position: StackPosition) -> bool {
+    /// Says that only blocks may still read the registers `numbers` of the
+    /// frame whose register 0 lies at `registers`, which `map` has a bit for
+    /// each of, and whose object the word at `object` names.
+    pub(crate) fn add_shared(
+        &mut self,
+        registers: StackPosition,
+        (map, numbers): (&[u64], &Rc<[Range<u16>]>),
+        object: StackPosition,
+    ) {
+        let number = self.number_of(registers);
+        add_words(&mut self.shared, number, map);
+        self.sharing.push((object, Rc::clone(numbers)));
+    }
+
+    /// Whether `words`, one of the sets, has the word at `position`.
+    fn holds(&self, words: &[u64], position: StackPosition) -> bool {
         let number = self.number_of(position);
-        self.tagged
+        words
             .get(number / WORDS_A_MAP_WORD)
             .is_some_and(|word| word >> (number % WORDS_A_MAP_WORD) & 1 != 0)
     }
@@ -209,13 +232,18 @@ impl StandingFrames {
 
     /// Traces what `Heap::trace_stack` finds in no frame of the
     /// interpreter's: every word marked but the entry's own arguments, every
-    /// register, and what was kept of the frames.
+    /// register, and what was kept of the frames. The words only blocks may
+    /// still read are the frames' to every trace but a marking, which leaves
+    /// them to the blocks.
     fn trace<T: crate::trace::Tracer>(&mut self, stack: &mut ActivationStack, tracer: &mut T) {
         let code_addresses = stack.code_addresses;
         let first = self.entry.registers.words();
         let arguments = usize::from(self.entry.argument_count);
         for (index, word) in self.tagged.iter().enumerate() {
             let mut left = *word;
+            if !T::LEAVES_SHARED_REGISTERS {
+                left |= self.shared.get(index).copied().unwrap_or(0);
+            }
             while left != 0 {
                 let number = index * WORDS_A_MAP_WORD + left.trailing_zeros() as usize;
                 left &= left - 1;
@@ -224,6 +252,12 @@ impl StandingFrames {
                     code_addresses.trace_stack_word(&mut bits, tracer);
                     stack.frames.set_committed_word(first + number, bits);
                 }
+            }
+        }
+        if T::LEAVES_SHARED_REGISTERS {
+            for (object, registers) in &self.sharing {
+                let object = Word::from_bits(stack.frames.committed_word(object.words()));
+                tracer.leave_shared_registers(object, registers);
             }
         }
         for (_, bits) in &mut self.registers {
@@ -248,7 +282,7 @@ impl StandingFrames {
     /// Drops each word a frame has no use for and none needs, once all have
     /// said what they need, since a callee's arguments are its sender's slots:
     /// it is written over with the word the collector's pre-pass drops a
-    /// register by. The entry's arguments are the frame's below as well, and
+    /// register by. One a block may still read is the block's. The entry's arguments are the frame's below as well, and
     /// those of the frame above that one's, whose needs the trace knows
     /// (`arguments`, `take_arguments_above`).
     fn drop_unneeded(&self, stack: &mut ActivationStack) {
@@ -258,7 +292,8 @@ impl StandingFrames {
             self.number_of(above.registers)..self.number_of(above.header)
         });
         for (index, unneeded) in self.unneeded.iter().enumerate() {
-            let mut left = unneeded & !self.tagged.get(index).copied().unwrap_or(0);
+            let bits_of = |words: &[u64]| words.get(index).copied().unwrap_or(0);
+            let mut left = unneeded & !(bits_of(&self.tagged) | bits_of(&self.shared));
             while left != 0 {
                 let number = index * WORDS_A_MAP_WORD + left.trailing_zeros() as usize;
                 left &= left - 1;
@@ -271,19 +306,25 @@ impl StandingFrames {
 
     /// Settles the arguments of the frame above, `arguments` as the walk of
     /// the interpreter's frames read them: one it needs is traced with the
-    /// words of this stretch, and one that neither it nor the frame that waits
-    /// for it needs is dropped.
+    /// words of this stretch, one that only its blocks may read joins the
+    /// stretch's own such, and one that neither it nor the frame that waits
+    /// for it has any use for is dropped.
     fn take_arguments_above(&mut self, stack: &mut ActivationStack, arguments: &CalleeArguments) {
         let mut needed = vec![true; arguments.words.len()];
         let first = arguments.words.start;
         arguments.for_each_unneeded(arguments.words.clone(), |dead| {
             needed[dead.start - first..dead.end - first].fill(false);
         });
+        for word in arguments.shared.iter().cloned().flatten() {
+            needed[word - first] = false;
+            let number = self.number_of(StackPosition::of_words(word));
+            add_words(&mut self.shared, number, &[1]);
+        }
         for (word, needed) in arguments.words.clone().zip(needed) {
             let position = StackPosition::of_words(word);
             if needed {
                 self.mark(position);
-            } else if !self.is_marked(position) {
+            } else if !self.holds(&self.tagged, position) && !self.holds(&self.shared, position) {
                 (stack.frames).set_committed_word(word, Word::DEAD_REGISTER_BITS);
             }
         }
@@ -291,16 +332,25 @@ impl StandingFrames {
 
     /// The entry's arguments as the frame below settles them: those no
     /// frame of the stretch needs are dead where that frame needs them no
-    /// more either.
+    /// more either, and those only blocks of the stretch may read are left to
+    /// them there too.
     fn arguments(&self) -> CalleeArguments {
         let first = self.entry.registers.words();
         let words = first..first + usize::from(self.entry.argument_count);
-        let dead = (0..u32::from(self.entry.argument_count))
+        let (shared, dead) = (0..u32::from(self.entry.argument_count))
             .map(|number| self.entry.registers.register(number))
-            .filter(|position| !self.is_marked(*position))
-            .map(|position| position.words()..position.words() + 1)
-            .collect();
-        CalleeArguments { words, dead }
+            .filter(|position| !self.holds(&self.tagged, *position))
+            .partition::<Vec<_>, _>(|position| self.holds(&self.shared, *position));
+        let words_of = |positions: Vec<StackPosition>| {
+            (positions.into_iter())
+                .map(|position| position.words()..position.words() + 1)
+                .collect()
+        };
+        CalleeArguments {
+            words,
+            dead: words_of(dead),
+            shared: words_of(shared),
+        }
     }
 }
 
@@ -565,7 +615,7 @@ impl Heap<'_> {
     }
 
     /// Answers `asks` of `code`, ascending, in one pass over the body each
-    /// way, those kept already apart, for `unneeded_registers` to look up.
+    /// way, those kept already apart, for `registers_answered` to look up.
     pub(crate) fn keep_registers_asked(&self, code: &Rc<CompiledCode>, asks: &[(u32, Asked)]) {
         let missing: Vec<(u32, Asked)> = asks
             .iter()
@@ -581,16 +631,15 @@ impl Heap<'_> {
     }
 
     /// The registers a frame of `code` needs no more at `program_counter`,
-    /// as `asked` asks, those of the header among them.
-    pub(crate) fn unneeded_registers<'code>(
+    /// as `asked` asks, those of the header among them, and beside them
+    /// those only blocks may still read.
+    pub(crate) fn registers_answered<'code>(
         &self,
         code: &'code Rc<CompiledCode>,
         program_counter: u32,
         asked: Asked,
-    ) -> std::cell::Ref<'code, [Range<u16>]> {
-        self.tables
-            .kept_sets
-            .registers_at(code, program_counter, asked)
+    ) -> std::cell::Ref<'code, RegisterSet> {
+        self.tables.kept_sets.set_at(code, program_counter, asked)
     }
 
     /// The recorded guard and the entered level of `frame`, one of machine

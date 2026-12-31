@@ -388,9 +388,9 @@ impl Runs {
     ///   activation or none of it, and its head lies outside or is the entry, so
     ///   that no way within the inner scope goes back to the head or enters the
     ///   loop, and a run in the loop is reached from within it alone; a compile
-    ///   with any other loop has nothing split. Past a type-case a turn that was left stands one run longer, and
-    ///   that run is entered from the type-case alone, so that this too follows
-    ///   from the run.
+    ///   with any other loop has nothing split. Past a type-case a turn that was
+    ///   left stands one run longer, and that run is entered from the type-case
+    ///   alone, so that this too follows from the run.
     /// - What the inner scope is in does not depend on the outer ones, whose
     ///   paths part no way: each way within it is there for every one that
     ///   enters it.

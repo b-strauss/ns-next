@@ -33,6 +33,9 @@ thread_local! {
     /// How many ranges of registers this thread wrote out for what blocks
     /// name (`super::named_by_blocks`), all kept until the answer is found.
     pub(crate) static NAMES_KEPT: Cell<usize> = const { Cell::new(0) };
+    /// How many bodies this thread worked out the names of for a marking
+    /// (`super::KeptSets::names_of`).
+    pub(crate) static NAMES_FOUND: Cell<usize> = const { Cell::new(0) };
     /// How many of them it went over, each time it did
     /// (`super::NamedByBlocks`).
     pub(crate) static NAMES_WALKED: Cell<u64> = const { Cell::new(0) };
@@ -1398,7 +1401,11 @@ fn answers(
         .iter()
         .map(|program_counter| (*program_counter, asked))
         .collect();
-    answer_all(code, &asks, Ended::Added, &Cell::new(false))
+    let (answers, spent) = answer_all(code, &asks, Ended::Added, &Cell::new(false));
+    (
+        answers.into_iter().map(|answer| answer.dead).collect(),
+        spent,
+    )
 }
 
 /// The registers dead before each instruction of `code`, from one ask.
@@ -1616,7 +1623,40 @@ fn holds(code: &CompiledCode) -> Result<(), String> {
         }
         dead_in_send_agrees(code, retaining)?;
     }
+    shared_agree(code)?;
     returned_agrees(code)
+}
+
+/// Holds what only blocks may still read of a frame (`Answer::shared`) to
+/// what its two forms call dead, which the walk has checked: what the frame
+/// needs no more is dead or a block's, never both.
+fn shared_agree(code: &CompiledCode) -> Result<(), String> {
+    let question = |in_send, retaining| match in_send {
+        true => Asked::InSend { retaining },
+        false => Asked::Before { retaining },
+    };
+    for in_send in [false, true] {
+        let ask = |retaining| {
+            let asks: Vec<(u32, Asked)> = (0..code.instruction_count() as u32)
+                .map(|program_counter| (program_counter, question(in_send, retaining)))
+                .collect();
+            answer_all(code, &asks, Ended::Added, &Cell::new(false)).0
+        };
+        for (index, (alone, retaining)) in ask(false).iter().zip(ask(true)).enumerate() {
+            if !alone.shared.is_empty() {
+                return Err(format!("at {index}, no block is said to read a register"));
+            }
+            let mut both = [flattened(&retaining.dead), flattened(&retaining.shared)].concat();
+            both.sort_unstable();
+            if both != flattened(&alone.dead) {
+                return Err(format!(
+                    "at {index}, {:?} are dead and {:?} a block's of {:?}",
+                    retaining.dead, retaining.shared, alone.dead
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Holds what is dead while an instruction's callee runs
@@ -1631,7 +1671,7 @@ fn dead_in_send_agrees(code: &CompiledCode, retaining: bool) -> Result<(), Strin
             .collect();
         let sets = answer_all(code, &asks, Ended::LeftOut, &Cell::new(false)).0;
         sets.iter()
-            .map(|ranges| flattened(ranges).into_iter().collect())
+            .map(|answer| flattened(&answer.dead).into_iter().collect())
             .collect::<Vec<BTreeSet<u16>>>()
     };
     let dead = ask(Asked::InSend { retaining });
@@ -2661,7 +2701,7 @@ fn a_crafted_body_s_cost_stays_within_the_bound() {
     assert_eq!(dead_sets_agree_with_forward(&long), Ok(true));
     // A body without a loop is walked once. The bound counts every question
     // of every one of its instructions, whichever are asked.
-    let flat = deep_loops(0, &vec![load(20); 7_000]);
+    let flat = deep_loops(0, &vec![load(20); 4_600]);
     assert_eq!(
         measure_needs(&flat, "flat").walked,
         flat.instruction_count() as u64
@@ -3065,13 +3105,15 @@ fn what_crafted_bodies_keep_of_their_dead_registers_is_bounded_together() {
             .map(|program_counter| (program_counter, Asked::Tainted))
             .collect();
         kept.keep_sharing(&[(code, last)]);
-        assert!(code.register_sets.ranges() > ANSWER_LIMIT / 2);
+        // Its answers have one list of the two the room counts, and every
+        // other register in it.
+        assert!(code.register_sets.ranges() > ANSWER_LIMIT / 4);
         assert!(held(&codes) <= ANSWER_LIMIT, "{} held", held(&codes));
     }
 
     let kept = KeptSets::default();
-    let codes: Vec<Rc<CompiledCode>> = (0..14)
-        .map(|_| Rc::new(dead_in_stripes(CodeKind::Method, 900)))
+    let codes: Vec<Rc<CompiledCode>> = (0..32)
+        .map(|_| Rc::new(dead_in_stripes(CodeKind::Method, 600)))
         .collect();
     let mut one = 0;
     for code in &codes {

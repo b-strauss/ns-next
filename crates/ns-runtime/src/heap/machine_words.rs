@@ -64,7 +64,7 @@ const BUILTIN_CLASSES: usize = LEAF_OPERANDS + LEAF_OPERAND_COUNT;
 pub(crate) const LEAF_OPERAND_COUNT: usize = 2;
 
 /// Where the first `LeafOperand` lies.
-const LEAF_OPERANDS: usize = 37;
+const LEAF_OPERANDS: usize = 38;
 
 /// The words of the area. Every word's index is fixed: the fieldless words
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
@@ -76,8 +76,9 @@ const LEAF_OPERANDS: usize = 37;
 /// machine entry table's bound 28, the callee closure and whether it
 /// counts 29 and 30, a future's class word and header 31 and 32, the
 /// unpointed budget 33, `FORCE_DEOPTS`'s countdown 34, a wide `String`'s header
-/// 35, a boxed `Float`'s header 36, a leaf's further operands 37 and 38, and
-/// the builtin classes 39 to 76, in `BuiltinClass::ALL`'s order; the rest are
+/// 35, a boxed `Float`'s header 36, the header of a closure that reads by
+/// reference 37, a leaf's further operands 38 and 39, and
+/// the builtin classes 40 to 77, in `BuiltinClass::ALL`'s order; the rest are
 /// free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
@@ -169,6 +170,9 @@ pub(crate) enum MachineWord {
     /// The header word of a closure of no words, as `ArrayHeader` is an
     /// `Array`'s.
     ClosureHeader,
+    /// `ClosureHeader` of a closure whose body reads registers by reference
+    /// (`Header::reads_by_reference`).
+    ReferringClosureHeader,
     /// The kernel-private `Activation` class object, the class word of a
     /// frame object `MakeClosure` reifies in machine code.
     FrameClass,
@@ -296,6 +300,7 @@ impl MachineWord {
             MachineWord::DeoptCountdown => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 20,
             MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
+            MachineWord::ReferringClosureHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 23,
             MachineWord::LeafOperand(index) => {
                 assert!(index < LEAF_OPERAND_COUNT);
                 LEAF_OPERANDS + index
@@ -310,7 +315,7 @@ impl MachineWord {
 /// classes lie last, so every word past them is free.
 pub(super) const WORD_COUNT: usize = 80;
 
-const _: () = assert!(MachineWord::FloatHeader.index() < LEAF_OPERANDS);
+const _: () = assert!(MachineWord::ReferringClosureHeader.index() < LEAF_OPERANDS);
 const _: () = assert!(BUILTIN_CLASSES + BuiltinClass::ALL.len() <= WORD_COUNT);
 
 /// The area. One per heap, created with it and never replaced; a clone
@@ -436,6 +441,7 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::CalleeKind));
         offsets.push(MachineWords::offset(MachineWord::ClosureClass));
         offsets.push(MachineWords::offset(MachineWord::ClosureHeader));
+        offsets.push(MachineWords::offset(MachineWord::ReferringClosureHeader));
         offsets.push(MachineWords::offset(MachineWord::FrameClass));
         offsets.push(MachineWords::offset(MachineWord::FrameHeader));
         offsets.push(MachineWords::offset(MachineWord::CodeTableEpoch));
@@ -451,8 +457,8 @@ mod tests {
             offsets.push(MachineWords::offset(MachineWord::LeafOperand(index)));
         }
         // The numbers `MachineWord`'s comment gives.
-        assert_eq!(LEAF_OPERANDS..BUILTIN_CLASSES, 37..39);
-        assert_eq!(BUILTIN_CLASSES + BuiltinClass::ALL.len(), 77);
+        assert_eq!(LEAF_OPERANDS..BUILTIN_CLASSES, 38..40);
+        assert_eq!(BUILTIN_CLASSES + BuiltinClass::ALL.len(), 78);
         for class in BuiltinClass::ALL {
             offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
         }
@@ -460,7 +466,7 @@ mod tests {
         offsets.dedup();
         assert_eq!(
             offsets.len(),
-            27 + 2 * IMMEDIATE_COUNT + LEAF_OPERAND_COUNT + BuiltinClass::ALL.len()
+            28 + 2 * IMMEDIATE_COUNT + LEAF_OPERAND_COUNT + BuiltinClass::ALL.len()
         );
     }
 

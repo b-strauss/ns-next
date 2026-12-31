@@ -451,8 +451,8 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
 /// frame of that copy which leaves it at a branch that never ran, below
 /// which `away` brings five more classes of keeper, so that the copy is
 /// retired and the next one sends `ifTrue:`, making the block itself.
-/// `object` is read by nothing but the block, whose frame keeps it to its
-/// end: the frame asks a weak array before it returns.
+/// `object` is read by nothing but the block, which no one holds, so that the
+/// frame, which asks a weak array before it returns, no longer has it.
 const A_BLOCK_OF_A_RETIRED_COPY: &str = indoc! {"
     class Test usingPlatform: platform = Object new (
       |
@@ -497,7 +497,7 @@ const A_BLOCK_OF_A_RETIRED_COPY: &str = indoc! {"
       public run = (
         1 to: 4000 do: [:turn | self keep: first turns: 40 in: unread whileAway: false].
         (self keep: first turns: 1000000 in: (kernel WeakArray new: 1) whileAway: true)
-          ifTrue: [self theBlockSVariableIsGone].
+          ifFalse: [self theFrameKeepsWhatNoBlockIsLeftToRead].
         ^nil.
       )
     )
@@ -583,7 +583,7 @@ fn optimized_switches_of(
 /// A frame that made a block naming its registers by reference in a copy
 /// that eliminated it, and so is marked but not reified, enters the next
 /// copy, whose own `MakeClosure` decides the mark, and is refused by none
-/// for it. The variable the block reads stays with the frame to its end.
+/// for it. The variable the block reads goes with the block, not the frame.
 // spec: vm.machine.switch-into-optimized-code
 // spec: runtime.memory.variable-lifetime
 #[test]

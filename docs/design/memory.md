@@ -901,13 +901,15 @@ check").
     `Continuation::Deliver`, a nil word): the callee has the arguments, so
     what the send alone read is dropped, and so is the destination.
   - Each in a second form, `retaining`, for a frame whose
-    `retains_registers` flag is set, which keeps what the body's blocks
-    name by reference. The form is chosen per activation, since two frames
-    at one program counter can differ in it.
+    `retains_registers` flag is set, which drops nothing the body's blocks
+    name by reference and lists it apart (`Answer::shared`; "What a block
+    names is the block's"). The form is chosen per activation, since two
+    frames at one program counter can differ in it.
   - `Tainted`, for every frame while a debugger keeps every variable
     (`Heap::keeps_every_variable`) or an evaluation runs above one of them
     (`Heap::set_evaluation_runs`), whose block reads the stopped frame by
-    reference without any body saying so: only leftovers and ended
+    reference without any body saying so, or while a block one made may be
+    held still (`Heap::note_evaluated_blocks`): only leftovers and ended
     temporaries are dropped.
 
   A callee's arguments are its sender's slots, one word for two frames, so
@@ -1001,6 +1003,59 @@ check").
   nothing is held, and a debug build refuses an instruction's read of it
   ([execution.md](execution.md), "Representation"). An image's record of a
   frame writes it as `nil`.
+
+  **What a block names is the block's.** A fallback closure, and every block of
+  the reference lowering, reads its method's variables in the frame. A variable
+  the frame reads no more must live as long as such a block and no longer
+  (`r[runtime.memory.variable-lifetime]`,
+  `r[vm.heap.shared-registers-traced-through-closures]`), which the frame cannot
+  say. So a marking takes these registers for weak words of the frame, and each
+  closure traces the ones it names (`heap/shared_registers.rs`):
+
+  - The trace of a frame leaves them out and hands their numbers to the marker
+    (`Tracer::leave_shared_registers`), from its answer's second list; so do the
+    rows of the activations with registers off the stack
+    (`trace_registers_off_the_stack`) and the maps of the frames that stand
+    (`StandingFrames::add_shared`). A returned frame's kept registers are all
+    such words.
+  - A closure whose body reaches out of itself carries a bit in its header
+    (`Header::reads_by_reference`), so that no other closure costs the marking
+    more than that test. The marker lists those it meets, and once its work list
+    is empty `keep_what_blocks_name` marks what each names of the frame it was
+    made in, by a table each body keeps (`leftovers::NamesOfBlocks`); then the
+    marking goes on, until neither finds anything. It is one pass over the
+    closures, not a fixpoint: a closure acts once, when it is marked, and waits
+    for nothing, so the order they come in changes no answer, and two blocks
+    that hold each other through such variables die together.
+  - A closure acts on one frame. A block two deep names a variable of the
+    method through the block it was made in, whose closure its frame's object
+    names, so the chain outward does the rest, and an outer block counts as
+    reachable while an inner one is.
+  - At the end every word left out whose object is unmarked becomes the dead
+    word (`drop_what_no_block_named`), before anything moves.
+
+  A marking costs the closures and the words, not their product: a frame's
+  registers left are bits, each taken once, and a body's closures over one frame
+  act once together (`RegistersLeft`; tested by counting steps,
+  `the_steps_of_a_marking_grow_with_the_blocks_and_the_registers`).
+
+  Every other trace takes them for the frame's: a scavenge cannot see that an
+  old closure is dead, and a forward or a move must rewrite what the marking
+  left. So an object only a dead block named is gone at the next full
+  collection, not at a scavenge. The memory view counts them as the frame's
+  too: with a debugger attached they are.
+
+  An expression a debugger evaluates may leave a block behind that names a
+  register which no block of the body does. No body's table says so, and the
+  analysis would drop the register as past its last read. So from an evaluation
+  that makes blocks to the first marking that meets none of them, every variable
+  is kept, as while a debugger is attached.
+
+  Rejected: that the frame keeps what its blocks name as long as it runs, which
+  is simpler but makes the answer depend on whether the activation made the
+  block, so that optimized code has to record every making it leaves out; and
+  weak registers in the scavenge as well, which would have to trace every old
+  closure to decide.
 - The side table of continuations (`Heap`'s `continuations`): each running
   activation's continuation other than `Deliver`, which its stack frame
   names by row (a frame that delivers names none), and the state it
@@ -2728,7 +2783,8 @@ frame retains -- a body nothing reaches by reference keeps no registers
 because the home of a non-local return hangs on it
 (`r[semantics.block.non-local-return]`). A surviving closure
 therefore retains its frame and, through that frame's `sender`/`home`,
-possibly a chain. That is the semantics rather than a defect, and it is what
+possibly a chain, but of a frame's variables only those it names ("What the
+collector traces"). That is the semantics rather than a defect, and it is what
 `bench_block.ns` measures.
 
 Open: [issue 374](../issues/0374-four-frame-accessors-debug-assert-only-that-frame.md),

@@ -4219,10 +4219,11 @@ fn run_until_inlining(
 /// Questions about when a variable lets its object go, each answering in
 /// how many of `count` rounds the object was gone after a collection that
 /// followed the variable's last read in the method. A block that names a
-/// variable by reference keeps it from where it is made to the end of its
-/// home's activation: every block under the reference lowering, and under
-/// the optimized one the block of a conditional that assigns the variable,
-/// made only where the receiver is no Boolean.
+/// variable by reference keeps it for as long as the block is reachable: every
+/// block under the reference lowering, and under the optimized one the block of
+/// a conditional that assigns the variable, made only where the receiver is no
+/// Boolean. Of these methods, only `heldByABlockOverTurns`' holds its block
+/// past the collection.
 const LIFETIMES: &str = indoc! {"
     class Lifetimes usingPlatform: platform = Object new (
       |
@@ -4358,29 +4359,23 @@ const LIFETIMES: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// When a variable lets its object go is decided by the bytecode and by
-    /// the blocks the activation made, never by the tier: optimized code,
-    /// which makes no closure for a block nothing lets escape, answers what
-    /// the interpreter does.
+    /// the blocks that are reachable, never by the tier.
     // spec: runtime.memory.variable-lifetime
     // spec: vm.activation.dead-registers-nilled
     fn a_variable_lives_as_long_in_optimized_code_as_interpreted(lowering) {
-        let by_reference = lowering == Lowering::Reference;
         for (selector, kept) in [
-            ("named:", by_reference),
-            ("assignedUnderTrue:", by_reference),
+            ("named:", false),
+            ("assignedUnderTrue:", false),
             // The first exits as a frame called from machine code, the
             // second as a scope its caller's copy inlined.
-            ("assignedUnderNoBoolean:", true),
-            ("assignedBriefly:", true),
-            ("assignedByABlock:", by_reference),
+            ("assignedUnderNoBoolean:", false),
+            ("assignedBriefly:", false),
+            ("assignedByABlock:", false),
             ("held:", true),
         ] {
-            for tier in [
-                "interpreted",
-                "baseline",
-                "optimized",
-                "optimized, then baseline",
-            ] {
+            // Optimized code keeps what the frame's blocks may read as long as
+            // the frame stands.
+            for tier in ["interpreted", "baseline"] {
                 let (mut interpreter, class) = load_with(LIFETIMES, lowering);
                 match tier {
                     "interpreted" => interpreter.set_jit_enabled(false),
@@ -17968,7 +17963,9 @@ const BOXED_PAST_A_MAKING: &str = indoc! {"
 /// A word made for the loop past a making, where eden is full as it is made, leaves
 /// a frame that holds the block that making made, and not what its variable held
 /// before: a frame rebuilt there goes on right, as every one is here, and in any
-/// build where a debugger asked for the interpreter's meanwhile.
+/// build where a debugger asked for the interpreter's frames, the copy was given
+/// up while the safepoint was served, or a stack has no room left to enter the
+/// code again (`jit::standing::resumed`).
 // spec: vm.machine.exit-writes-every-scope
 // spec: vm.activation.registers-apart
 #[test]

@@ -167,7 +167,8 @@ pub(in crate::heap) fn pointer_ranges_of(format: Format, block: &[u64]) -> Point
         Format::FixedPointers
         | Format::IndexablePointers
         | Format::WeakPointers
-        | Format::Ephemeron => Shape::Fields(clamped(FIELDS, length)),
+        | Format::Ephemeron
+        | Format::Registers => Shape::Fields(clamped(FIELDS, length)),
         // The registers of an activation on the stack are traced with the
         // stack; the register fields its object may have stay nil until
         // the divorce copies the registers in, so they are skipped rather
@@ -212,6 +213,24 @@ pub(in crate::heap) fn pointer_ranges_of(format: Format, block: &[u64]) -> Point
         | Format::AlignedBytes
         | Format::Forwarded
         | Format::Free => Shape::ClassWord,
+    };
+    PointerRanges::new(shape, length)
+}
+
+/// The words of `block`, a frame object or the registers of one, that a
+/// marking traces: no register, since a register that lies off the stack
+/// lives by what names it -- the activation that will go on, which traces it
+/// from the row that has it, or a block (`heap/shared_registers.rs`).
+pub(in crate::heap) fn pointer_ranges_but_registers(
+    format: Format,
+    block: &[u64],
+) -> PointerRanges {
+    let length = block.len();
+    let shape = match format {
+        Format::Frame => {
+            Shape::Fields(FIELDS.min(length)..(FIELDS + frame_field::COUNT).min(length))
+        }
+        _ => Shape::ClassWord,
     };
     PointerRanges::new(shape, length)
 }
@@ -923,6 +942,7 @@ mod tests {
         // Forwarding reads every weak word.
         assert_eq!(covered(&block(Format::WeakPointers, 2)), vec![CLASS, 2, 3]);
         assert_eq!(covered(&block(Format::Ephemeron, 3)), vec![CLASS, 2, 3, 4]);
+        assert_eq!(covered(&block(Format::Registers, 2)), vec![CLASS, 2, 3]);
         assert_eq!(covered(&block(Format::SixtyFourBit, 2)), vec![CLASS]);
         // A ByteArray's reserve and data are bytes, never handles.
         assert_eq!(
@@ -994,6 +1014,7 @@ mod tests {
             Format::ThirtyTwoBit,
             Format::WeakPointers,
             Format::Ephemeron,
+            Format::Registers,
             Format::Bytes,
             Format::AlignedBytes,
         ];

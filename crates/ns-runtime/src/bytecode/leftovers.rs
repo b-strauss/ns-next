@@ -475,12 +475,18 @@ pub(crate) struct RegisterSets {
     shares: Cell<bool>,
     /// Each question asked, ascending, and its answer.
     sets: RefCell<Vec<RegisterSet>>,
+    /// What the blocks the body makes name of its frame, once a marking
+    /// asked (`KeptSets::names_of`): no question about the body changes it.
+    names: RefCell<Option<Rc<NamesOfBlocks>>>,
 }
 
 /// One question and its answer.
-struct RegisterSet {
+pub(crate) struct RegisterSet {
     asked: (u32, Asked),
-    registers: Box<[Range<u16>]>,
+    /// `Answer::dead`.
+    pub(crate) dead: Box<[Range<u16>]>,
+    /// `Answer::shared`.
+    pub(crate) shared: Box<[Range<u16>]>,
 }
 
 impl RegisterSets {
@@ -495,12 +501,12 @@ impl RegisterSets {
     }
 
     /// What `asked` answers at `program_counter`, if a fill has kept it.
-    pub(crate) fn kept(&self, program_counter: u32, asked: Asked) -> Option<Ref<'_, [Range<u16>]>> {
+    pub(crate) fn kept(&self, program_counter: u32, asked: Asked) -> Option<Ref<'_, RegisterSet>> {
         let asked = (program_counter, asked);
         Ref::filter_map(self.sets.borrow(), |sets| {
             sets.binary_search_by_key(&asked, |set| set.asked)
                 .ok()
-                .map(|position| &*sets[position].registers)
+                .map(|position| &sets[position])
         })
         .ok()
     }
@@ -510,7 +516,7 @@ impl RegisterSets {
         self.sets
             .borrow()
             .iter()
-            .map(|set| set.registers.len() as u64)
+            .map(|set| (set.dead.len() + set.shared.len()) as u64)
             .sum()
     }
 
@@ -557,13 +563,14 @@ impl RegisterSets {
             unreachable!("internal: no limit was given")
         };
         let mut sets = self.sets.borrow_mut();
-        for (asked, registers) in asks.iter().zip(answers) {
+        for (asked, answer) in asks.iter().zip(answers) {
             if let Err(position) = sets.binary_search_by_key(asked, |set| set.asked) {
                 sets.insert(
                     position,
                     RegisterSet {
                         asked: *asked,
-                        registers: registers.into_boxed_slice(),
+                        dead: answer.dead.into_boxed_slice(),
+                        shared: answer.shared.into_boxed_slice(),
                     },
                 );
             }
@@ -600,7 +607,7 @@ impl RegisterSets {
             &self.past_the_bound,
             most,
         )
-        .map(|(answers, _)| answers)
+        .map(|(answers, _)| answers.into_iter().map(|answer| answer.dead).collect())
     }
 }
 
@@ -673,14 +680,14 @@ impl KeptSets {
     }
 
     /// How much of the room one answer of `code` takes, however its
-    /// registers lie: its ranges are disjoint and apart, at most half the
-    /// registers and one.
+    /// registers lie: the ranges of its two lists are disjoint, and so no
+    /// more than the registers.
     pub(crate) fn room_of_a_set(code: &CompiledCode) -> u64 {
         #[cfg(test)]
         if tests::MOST_SETS_KEPT.get().is_some() {
             return 1;
         }
-        u64::from(code.register_count) / 2 + 1
+        u64::from(code.register_count) + 1
     }
 
     fn room_of(code: &CompiledCode, sets: usize) -> u64 {
@@ -697,14 +704,25 @@ impl KeptSets {
             ) > KeptSets::shared_room()
     }
 
-    /// The registers of `code` that `asked` answers at `program_counter`,
-    /// kept from the first time on.
+    /// The registers of `code` that `asked` says nothing needs at
+    /// `program_counter`, kept from the first time on.
     pub(crate) fn registers_at<'code>(
         &self,
         code: &'code Rc<CompiledCode>,
         program_counter: u32,
         asked: Asked,
     ) -> Ref<'code, [Range<u16>]> {
+        Ref::map(self.set_at(code, program_counter, asked), |set| &*set.dead)
+    }
+
+    /// What `asked` answers of `code` at `program_counter`, kept from the
+    /// first time on.
+    pub(crate) fn set_at<'code>(
+        &self,
+        code: &'code Rc<CompiledCode>,
+        program_counter: u32,
+        asked: Asked,
+    ) -> Ref<'code, RegisterSet> {
         if let Some(kept) = code.kept_registers_at(program_counter, asked) {
             return kept;
         }
@@ -765,6 +783,24 @@ impl KeptSets {
             self.taken.set(self.taken.get() + more);
             self.lists(code);
         }
+    }
+
+    /// What the blocks `code` makes name of its frame by reference: kept by
+    /// the body where what is held for good leaves room for it, found afresh
+    /// by each marking otherwise, once (`heap::shared_registers`).
+    pub(crate) fn names_of(&self, code: &Rc<CompiledCode>) -> Rc<NamesOfBlocks> {
+        if let Some(names) = &*code.register_sets.names.borrow() {
+            return Rc::clone(names);
+        }
+        #[cfg(test)]
+        tests::NAMES_FOUND.set(tests::NAMES_FOUND.get() + 1);
+        let names = Rc::new(names_of_blocks(code));
+        let held = self.for_good.get().saturating_add(names.room());
+        if held <= ANSWER_LIMIT {
+            self.for_good.set(held);
+            *code.register_sets.names.borrow_mut() = Some(Rc::clone(&names));
+        }
+        names
     }
 
     /// Has `code` keep `forms`, found under `keeps_every_variable`, for the
@@ -836,9 +872,22 @@ impl std::fmt::Debug for RegisterSets {
     }
 }
 
+/// One question's registers, each list ascending and disjoint, and none in
+/// both.
+#[derive(Clone, Default)]
+pub(crate) struct Answer {
+    /// Those nothing needs.
+    pub(crate) dead: Vec<Range<u16>>,
+    /// Of a frame that made a block naming its registers by reference
+    /// (`retaining`), those it needs no more itself, a block of its body
+    /// names, and no leftover lies in: they live as long as a block that names
+    /// them (`heap/shared_registers.rs`). None for any other question.
+    pub(crate) shared: Vec<Range<u16>>,
+}
+
 /// What `answer_all` answers: each question's registers, and what the
 /// backward pass spent, `None` where it did not run.
-type Answers = (Vec<Vec<Range<u16>>>, Option<Spent>);
+type Answers = (Vec<Answer>, Option<Spent>);
 
 /// How many ranges a call of `answer_all` may read off the forward pass and
 /// how many its answers may hold.
@@ -868,8 +917,9 @@ impl MostRanges {
 /// `retaining` (`Asked`) is the form for an activation whose
 /// `retains_registers` flag is set: it made a block that names registers of
 /// its frame by reference, and the block may read them at any later time,
-/// so every register such a block of the body names stays needed
-/// throughout.
+/// so no register such a block of the body names is dead for good. Those the
+/// frame itself needs no more are told apart (`Answer::shared`), since they
+/// live no longer than such a block does.
 ///
 /// Kept in both forms, stated here once, because something other than the
 /// body's instructions reads them:
@@ -953,7 +1003,7 @@ pub(crate) fn answer_all(
         .iter()
         .zip(unneeded)
         .map(|((program_counter, asked), unneeded)| {
-            let dead = unneeded.unwrap_or_default();
+            let Answer { dead, shared } = unneeded.unwrap_or_default();
             // A kept register among them too: one that holds a leftover
             // holds nothing it could be kept for. An argument never holds
             // one, but a crafted body may count one as scratch.
@@ -979,9 +1029,13 @@ pub(crate) fn answer_all(
                 .iter()
                 .map(|range| range.start.max(first_named)..range.end.min(code.register_count))
                 .filter(|range| range.start < range.end);
+            let shared = ranges_beside(&shared, left.clone());
             join_into(&mut answer, &dead, left);
-            held += answer.len() as u64;
-            (held <= most.held).then(|| answer.clone())
+            held += (answer.len() + shared.len()) as u64;
+            (held <= most.held).then(|| Answer {
+                dead: answer.clone(),
+                shared,
+            })
         })
         .collect::<Option<_>>()?;
     Some((answers, spent))
@@ -1040,7 +1094,7 @@ fn answers_past_the_limit(
 /// What the backward pass found: for each question, the registers nothing
 /// needs, `None` where no path leads, and what it spent.
 struct Needs {
-    unneeded: Vec<Option<Vec<Range<u16>>>>,
+    unneeded: Vec<Option<Answer>>,
     spent: Spent,
 }
 
@@ -1052,8 +1106,9 @@ struct Needs {
 const NEEDS_WORK_LIMIT: u64 = 1 << 26;
 
 /// How many questions of an instruction the backward pass answers at most:
-/// before it and in its send, each in both forms (`Asked`).
-const ANSWERS_AN_INSTRUCTION: u64 = 4;
+/// before it and in its send, each in both forms, the second of which is
+/// two sets (`Answer`).
+const ANSWERS_AN_INSTRUCTION: u64 = 6;
 
 /// The registers a body may do without where nothing reads them, as one
 /// bitset, so that an answer takes one operation over it however many
@@ -1157,6 +1212,11 @@ fn needs(
     // What a frame can do without where nothing reads it, without blocks
     // that read it by reference and with them, each found once.
     let droppable = [false, true].map(|retaining| droppable(code, named, retaining));
+    // And of a frame with one, what its blocks name.
+    let mut named_ones = droppable[0].clone();
+    for (word, unnamed) in named_ones.iter_mut().zip(&droppable[1]) {
+        *word &= !unnamed;
+    }
     let mut unneeded_here = droppable[0].clone();
     let count = instructions.len();
     let mut walk = NeedsWalk {
@@ -1177,9 +1237,14 @@ fn needs(
         .then(|| walk.pass.allocate());
     let mut by_end: Vec<Region> = regions;
     by_end.sort_unstable_by_key(|region| region.end);
-    let mut unneeded: Vec<Option<Vec<Range<u16>>>> = asks
+    let mut unneeded: Vec<Option<Answer>> = asks
         .iter()
-        .map(|(_, asked)| (*asked == Asked::Returned).then(|| ranges(&droppable[1])))
+        .map(|(_, asked)| {
+            (*asked == Asked::Returned).then(|| Answer {
+                dead: ranges(&droppable[1]),
+                shared: Vec::new(),
+            })
+        })
         .collect();
     let mut unanswered = asks.partition_point(|(asked, _)| (*asked as usize) < count);
     for index in (0..count).rev() {
@@ -1203,15 +1268,22 @@ fn needs(
                 }
             };
             if reached {
-                // Reading the ranges off goes over the words once more.
-                let operations = without(
-                    &mut unneeded_here,
-                    &droppable[usize::from(retaining)],
-                    needed,
-                ) + unneeded_here.len() as u64;
-                unneeded[unanswered] = Some(ranges(&unneeded_here));
-                let spent = &mut walk.pass.spent;
-                spent.most_answer_operations = spent.most_answer_operations.max(operations);
+                let mut without_needed = |among: &[u64]| {
+                    // Reading the ranges off goes over the words once more.
+                    let operations =
+                        without(&mut unneeded_here, among, needed) + unneeded_here.len() as u64;
+                    let spent = &mut walk.pass.spent;
+                    spent.most_answer_operations = spent.most_answer_operations.max(operations);
+                    ranges(&unneeded_here)
+                };
+                unneeded[unanswered] = Some(Answer {
+                    dead: without_needed(&droppable[usize::from(retaining)]),
+                    shared: if retaining {
+                        without_needed(&named_ones)
+                    } else {
+                        Vec::new()
+                    },
+                });
             }
         }
         if let Some(bits) = walk.in_send.take() {
@@ -1261,6 +1333,36 @@ pub(crate) fn ranges_without(ranges: &[Range<u16>], kept: &[u16]) -> Vec<Range<u
     left
 }
 
+/// The registers of `ranges` in none of `others`, both ascending and
+/// disjoint.
+pub(crate) fn ranges_beside(
+    ranges: &[Range<u16>],
+    others: impl IntoIterator<Item = Range<u16>>,
+) -> Vec<Range<u16>> {
+    let mut left = Vec::with_capacity(ranges.len());
+    let mut others = others.into_iter().peekable();
+    for range in ranges {
+        let mut start = range.start;
+        while let Some(other) = others.peek()
+            && other.start < range.end
+        {
+            if start < other.start {
+                left.push(start..other.start);
+            }
+            start = start.max(other.end);
+            // One that reaches past the range may meet the next.
+            if other.end > range.end {
+                break;
+            }
+            others.next();
+        }
+        if start < range.end {
+            left.push(start..range.end);
+        }
+    }
+    left
+}
+
 /// The first register past the header's numbers.
 fn first_named(code: &CompiledCode) -> u16 {
     code.argument_count.saturating_add(HEADER_REGISTERS)
@@ -1292,6 +1394,67 @@ impl NamedByBlocks {
     }
 }
 
+/// What each block a body makes names of the body's frame by reference,
+/// itself or through a block inside it, by the block's address, which the
+/// body keeps: what a closure of the block keeps of the frame it was made in
+/// (`heap/shared_registers.rs`).
+pub(crate) struct NamesOfBlocks {
+    named: HashMap<usize, Rc<[Range<u16>]>>,
+    /// What a block is taken to name that the body does not make: every
+    /// register, so that none is dropped a closure may read.
+    unknown: Rc<[Range<u16>]>,
+}
+
+impl NamesOfBlocks {
+    /// What `block` names, sorted disjoint ranges.
+    pub(crate) fn named_by(&self, block: &Rc<CompiledCode>) -> &[Range<u16>] {
+        self.named
+            .get(&Rc::as_ptr(block).addr())
+            .map_or(&self.unknown[..], |named| named)
+    }
+
+    /// How much of `KeptSets`' room they take, in ranges.
+    fn room(&self) -> u64 {
+        self.named
+            .values()
+            .map(|named| named.len() as u64 + 1)
+            .sum()
+    }
+}
+
+fn names_of_blocks(code: &CompiledCode) -> NamesOfBlocks {
+    let mut names = NamesOfBlocks {
+        named: HashMap::new(),
+        unknown: kept(std::iter::once(0..code.register_count)),
+    };
+    let mut blocks = BlockNames::of_frame(code);
+    for made in code.body().created_blocks() {
+        if made.code.outer_reach > 0 {
+            // The block of a fallback closure's body reads no register of its
+            // frame, but of the frame it stands in for.
+            let named = if code.stands_in() {
+                Rc::default()
+            } else {
+                blocks.made(made.code)
+            };
+            names.named.insert(Rc::as_ptr(made.code).addr(), named);
+        }
+    }
+    names
+}
+
+/// `registers`, ascending, as ranges.
+fn ranges_of(registers: &[u16]) -> Vec<Range<u16>> {
+    let mut joined: Vec<Range<u16>> = Vec::new();
+    for register in registers.iter().copied() {
+        match joined.last_mut() {
+            Some(last) if last.end == register => last.end = register + 1,
+            _ => joined.push(register..register + 1),
+        }
+    }
+    joined
+}
+
 /// Finds them. None names a register of a fallback closure's body, whose
 /// frame no step outward counts (`CompiledCode::stands_in`).
 fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedByBlocks {
@@ -1299,17 +1462,7 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
     if code.stands_in() {
         return found;
     }
-    let mut blocks = BlockNames {
-        frame: code,
-        found: HashMap::new(),
-        made: HashMap::new(),
-        every_named: kept(std::iter::once(
-            0..code.local_count.min(code.register_count),
-        )),
-        instructions_left: INSTRUCTION_LIMIT as usize,
-        registers_left: JOINED_LIMIT,
-        made_left: MADE_LIMIT,
-    };
+    let mut blocks = BlockNames::of_frame(code);
     for (index, instruction) in (0u32..).zip(instructions) {
         let Instruction::MakeClosure { code: block, .. } = instruction else {
             continue;
@@ -1414,7 +1567,21 @@ struct OpenBlock {
     inside: Vec<(Rc<CompiledCode>, u32)>,
 }
 
-impl BlockNames<'_> {
+impl<'code> BlockNames<'code> {
+    fn of_frame(code: &'code CompiledCode) -> BlockNames<'code> {
+        BlockNames {
+            frame: code,
+            found: HashMap::new(),
+            made: HashMap::new(),
+            every_named: kept(std::iter::once(
+                0..code.local_count.min(code.register_count),
+            )),
+            instructions_left: INSTRUCTION_LIMIT as usize,
+            registers_left: JOINED_LIMIT,
+            made_left: MADE_LIMIT,
+        }
+    }
+
     /// What `block` names for one `MakeClosure` of the analysed body, which
     /// pays for all of it however often the block was made before: whatever
     /// goes over the makers goes over these ranges once for each.
@@ -1424,14 +1591,7 @@ impl BlockNames<'_> {
             let Some(registers) = self.named_by(block) else {
                 return Rc::clone(&self.every_named);
             };
-            let mut joined: Vec<Range<u16>> = Vec::new();
-            for register in registers.iter().copied() {
-                match joined.last_mut() {
-                    Some(last) if last.end == register => last.end = register + 1,
-                    _ => joined.push(register..register + 1),
-                }
-            }
-            self.made.insert(address, kept(joined));
+            self.made.insert(address, kept(ranges_of(&registers)));
         }
         let ranges = &self.made[&address];
         match self.made_left.checked_sub(ranges.len() as u64) {

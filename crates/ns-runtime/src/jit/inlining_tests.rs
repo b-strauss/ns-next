@@ -5758,7 +5758,7 @@ mod polls {
             let held = interpreter.enter(|mutator| mutator.jit.after_poll_exit.is_none());
             assert!(held, "a poll's exit came");
             let folded = after.optimized_switches_folding - before.optimized_switches_folding;
-            assert_eq!(answer, i64::from(!retained), "{folded} folded");
+            assert_eq!(answer, 1, "no block is left that reads it, {folded} folded");
             assert_eq!(folded > 0, !retained, "{folded} folded");
         }
     }

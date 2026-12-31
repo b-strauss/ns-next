@@ -320,6 +320,36 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
 [`semantics.object`](language/semantics.md#r-semantics.object)
 
+r[vm.heap.shared-registers-traced-through-closures]
+A register of a frame that the frame needs no more
+([`vm.activation.dead-registers-nilled`](#r-vm.activation.dead-registers-nilled))
+and a block of its body names by reference is the blocks', wherever it lies: on
+the stack, in a register array of a suspended activation or of one with its
+registers apart, or in what a returned one kept, whose every register is. A
+marking takes no such register from the frame. It takes it from each closure it
+marks that was made in the frame and whose body, or a block inside that body,
+names it, whichever of frame and closure it meets first; a closure marked keeps
+its frame's object, and that one the closure the frame runs, which names what
+its own blocks name of the frames further out. A closure whose body the frame's
+body does not make names every register of it. What no marked closure named
+holds the word of a dropped register once the marking is over, unless it names
+an object that is alive all the same.
+
+Only a marking decides, and so only a full collection lets such a register's
+object go. A scavenge cannot tell whether an old closure is still reachable: it,
+every forward and every move take all these registers for the frame's, and
+rewrite them. While every variable is kept for a debugger, while an expression
+is evaluated, and from an evaluation that makes a block to the first marking
+that finds no such block, the frame keeps them, since such a block names
+registers that no block of the frame's body does. An image's writer decides as a
+marking does.
+
+Protects:
+[`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
+[`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
+[`bytecode.instruction.load-outer-local`](bytecode.md#r-bytecode.instruction.load-outer-local)
+
 r[vm.heap.non-pointer-words-untraced]
 The collector never reads as a handle a word that is not one: an
 arbitrary-size integer's digits, a boxed float's bits, a string's code
@@ -1066,12 +1096,15 @@ needed no more; wherever else a frame stands it is asked before the
 instruction it stands at, which it may run again. A callee's arguments are
 its sender's slots, so such a word is dead only where neither needs it.
 
+A register the frame needs no more that a block of its body names by reference
+is not overwritten where the activation is marked to retain its registers: it is
+the blocks'
+([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)).
+
 Needed although no instruction reads them are the receiver and the header,
 what the unwinder, the handler search and `retry` read of an activation with
 an unwind marker, the factory's arguments until its instance is initialized,
-what an overrun of the depth limit's reserve reads, the registers the blocks
-an activation made name in it by reference, once it is marked to retain
-them, and the values an eliminated block copied while its frame waits at a
+what an overrun of the depth limit's reserve reads, and the values an eliminated block copied while its frame waits at a
 poll. The analysis is answered only for a body that passed the body check,
 since an answer for a malformed one would drop live registers; past its
 bounds, from the moment a debugger is attached to the end of the run in which
@@ -1285,8 +1318,10 @@ r[vm.activation.divorce-on-pop]
 Popping a reified activation divorces its frame object: the object takes
 the activation's last stored program counter, becomes uncontinuable,
 loses its sender, and keeps, only when the frame asked to retain its
-registers, those the blocks of its body name by reference, every other
-register dropped; while a debugger keeps every variable it keeps all below
+registers, those the blocks of its body name by reference, which are the blocks'
+from then on
+([`vm.heap.shared-registers-traced-through-closures`](#r-vm.heap.shared-registers-traced-through-closures)),
+every other register dropped; while a debugger keeps every variable it keeps all below
 the body's named locals but an inlined block's. They are kept in the frame
 object's own fields where it was made with them, and otherwise in a register
 array made at the pop, which collects nothing; registers that lay apart are
@@ -1304,7 +1339,9 @@ reference declares its depth, in the instruction and in its eight-byte
 form alike, and a frame keeps its registers past its return exactly when
 a block it created may still reach them by reference -- a block of the
 reference lowering or a fallback closure -- its reach folded one level
-less through each nesting so the whole chain is marked. A fallback
+less through each nesting so the whole chain is marked. The closure's header
+says that its body reaches so, whatever tier made it, so that a marking asks no
+other closure what it names. A fallback
 closure's body is no level: its frame is no step on the way out, a block's
 reach passes through it whole, and making a block never marks it. The body
 of an expression a debugger evaluates is one, and past it every frame a
@@ -1339,7 +1376,8 @@ Suspending reifies every frame at or above the floor, writes the registers
 one of them has apart back into the frame, and, from the top
 down, copies every register into a register array -- a sender's only below
 the header of the callee on its slots, none the frame needs no more, as the
-collector's pre-pass decides it -- writes its program counter and sender into
+collector's pre-pass decides it, those left to its blocks noted in the row --
+writes its program counter and sender into
 its frame object and
 moves the rest of its header into a side-table row, which names the array; a
 register array holds
@@ -4465,7 +4503,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 |---|---|---|---|
 | MOVE_OBJECTS | stress | At the safepoints its schedule picks, shifts every object of the space by a varied offset and advances the move epoch, so a handle or stored word not rewritten names the old place and a debug build's epoch check refuses it where it is next used. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.non-pointer-words-untraced`, `vm.heap.remembered-set-exact`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.every-mover-realigns`, `vm.heap.bump-limit-within-committed`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.host-holds-only-roots`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.activation.frame-words-tagged`, `vm.activation.marriage`, `vm.compiler.code-holds-no-handle`, `vm.dispatch.caches-hold-no-handle`, `vm.machine.registers-held-between-frame-nodes`, `vm.machine.class-words-rewritten`, `vm.machine.code-holds-no-handle`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
 | CLEAR_CACHES | stress | Vacates every inline cache, cell and verified slot-level pair at every safepoint, so every send fills afresh and a fill, transition or hit that departs from the lookup's answer changes an outcome the suite pins. | `vm.activation.unwind-marker-from-code`, `vm.dispatch.cache-records-lookup`, `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.guard-names-dependency`, `vm.dispatch.privacy-decided-once-per-site`, `vm.dispatch.slot-guard-checked`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter` |
-| COLLECT_HEAP | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
+| COLLECT_HEAP | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced`, `vm.heap.shared-registers-traced-through-closures` |
 | COLLECT_NURSERY | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
 | WIDEN_INSTRUCTIONS | stress | Builds every instruction in its wide form, so the whole suite runs the wide arm, the four wide send forms and the reach derived for them. | `vm.activation.outer-reach` |
 | SUSPEND_FRAMES | stress | Suspends every activation of the run at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
@@ -4483,7 +4521,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | INTERPRET_CALLEES | stress | Implies OPTIMIZE_EARLY; every method, block, factory, initializer and future's computation that optimized code calls runs in the interpreter, even one with machine code, so every caller in optimized code stands below an interpreted callee and is returned into. | `vm.machine.interpreted-callee`, `vm.machine.standing-frames`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.observers-after-exit`, `vm.machine.depth-count-agrees` |
 | VERIFY_CACHES | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
 | moving-code | stress | Objects, code and optimized copies moved and given up under one another: compactions move the code of frames whose copies are given up at the same safepoint or stand given up already, so an address a compaction or a leaving frame keeps in a second place is used stale. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.standing-frames`, `vm.machine.leaving-frames` |
-| dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
+| dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word, a block's of a frame object's register included, aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared`, `vm.heap.shared-registers-traced-through-closures` |
 | leftover check of both lowerings | debug | Both lowerings assert on every body they emit that no instruction reads a register the leftover analysis taints and that every register above a send's slots is dead. | `vm.activation.dead-registers-nilled`, `vm.compiler.argument-slots-top-live-registers`, `vm.compiler.register-effects-declared` |
 | activation generation | debug | An activation handle and a register base carry the generation of the frame they were minted for, in its flags word; every access checks it, and checks the index against the top, the frame's window and its header. | `vm.handle.space-relative`, `vm.handle.activation-never-stored`, `vm.activation.register-in-window`, `vm.activation.unwind-target-is-frame` |
 | origin guard and move epoch | debug | Every handle carries the heap that minted it and the move epoch it was minted in; storing, comparing or reading one of another heap or an older epoch aborts. | `vm.heap.collection-only-at-safepoint`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.space-relative`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.handle.debugger-holds-no-bare-handle` |

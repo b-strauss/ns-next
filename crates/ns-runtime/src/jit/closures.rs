@@ -152,6 +152,10 @@ pub(super) struct MadeClosure<'block> {
     /// Whether the frame keeps its registers for the block
     /// (`CompiledCode::retains_for`).
     pub(super) retains: bool,
+    /// Whether its closure says that it names registers by reference
+    /// (`CompiledCode::reads_by_reference`), which one made in a fallback
+    /// closure's body may though that body keeps none.
+    pub(super) reads_by_reference: bool,
     /// The registers it copies.
     pub(super) copied: &'block [u16],
     /// Whether the block's body stands in for its maker
@@ -190,6 +194,7 @@ pub(super) fn make_closure(
 ) -> Lowering {
     let MadeClosure {
         retains,
+        reads_by_reference,
         copied,
         stands_in,
     } = block;
@@ -210,7 +215,19 @@ pub(super) fn make_closure(
     if retains {
         retain_registers(body, &registers);
     }
-    allocate_closure(body, site, destination, &copied, stands_in, &registers);
+    let header = if reads_by_reference {
+        MachineWord::ReferringClosureHeader
+    } else {
+        MachineWord::ClosureHeader
+    };
+    allocate_closure(
+        body,
+        (site, header),
+        destination,
+        &copied,
+        stands_in,
+        &registers,
+    );
     Lowering::Template
 }
 
@@ -673,11 +690,11 @@ fn retain_registers(body: &mut BodyAssembler, registers: &ClosureRegisters) {
     assembler.store(Width::Word64, flags, registers.value);
 }
 
-/// The closure, as `Heap::allocate_closure_from_registers` makes it, its
-/// word into `destination`.
+/// The closure, as `Heap::allocate_closure_from_registers` makes it with the
+/// header `closure_header` has, its word into `destination`.
 fn allocate_closure(
     body: &mut BodyAssembler,
-    site: usize,
+    (site, closure_header): (usize, MachineWord),
     destination: Operand,
     copied: &[Operand],
     stands_in: bool,
@@ -709,7 +726,7 @@ fn allocate_closure(
         macro_assembler.assembler().label(),
     );
     macro_assembler.load_header_and_class(
-        (header, MachineWord::ClosureHeader),
+        (header, closure_header),
         (class_word, MachineWord::ClosureClass),
         word_count,
     );

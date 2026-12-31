@@ -7,6 +7,7 @@ use std::rc::Rc;
 use crate::bytecode::{
     BodyLimit, CallSite, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal, Unbuilt,
 };
+use crate::heap::shared_registers::RegistersLeft;
 use crate::heap::{Heap, MixinId, ObjectShape};
 use crate::interpreter::future;
 use crate::interpreter::shipped_world::{ShippedEntry, ShippedWorld};
@@ -1013,6 +1014,15 @@ pub struct GraphTable<'gc> {
     /// The ephemerons whose key the walk never reached, by identity key:
     /// written with every field `nil`, as a collection would leave them.
     mourned: HashSet<usize>,
+    /// The closures met that read registers by reference, whose names are not
+    /// yet followed.
+    referring_closures: Vec<ObjectReference<'gc>>,
+    left: RegistersLeft,
+    /// The registers of each frame, by its object's identity key, that a
+    /// closure of the graph names: a frame's others are written `nil` where
+    /// they hold an object, as a collection would leave them
+    /// (`heap/shared_registers.rs`).
+    named_registers: HashMap<usize, HashSet<u16>>,
 }
 
 /// What the graph walk resolves an object against before it enters it: the
@@ -1066,6 +1076,9 @@ impl<'gc> GraphTable<'gc> {
             used: UsedNames::new(),
             pending_ephemerons: Vec::new(),
             mourned: HashSet::new(),
+            referring_closures: Vec::new(),
+            left: RegistersLeft::default(),
+            named_registers: HashMap::new(),
         };
         let mut stack: Vec<Value<'gc>> = module_roots
             .iter()
@@ -1098,8 +1111,26 @@ impl<'gc> GraphTable<'gc> {
     }
 
     fn drain(&mut self, heap: &Heap<'gc>, named: &Named<'_, 'gc>, stack: &mut Vec<Value<'gc>>) {
-        while let Some(value) = stack.pop() {
-            self.visit_value(heap, value, named, stack);
+        loop {
+            while let Some(value) = stack.pop() {
+                self.visit_value(heap, value, named, stack);
+            }
+            // A frame's registers are what the blocks of the graph name of
+            // them, each closure's in the order the walk met it.
+            if self.referring_closures.is_empty() {
+                return;
+            }
+            for closure in std::mem::take(&mut self.referring_closures) {
+                heap.take_what_a_block_names(closure, &mut self.left, |frame, register| {
+                    let key = heap.object_identity_key(heap.frame_object(frame));
+                    self.named_registers
+                        .entry(key)
+                        .or_default()
+                        .insert(register);
+                    stack.push(heap.returned_register(frame, register));
+                });
+            }
+            stack.reverse();
         }
     }
 
@@ -1200,6 +1231,9 @@ impl<'gc> GraphTable<'gc> {
                     // (`Heap::closure_home`), so it is never a reference of
                     // its own.
                     stack.extend(heap.closure_copied_values(object).unwrap_or_default());
+                    if (heap.closure_code(object)).is_some_and(|code| code.reads_by_reference()) {
+                        self.referring_closures.push(object);
+                    }
                 }
                 ObjectShape::Class => match heap.class_this_class(object) {
                     // A metaclass record writes one reference, its class:
@@ -1290,6 +1324,25 @@ impl<'gc> GraphTable<'gc> {
         }
     }
 
+    /// What register `field` of `frame`'s record, holding `value`, is written
+    /// as: `value` where a closure of the graph names it, or where it is no
+    /// object, else `nil`, which nothing reads.
+    fn held_register(
+        &self,
+        heap: &Heap<'gc>,
+        frame: FrameReference<'gc>,
+        (field, value): (usize, Value<'gc>),
+    ) -> Value<'gc> {
+        if value.as_object().is_none() {
+            return value;
+        }
+        let key = heap.object_identity_key(heap.frame_object(frame));
+        let is_named = self.named_registers.get(&key).is_some_and(|registers| {
+            registers.contains(&heap.frame_register_of_field(frame, field))
+        });
+        if is_named { value } else { Value::nil() }
+    }
+
     pub fn object_id(&self, heap: &Heap<'gc>, object: ObjectReference<'gc>) -> u32 {
         *self
             .object_ids
@@ -1319,9 +1372,8 @@ fn written_by_value<'gc>(heap: &Heap<'gc>, object: ObjectReference<'gc>) -> bool
 
 /// A frame's graph references, in the order its record writes them: the
 /// object or class its kind names, the receiver, the sender's and the home's
-/// frame objects, the current class, then the registers (`encode_frame`).
-/// The walk gives each one an id in that order, so the table's order is
-/// the one a record reads in.
+/// frame objects, then the current class (`encode_frame`). Its registers are
+/// the blocks' that name them (`GraphTable::drain`).
 fn frame_references<'gc>(
     heap: &Heap<'gc>,
     frame: FrameReference<'gc>,
@@ -1349,7 +1401,6 @@ fn frame_references<'gc>(
         .chain(std::iter::once(snapshot.receiver))
         .chain(frame_objects)
         .chain(snapshot.current_class.map(Value::object))
-        .chain(snapshot.arguments.into_iter().chain(snapshot.temporaries))
 }
 
 /// Everything the graph encoder resolves a reference against: the object
@@ -2075,7 +2126,9 @@ fn encode_mixin_record<'gc>(
 /// kind comes first and the register count is written, so that the
 /// decoder's first pass sizes the record from its own bytes. Every register
 /// of the frame's body but the header's numbers is written, wherever the
-/// heap has it, `nil` where the activation kept none (`Heap::frame_record`):
+/// heap has it, `nil` where the activation kept none (`Heap::frame_record`)
+/// and where it names an object no written closure keeps
+/// (`GraphTable::held_register`):
 /// a frame record's count is its size, like any other record's.
 fn encode_frame<'gc>(
     writer: &mut Writer,
@@ -2144,6 +2197,8 @@ fn encode_frame<'gc>(
         .arguments
         .into_iter()
         .chain(snapshot.temporaries)
+        .enumerate()
+        .map(|register| context.table.held_register(context.heap, frame, register))
         .collect();
     encode_values(writer, &registers, NamePosition::FrameRegister, context)
 }

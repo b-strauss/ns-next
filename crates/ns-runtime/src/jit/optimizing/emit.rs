@@ -1910,6 +1910,7 @@ impl Emitter<'_> {
                 destination,
                 copied,
                 retains,
+                reads_by_reference,
                 stands_in,
                 ..
             } => {
@@ -1922,6 +1923,7 @@ impl Emitter<'_> {
                     *destination,
                     closures::MadeClosure {
                         retains: *retains,
+                        reads_by_reference: *reads_by_reference,
                         copied,
                         stands_in: *stands_in,
                     },

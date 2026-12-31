@@ -600,6 +600,9 @@ pub(crate) fn begin_in<'gc>(
     // the evaluation's own, counts among what it made; the stopped frame's
     // object, reified above, is the program's.
     let marks = checked.then(|| mutator.heap.allocation_marks());
+    if code.body().created_blocks().next().is_some() {
+        mutator.heap.note_evaluated_blocks();
+    }
     let closure = mutator.new_closure(NewClosure {
         code,
         captured_frame,

@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::bytecode::leftovers::Asked;
+use crate::bytecode::leftovers::{Asked, RegisterSet};
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
@@ -340,10 +340,17 @@ struct FrameMap {
     /// may have: maps in `Description::words`.
     needed: Range<usize>,
     unneeded: Range<usize>,
+    /// Those only blocks may still read, with the registers' numbers, of a
+    /// frame that made one; for baseline code alone.
+    shared: Option<SharedRegisters>,
     /// The words it needs where it says so itself: a range of
     /// `Description::noted`.
     noted: Range<usize>,
 }
+
+/// Registers of a frame as a map in `Description::words` and by their
+/// numbers.
+type SharedRegisters = (Range<usize>, Rc<[Range<u16>]>);
 
 /// A frame of the stretch.
 #[derive(Clone, Copy)]
@@ -454,6 +461,7 @@ impl FrameMap {
             addresses_own_slots: false,
             needed: 0..0,
             unneeded: 0..0,
+            shared: None,
             noted: 0..0,
         }
     }
@@ -571,8 +579,8 @@ impl Description {
                     Awaits::Value => Asked::InSend { retaining },
                     Awaits::Nothing | Awaits::RefusedCallee => Asked::Before { retaining },
                 };
-                if let Some(dead) = code.kept_registers_at(map.program_counter, asked) {
-                    fill_registers(&mut self.words, map, body, &code, &dead);
+                if let Some(answered) = code.kept_registers_at(map.program_counter, asked) {
+                    fill_registers(&mut self.words, map, body, &code, &answered);
                 } else {
                     asking.push((map.body, map.program_counter, asked, index));
                 }
@@ -646,11 +654,12 @@ impl Description {
                     .collect();
                 mutator.heap.keep_registers_asked(&code, &asks);
                 for (alike, (program_counter, asked)) in at_once.iter().zip(asks) {
-                    let dead = mutator
+                    let answered = mutator
                         .heap
-                        .unneeded_registers(&code, program_counter, asked);
+                        .registers_answered(&code, program_counter, asked);
                     for (_, _, _, index) in *alike {
-                        fill_registers(&mut self.words, &mut self.maps[*index], body, &code, &dead);
+                        let map = &mut self.maps[*index];
+                        fill_registers(&mut self.words, map, body, &code, &answered);
                     }
                 }
             }
@@ -689,7 +698,9 @@ impl Description {
             }
             if !apart.is_empty() && apart.contains(&FromOutermost::from(*registers)) {
                 let noted = self.noted[map.noted.clone()].iter();
+                let shared = map.shared.iter().map(|(words, _)| words.clone());
                 let ranges = [map.needed.clone(), map.unneeded.clone()].into_iter();
+                let ranges = ranges.chain(shared);
                 for words in ranges.chain(noted.map(|(_, words)| words.clone())) {
                     standing.add_unneeded(*registers, &self.words[words]);
                 }
@@ -697,6 +708,12 @@ impl Description {
             }
             standing.mark_words(*registers, &self.words[map.needed.clone()]);
             standing.add_unneeded(*registers, &self.words[map.unneeded.clone()]);
+            if let Some((words, numbers)) = &map.shared {
+                let words = &self.words[words.clone()];
+                let object =
+                    registers.register(u32::from(Heap::reified_register(map.argument_count)));
+                standing.add_shared(*registers, (words, numbers), object);
+            }
             for (noted, words) in &self.noted[map.noted.clone()] {
                 if holds(mutator, *registers, map, *noted) {
                     standing.mark_words(*registers, &self.words[words.clone()]);
@@ -753,13 +770,13 @@ fn holds(
 /// `code`: with the words of its header that a frame goes on reading -- the
 /// receiver, the current class, the closure a block runs for, and the object
 /// of a frame that may have one -- and each register before its callee's
-/// words, needed but for the `dead` ones.
+/// words, needed but for those `answered`.
 fn fill_registers(
     words: &mut Vec<u64>,
     map: &mut FrameMap,
     body: &super::InstalledBody,
     code: &CompiledCode,
-    dead: &[Range<u16>],
+    answered: &RegisterSet,
 ) {
     let count = body.argument_count;
     let arguments = u32::from(count);
@@ -784,7 +801,7 @@ fn fill_registers(
     if body.reifies {
         set(needed, u32::from(Heap::reified_register(count)));
     }
-    let mut dead = dead.iter().peekable();
+    let mut dead = answered.dead.iter().peekable();
     for number in (0..arguments.min(end)).chain(first_above..end) {
         while dead
             .next_if(|range| u32::from(range.end) <= number)
@@ -802,8 +819,22 @@ fn fill_registers(
             number,
         );
     }
+    let shared = answered.shared.iter().cloned().flatten().map(u32::from);
+    for number in shared.clone() {
+        debug_assert!(
+            number < end,
+            "internal: no callee lies on a register a block names"
+        );
+        needed[(number / u64::BITS) as usize] &= !(1 << (number % u64::BITS));
+    }
     map.needed = start..start + length;
     map.unneeded = start + length..start + 2 * length;
+    if !answered.shared.is_empty() {
+        map.shared = Some((
+            add_map_of(words, shared),
+            answered.shared.iter().cloned().collect(),
+        ));
+    }
 }
 
 /// Hands the heap the tagged words of the stretch that stands, and keeps
