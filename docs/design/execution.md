@@ -14006,7 +14006,9 @@ assertions, which stops at a failed check anyway
 (`r[vm.machine.internal-failure-refuses]`).
 
 Open: [issue 55](../issues/0055-two-rules-of-optimized-codes-emission-are-not.md),
-two rules of optimized code's emission are not checked by a debug build.
+two rules of optimized code's emission are not checked by a debug build;
+[issue 467](../issues/0467-two-passes-of-the-optimizer-grow-quadratically.md),
+two passes grow quadratically where scopes or variables grow with the body.
 
 ### The two tiers' entries
 

@@ -460,4 +460,5 @@ copy.
 | [461](0461-an-evaluation-searches-the-outer-frames-variables-once-per-variable.md) | An evaluation at a stop searches the outer frame's variables once per variable | performance | debugger | P3 |
 | [462](0462-the-rust-code-has-grown-without-its-modules-being-cut-anew.md) | The Rust code has grown without its modules being cut anew | code-quality | jit, memory, interpreter, compiler, debugger, syntax, analyzer, tooling | P3 |
 | [466](0466-whether-a-second-optimizing-tier-pays-is-undecided.md) | Whether a second optimizing tier pays is undecided | design-question | jit | P3 |
+| [467](0467-two-passes-of-the-optimizer-grow-quadratically.md) | Two passes of the optimizer grow quadratically where scopes or variables grow with the body | performance | jit | P3 |
 <!-- end index -->
