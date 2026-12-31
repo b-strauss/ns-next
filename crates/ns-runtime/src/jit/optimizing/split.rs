@@ -25,7 +25,7 @@
 //! builder says which runs there are and lays out what is answered.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::graph::{ScopeId, SharingState, SharingWay, Split, WayId};
 
@@ -319,8 +319,36 @@ impl Runs {
     /// compile with a loop entered elsewhere than at its head.
     ///
     /// A scope is walked as the layout walks all (`Runs::walk`), from its entry,
-    /// and the walk stops at what is left: deciding looks at a run of the scope
-    /// once, and at no more than `limit` copies, whatever is refused.
+    /// alone: deciding looks at a run of the scope once, and at no more than
+    /// `limit` copies, whatever is refused. A copy it finds of a run weighs as
+    /// many copies as the scopes decided before already lay out of that run, and
+    /// so the weights add up to what the layout adds. For at every run the paths
+    /// the layout has are every combination of what each scope around it that
+    /// splits is in there on its own walk:
+    ///
+    /// - What an outer scope is in at a run of an inner one follows from what it
+    ///   was in where the inner one was entered, whichever way led on from
+    ///   there. Its state does not rise, since only its own runs raise it. Its
+    ///   turns end by the run alone: a loop of its own has its head outside the
+    ///   inner scope and no other way in, so that no way within the inner scope
+    ///   goes back to the head or enters the loop, and a run in the loop is
+    ///   reached from within it alone; a compile with any other loop has nothing
+    ///   split. Past a type-case a turn that was left stands one run longer, and
+    ///   that run is entered from the type-case alone, so that this too follows
+    ///   from the run.
+    /// - What the inner scope is in does not depend on the outer ones, whose
+    ///   paths part no way: each way within it is there for every one that
+    ///   enters it.
+    /// - So the paths at a run are those of the outer scopes at the inner one's
+    ///   entry, each taken to what it is there, with each the inner scope has
+    ///   there; and a combination of what several outer scopes are in, each
+    ///   taken for itself, stays every combination. Ways of an outer scope that
+    ///   come together within the inner one do so in the outer one's own walk as
+    ///   well, which goes over the inner scope's runs.
+    ///
+    /// Where a way leaves -- a return inlined, one from the body, a trap -- only
+    /// says which runs there are. A scope is decided after every one around it,
+    /// so that none weighs in later, and one that was refused has one way.
     pub(super) fn split(&self, limit: u64) -> Decided {
         let mut decided = Decided::default();
         let Some(loops) = Loops::find(&self.runs) else {
@@ -337,40 +365,43 @@ impl Runs {
                 entries.insert(run.scope, number);
             }
         }
+        debug_assert!(
+            self.each_case_s_way_is_its_own() && self.each_scope_follows_its_sender(),
+            "internal: what the count rests on"
+        );
         let mut left = limit;
-        // How many ways each scope that splits has at each run.
-        let mut split_ways: HashMap<ScopeId, HashMap<usize, u64>> = HashMap::new();
+        // How many copies the scopes that split so far lay out of each run.
+        let mut copies = vec![1_u64; self.runs.len()];
+        let mut splitting: HashSet<ScopeId> = HashSet::new();
         for (scope, split) in &mut decided.scopes {
-            // The scope is laid out once each way of those around it that
-            // enters it.
-            let entry = entries[scope];
-            let times: u64 = (self.outward(*scope).skip(1))
-                .filter_map(|outer| split_ways.get(&outer))
-                .map(|ways| ways[&entry])
-                .fold(1, u64::saturating_mul);
             let within = Walked {
-                start: entry,
+                start: entries[scope],
                 within: Some(*scope),
-                most: left / times,
+                weights: Some(&copies),
+                most: left,
             };
             let found = self.walk(&loops, &|each| each == *scope, within);
             #[cfg(test)]
             {
                 decided.looked_at += found.successors.len();
             }
-            if found.added <= within.most {
+            if found.added <= left {
                 *split = Split::Ways;
-                left -= found.added * times;
-                split_ways.insert(*scope, found.copies);
+                left -= found.added;
+                splitting.insert(*scope);
+                for (run, ways) in found.copies {
+                    copies[run] = copies[run].saturating_mul(ways);
+                }
             }
         }
-        if !split_ways.is_empty() {
+        if !splitting.is_empty() {
             let whole = Walked {
                 start: 0,
                 within: None,
+                weights: None,
                 most: u64::MAX,
             };
-            let found = self.walk(&loops, &|scope| split_ways.contains_key(&scope), whole);
+            let found = self.walk(&loops, &|scope| splitting.contains(&scope), whole);
             debug_assert_eq!(
                 found.added,
                 limit - left,
@@ -379,6 +410,24 @@ impl Runs {
             decided.layout = Some(self.ordered(&loops, &found));
         }
         decided
+    }
+
+    /// Whether each run a type-case leads to is led to by it alone.
+    fn each_case_s_way_is_its_own(&self) -> bool {
+        let mut led_to = vec![0; self.runs.len()];
+        for successor in self.runs.iter().flat_map(|run| &run.successors) {
+            led_to[*successor] += 1;
+        }
+        (self.runs.iter().filter(|run| run.cases))
+            .flat_map(|run| &run.successors)
+            .all(|successor| led_to[*successor] == 1)
+    }
+
+    /// Whether each scope is numbered after the one it is inlined into, and so
+    /// decided after it.
+    fn each_scope_follows_its_sender(&self) -> bool {
+        (self.senders.iter().enumerate())
+            .all(|(scope, sender)| sender.is_none_or(|sender| (sender.0 as usize) < scope))
     }
 
     /// The scopes with a making a way leads to, or a frame to arrive, none
@@ -456,7 +505,7 @@ impl Runs {
     /// Finds every place there is, each run once each way it is reached on,
     /// `splits` saying whose ways are kept apart: what is laid out, and, for one
     /// scope, what that scope lays out more.
-    fn walk(&self, loops: &Loops, splits: &dyn Fn(ScopeId) -> bool, walked: Walked) -> Found {
+    fn walk(&self, loops: &Loops, splits: &dyn Fn(ScopeId) -> bool, walked: Walked<'_>) -> Found {
         let mut found = Found::default();
         // A frame arrives beside the ways into its loop from before it, unless
         // they already are in the state it needs.
@@ -469,6 +518,9 @@ impl Runs {
             path.first()
                 .map_or(SharingState::Free, |(_, sharing)| sharing.state)
         };
+        let place = |found: &mut Found, holds: Holds, path: Path| {
+            self.place(found, walked.weights, (holds, path))
+        };
         let way_in =
             |found: &mut Found, from: Option<usize>, into: usize, path: Path| match Runs::forks(
                 loops,
@@ -476,8 +528,8 @@ impl Runs {
                 (from, into),
                 state_of(&path),
             ) {
-                Some(_) => self.place(found, Holds::Fork { head: into }, path),
-                None => self.place(found, Holds::Run(into), path),
+                Some(_) => place(found, Holds::Fork { head: into }, path),
+                None => place(found, Holds::Run(into), path),
             };
         let start = (self.outward(self.runs[walked.start].scope))
             .filter(|scope| splits(*scope))
@@ -503,14 +555,14 @@ impl Runs {
                 Holds::Fork { head } => {
                     let state = arrivals[&head];
                     vec![
-                        self.place(&mut found, Holds::Run(head), path.clone()),
-                        self.place(&mut found, Holds::Share { head, state }, path),
+                        place(&mut found, Holds::Run(head), path.clone()),
+                        place(&mut found, Holds::Share { head, state }, path),
                     ]
                 }
                 Holds::Share { head, state } => {
                     let arriving = Runs::arriving(loops, head, state);
                     let path = vec![(ScopeId::ROOT, arriving)];
-                    vec![self.place(&mut found, Holds::Run(head), path)]
+                    vec![place(&mut found, Holds::Run(head), path)]
                 }
             };
             found.successors.push(successors);
@@ -520,27 +572,31 @@ impl Runs {
 
     /// The number of the place that holds `holds` on `path`, found now or
     /// before. The first of a run is the one there would be anyway; every other,
-    /// and what stands before a head a frame arrives at, is laid out more.
-    fn place(&self, found: &mut Found, holds: Holds, path: Path) -> usize {
-        let place = (holds, path);
+    /// and what stands before a head a frame arrives at, is laid out more, a run
+    /// as often as `weights` says.
+    fn place(&self, found: &mut Found, weights: Option<&[u64]>, place: (Holds, Path)) -> usize {
         if let Some(number) = found.numbers.get(&place) {
             return *number;
         }
         let number = found.places.len();
+        let holds = place.0;
         found.places.push(place.clone());
         found.numbers.insert(place, number);
-        found.added += match holds {
+        let added = match holds {
             Holds::Run(run) => {
                 let copies = found.copies.entry(run).or_default();
                 *copies += 1;
                 if *copies > 1 {
-                    self.runs[run].steps as u64
+                    let weight = weights.map_or(1, |weights| weights[run]);
+                    weight.saturating_mul(self.runs[run].steps as u64)
                 } else {
                     0
                 }
             }
+            // Before a head of the body's own scope, which none is around.
             Holds::Fork { .. } | Holds::Share { .. } => 1,
         };
+        found.added = found.added.saturating_add(added);
         number
     }
 
@@ -709,11 +765,13 @@ impl Runs {
 
 /// What a walk of the runs goes over (`Runs::walk`).
 #[derive(Clone, Copy)]
-struct Walked {
+struct Walked<'weights> {
     /// The run it begins at.
     start: usize,
     /// The scope it keeps to the activation of, if to one.
     within: Option<ScopeId>,
+    /// How many copies one it finds of each run stands for, one if `None`.
+    weights: Option<&'weights [u64]>,
     /// How many steps laid out more it finds before it stops.
     most: u64,
 }
@@ -780,9 +838,14 @@ mod tests {
         Inline(Box<Code>),
         /// Ends the scope, wherever it stands.
         Leave,
+        /// Ends the compile, wherever it stands: a trap, or a return from the
+        /// body.
+        End,
+        /// A type-case, each of whose arms begins with a run of its own.
+        Case(Vec<Code>),
     }
 
-    use Code::{Choose, Inline, Leave, Make, Repeat, Sequence, Steps};
+    use Code::{Case, Choose, End, Inline, Leave, Make, Repeat, Sequence, Steps};
 
     struct Writer {
         runs: Vec<Run>,
@@ -866,6 +929,17 @@ mod tests {
                     let run = self.run(&from);
                     self.leaves.push(run);
                     Vec::new()
+                }
+                End => {
+                    self.run(&from);
+                    Vec::new()
+                }
+                Case(arms) => {
+                    let test = self.run(&from);
+                    self.runs[test].cases = true;
+                    (arms.iter())
+                        .flat_map(|arm| self.write(arm, vec![test]))
+                        .collect()
                 }
             }
         }
@@ -982,7 +1056,7 @@ mod tests {
         }
 
         fn code(&mut self, depth: u32) -> Code {
-            let kinds = if depth == 0 { 3 } else { 8 };
+            let kinds = if depth == 0 { 3 } else { 10 };
             let inner = |random: &mut Random| Box::new(random.code(depth - 1));
             match self.below(kinds) {
                 0 => Steps(1 + usize::try_from(self.below(4)).expect("small")),
@@ -992,9 +1066,54 @@ mod tests {
                 3 => Repeat(inner(self)),
                 4 => Inline(inner(self)),
                 5 => Choose(inner(self), inner(self)),
+                6 => Case(vec![Inline(inner(self)), Steps(1), Inline(inner(self))]),
+                7 => self.leaving(depth),
                 _ => Sequence((0..3).map(|_| self.code(depth - 1)).collect()),
             }
         }
+
+        /// A loop that rarely makes a block, and in it a type-case one of whose
+        /// arms never comes back to the loop and rarely makes a block too.
+        fn leaving(&mut self, depth: u32) -> Code {
+            let arm = Sequence(vec![self.code(depth - 1), rare(), Steps(3), End]);
+            Repeat(Box::new(Sequence(vec![
+                rare(),
+                self.code(depth - 1),
+                Case(vec![Inline(Box::new(arm)), Steps(1)]),
+            ])))
+        }
+    }
+
+    /// A block made on one way of two.
+    fn rare() -> Code {
+        Choose(Box::new(Make(SharingState::Open)), Box::new(Steps(1)))
+    }
+
+    /// Whether a scope that `layout` lays out in two states has fewer ways of
+    /// those around it at one of its runs than where it is entered: ways that
+    /// enter it apart come together within it.
+    fn come_together(runs: &Runs, layout: &Layout) -> bool {
+        let mut places = vec![0; runs.runs.len()];
+        let mut states: Vec<Vec<(ScopeId, SharingState)>> = vec![Vec::new(); runs.runs.len()];
+        for placed in &layout.placed {
+            if let Holds::Run(run) = placed.holds {
+                places[run] += 1;
+                states[run].extend(&layout.ways[placed.way.0 as usize].states);
+            }
+        }
+        for states in &mut states {
+            states.sort_unstable();
+            states.dedup();
+        }
+        let mut entries = (runs.runs.iter().enumerate()).filter(|(_, run)| run.enters);
+        entries.any(|(entry, entered)| {
+            (states.iter().zip(&places)).any(|(states, there)| {
+                let own = (states.iter())
+                    .filter(|(scope, _)| *scope == entered.scope)
+                    .count();
+                own > 1 && *there < own * places[entry]
+            })
+        })
     }
 
     /// Loops in one another, scopes inlined in them, makings and ways out
@@ -1073,8 +1192,8 @@ mod tests {
     #[test]
     fn the_count_is_what_the_layout_adds() {
         let mut random = Random(77_000_001);
-        let (mut adding, mut arriving, mut nested) = (0, 0, 0);
-        for turn in 0..40_000 {
+        let (mut adding, mut arriving, mut nested, mut together) = (0, 0, 0, 0);
+        for turn in 0..15_000 {
             let code = Sequence((0..3).map(|_| random.code(3)).collect());
             let (mut runs, mut heads) = runs_of(&code);
             for state in [SharingState::Noted, SharingState::Open] {
@@ -1096,6 +1215,7 @@ mod tests {
                 adding += 1;
                 arriving += usize::from(!runs.arrivals.is_empty());
                 nested += usize::from(decided.scopes.len() > 1);
+                together += usize::from(come_together(&runs, layout));
             }
             for limit in [0, added / 4, added / 2, added.saturating_sub(1)] {
                 let decided = runs.split(limit);
@@ -1107,9 +1227,48 @@ mod tests {
             }
         }
         assert!(
-            adding > 10_000 && arriving > 3_000 && nested > 3_000,
-            "{adding} {arriving} {nested}"
+            adding > 10_000 && arriving > 3_000 && nested > 8_000 && together > 5_000,
+            "{adding} {arriving} {nested} {together}"
         );
+    }
+
+    /// The ways of a loop that enter an arm of a type-case in the turn a block
+    /// was made in and in a later one are one way past the arm's entry where the
+    /// arm never comes back to the loop: the arm's own copies count as often as
+    /// they are laid out, not as often as the arm is entered.
+    // spec: vm.machine.shared-variable-in-its-slot
+    #[test]
+    fn ways_that_come_together_in_a_scope_count_once_from_there() {
+        let arm = |steps: Vec<Code>| Inline(Box::new(Sequence(steps)));
+        let looping =
+            |arm: Code| Repeat(Box::new(Sequence(vec![rare(), Case(vec![arm, Steps(1)])])));
+        let inner = || arm(vec![Steps(2), rare(), Steps(3), End]);
+        let shapes = [
+            ("rarely", looping(arm(vec![rare(), Steps(3), End]))),
+            ("later", looping(inner())),
+            ("two loops", Repeat(Box::new(looping(inner())))),
+            (
+                "an arm's arm",
+                looping(arm(vec![rare(), Case(vec![inner(), Steps(4)]), End])),
+            ),
+            (
+                "two of its ways go on",
+                looping(arm(vec![rare(), Choose(Box::new(End), Box::new(Steps(5)))])),
+            ),
+            ("beside one another", {
+                let second = Case(vec![inner(), arm(vec![rare(), Steps(2)])]);
+                Repeat(Box::new(Sequence(vec![looping(inner()), rare(), second])))
+            }),
+        ];
+        for (name, code) in shapes {
+            let (runs, _) = runs_of(&code);
+            let layout = runs.split(u64::MAX).layout.expect("it splits");
+            holds(&runs, &layout);
+            assert!(come_together(&runs, &layout), "{name}");
+            let added = steps_of(&runs, &layout) - once(&runs);
+            assert!(all_split(&runs.split(added)), "{name}: {added}");
+            assert!(!all_split(&runs.split(added - 1)), "{name}: {added}");
+        }
     }
 
     /// A making every way passes lays nothing out more, nor do scopes in one
@@ -1141,10 +1300,16 @@ mod tests {
     // spec: vm.machine.shared-variable-in-its-slot
     #[test]
     fn deciding_is_bounded_by_the_scopes_and_the_limit() {
-        let rare = || Choose(Box::new(Make(SharingState::Open)), Box::new(Steps(1)));
         let scopes = |count: usize| {
             (0..count).fold(rare(), |inner, _| {
                 Inline(Box::new(Sequence(vec![rare(), inner, rare()])))
+            })
+        };
+        // Each scope an arm that leaves the loop of the one it is inlined into.
+        let leaving = |count: usize| {
+            (0..count).fold(rare(), |inner, _| {
+                let body = Sequence(vec![rare(), Case(vec![inner, Steps(1)]), Steps(24)]);
+                Inline(Box::new(Sequence(vec![Repeat(Box::new(body)), End])))
             })
         };
         let always = |count: usize| {
@@ -1159,8 +1324,9 @@ mod tests {
         };
         let beside = |count: usize| Sequence(vec![Repeat(Box::new(Steps(3))); count]);
         type Shape<'shape> = &'shape dyn Fn(usize) -> Code;
-        let shapes: [(&str, Shape<'_>, bool); 5] = [
+        let shapes: [(&str, Shape<'_>, bool); 6] = [
             ("scopes", &scopes, false),
+            ("scopes that leave a loop", &leaving, false),
             ("scopes that always make", &always, false),
             ("loops", &loops, false),
             ("heads in one another", &loops, true),

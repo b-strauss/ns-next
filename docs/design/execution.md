@@ -15894,9 +15894,13 @@ once a way of the outer. So the steps grow with the square of the nesting and
 with the product of the scopes, and only the limit keeps them in hand. They are
 counted before anything is laid out, a scope at a time from the outermost in,
 by the walk that finds the layout (`split::Runs::walk`), kept to the scope: a
-step counts from its second copy on, as often as the ways around the scope enter
-it, so that the count is what the layout adds, and a making every way passes
-costs nothing. The walk stops at what is left, having looked at each run of the
+step counts from its second copy on, as often as the scopes around it already
+lay it out, so that the count is what the layout adds, and a making every way
+passes costs nothing. How often is asked of each run, not of the scope's entry:
+two ways of a loop that enter an arm of a type-case, in the turn a block was
+made in and in a later one, are one way past the arm's entry where the arm never
+comes back to the loop. Run by run the ways are every combination of what each
+scope around it is in; `Runs::split` gives the argument. The walk stops at what is left, having looked at each run of the
 scope once and at no more copies than the limit. A limit of 0 has nothing split.
 A scope that does not fit does not split:
 its frame notes the block it made, and in the body's own scope the variables lie
