@@ -1311,7 +1311,8 @@ test made only of such runs is not moved at all.
 
 **Each paced mode is fed what its firing costs.** The stress modes
 `COLLECT_HEAP`, `SUSPEND_FRAMES`, `COMPACT_CODE`, `PAUSE_DEBUGGER` and
-`STEP_DEBUGGER` take `Pacing::STANDARD`, floor and budget 1,000. The stress
+`STEP_DEBUGGER` take `Pacing::STANDARD`, floor and budget 1,000; a test may have `COLLECT_HEAP` act at every
+safepoint instead (`Interpreter::collect_at_every_safepoint`). The stress
 modes `COLLECT_HEAP` and `SUSPEND_FRAMES` are fed the traced size, the stress
 modes `PAUSE_DEBUGGER` and `STEP_DEBUGGER` the traced size with the stack's
 words counted eight times more (`PAUSE_STACK_WEIGHT`). The stress mode

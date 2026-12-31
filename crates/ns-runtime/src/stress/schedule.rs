@@ -260,6 +260,9 @@ pub(crate) struct StressSchedule {
     draws: Draws,
     /// The wait under way.
     wait: Wait,
+    /// Whether it fires at every safepoint, whatever its pacing and `timing`
+    /// say (`StressSchedule::at_every_safepoint`).
+    at_every_safepoint: bool,
     safepoints_since_fired: usize,
     /// How many times this schedule has actually fired since the mode was
     /// turned on -- incremented only when `due` answers `true`, never
@@ -287,6 +290,15 @@ impl StressSchedule {
         StressSchedule::timed(scheduled, Timing::DENSE)
     }
 
+    /// A schedule that fires at every safepoint, whatever the size it is fed:
+    /// for a run held to what another may have done at any safepoint.
+    pub(crate) fn at_every_safepoint(scheduled: Scheduled) -> StressSchedule {
+        StressSchedule {
+            at_every_safepoint: true,
+            ..StressSchedule::switched(scheduled)
+        }
+    }
+
     /// `new`, timed by `timing`.
     fn timed(scheduled: Scheduled, timing: Timing) -> StressSchedule {
         let mut schedule = StressSchedule {
@@ -297,6 +309,7 @@ impl StressSchedule {
                 times: 1,
                 share: WHOLE_WAIT,
             },
+            at_every_safepoint: false,
             safepoints_since_fired: 0,
             fired: 0,
         };
@@ -306,7 +319,10 @@ impl StressSchedule {
 
     /// Starts afresh, as if it had not fired yet, timed as before.
     pub(crate) fn restart(&mut self) {
-        *self = StressSchedule::timed(self.scheduled, self.timing);
+        *self = StressSchedule {
+            at_every_safepoint: self.at_every_safepoint,
+            ..StressSchedule::timed(self.scheduled, self.timing)
+        };
     }
 
     /// Counts one safepoint and answers whether the schedule fires there,
@@ -314,7 +330,7 @@ impl StressSchedule {
     pub(crate) fn due(&mut self, size: usize) -> bool {
         self.safepoints_since_fired += 1;
         let pacing = self.scheduled.pacing();
-        if !pacing.due(self.safepoints_since_fired, size, self.wait) {
+        if !self.at_every_safepoint && !pacing.due(self.safepoints_since_fired, size, self.wait) {
             return false;
         }
         self.safepoints_since_fired = 0;
@@ -411,10 +427,17 @@ impl HeapStress {
     /// Counts one safepoint, whose traced size is `traced_size`, and answers
     /// what one of the modes does there: the one that is on alone by its own
     /// schedule, or the one drawn where the shared schedule fires, which is
-    /// counted as a firing of its own.
+    /// counted as a firing of its own. A `COLLECT_HEAP` that acts at every
+    /// safepoint shares with no other.
     pub(crate) fn due(&mut self, traced_size: usize) -> Option<HeapAction> {
         if let Some(moves) = &mut self.move_objects {
             moves.safepoints += 1;
+        }
+        if let Some(schedule) = &mut self.collect_heap
+            && schedule.at_every_safepoint
+        {
+            schedule.due(traced_size);
+            return Some(HeapAction::Collect);
         }
         if self.modes_on() > 1 {
             if !self.together.due(traced_size) {

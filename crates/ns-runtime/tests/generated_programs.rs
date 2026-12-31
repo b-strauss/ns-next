@@ -51,6 +51,11 @@ const MOST_REPORTS: usize = 1_000;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum RunBy {
     Interpreter,
+    /// The interpreter, a full collection made at every safepoint while a
+    /// debugger is served: every resolved future a field holds has its value
+    /// in its place by the next push.
+    #[cfg(debug_assertions)]
+    Collecting,
     Baseline,
     Optimized,
     /// Baseline code first, each body optimized once it ran this many of its
@@ -58,6 +63,17 @@ enum RunBy {
     /// baseline code when its copy comes is there to switch, which none is
     /// where every body is optimized at its first entry.
     OnceRun(i64),
+}
+
+impl RunBy {
+    fn is_interpreted(self) -> bool {
+        match self {
+            RunBy::Interpreter => true,
+            #[cfg(debug_assertions)]
+            RunBy::Collecting => true,
+            RunBy::Baseline | RunBy::Optimized | RunBy::OnceRun(_) => false,
+        }
+    }
 }
 
 /// The budgets of `RunBy::OnceRun`, one a seed: from one that runs out within a
@@ -130,8 +146,8 @@ fn loaded(source: &str, lowering: Lowering, run_by: RunBy) -> (Interpreter, Root
         RunBy::OnceRun(budget) => budget,
         _ => i64::MAX,
     });
-    interpreter.set_jit_enabled(run_by != RunBy::Interpreter);
-    if run_by != RunBy::Interpreter {
+    interpreter.set_jit_enabled(!run_by.is_interpreted());
+    if !run_by.is_interpreted() {
         interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_stress(StressMode::OptimizeEarly, run_by == RunBy::Optimized);
     }
@@ -172,6 +188,101 @@ fn came_of(interpreter: &mut Interpreter, result: HostResult) -> String {
 /// its place (`r[vm.heap.resolved-future-replaced-in-fields]`), which one stress
 /// mode does where the interpreter's own run does not.
 const A_FUTURE: &str = "an instance of FutureImplementation";
+
+/// How the frame begins by which a future sends its value what it was sent
+/// itself (`Kernel.ns`): there is none where the value took its place first.
+#[cfg(debug_assertions)]
+const A_FUTURE_S_SEND: &str = "newspeak.core.Kernel/FutureImplementation>>doesNotUnderstand: ";
+
+/// Which frames of `expected` are not in `line`, both as `stack_line` writes
+/// a stack; `None` where the lines differ in anything but frames of
+/// `A_FUTURE_S_SEND` that `line` lacks.
+#[cfg(debug_assertions)]
+fn futures_sends_lacking(line: &str, expected: &str) -> Option<Vec<usize>> {
+    let parted = |line: &str| -> Option<(usize, usize, Vec<String>)> {
+        let mut parts = line.splitn(3, ' ');
+        let total = parts.next()?.parse().ok()?;
+        let shown = parts.next()?.parse().ok()?;
+        let frames = parts.next()?.split(" | ").map(str::to_owned).collect();
+        Some((total, shown, frames))
+    };
+    let (total, shown, frames) = parted(line)?;
+    let (expected_total, expected_shown, expected_frames) = parted(expected)?;
+    let mut lacking = Vec::new();
+    let mut rest = frames.iter().peekable();
+    for (index, frame) in expected_frames.iter().enumerate() {
+        if rest.next_if_eq(&frame).is_none() {
+            let name = frame.strip_prefix('~').unwrap_or(frame);
+            if !name.starts_with(A_FUTURE_S_SEND) {
+                return None;
+            }
+            lacking.push(index);
+        }
+    }
+    let above = (lacking.iter())
+        .filter(|index| **index < expected_shown)
+        .count();
+    let agrees = rest.next().is_none()
+        && total + lacking.len() == expected_total
+        && shown + above == expected_shown;
+    agrees.then_some(lacking)
+}
+
+/// A stack as the log has it.
+fn stack_line(frames: &[FrameDescription], total: usize, shown: usize) -> String {
+    let frames: Vec<String> = (frames.iter())
+        .map(|frame| {
+            let statement = (frame.location.as_ref()).map(|location| location.statement);
+            let hidden = if frame.hidden { "~" } else { "" };
+            let (name, receiver) = (&frame.name, &frame.receiver.label);
+            let program_counter = frame.program_counter;
+            format!("{hidden}{name} {program_counter} {statement:?} {receiver}")
+        })
+        .collect();
+    format!("{total} {shown} {}", frames.join(" | "))
+}
+
+/// Whether `got` shows the stack `expected` shows but for sends no future makes
+/// once a collection put its value in its place, each of which `collected`, the
+/// stack of the run that collects at every safepoint, lacks too. A frame that
+/// was lost is one `collected` has.
+#[cfg(debug_assertions)]
+fn lacks_only_replaced_futures(got: &str, expected: &str, collected: &str) -> bool {
+    match (
+        futures_sends_lacking(got, expected),
+        futures_sends_lacking(collected, expected),
+    ) {
+        (Some(lacking), Some(replaced)) => lacking.iter().all(|index| replaced.contains(index)),
+        _ => false,
+    }
+}
+
+/// `compared` for a run that may have collected where the one that `expected`
+/// is of did not, `collecting` making the log of one that collects at every
+/// safepoint, once a stack differs.
+#[cfg(debug_assertions)]
+fn compared_past_collections(
+    context: &str,
+    got: &[String],
+    expected: &[String],
+    collecting: impl FnOnce() -> Vec<String>,
+) -> Result<(), String> {
+    let plain = compared(context, got, expected);
+    if plain.is_ok() {
+        return plain;
+    }
+    let collected = collecting();
+    let allowed: Vec<String> = (got.iter().enumerate())
+        .map(|(place, line)| {
+            let expected = expected.get(place).filter(|expected| {
+                (collected.get(place))
+                    .is_some_and(|collected| lacks_only_replaced_futures(line, expected, collected))
+            });
+            expected.unwrap_or(line).clone()
+        })
+        .collect();
+    compared(context, &allowed, expected)
+}
 
 /// Where `got` first says something else than `expected`.
 fn compared(context: &str, got: &[String], expected: &[String]) -> Result<(), String> {
@@ -793,27 +904,14 @@ impl Agent {
                         || matches!(frame.kind, FrameKind::Method { .. }))
             })
             .collect();
-        let line: Vec<String> = if self.is_of_either_lowering {
-            (generated.iter())
-                .map(|index| frames[*index].name.clone())
-                .collect()
+        self.log.push(if self.is_of_either_lowering {
+            let names: Vec<&str> = (generated.iter())
+                .map(|index| &*frames[*index].name)
+                .collect();
+            names.join(" | ")
         } else {
-            (frames.iter())
-                .map(|frame| {
-                    let statement = (frame.location.as_ref()).map(|location| location.statement);
-                    let hidden = if frame.hidden { "~" } else { "" };
-                    let (name, receiver) = (&frame.name, &frame.receiver.label);
-                    let program_counter = frame.program_counter;
-                    format!("{hidden}{name} {program_counter} {statement:?} {receiver}")
-                })
-                .collect()
-        };
-        if self.is_of_either_lowering {
-            self.log.push(line.join(" | "));
-        } else {
-            self.log
-                .push(format!("{total} {shown} {}", line.join(" | ")));
-        }
+            stack_line(&frames, total, shown)
+        });
         (frames, generated)
     }
 
@@ -1150,6 +1248,12 @@ fn debugged_in(
 ) -> (Vec<String>, u64) {
     let source: Arc<str> = source.into();
     let (mut interpreter, instance) = loaded(&source, lowering, run_by);
+    // The run the others are held to collects nothing, whatever the environment
+    // says: `RunBy::Collecting` says what a collection may change.
+    #[cfg(debug_assertions)]
+    if run_by == RunBy::Interpreter && modes.is_empty() {
+        interpreter.set_stress(StressMode::CollectHeap, false);
+    }
     let mut dice = Dice::new(seed ^ 991);
     let steps = [[14, 1, 5], [3, 4, 12], [3, 16, 1], [1, 1, 1]][dice.roll(4)];
     let runs_on = dice.roll(3) == 0;
@@ -1201,6 +1305,10 @@ fn debugged_in(
         for mode in modes {
             interpreter.set_stress(*mode, true);
         }
+        #[cfg(debug_assertions)]
+        if run_by == RunBy::Collecting {
+            interpreter.collect_at_every_safepoint();
+        }
         let serving = move |remote: &DebugRemote| {
             agent.detached = false;
             agent.serve(remote);
@@ -1213,6 +1321,10 @@ fn debugged_in(
         agent.log.push(came_of(&mut interpreter, result));
         for mode in modes {
             interpreter.set_stress(*mode, false);
+        }
+        #[cfg(debug_assertions)]
+        if run_by == RunBy::Collecting {
+            interpreter.set_stress(StressMode::CollectHeap, false);
         }
     }
     let result = sent(&mut interpreter, &instance, "run");
@@ -1256,6 +1368,14 @@ ns_runtime::for_each_lowering! {
                 let context = format!("{run_by:?}, {modes:?}");
                 let ran = AssertUnwindSafe(|| debugged(program, false, (lowering, run_by, modes)));
                 let (got, apart) = panicking_in(&context, ran);
+                #[cfg(debug_assertions)]
+                if modes.contains(&collects) || StressMode::any_is_on_in_environment() {
+                    compared_past_collections(&context, &got, &expected, || {
+                        debugged(program, false, (lowering, RunBy::Collecting, &[])).0
+                    })?;
+                    reached += apart;
+                    continue;
+                }
                 compared(&context, &got, &expected)?;
                 reached += apart;
             }
@@ -1298,6 +1418,121 @@ fn a_generated_program_debugged_is_alike_under_both_lowerings() {
             Ok(Passed::default())
         },
     );
+}
+
+/// Stops in what a future is sent, thrice: one a field holds and that is
+/// resolved, one a field holds and that the send itself resolves, and one that
+/// is resolved and that a variable holds alone.
+#[cfg(debug_assertions)]
+const SENDING_TO_FUTURES: &str = "Newspeak3
+class Subject usingPlatform: p = Object new (
+  | future = p kernel Future. public values ::= nil. held ::= nil. |
+) (
+  public warm = (^0)
+  public run = (
+    | other = future computing: [self]. |
+    held:: future computing: [self].
+    held stopping: false.
+    self passed: 3.
+    held stopping: true.
+    held:: future computing: [self].
+    self passed: 3.
+    held stopping: true.
+    other stopping: false.
+    self passed: 3.
+    other stopping: true.
+    ^0
+  )
+  passed: count = (| sum ::= 0. | 1 to: count do: [:each | sum:: sum + each]. ^sum)
+  public stopping: stops = (stops ifTrue: [^self passed: 1]. ^0)
+)
+";
+
+/// The stacks at the stops of `SENDING_TO_FUTURES`, run by `run_by`.
+#[cfg(debug_assertions)]
+fn stacks_sending_to_futures(lowering: Lowering, run_by: RunBy) -> Vec<String> {
+    let (mut interpreter, instance) = loaded(SENDING_TO_FUTURES, lowering, run_by);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    if run_by == RunBy::Collecting {
+        interpreter.collect_at_every_safepoint();
+    }
+    let remote = interpreter.attach_debugger();
+    let offset = SENDING_TO_FUTURES
+        .find("^self passed: 1")
+        .expect("it stops");
+    set_breakpoints(&remote, &[u32::try_from(offset).expect("small")]);
+    let agent = |remote: &DebugRemote| {
+        let mut stacks = Vec::new();
+        while stacks.len() < 3 {
+            match remote.next_event(EVENT_TIMEOUT) {
+                Some(Event::Stopped { .. }) => {}
+                Some(_) => continue,
+                None => panic!("the program stops thrice"),
+            }
+            let command = Command::StackTrace {
+                start: 0,
+                count: usize::MAX,
+            };
+            match request(remote, command) {
+                Event::StackTrace {
+                    frames,
+                    total,
+                    shown,
+                    ..
+                } => stacks.push(stack_line(&frames, total, shown)),
+                other => panic!("a stack trace was expected, not {other:?}"),
+            }
+            remote.send(Command::Continue);
+        }
+        (stacks, true)
+    };
+    let (stacks, result) = debugged_by(remote, agent, || sent(&mut interpreter, &instance, "run"));
+    assert_eq!(came_of(&mut interpreter, result), "0");
+    stacks
+}
+
+/// `line` without its frame at `index`, as a stack that lost it is.
+#[cfg(debug_assertions)]
+fn without_frame(line: &str, index: usize) -> String {
+    let mut parts = line.splitn(3, ' ');
+    let mut number = || -> usize { parts.next().unwrap().parse().expect("a number") };
+    let (total, shown) = (number(), number());
+    let mut frames: Vec<&str> = parts.next().expect("frames").split(" | ").collect();
+    frames.remove(index);
+    let shown = shown - usize::from(index < shown);
+    format!("{} {shown} {}", total - 1, frames.join(" | "))
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// The comparison lets a run that collects go without the frame of a future
+    /// whose value a collection put in its place before the send, and without no
+    /// other: not without that of a future the send itself resolves or one only
+    /// a variable holds, which every run has, nor without any other frame.
+    // spec: vm.heap.resolved-future-replaced-in-fields
+    fn a_stack_lacks_only_the_sends_of_replaced_futures(lowering) {
+        let expected = stacks_sending_to_futures(lowering, RunBy::Interpreter);
+        let collected = stacks_sending_to_futures(lowering, RunBy::Collecting);
+        let compared = |got: &[String]| {
+            compared_past_collections("held", got, &expected, || collected.clone())
+        };
+        // A block the reference lowering keeps stands above it.
+        let replaced = (expected[0].split(" | "))
+            .position(|frame| frame.starts_with(A_FUTURE_S_SEND))
+            .expect("the first is sent to a future too");
+        assert_eq!(collected[0], without_frame(&expected[0], replaced), "{expected:#?}");
+        assert_eq!(collected[1..], expected[1..]);
+        assert_eq!(compared(&expected), Ok(()));
+        assert_eq!(compared(&collected), Ok(()));
+        for (stop, stack) in expected.iter().enumerate() {
+            for index in 0..stack.split(" | ").count() {
+                let mut got = expected.clone();
+                got[stop] = without_frame(stack, index);
+                let is_replaced = (stop, index) == (0, replaced);
+                assert_eq!(compared(&got).is_ok(), is_replaced, "{stop} {index}: {got:#?}");
+            }
+        }
+    }
 }
 
 /// The program of `seed` whose method `selector` never ends.

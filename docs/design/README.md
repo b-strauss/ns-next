@@ -847,6 +847,18 @@ collection. The program ends and answers one number that every value went into.
 | `a_generated_program_opened_at_every_depth_answers_as_interpreted`, in a debug build | the frames read, and blocks made over them, at each signal and any depth, a lowering a test |
 | `a_generated_program_with_ways_parted_at_random_answers_as_interpreted`, in a debug build | the answers, and the frames opened, of optimized code whose ways are parted and brought together at random ([execution.md](execution.md), "The graph splits where a block shares its variables"), a lowering a test |
 
+A full collection puts the value of a resolved future in the place of the future
+in every field, never in a register
+(`r[vm.heap.resolved-future-replaced-in-fields]`), so that a later send goes to
+the value at once and its stack lacks the frame of
+`FutureImplementation>>doesNotUnderstand:`. Where a run may have collected and a
+stack differs from the interpreted one, the check of what a debugger was told
+makes a third run, interpreted with a full collection at every safepoint
+(`Interpreter::collect_at_every_safepoint`), and lets the stack go without the
+frames that are missing there too, and without no other: a frame that was lost
+is one the third run has, since what was not replaced there was replaced
+nowhere (`lacks_only_replaced_futures`).
+
 A program is one seed, and every check of its build runs it. The suite runs them
 over a few fixed seeds, about 30 seconds of one processor. `generated` runs
 3,000 programs, 1,500 in each build, each half of seeds of its own, so that it

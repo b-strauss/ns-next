@@ -193,6 +193,19 @@ impl Interpreter {
         self.world.stress_mut()
     }
 
+    /// Turns `COLLECT_HEAP` on with a full collection at every safepoint,
+    /// whatever its pacing says and whichever of the heap's modes are on
+    /// beside, until the mode is switched again: whatever a collection
+    /// anywhere in a run may have changed, this one has changed as early as
+    /// any. A test hook.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn collect_at_every_safepoint(&mut self) {
+        self.set_debug_stress(StressMode::CollectHeap, true);
+        let schedule = StressSchedule::at_every_safepoint(Scheduled::CollectHeap);
+        self.world.stress_mut().heap.collect_heap = Some(schedule);
+    }
+
     /// How many times the stress mode `mode` has acted since it was turned on
     /// or the boot ended; 0 while it is off. An event another cause made too is
     /// never counted -- a collection the program asked for, a compaction of a
