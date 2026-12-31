@@ -457,7 +457,7 @@ pub(crate) enum Ended {
 /// writes of its dead registers. Only the sets are kept, never a pass's bitsets.
 ///
 /// What it can reach, per body: one entry per program counter and question
-/// a frame was met with, each 24 bytes and 4 per range of its set, at most
+/// a frame was met with, each 40 bytes and 4 per range of its sets, at most
 /// five questions an instruction (`Asked`). The ranges are bounded over all
 /// the bodies of a heap (`KeptSets`), which alone fills them. The entries
 /// live as long as the body, which a full collection gives back once nothing
@@ -489,6 +489,9 @@ pub(crate) struct RegisterSet {
     /// `Answer::shared`.
     pub(crate) shared: Box<[Range<u16>]>,
 }
+
+/// What `RegisterSets` says an entry costs.
+const _: () = assert!(size_of::<RegisterSet>() == 40);
 
 impl RegisterSets {
     /// How many sets are kept.

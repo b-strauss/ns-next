@@ -955,7 +955,7 @@ check").
   snapshots and every step of its graph is bounded as one body's are
   ([compiler.md](compiler.md), "What a body still needs"). What the bodies
   of a heap keep of them is bounded over all of them (`leftovers::KeptSets`),
-  at most five questions an instruction, each 24 bytes and 4 a range. A body
+  at most five questions an instruction, each 40 bytes and 4 a range. A body
   all of whose questions fit `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however
   its registers lie, keeps its answers for good, as every compiled body does
   with a few hundred bytes. A crafted body of thousands of registers may not
