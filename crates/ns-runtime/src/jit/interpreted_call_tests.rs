@@ -1579,6 +1579,41 @@ crate::for_each_lowering! {
     }
 }
 
+/// Under the stress mode `INTERPRET_CALLEES` calls reach the interpreter both
+/// ways, from the cell they went through and by the miss leaf's decision, so
+/// that a run under it exercises the two: each of some of the programs' calls of
+/// bodies with machine code.
+// spec: vm.machine.interpreted-callee
+#[test]
+fn the_stress_mode_hands_callees_over_from_cells_and_by_deciding() {
+    if a_stress_mode_is_on() {
+        return;
+    }
+    let (mut from_cells, mut in_all) = (0, 0);
+    for (program, selector, argument, expected) in [
+        (CHANGED_BETWEEN, "values:", 10, 65),
+        (TURNS, "turns:", 200, 1_000),
+    ] {
+        let mut subject = Subject::new(program, Lowering::Optimized, true);
+        subject.warm(selector, argument, expected);
+        let interpreter = &mut subject.interpreter;
+        interpreter.set_stress(StressMode::InterpretCallees, true);
+        subject.warm(selector, argument, expected);
+        let ran = subject.send(selector, argument);
+        assert_eq!(ran.answer, expected, "{selector}");
+        subject.interpreter.verify_cells().expect("the cells");
+        let named = ran.after.callees_from_cells - ran.before.callees_from_cells;
+        let calls = ran.after.interpreted_calls - ran.before.interpreted_calls;
+        println!("{selector}: {named} of {calls}");
+        from_cells += named;
+        in_all += calls;
+    }
+    assert!(
+        0 < from_cells && from_cells < in_all,
+        "{from_cells} of {in_all}"
+    );
+}
+
 /// Keeps every body `CHANGED_BETWEEN` calls through a cell from machine code.
 fn refuse_what_is_called(subject: &mut Subject) {
     let block = block_of(subject, "makeBlock");

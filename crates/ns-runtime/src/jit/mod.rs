@@ -2505,8 +2505,9 @@ pub(crate) struct JitState {
     #[cfg(ns_jit)]
     interpreted_callee: Option<interpreted_calls::InterpretedCallee>,
     /// Whether the stress mode `INTERPRET_CALLEES` is on: then no cell names a
-    /// body or a closure stub, but the miss stub, whose leaf sends the calls of
-    /// optimized code to the interpreter (`refuses_for_stress`).
+    /// body or a closure stub, but the refusing stub or the miss stub
+    /// (`hands_over_for_stress`), whose leaf sends the calls of optimized code to
+    /// the interpreter (`refuses_for_stress`).
     #[cfg(debug_assertions)]
     interprets_callees: bool,
     /// Whether the cut declined the last non-local return because a debugger
@@ -4901,9 +4902,32 @@ fn entry_of_target(
     let entry = decided_entry(state, guard, target, noting);
     #[cfg(debug_assertions)]
     if state.interprets_callees && state.runs_a_body(entry) {
-        return state.miss_stub_address();
+        return if hands_over_for_stress(guard, target) {
+            state.refusing_stub_address()
+        } else {
+            state.miss_stub_address()
+        };
     }
     entry
+}
+
+/// Whether the cells of `target` for a receiver of `guard` refuse their calls
+/// under the stress mode `INTERPRET_CALLEES` and hand the callee over, as those
+/// of a body without machine code do, rather than name the miss stub, whose leaf
+/// decides the send. About half of them, by what no slide and no compaction
+/// changes, so that a cell written afresh says the same.
+#[cfg(debug_assertions)]
+fn hands_over_for_stress(
+    guard: DispatchId,
+    target: &crate::interpreter::inline_cache::Target,
+) -> bool {
+    use crate::interpreter::inline_cache::Target;
+    let instructions = match target {
+        Target::Method { method, .. } => method.code.instruction_count(),
+        Target::Factory { code, .. } => code.instruction_count(),
+        _ => 0,
+    };
+    (guard.bits() as usize + instructions).is_multiple_of(2)
 }
 
 /// `entry_of_target`, whatever the stress mode `INTERPRET_CALLEES` says.
@@ -5578,7 +5602,15 @@ impl JitState {
     /// may still hold: the same, or the miss stub's, which the next miss
     /// at its site rewrites once its body is compiled or refused
     /// (`inline_cache::decide_at`).
+    ///
+    /// Under the stress mode `INTERPRET_CALLEES` the refusing stub's as well: a
+    /// cell names it for a body that has machine code (`hands_over_for_stress`),
+    /// and nothing rewrites it when that code is freed.
     pub(crate) fn cell_entry_may_be(&self, found: u64, expected: u64) -> bool {
+        #[cfg(debug_assertions)]
+        if self.interprets_callees && found != 0 && found == self.refusing_stub_address() {
+            return true;
+        }
         found == expected || (found != 0 && found == self.miss_stub_address())
     }
 
@@ -15972,6 +16004,9 @@ mod tests {
 
         fn run_at_the_ordinary_end(jit: bool) -> (i64, crate::jit::JitStatistics, u64) {
             let (mut interpreter, subject) = loaded(AT_THE_ORDINARY_END);
+            // The calls are to reach the prologues and the closure stubs.
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::InterpretCallees, false);
             interpreter.set_jit_enabled(jit);
             interpreter.enter(|mutator| mutator.heap.set_seat_ordinary_end_at_top(true));
             let mut answer = 0;

@@ -8967,6 +8967,7 @@ fn a_walk_asks_the_return_table_at_most_once_a_frame_at_every_depth() {
         let source = TO_A_DEPTH.replace("depth ::= 0", &format!("depth ::= {depth}"));
         // In baseline code throughout, where each depth is a frame of its own.
         let (mut interpreter, _, instance) = subject_of(&source, true);
+        callees_in_machine_code(&mut interpreter);
         interpreter.set_stress(StressMode::ForceDeopts, false);
         interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_optimization_budget(i64::MAX);

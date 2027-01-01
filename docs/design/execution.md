@@ -17310,10 +17310,11 @@ budget.
 
 `NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
 optimized code makes of a body or a block with machine code go this way
-(`JitState::refuses_for_stress`): no cell names a body then, but the miss stub,
-whose leaf refuses the call of a caller in optimized code and enters the callee
-for one in baseline code. An inlined callee, an accessor and a leaf run as
-always.
+(`JitState::refuses_for_stress`): no cell names a body then. About half name the
+refusing stub (`hands_over_for_stress`), so that the callee is the one the cell
+names, for a caller in baseline code too; the others the miss stub, whose leaf
+refuses the call of a caller in optimized code and enters the callee for one in
+baseline code. An inlined callee, an accessor and a leaf run as always.
 
 **Whoever reads a frame that stands reads it where it stands.** This is the one
 place that names the readers. `held::read_caller_of` reads the frames of a
