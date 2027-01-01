@@ -123,6 +123,14 @@ fn observe_rounds<Observed>(
 /// this process was started itself, through the target's runner where one is
 /// set.
 fn child_of(name: &str, variables: &[(&str, &str)]) -> std::process::Command {
+    child_running(
+        &format!("interpreter::stress_hold_tests::{name}"),
+        variables,
+    )
+}
+
+/// `child_of`, of the test at `path` in this crate.
+pub(crate) fn child_running(path: &str, variables: &[(&str, &str)]) -> std::process::Command {
     let mut command = target_runner::target_command(std::env::current_exe().expect("this binary"));
     for (set, _) in std::env::vars_os() {
         let text = set.to_string_lossy();
@@ -131,12 +139,7 @@ fn child_of(name: &str, variables: &[(&str, &str)]) -> std::process::Command {
         }
     }
     command
-        .args([
-            "--exact",
-            &format!("interpreter::stress_hold_tests::{name}"),
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .args(["--exact", path, "--nocapture", "--test-threads=1"])
         .envs(variables.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

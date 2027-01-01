@@ -8,6 +8,7 @@ use super::operations::{COUNTS, Counts};
 use super::optimizing::plan::INLINES_THE_HANDLER_SEARCH;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
+use crate::interpreter::child_running;
 use crate::{Lowering, StressMode};
 
 /// `shows:`, a loop whose send's callee is a method that only makes a mirror
@@ -251,6 +252,7 @@ crate::for_each_lowering! {
                 subject.interpreter.set_stress(mode, true);
             }
             let mut rows = 0;
+            COUNTS.take();
             // Some act at one point of many.
             for _ in 0..if mode.is_some() { 20 } else { 3 } {
                 for (selector, depth, answer) in &expected {
@@ -273,6 +275,14 @@ crate::for_each_lowering! {
                     assert!(rows > 0, "{mode:?} {optimizes} {inlines}");
                     let acted = subject.interpreter.stress_count(mode);
                     assert!(acted > 0 || !optimizes, "{mode:?} {inlines}");
+                    let counts = COUNTS.take();
+                    let beside_rows = match mode {
+                        StressMode::InterpretCallees => counts.kept,
+                        // In code compiled under it.
+                        StressMode::ForceDeopts => counts.from_optimized.min(counts.forced_exits),
+                        _ => continue,
+                    };
+                    assert!(beside_rows > 0 || !optimizes, "{mode:?} {inlines} {counts:?}");
                 }
             }
         }
@@ -578,6 +588,7 @@ crate::for_each_lowering! {
                 subject.interpreter.set_stress(mode, true);
             }
             let mut unwound = 0;
+            COUNTS.take();
             for _ in 0..4 {
                 for ((selector, depth), answer) in cases().zip(&expected) {
                     let ran = subject.send(selector, depth);
@@ -593,9 +604,9 @@ crate::for_each_lowering! {
             }
             match mode {
                 Some(StressMode::SuspendFrames) => {}
-                // It keeps optimized code from the rows.
+                // It keeps the rows from optimized code.
                 Some(StressMode::InterpretCallees) if optimizes => {
-                    assert!(subject.interpreter.stress_count(StressMode::InterpretCallees) > 0);
+                    assert!(COUNTS.take().kept > 0, "{attached}");
                 }
                 _ => assert!(unwound > 0, "{mode:?} {optimizes} {attached}"),
             }
@@ -627,6 +638,55 @@ crate::for_each_lowering! {
             assert_eq!((near.0, far.0), (200, 200), "{optimizes}");
             assert_eq!((near.1, far.1), (0, 0), "{optimizes}");
             assert_eq!(near.2, far.2, "{optimizes}");
+        }
+    }
+}
+
+/// Set in the process that runs under the stress mode `EXIT_LOOPS`, which is
+/// decided once for a process.
+const EXITS_LOOPS: &str = "NS_NEXT_TEST_EXITS_LOOPS_BESIDE_ROWS";
+
+/// Code compiled under the stress mode `EXIT_LOOPS` calls the rows, and leaves
+/// at the polls of the loops that call them, baseline and optimized code alike.
+// spec: vm.machine.standing-frames
+#[test]
+fn a_loop_that_calls_rows_leaves_at_its_polls() {
+    if std::env::var_os(EXITS_LOOPS).is_none() {
+        let path = "jit::operation_tests::a_loop_that_calls_rows_leaves_at_its_polls";
+        let variable = StressMode::ExitLoops.variable();
+        let output = child_running(path, &[(variable, "1"), (EXITS_LOOPS, "1")])
+            .output()
+            .expect("a child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for lowering in [Lowering::Optimized, Lowering::Reference] {
+        let expected = rows_interpreted(lowering);
+        for optimizes in [false, true] {
+            let mut subject = Subject::on_the_mirror(ROWS, lowering, optimizes);
+            for (selector, depth, answer) in &expected {
+                subject.warm(selector, *depth, *answer);
+            }
+            COUNTS.take();
+            let mut rows = 0;
+            for (selector, depth, answer) in &expected {
+                let ran = subject.send(selector, *depth);
+                assert_eq!(ran.answer, *answer, "{selector} {depth} {optimizes}");
+                rows += called(&ran);
+            }
+            let counts = COUNTS.take();
+            if lowering == Lowering::Optimized {
+                assert!(
+                    rows > 0 && counts.polls_left > 0,
+                    "{optimizes} {rows} {counts:?}"
+                );
+                assert_eq!(counts.from_optimized > 0, optimizes, "{counts:?}");
+            }
         }
     }
 }

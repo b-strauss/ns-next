@@ -11319,6 +11319,10 @@ fn resumption_after_exit(
     // abandon every optimized body within a few dozen of its points, under a
     // mode that optimizes it again at once.
     let forced = optimized && take_forced_exit(mutator);
+    #[cfg(all(test, debug_assertions))]
+    if forced && mutator.stress.force_deopts.is_on() {
+        operations::count_beside_a_row(mutator, innermost, |counts| &mut counts.forced_exits);
+    }
     if optimized {
         mutator.jit.statistics.optimized_exits += 1;
     }
@@ -11449,6 +11453,8 @@ fn resumption_after_exit(
             #[cfg(debug_assertions)]
             if !forced && !mutator.heap.safepoint_requested() {
                 mutator.stress.exit_loops.act();
+                #[cfg(test)]
+                operations::count_beside_a_row(mutator, innermost, |counts| &mut counts.polls_left);
             }
             Resumption::Safepoint {
                 activation: innermost,

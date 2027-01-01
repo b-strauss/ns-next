@@ -82,6 +82,8 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     if is_the_interpreters(mutator, row, return_address) {
         return Word::NO_VALUE_BITS;
     }
+    #[cfg(all(test, debug_assertions))]
+    COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
     let searches = matches!(
         mirror_entry(row).primitive,
         Primitive::Activation(ActivationPrimitive::NextHandler)
@@ -244,7 +246,7 @@ impl HandlersFound {
         }
         self.answers.insert(asked, answered);
         self.last = answered;
-        #[cfg(test)]
+        #[cfg(all(test, debug_assertions))]
         COUNTS.with_borrow_mut(|counts| {
             counts.most_handlers = counts.most_handlers.max(self.answers.len());
         });
@@ -261,7 +263,7 @@ impl HandlersFound {
         if self.answers.capacity() > ROOM_OF_HANDLERS_FOUND {
             self.answers = IdentityMap::default();
         } else {
-            #[cfg(test)]
+            #[cfg(all(test, debug_assertions))]
             COUNTS.with_borrow_mut(|counts| counts.cleared += self.answers.capacity() as u64);
             self.answers.clear();
         }
@@ -272,29 +274,63 @@ impl HandlersFound {
     }
 
     /// How many answers it has room for.
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(super) fn room(&self) -> usize {
         self.answers.capacity()
     }
 }
 
-/// What the tests count of what `HandlersFound` holds.
-#[cfg(test)]
+/// What the tests count of the rows alone, apart from the counts of all that
+/// machine code does.
+#[cfg(all(test, debug_assertions))]
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Counts {
+    /// Rows called from optimized code.
+    pub(crate) from_optimized: u64,
+    /// Rows the stress mode `INTERPRET_CALLEES` had the interpreter run.
+    pub(crate) kept: u64,
+    /// Exits the stress mode `FORCE_DEOPTS` forced in a scope that calls a row.
+    pub(crate) forced_exits: u64,
+    /// Polls the stress mode `EXIT_LOOPS` left at in a scope that calls a row.
+    pub(crate) polls_left: u64,
     /// The most answers `HandlersFound` held at once.
     pub(crate) most_handlers: usize,
     /// The room it went over to clear them.
     pub(crate) cleared: u64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 thread_local! {
     pub(crate) static COUNTS: std::cell::RefCell<Counts> =
         const { std::cell::RefCell::new(Counts {
+            from_optimized: 0,
+            kept: 0,
+            forced_exits: 0,
+            polls_left: 0,
             most_handlers: 0,
             cleared: 0,
         }) };
+}
+
+/// Counts a turn of a stress mode, `count` its count, where `activation`, in
+/// which it acted, runs code that calls a row.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn count_beside_a_row(
+    mutator: &Mutator<'_>,
+    activation: crate::heap::ActivationReference,
+    count: impl FnOnce(&mut Counts) -> &mut u64,
+) {
+    let code = mutator.heap.activation_code(activation);
+    let calls_a_row = (0..code.instruction_count()).any(|index| {
+        matches!(
+            code.instruction(index),
+            crate::bytecode::Instruction::SendMirror { primitive, .. }
+                if mirror_entry(primitive).machine_call.lies_on_the_slots()
+        )
+    });
+    if calls_a_row {
+        COUNTS.with_borrow_mut(|counts| *count(counts) += 1);
+    }
 }
 
 /// The word of the handler the search from the activation `subject` found last,
@@ -340,6 +376,8 @@ fn is_the_interpreters(
         .keeps_an_operation(return_address_of(return_address))
     {
         mutator.stress.interpret_callees.act();
+        #[cfg(all(test, debug_assertions))]
+        COUNTS.with_borrow_mut(|counts| counts.kept += 1);
         return true;
     }
     #[cfg(not(debug_assertions))]

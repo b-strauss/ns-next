@@ -143,6 +143,8 @@ fn profiled_through(
         pushes_refused: after.pushes_refused - before.pushes_refused,
         interpreted_calls: after.interpreted_calls - before.interpreted_calls,
         callees_from_cells: after.callees_from_cells - before.callees_from_cells,
+        operations_called: after.operations_called - before.operations_called,
+        operations_unwound: after.operations_unwound - before.operations_unwound,
         ..JitStatistics::default()
     };
     Profiled {
@@ -391,6 +393,68 @@ fn every_leaf_call_and_exit_is_counted() {
         );
         assert!(statistics.leaf_calls > 0, "the run called leaves");
     }
+}
+
+/// 2,000 signals, each searched for past one `on:do:` and returned from.
+const SIGNALLING: &str = indoc! {"
+    class Signalling usingPlatform: platform = Object new (
+      |
+        Exception = platform kernel Exception.
+        Error = platform kernel Error.
+      |
+    ) (
+      signals = (
+        ^[[Exception new signal. 0] on: Error do: [:each | 0]]
+          on: Exception
+          do: [:each | each return: 1]
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + signals].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A mirror row machine code calls with its frames standing is counted each
+/// time, at the send that makes it.
+#[test]
+fn a_row_called_with_the_frames_standing_is_counted_at_its_send() {
+    let profile = profiled(
+        SIGNALLING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    let of_row = |row: &str| -> u64 {
+        let name = format!("mirror:{row}");
+        let sites = counted.iter().filter(|counted| counted.kind.name() == name);
+        sites
+            .map(|counted| {
+                assert!(counted.body.is_some() && counted.program_counter.is_some());
+                counted.count
+            })
+            .sum()
+    };
+    let searches = of_row("activationNextHandler:ifFail:");
+    let returns = of_row("activation:returnValue:ifFail:");
+    let others = [
+        "activationHandlerClass:ifFail:",
+        "activation:handlerActive:ifFail:",
+        "exceptionCaught:at:ifFail:",
+    ];
+    let statistics = profile.statistics;
+    assert!(returns > 1_900, "{returns}");
+    assert_eq!(returns, statistics.operations_unwound);
+    // Two steps to the handler, and the same two again for those it passed.
+    assert!((4 * 1_900..=4 * 2_000).contains(&searches), "{searches}");
+    assert_eq!(
+        searches + returns + others.map(of_row).iter().sum::<u64>(),
+        statistics.operations_called
+    );
 }
 
 /// One `hash` send over five receivers' classes, each answered by a

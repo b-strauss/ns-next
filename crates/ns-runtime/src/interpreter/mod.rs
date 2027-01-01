@@ -49,6 +49,8 @@ use crate::types::*;
 use crate::vm::{Checked, Plain, RunMode};
 pub(crate) use metaclass::MetaclassMixins;
 pub(crate) use reclaim::{MixinReclaimMemo, ReclaimBuffers};
+#[cfg(all(test, ns_jit, debug_assertions))]
+pub(crate) use stress_hold_tests::child_running;
 
 // `inline_cache` is `pub(crate)`, so `FeedbackBase` on its own would be
 // visible only inside this crate; re-exporting it through `interpreter`
