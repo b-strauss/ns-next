@@ -458,9 +458,11 @@ const TURNS: &str = indoc! {"
 crate::for_each_lowering! {
     /// A call of an interpreted callee that a cell named and its return look up
     /// no code, and take no step down a stretch, whether few frames and few
-    /// stretches stand or twice and four times as many.
+    /// stretches stand or twice and four times as many, and leave nothing behind:
+    /// the list of stretches and the table of continuations have room for the
+    /// depth reached, however many calls were made.
     // spec: vm.machine.interpreted-callee
-    fn a_call_and_its_return_look_nothing_up_at_any_depth(lowering) {
+    fn a_call_and_its_return_look_nothing_up_and_keep_nothing_at_any_depth(lowering) {
         for optimizes in [false, true] {
             let mut subject = Subject::new(TURNS, lowering, optimizes);
             for selector in ["callee:", "up:"] {
@@ -475,6 +477,13 @@ crate::for_each_lowering! {
                         [mutator.jit.return_lookups.get(), mutator.jit.stood_in.steps.get()]
                     })
                 };
+                let kept = |subject: &mut Subject| {
+                    (subject.interpreter).enter(|mutator| {
+                        assert!(mutator.jit.held.is_empty(), "{depth}, {optimizes}");
+                        let rows = mutator.heap.continuation_rows().len();
+                        [mutator.jit.held.capacity(), rows]
+                    })
+                };
                 let before = counted(&mut subject);
                 let ran = subject.send("turns:", count);
                 assert_eq!(ran.answer, 5 * count, "{depth}, {optimizes}");
@@ -483,16 +492,20 @@ crate::for_each_lowering! {
                     let held = ran.after.stretches_held - ran.before.stretches_held;
                     assert_eq!(held, (depth + count).unsigned_abs(), "{depth}, {optimizes}");
                 }
-                [after[0] - before[0], after[1] - before[1]]
+                ([after[0] - before[0], after[1] - before[1]], kept(&mut subject))
             };
-            taken(40, 400);
+            let (_, warm) = taken(40, 400);
             for depth in [10, 20, 40] {
-                let (few, many) = (taken(depth, 100), taken(depth, 200));
+                let ((few, kept_by_few), (many, kept_by_many)) =
+                    (taken(depth, 100), taken(depth, 200));
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
                     continue;
                 }
                 let of_a_hundred = [many[0] - few[0], many[1] - few[1]];
                 assert_eq!(of_a_hundred, [0, 0], "{depth}, {optimizes}");
+                // The deepest was reached before, and no call adds to it.
+                assert_eq!([kept_by_few, kept_by_many], [warm, warm], "{depth}, {optimizes}");
+                assert!(warm[0] <= 4 * 41 && warm[1] <= 8, "{warm:?}, {optimizes}");
             }
         }
     }
