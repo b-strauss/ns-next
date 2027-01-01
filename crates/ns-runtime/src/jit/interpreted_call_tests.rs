@@ -1579,6 +1579,118 @@ crate::for_each_lowering! {
     }
 }
 
+/// `ask:` sends to receivers of six classes, so that its site is megamorphic and
+/// its calls go through the global cache's rows.
+const ASKED_OF_SIX: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | workers = {First new. Second new. Third new. Fourth new. Fifth new. Sixth new}. |
+    ) (
+      class First = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 10.
+          ^answer
+        )
+      )
+
+      class Second = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 200.
+          ^answer
+        )
+      )
+
+      class Third = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 3.
+          ^answer
+        )
+      )
+
+      class Fourth = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 4.
+          ^answer
+        )
+      )
+
+      class Fifth = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 5.
+          ^answer
+        )
+      )
+
+      class Sixth = Object new () (
+        public reply: value = (
+          | answer |
+          answer:: value + 6.
+          ^answer
+        )
+      )
+
+      public first = (
+        ^First
+      )
+
+      public second = (
+        ^Second
+      )
+
+      ask: worker = (
+        ^worker reply: 1
+      )
+
+      public spread: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index | sum:: sum + (self ask: (workers at: index))].
+        ^sum
+      )
+
+      public alternate: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + (self ask: (workers at: 1)).
+          sum:: sum + (self ask: (workers at: 2))].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A call found in the second row of its group of the global cache pushes the
+/// body of its own row, and not that of the row beside it, which the
+/// interpreter's lookup would change it with between two reads of the row.
+// spec: vm.machine.interpreted-callee
+#[test]
+fn a_call_from_the_second_row_of_a_group_pushes_its_own_body() {
+    let mut subject = Subject::new(ASKED_OF_SIX, Lowering::Optimized, false);
+    for class in ["first", "second"] {
+        let interpreter = &mut subject.interpreter;
+        let class = interpreter.send(&subject.instance, Symbol::intern(class), &[]);
+        let class = expect_ok(class, "the class");
+        let code = interpreter.enter(|mutator| {
+            let selector = Symbol::intern("reply:");
+            method_code(mutator, &class, MethodSide::Instance, selector).expect("the method")
+        });
+        code.jit.refuse();
+    }
+    subject.warm("spread:", 6, 234);
+    // One group, whose two rows the two receivers share.
+    subject.interpreter.set_global_cache_size(2);
+    subject.warm("alternate:", 50, 10_600);
+    let ran = subject.send("alternate:", 50);
+    assert_eq!(ran.answer, 10_600);
+    if a_stress_mode_is_on() {
+        return;
+    }
+    let named = ran.after.callees_from_cells - ran.before.callees_from_cells;
+    assert!(named >= 50, "{named}");
+}
+
 /// Under the stress mode `INTERPRET_CALLEES` calls reach the interpreter both
 /// ways, from the cell they went through and by the miss leaf's decision, so
 /// that a run under it exercises the two: each of some of the programs' calls of

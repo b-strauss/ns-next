@@ -3691,8 +3691,32 @@ pub(crate) struct PushedByACell {
     pub(crate) is_factory: bool,
 }
 
+/// What the send of `facts` is decided to, by the lookup of an uncached send:
+/// no cache is read, filled or put in another order, so that a check may ask it
+/// between two reads of a cell. `None` for a `super` send that raises.
+#[cfg(all(ns_jit, debug_assertions))]
+fn decided_without_caches<'gc>(
+    mutator: &mut Mutator<'gc>,
+    facts: &SendFacts<'gc>,
+) -> Option<Resolved<'gc>> {
+    let (receiver, selector) = (facts.receiver, facts.send.selector);
+    match facts.send.kind {
+        CachedSendKind::Public { .. } => Some(mutator.resolve_public(receiver, selector)),
+        CachedSendKind::Lexical { depth } => {
+            let origin = LexicalOrigin::Class(facts.current_class);
+            let lexical_class = dispatch::kth_lexical_class(&mutator.heap, origin, depth);
+            Some(mutator.resolve_lexical(receiver, lexical_class, selector))
+        }
+        CachedSendKind::Super => {
+            let superclass = super::sends::super_start(&mutator.heap, facts.current_class?)?;
+            Some(mutator.resolve_super(superclass, selector))
+        }
+    }
+}
+
 /// Holds what a cell named for the send of `facts` to what the send is decided
-/// to, by the same lookup the interpreter makes.
+/// to (`decided_without_caches`), and changes nothing: a global row whose place
+/// it moved would name another send's callee to whoever reads the cell next.
 #[cfg(all(ns_jit, debug_assertions))]
 pub(crate) fn verify_found_by_cell<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -3700,12 +3724,13 @@ pub(crate) fn verify_found_by_cell<'gc>(
     facts: &SendFacts<'gc>,
     (selector, argument_count): (Symbol, u16),
 ) {
-    let decided = decision_at(mutator, facts).expect("internal: a send with a cell is cached");
+    let decided = decided_without_caches(mutator, facts)
+        .expect("internal: a send with a cell was decided to a callee");
     assert_eq!(
-        selector, decided.selector,
+        selector, facts.send.selector,
         "internal: a call names its send's selector"
     );
-    let same = match (&found.resolved, &decided.resolved) {
+    let same = match (&found.resolved, &decided) {
         (
             Resolved::Method {
                 method,
@@ -3721,7 +3746,7 @@ pub(crate) fn verify_found_by_cell<'gc>(
             Rc::ptr_eq(method, decided_method)
                 && defining_class.same(*decided_class)
                 && chain == decided_chain
-                && found.base == decided.base
+                && mutator.caches.known_base(&method.code) == Some(found.base)
         }
         (
             Resolved::Factory { level, code, .. },
