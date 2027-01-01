@@ -389,9 +389,10 @@ fn holds_nothing(subject: &mut Subject) -> bool {
     (subject.interpreter).enter(|mutator| super::held::holds_nothing(mutator))
 }
 
-/// Each frame object made while the run stood, by what it runs and where that
-/// stood then.
-type Shown = Vec<(String, usize, Root)>;
+/// Each frame object made while the run stood, by what it runs, and whether that
+/// is `leaving:` or stood above it: every unwind but a `resume:`'s goes past
+/// those, and to a handler below.
+type Shown = Vec<(String, bool, Root)>;
 
 thread_local! {
     /// The frame objects `show_every_method` had made, by what they run.
@@ -417,6 +418,7 @@ fn show_every_method(mutator: &mut Mutator<'_>) {
     super::held::read_all(mutator);
     let mut next = ScopeCursor::innermost(&mutator.heap);
     let mut number = 0;
+    let mut above_handlers = true;
     while let Some(scope) = next {
         if let ActivationKind::Method(selector) = scope.kind(&mutator.heap)
             && shown.contains(&selector.to_string().as_str())
@@ -430,8 +432,8 @@ fn show_every_method(mutator: &mut Mutator<'_>) {
             }
             let object = mutator.new_activation_object(frame);
             let kept = mutator.stash(crate::Value::object(object));
-            let stands_at = usize::try_from(scope.program_counter(&mutator.heap)).unwrap();
-            SHOWN.with_borrow_mut(|all| all.push((selector.to_string(), stands_at, kept)));
+            SHOWN.with_borrow_mut(|all| all.push((selector.to_string(), above_handlers, kept)));
+            above_handlers &= selector.to_string() != "leaving:";
         }
         next = scope.below(&mutator.heap);
     }
@@ -444,19 +446,18 @@ struct Over {
     says: String,
     /// The program counter it stored last.
     stood_at: usize,
-    /// Whether that is another than at the search it was shown at: one that the
-    /// unwind after the search passed stands where it stood.
-    went_on: bool,
+    /// Whether an unwind ended it, and not its own return.
+    passed: bool,
 }
 
 /// Holds what the objects of a run say to what the interpreter's say. Where one
-/// stood that went on and returned by itself is not compared: machine code stores
-/// its place at fewer instructions than the interpreter.
+/// stood that returned by itself is not compared: no return stores its place, and
+/// so it is the last send's, or the return's where a safepoint came before it.
 fn assert_over_alike(said: &[Over], interpreted: &[Over], context: &str) {
     assert_eq!(said.len(), interpreted.len(), "{context}");
     for (index, (said, expected)) in said.iter().zip(interpreted).enumerate() {
         assert_eq!(said.says, expected.says, "{context}, {index}");
-        if !expected.went_on {
+        if expected.passed {
             assert_eq!(
                 said.stood_at, expected.stood_at,
                 "{context}, {index}: {said:?}"
@@ -474,7 +475,7 @@ fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<Over>) 
     let answer = subject.send("run:", how).answer;
     subject.interpreter.enter(|mutator| {
         mutator.jit.before_search = None;
-        let says = |(selector, stood_then, object): (String, usize, Root)| {
+        let says = |(selector, above_handlers, object): (String, bool, Root)| {
             let object = mutator.fetch(&object).as_object().expect("an activation");
             let heap = &mutator.heap;
             let frame = heap.object_frame(object).expect("a frame object");
@@ -490,7 +491,7 @@ fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<Over>) 
             Over {
                 says: format!("{selector} keeps {keeps} {integers:?}"),
                 stood_at,
-                went_on: stood_at != stood_then,
+                passed: above_handlers && how != 1,
             }
         };
         (answer, SHOWN.take().into_iter().map(says).collect())
@@ -576,7 +577,7 @@ crate::for_each_lowering! {
                 for how in [2, 3, 5, 1] {
                     let expected = shown_by(&mut interpreted, how, retains);
                     assert!(expected.1.len() > 30, "{expected:?}");
-                    let passed = expected.1.iter().filter(|over| !over.went_on).count();
+                    let passed = expected.1.iter().filter(|over| over.passed).count();
                     assert!(how == 1 || passed > 30, "{how}: {passed} of {}", expected.1.len());
                     let said = shown_by(&mut subject, how, retains);
                     let context = format!("{retains}, {optimizes}, {how}");
