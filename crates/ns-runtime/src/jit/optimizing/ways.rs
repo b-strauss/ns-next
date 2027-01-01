@@ -272,6 +272,7 @@ impl<'graph> FrameAt<'graph> {
             }
             let mut registers = found.ranges;
             captured.sort_unstable();
+            captured.dedup();
             let past_every_scope = chain[0].owner.top()..u16::MAX;
             registers.extend(leftovers::ranges_without(&[past_every_scope], &captured));
             registers.extend(chain.iter().flat_map(|each| each.owner.exit_words()));

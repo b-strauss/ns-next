@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use super::leaving_tests::body;
 use super::optimizing::Speculation;
@@ -31,7 +31,7 @@ const OVERWRITES: i64 = 99;
 /// `straight:` evaluates the block, in which a `count` past 1,000 is met for the
 /// first time; `leaving:` meets one while the block waits; `calling:` calls a
 /// method too heavy to inline, which fills eden and has the old space collected,
-/// meanwhile; `turning:` makes the block anew at each turn of a loop; `halving:`
+/// meanwhile; `twice:` makes another over the same variable after it; `turning:` makes the block anew at each turn of a loop; `halving:`
 /// does so over a `Float` it computed; `nesting:` over a block over a value; and
 /// `sharing:` in a loop whose `keeping`, no Boolean, keeps at one turn a block
 /// that names `sum`.
@@ -85,6 +85,15 @@ const PROGRAMS: &str = indoc! {"
         written:: 99.
         self weigh: count.
         ^late value: 10
+      )
+
+      public twice: count = (
+        | kept = count + 1. first second written |
+        first:: [:add | kept + add].
+        written:: 99.
+        second:: [:add | (kept + add) + add].
+        count > 1000 ifTrue: [last:: count negated].
+        ^(first value: 10) + (second value: 10)
       )
 
       public turning: count = (
@@ -141,10 +150,11 @@ const PROGRAMS: &str = indoc! {"
 "};
 
 /// The methods of `PROGRAMS`.
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 8] = [
     "straight:",
     "leaving:",
     "calling:",
+    "twice:",
     "turning:",
     "halving:",
     "nesting:",
@@ -202,16 +212,40 @@ fn overwriting<'gc>(mutator: &mut Mutator<'gc>, class: ClassReference<'gc>) {
     assert!(mutator.heap.class_set_application(class, application));
 }
 
+/// The method that sends `selector` in a loop and answers what it answered last:
+/// optimized code inlines it there, its blocks with it. A method without a loop
+/// that the host sends runs in baseline code for good.
+fn repeating(selector: &str) -> String {
+    let (first, rest) = selector.split_at(1);
+    format!("repeat{}{rest}", first.to_uppercase())
+}
+
 fn subject() -> Subject {
-    Subject::doctored(PROGRAMS, Lowering::Optimized, true, overwriting)
+    let repeating: String = METHODS
+        .map(|selector| {
+            formatdoc! {"
+                public {name} count = (
+                  | index ::= 0. answer |
+                  [index < 3] whileTrue: [
+                    answer:: self {selector} count.
+                    index:: index + 1.
+                  ].
+                  ^answer
+                )
+                ", name = repeating(selector)}
+        })
+        .concat();
+    let source = PROGRAMS.replace(") : ()", &format!("{repeating}) : ()"));
+    Subject::doctored(&source, Lowering::Optimized, true, overwriting)
 }
 
 /// What each method answers for a `count` of 5 and for one that is met for the
 /// first time: a `count` past 1,000, or the turn it names.
-const ANSWERS: [(&str, i64, [i64; 2]); 7] = [
+const ANSWERS: [(&str, i64, [i64; 2]); 8] = [
     ("straight:", 2_000, [11, 1]),
     ("leaving:", 2_000, [16, 2_011]),
     ("calling:", 2_000, [16, 2_011]),
+    ("twice:", 2_000, [135, 2_130]),
     ("turning:", 30, [3_675, 3_675]),
     ("halving:", 30, [1, 1]),
     ("nesting:", 2_000, [17, 2_012]),
@@ -221,13 +255,16 @@ const ANSWERS: [(&str, i64, [i64; 2]); 7] = [
 /// A block nothing makes answers with what its variable held where it was made,
 /// though the variable is assigned before it is evaluated: read by the code it is
 /// inlined in, kept across a call and through a collection, made into a closure
-/// by an exit in it or while it waits, over the value of its own turn, over an
+/// by an exit in it or while it waits, beside another block over what the
+/// variable holds later, over the value of its own turn, over an
 /// unboxed `Float`, over another such block, and on both ways of a copy that
 /// keeps apart what shares its registers.
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn a_block_made_late_has_the_value_it_captured() {
-    for (selector, first, [expected, left]) in ANSWERS {
+    for (sent, first, [expected, left]) in ANSWERS {
+        let selector = repeating(sent);
+        let selector = selector.as_str();
         // Turn 60 is none of any loop's.
         let never = if first == 30 { 60 } else { 5 };
         for mode in [
@@ -292,7 +329,7 @@ fn a_block_is_eliminated_though_its_captured_variable_is_written() {
         let (graph, blocks) = graph_of(&mut subject, selector);
         assert_eq!(
             blocks,
-            1 + usize::from(selector == "nesting:"),
+            1 + usize::from(["nesting:", "twice:"].contains(&selector)),
             "{selector}"
         );
         assert_eq!(graph.captured_registers().len(), blocks, "{selector}");

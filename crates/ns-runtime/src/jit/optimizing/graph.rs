@@ -318,8 +318,8 @@ pub(crate) struct GraphScope {
 }
 
 /// An eliminated block, as its home scope knows it: an exit that finds it
-/// live makes a closure of the values the home's registers hold
-/// (`jit::materialize`), and a scope that runs it reads them there.
+/// live makes a closure of what it captured (`jit::materialize`), and a scope
+/// that runs it reads that at its entry, both from `captured`'s registers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MadeBlock {
     pub(crate) block: EliminatedId,
@@ -339,7 +339,8 @@ pub(crate) struct MadeBlock {
 
 /// A value an eliminated block copied, as the closure would keep it: the home's
 /// register may be written while the block lives, so that the value is bound to
-/// a register of its own, past every one a frame of the compile has. No frame
+/// a register of its own, past every one a frame of the compile has, and that of
+/// every other block that captured the same value of the same register. No frame
 /// holds the register, no exit writes it, and a description names it alone where
 /// it names the block (`FrameAt::unneeded`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1826,6 +1827,8 @@ impl Graph {
             })
             .collect();
         (graph.captures).sort_unstable_by_key(|capture| capture.captured.register);
+        // Blocks that captured one register share what it is bound to.
+        graph.captures.dedup();
         graph.scopes = scopes;
         graph
     }

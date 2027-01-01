@@ -4375,6 +4375,65 @@ mod tests {
         }
     }
 
+    /// Blocks that captured the same variables take them from one register each,
+    /// whether each is done with before the next is made, all are kept at once or
+    /// each is made in a loop's turn: a compile has no more registers for them
+    /// than they have variables, and a body of many is not refused for it.
+    #[test]
+    fn blocks_that_capture_the_same_variables_share_their_registers() {
+        const VARIABLES: usize = 250;
+        const BLOCKS: usize = 40;
+        let variables: String = (0..VARIABLES)
+            .map(|number| format!("captured{number} = value + {number}. "))
+            .collect();
+        let sum = (0..VARIABLES)
+            .map(|number| format!("captured{number}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let in_turn = |count| format!("    self pick: value else: [{sum}].\n").repeat(count);
+        let all_at_once: String = (0..BLOCKS)
+            .map(|number| format!("block{number} = [{sum}]. "))
+            .collect();
+        let handed_on: String = (0..BLOCKS)
+            .map(|number| format!("    self pick: value else: block{number}.\n"))
+            .collect();
+        let in_a_loop = |count| {
+            let in_turn = in_turn(count);
+            format!("    [index < 2] whileTrue: [index:: index + 1.\n{in_turn}    ].\n")
+        };
+        for body in [
+            format!("    | {variables}|\n{}", in_turn(BLOCKS)),
+            format!("    | {variables}{all_at_once}|\n{handed_on}"),
+            format!("    | {variables}index ::= 0. |\n{}", in_a_loop(BLOCKS)),
+            format!(
+                "    | {variables}{all_at_once}index ::= 0. |\n{}{handed_on}",
+                in_a_loop(5)
+            ),
+        ] {
+            let source = looking(&body).replace(
+                "  public tick = (",
+                "  public pick: value else: aBlock = (\n    ^value\n  )\n  public tick = (",
+            );
+            let (mut interpreter, class) = run(&source);
+            let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
+            let plan = plan(&tree, Speculation::Traps);
+            let eliminated = (plan.blocks.values())
+                .filter(|block| matches!(block, BlockPlan::Eliminated(_)))
+                .count();
+            let (made, declined) = (plan.blocks.len(), plan.declined.last());
+            assert!(
+                eliminated >= BLOCKS && eliminated == made,
+                "{eliminated} of {made}, {declined:?}"
+            );
+            let speculation = Speculation::Traps;
+            let graph =
+                crate::jit::optimizing::build::build_inlined_copy(&tree, &plan, speculation);
+            let graph = graph.expect("no more registers than the blocks captured variables");
+            assert_eq!(graph.captured_registers().len(), VARIABLES);
+            assert_eq!(crate::jit::optimizing::verify::verify(&graph), Ok(()));
+        }
+    }
+
     /// A variable assigned one of many blocks holds a mixture of them, listed
     /// once where the ways meet and not at every instruction after it.
     #[test]

@@ -13949,22 +13949,23 @@ register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as the
 steps are laid out and before a pass over the graph keeps anything of a register
 (`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the body
 stays in baseline code. The registers of what eliminated blocks captured are
-numbered past every frame's and count with them. The highest register counts at
-every step, whatever scope the step lies in, the most there can be, asked before
-any is kept: a small method that inlines one callee of 60,000 locals is refused
-for the callee's. A unit took at most 40 bytes in the bodies measured, a float
-operation's among many live registers, so a compile holds at most about 320 MiB
-of them. The most any body of the suites and the benchmark programs comes to is
-264,384, about a thirty-second of the limit. The plan is made before the steps
-are laid out, so that limit does not cover it. For each instruction it keeps the
-registers that hold a block made in the compile (`plan::Holding`), up to as many
-over the whole compile as the limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and
-eight more in the plan: a body with more is refused alike, before they are kept.
-A register that holds one of several blocks holds a mixture, which lists them
-where the ways to it meet and nowhere after. An instruction is given all its
-registers hold once, and after that those registers alone that came to hold
-something else, so that the work is a small multiple of what is kept, whatever
-loops hand the blocks round.
+numbered past every frame's and held to the same limit for themselves, so that
+no body is refused for the blocks it need not make. The highest register counts
+at every step, whatever scope the step lies in, the most there can be, asked
+before any is kept: a small method that inlines one callee of 60,000 locals is
+refused for the callee's. A unit took at most 40 bytes in the bodies measured, a
+float operation's among many live registers, so a compile holds at most about
+320 MiB of them, and as much again of captured ones. The most any body of the
+suites and the benchmark programs comes to is 264,384, about a thirty-second of
+the limit. The plan is made before the steps are laid out, so that limit does
+not cover it. For each instruction it keeps the registers that hold a block made
+in the compile (`plan::Holding`), up to as many over the whole compile as the
+limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and eight more in the plan: a body
+with more is refused alike, before they are kept. A register that holds one of
+several blocks holds a mixture, which lists them where the ways to it meet and
+nowhere after. An instruction is given all its registers hold once, and after
+that those registers alone that came to hold something else, so that the work is
+a small multiple of what is kept, whatever loops hand the blocks round.
 
 **An internal failure refuses the copy in a release build** (decided with the
 user on 2026-12-08). A check the optimizing pipeline makes of itself -- the
@@ -14936,15 +14937,29 @@ allocation gives a machine register, a slot or a word of the raw area as it does
 any other, and which costs no instruction where nothing separates the two. The
 block's scope reads these registers at its entry, and the description of a point
 where the block is live names their places for the exit that makes it. No frame
-holds such a register, no exit writes one, and past the block it is dead. One
-register for each captured value of a block is enough: the making stands before
-every point at which a register certainly holds the block, and what a loop's
-last turn made is at the head a mixture, so that no two of one making live at
-once. In a graph whose ways lie apart each way's making binds the same register
-to its own value. A compile has as many of them as its eliminated blocks capture
-values, and they count among its registers ("The registers and steps of a
-compile"). The verifier holds each to what the home's register is bound to at
-the making (`VerifyError::CapturedElsewhere`).
+holds such a register, no exit writes one, and past the block it is dead.
+
+**Blocks that captured the same register share the one it is bound to**
+(`Flat::of_plan`), whichever scopes make them, so that a compile has no more of
+them than its frames have registers, and one more for each eliminated block that
+another captured: a method of 250 variables and 40 blocks that each read all of
+them has 250, where one a block and value would be 10,000. Every making binds
+the register to what the home's holds there. That is what a block still alive
+captured, as long as nothing wrote the home's register in between, which no code
+the compiler makes does to a variable it copies, but a block that assigns one by
+reference and an image's code may. The builder sees it at the making: something
+still needs the captured register there (`FrameAt::unneeded`), and it is bound
+to another value (`Builder::apart`). The graph is then built once more, with a
+register for each making of what was captured from that one. The same holds in a
+loop, where no turn rebinds what a block made before it captured unless the turn
+writes the home's register, and for two makings of one block: the making stands
+before every point at which a register certainly holds the block, and what a
+loop's last turn made is at the head a mixture, so that no two of one making
+live at once. In a graph whose ways lie apart each way's making binds the
+register to its own value. The captured registers are held to the limit for
+themselves ("The registers and steps of a compile"). The verifier holds each to
+what the home's register is bound to at the making
+(`VerifyError::CapturedElsewhere`).
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's

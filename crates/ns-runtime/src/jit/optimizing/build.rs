@@ -60,7 +60,7 @@
 //! so an arm with a check is expressed only in a copy that speculates,
 //! at a site that never trapped (`Laying::expressed`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -106,11 +106,13 @@ const FIXED_FIELD_LIMIT: u32 = 1 << 24;
 /// binds otherwise than others do (`liveness::EntryBindings`) -- and
 /// nothing else bounds the product: a body may have 65,535 of either.
 /// Counted with the graph's highest register at every step, whatever scope
-/// it lies in: the most there can be, asked before any is kept.
+/// it lies in: the most there can be, asked before any is kept. The registers
+/// of what eliminated blocks captured are held to the limit for themselves, so
+/// that no body is refused for eliminating a block.
 ///
 /// A unit took at most 40 bytes in the bodies measured, float operations
 /// among many live registers the most, so one compile holds at most about
-/// 320 MiB of them.
+/// 320 MiB of them, and as much again of captured ones.
 pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
 
 /// The graph of `snapshot`'s body. Only the blocks reachable from the
@@ -140,7 +142,7 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
         not(ns_jit),
         expect(unused_mut, reason = "without a JIT no frame is laid out")
     )]
-    let mut graph = build_flat(&flat, speculation);
+    let mut graph = build_flat(&flat, speculation).expect("a body alone eliminates no block");
     #[cfg(ns_jit)]
     graph.lay_out(snapshot.facts.window_end().into(), snapshot.own_class);
     let (reifying, retaining) = graph.makes_own_block();
@@ -152,7 +154,7 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
     if retaining {
         flat.shared = named;
     }
-    let mut graph = build_flat(&flat, speculation);
+    let mut graph = build_flat(&flat, speculation).expect("a body alone eliminates no block");
     #[cfg(ns_jit)]
     graph.lay_out(snapshot.facts.window_end().into(), snapshot.own_class);
     graph.takes_kept_blocks = takes_kept_blocks(&graph, &graph.shared);
@@ -227,7 +229,10 @@ pub(crate) fn build_represented(
 /// leaves (`own_blocks`), which answer no less than the graph builds; where
 /// the graph turns out to reach fewer -- a conditional's third way falls to
 /// a condition known to be a Boolean -- it is built once more without them,
-/// so that a compile builds at most two. A fold made on the built graph may
+/// so that a compile builds at most two. One more follows where two blocks that
+/// live at once captured a register that was written in between
+/// (`Flat::of_plan`), which no code of the compiler's does to a variable it
+/// copies, but a block that assigns it by reference and an image's may. A fold made on the built graph may
 /// cut a block off later (`represent::choose_representations`): the graph is
 /// not built again for that, and goes on saying that it may make one.
 ///
@@ -248,16 +253,8 @@ pub(crate) fn build_inlined_copy(
         "internal: a copy that speculates nothing is planned with no trap"
     );
     let mut made = own_blocks(tree, plan, speculation);
-    let mut flat = Flat::of_plan(tree, plan, speculation)?;
-    flat.keep_ways_apart(plan.split_limit.into(), speculation);
-    if flat.name_registers(&tree.left).is_err() {
-        // What each step laid out once more names was not left either.
-        flat = Flat::of_plan(tree, plan, speculation)?;
-        flat.keep_ways_apart(0, speculation);
-        flat.name_registers(&tree.left)?;
-    }
-    // A frame a block shares its registers with may arrive with an object.
-    let arrives = flat.split != Split::Never && flat.arrives_shared();
+    let mut apart = BTreeSet::new();
+    let (mut flat, mut arrives) = named_flat(tree, plan, speculation, &apart)?;
     let mut graph = loop {
         flat.reifying = made.0 || arrives;
         flat.shared = if made.1 || arrives || flat.reifying && flat.split == Split::Ways {
@@ -265,7 +262,19 @@ pub(crate) fn build_inlined_copy(
         } else {
             SortedRanges::default()
         };
-        let graph = build_flat(&flat, speculation);
+        let graph = match build_flat(&flat, speculation) {
+            Ok(graph) => graph,
+            Err(found) => {
+                let known = apart.len();
+                apart.extend(found);
+                assert!(
+                    apart.len() > known,
+                    "internal: a register kept apart is none blocks share"
+                );
+                (flat, arrives) = named_flat(tree, plan, speculation, &apart)?;
+                continue;
+            }
+        };
         let reached = graph.makes_own_block();
         if reached == made {
             break graph;
@@ -285,6 +294,27 @@ pub(crate) fn build_inlined_copy(
     graph.takes_kept_blocks = takes_kept_blocks(&graph, &tree.root_named);
     graph.keeps_every_variable = tree.keeps_every_variable;
     Ok(graph)
+}
+
+/// `tree`'s scopes under `plan` laid out, its ways kept apart as far as the
+/// limits allow, and whether a frame a block shares its registers with may
+/// arrive there with an object.
+fn named_flat<'tree>(
+    tree: &'tree SnapshotTree,
+    plan: &InliningPlan,
+    speculation: Speculation,
+    apart: &BTreeSet<u16>,
+) -> Result<(Flat<'tree>, bool), Refusal> {
+    let mut flat = Flat::of_plan(tree, plan, speculation, apart)?;
+    flat.keep_ways_apart(plan.split_limit.into(), speculation);
+    if flat.name_registers(&tree.left).is_err() {
+        // What each step laid out once more names was not left either.
+        flat = Flat::of_plan(tree, plan, speculation, apart)?;
+        flat.keep_ways_apart(0, speculation);
+        flat.name_registers(&tree.left)?;
+    }
+    let arrives = flat.split != Split::Never && flat.arrives_shared();
+    Ok((flat, arrives))
 }
 
 /// Whether the code of `tree`'s root under `plan` makes a block of the
@@ -326,8 +356,9 @@ fn takes_kept_blocks(graph: &Graph, named: &SortedRanges) -> bool {
     held.all(|register| !named.contains(register))
 }
 
-/// The graph of `flat`, built as `build` says.
-fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
+/// The graph of `flat`, built as `build` says, or the registers of its frames
+/// that must have a captured register apart for each making (`Builder::apart`).
+fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Result<Graph, BTreeSet<u16>> {
     let count = flat.steps.len();
     // The conditionals built without their third way, their condition
     // being a known Boolean; and those a build refuted, which keep it.
@@ -339,7 +370,7 @@ fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
         let last_steps: Vec<usize> = (builder.shapes.iter())
             .map(|shape| shape.instructions.end.saturating_sub(1))
             .collect();
-        let mut graph = builder.build();
+        let mut graph = builder.build()?;
         if speculation == Speculation::None {
             graph.forget_kinds();
             break graph;
@@ -370,7 +401,7 @@ fn build_flat(flat: &Flat<'_>, speculation: Speculation) -> Graph {
     if let Some(reader) = eliminated_block_read(&graph) {
         panic!("internal: {reader} reads an eliminated block the plan let escape");
     }
-    graph
+    Ok(graph)
 }
 
 /// What reads the value of a block the compile eliminated, other than a
@@ -1165,6 +1196,9 @@ struct Flat<'snapshot> {
     /// (`FrameAt::unneeded`).
     unnamed: Vec<SortedRanges>,
     register_count: usize,
+    /// The physical register each of the last of them, those bound to what
+    /// eliminated blocks captured (`graph::CapturedValue`), has its value from.
+    captured_from: Vec<u16>,
     /// The applications the arms always inlined were decided for
     /// (`Graph::arm_applications`).
     arm_applications: Vec<ApplicationIndex>,
@@ -1179,6 +1213,14 @@ struct Flat<'snapshot> {
 }
 
 impl Flat<'_> {
+    /// The home's physical register that `register` has its value from, if it is
+    /// bound to what eliminated blocks captured.
+    fn captured_from(&self, register: u16) -> Option<u16> {
+        let first = self.register_count - self.captured_from.len();
+        let position = usize::from(register).checked_sub(first)?;
+        self.captured_from.get(position).copied()
+    }
+
     /// Whether the steps of `scope` run on a frame the code may have
     /// reified: the body's own scope, whose inlined sends store their
     /// program counter then.
@@ -1429,6 +1471,7 @@ impl<'snapshot> Flat<'snapshot> {
             unnamed: Vec::new(),
             graph_scopes,
             register_count,
+            captured_from: Vec::new(),
             arm_applications: Vec::new(),
             inlined_sites: 0,
             reifying: false,
@@ -1467,12 +1510,19 @@ impl<'snapshot> Flat<'snapshot> {
     /// send, where every return of every arm goes on. A send taken
     /// without a test lays its one callee out right where it stands.
     ///
+    /// Blocks that captured the same register of a frame have its value from one
+    /// register, which each making binds: the value is the same while any of them
+    /// lives, or none that made it lives any more. Where neither holds, which the
+    /// builder finds (`Builder::apart`), the register is one of `apart`, and each
+    /// making has a register of its own for it.
+    ///
     /// Refused where its registers times its steps pass
     /// `REGISTER_STEPS_LIMIT`.
     fn of_plan(
         tree: &'snapshot SnapshotTree,
         plan: &InliningPlan,
         speculation: Speculation,
+        apart: &BTreeSet<u16>,
     ) -> Result<Flat<'snapshot>, Refusal> {
         let snapshots: Vec<&Snapshot> = plan
             .scopes
@@ -1508,6 +1558,9 @@ impl<'snapshot> Flat<'snapshot> {
         // The registers of what they captured are numbered alike in each compile
         // of the plan.
         eliminated.sort_unstable();
+        let mut captured_from: Vec<u16> = Vec::new();
+        // The register bound to what a home's holds, and of which block that is.
+        let mut shared: HashMap<(u16, Option<EliminatedId>), u16> = HashMap::new();
         for (block, home, program_counter) in eliminated {
             let SnapshotInstruction::MakeClosure {
                 block: code_id,
@@ -1523,16 +1576,24 @@ impl<'snapshot> Flat<'snapshot> {
             let captured = copied
                 .iter()
                 .map(|source| {
+                    let block = held.iter().find(|(register, _)| register == source);
+                    let block = block.map(|(_, block)| *block);
+                    let source = physical(graph_scopes[home].offset, *source);
+                    let known = shared.get(&(source, block));
+                    if let Some(register) = known.filter(|_| !apart.contains(&source)) {
+                        return Ok(CapturedValue {
+                            register: *register,
+                            block,
+                        });
+                    }
                     let register = u16::try_from(register_count)
                         .ok()
                         .filter(|register| *register < u16::MAX)
                         .ok_or(Refusal::TooManyRegisters)?;
                     register_count += 1;
-                    let block = held.iter().find(|(register, _)| register == source);
-                    Ok(CapturedValue {
-                        register,
-                        block: block.map(|(_, block)| *block),
-                    })
+                    captured_from.push(source);
+                    shared.insert((source, block), register);
+                    Ok(CapturedValue { register, block })
                 })
                 .collect::<Result<_, _>>()?;
             graph_scopes[home].makes.push(MadeBlock {
@@ -1570,7 +1631,8 @@ impl<'snapshot> Flat<'snapshot> {
             inlined_sites,
             ..
         } = laying;
-        if (register_count as u64).saturating_mul(steps.len() as u64) > REGISTER_STEPS_LIMIT {
+        let most = frame_registers.max(captured_from.len()) as u64;
+        if most.saturating_mul(steps.len() as u64) > REGISTER_STEPS_LIMIT {
             return Err(Refusal::TooManyRegisters);
         }
         for (scope, _, pending) in &steps {
@@ -1670,6 +1732,7 @@ impl<'snapshot> Flat<'snapshot> {
             steps_of,
             unnamed: Vec::new(),
             register_count,
+            captured_from,
             arm_applications,
             inlined_sites,
             reifying: false,
@@ -3126,6 +3189,10 @@ struct Builder<'flat> {
     value_count: u32,
     /// The root's receiver, which the entry block defines.
     receiver: Option<ValueId>,
+    /// The registers of the frames that one eliminated block captured and that
+    /// held something else by the time another did while the first lived: what
+    /// both captured must lie in a register each.
+    apart: BTreeSet<u16>,
 }
 
 impl<'flat> Builder<'flat> {
@@ -3178,6 +3245,7 @@ impl<'flat> Builder<'flat> {
             fallback_exits: vec![None; block_count],
             value_count: 0,
             receiver: None,
+            apart: BTreeSet::new(),
         };
         builder.lay_out_blocks();
         builder.named = builder.named_at_tops();
@@ -3216,9 +3284,13 @@ impl<'flat> Builder<'flat> {
         self.flat.shared_at(self.shapes[block].top)
     }
 
-    fn build(mut self) -> Graph {
+    /// The graph, or `apart`, where that is not empty.
+    fn build(mut self) -> Result<Graph, BTreeSet<u16>> {
         for block in 0..self.blocks.len() {
             self.build_block(block);
+        }
+        if !self.apart.is_empty() {
+            return Err(self.apart);
         }
         debug_assert!(
             self.blocks
@@ -3242,7 +3314,7 @@ impl<'flat> Builder<'flat> {
                 .collect();
         }
         graph.float_candidates = self.float_candidates;
-        graph
+        Ok(graph)
     }
 
     /// The blocks, each with its predecessors and whether it heads a
@@ -3358,11 +3430,25 @@ impl<'flat> Builder<'flat> {
                 pending.extend(predecessors.iter().map(|predecessor| predecessor.index()));
             }
             if !members.iter().any(|member| entered_elsewhere[*member]) {
+                let mut captured = Vec::new();
                 for member in members {
                     for register in arrivals[member].keys() {
                         facts.arrives_within.insert(*register);
                     }
                     for register in self.changed_in(member) {
+                        match self.flat.captured_from(register) {
+                            Some(source) => captured.push((register, source)),
+                            None => facts.written.insert(usize::from(register)),
+                        }
+                    }
+                }
+                // A making binds what a block alive at the head captured to the
+                // same value again, unless the loop changes that.
+                for (register, source) in captured {
+                    if facts.written.contains(usize::from(source))
+                        || facts.arrives_within.contains(usize::from(source))
+                        || self.flat.shared.contains(source)
+                    {
                         facts.written.insert(usize::from(register));
                     }
                 }
@@ -4021,6 +4107,14 @@ impl<'flat> Builder<'flat> {
                 // registers it is copied from while the block lives.
                 for (register, source) in captures {
                     let value = self.read(block, state, *source);
+                    // A block made before that captured the same register lives
+                    // where something still needs what it captured.
+                    let index = usize::from(*register);
+                    if state[index].is_some_and(|bound| bound != value)
+                        && self.is_named_before(state.step, index)
+                    {
+                        self.apart.insert(*source);
+                    }
                     self.blocks[block].nodes.push(Node::Copy {
                         destination_register: *register,
                         source: value,
@@ -6292,7 +6386,8 @@ pub(crate) mod inlining_tests {
         tree: &'tree SnapshotTree,
         plan: &InliningPlan,
     ) -> Result<super::Flat<'tree>, crate::jit::Refusal> {
-        let mut flat = super::Flat::of_plan(tree, plan, Speculation::Traps)?;
+        let mut flat =
+            super::Flat::of_plan(tree, plan, Speculation::Traps, &super::BTreeSet::new())?;
         flat.name_registers(&tree.left)?;
         Ok(flat)
     }
@@ -6419,7 +6514,7 @@ pub(crate) mod inlining_tests {
         const REGISTERS: u16 = 1 << 12;
         let laid_out = |tree: &SnapshotTree| {
             let plan = plan(tree, Speculation::Traps);
-            Flat::of_plan(tree, &plan, Speculation::Traps)
+            Flat::of_plan(tree, &plan, Speculation::Traps, &super::BTreeSet::new())
                 .map(|flat| (flat.register_count, flat.steps.len()))
         };
         let most =
