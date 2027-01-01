@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2027-01-01
 origin: "The user's goal of 2027-01-01, on branch feature/standing-frames: the finished system is to be faster than Java, with methods of its own where the known ones do not reach it"
-related: [76, 90, 91, 92, 240]
+related: [76, 90, 91, 92, 240, 471]
 ---
 
 ### The question

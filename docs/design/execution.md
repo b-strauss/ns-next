@@ -21363,7 +21363,9 @@ road step 8's fourth stage left the stubs, the barrier and the
 reclamation partly untested;
 [issue 31](../issues/0031-heapmachinewordcountbits-relies-on-a-guard-and-a-format.md),
 `Heap::machine_word_count_bits` relies on a guard and a format both
-encoding as 0.
+encoding as 0;
+[issue 471](../issues/0471-the-search-for-an-exceptions-handler-runs-in-full-at-every-signal.md),
+the search for an exception's handler runs in full at every signal.
 
 ### A frame reifies only in its body's twin
 
