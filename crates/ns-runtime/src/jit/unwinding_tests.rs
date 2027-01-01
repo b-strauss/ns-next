@@ -133,6 +133,32 @@ crate::for_each_lowering! {
 }
 
 crate::for_each_lowering! {
+    /// What the code says of a frame at an address is decoded once for everything
+    /// that asks: an unwind, a search and an exit that come to addresses some
+    /// before them came to decode nothing, however many frames they meet, and
+    /// what is kept is of those addresses alone.
+    // spec: vm.machine.standing-frames
+    fn a_description_is_decoded_once_an_address(lowering) {
+        for selector in ["run:", "signals:", "handlers:"] {
+            let mut subject = Subject::new(PAST_ENSURE, lowering, true);
+            subject.warm(selector, TURNS, TURNS);
+            let counts = [10, 20, 40].map(|depth| {
+                let (_, decoded) = past(&mut subject, selector, depth - 1, depth);
+                let kept = (subject.interpreter).enter(|mutator| mutator.jit.described.len());
+                (decoded, kept)
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let [(_, kept), (_, twice), (_, four)] = counts;
+            assert!(kept > 0, "{selector}: {counts:?}");
+            assert_eq!([kept, kept], [twice, four], "{selector}: {counts:?}");
+            assert!(counts.iter().all(|(decoded, _)| *decoded == 0), "{selector}: {counts:?}");
+        }
+    }
+}
+
+crate::for_each_lowering! {
     /// An unwind leaves a stretch it passes whole, which the interpreter entered
     /// by a call, without a frame of it rebuilt, and goes on in the interpreter's
     /// below, however many such stretches lie on the way.

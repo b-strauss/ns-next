@@ -50,7 +50,7 @@ use super::materialize::{
 };
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
-use super::{BodyIndex, Passes, Resumption};
+use super::{BodyIndex, Passes, Resumption, ReturnCall};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -799,7 +799,7 @@ fn step_to_record(
     described: &Described,
 ) -> Step {
     let return_address = original_address(mutator, original);
-    step_of(mutator, registers, return_address, described.call, true)
+    step_of(mutator, registers, return_address, *described.call(), true)
 }
 
 /// Reads the frame of the stretch at `index` whose record says `record`, unless
@@ -907,7 +907,7 @@ fn keep_guards(mutator: &mut Mutator<'_>, index: usize) {
 /// ids (`super::copied_applications`).
 #[cfg(debug_assertions)]
 fn relies_on(mutator: &Mutator<'_>, frame: PhysicalFrame, guard: crate::mixin::DispatchId) -> bool {
-    let call = known_frame(mutator, frame).described.call;
+    let call = *known_frame(mutator, frame).described.call();
     let body = &mutator.jit.bodies[call.body as usize];
     body.depended_on_guards().contains(&guard)
 }
@@ -980,7 +980,7 @@ fn step_described(
     let same = same.filter(|(address, _)| *address == return_address);
     let same = same.map(|(_, described)| described);
     let described = described_at(mutator, return_address, same);
-    let call = described.call;
+    let call = *described.call();
     let registers = match record {
         Some((_, registers)) => registers,
         None => caller_of(callee.registers, callee.past_slots, &call),
@@ -989,11 +989,13 @@ fn step_described(
     (step, described)
 }
 
-/// What the code says of the frames that wait for a call to return to
-/// `address`: `same`, if whoever asks has it, and otherwise as it was found for
-/// the first that asked since the last collection (`forget_what_was_read`), with
-/// each body their scopes run named by an id.
-fn described_at(
+/// What the code says of the frames at `address`, where they wait for a call to
+/// return or left it by an exit: `same`, if whoever asks has it, and otherwise as
+/// it was found for the first that asked since the last collection
+/// (`forget_what_was_read`), with each body their scopes run named by an id. The
+/// one place a description is taken from, whoever steps to a frame, reads it or
+/// rebuilds it.
+pub(super) fn described_at(
     mutator: &mut Mutator<'_>,
     address: u64,
     same: Option<Rc<Described>>,
@@ -1001,7 +1003,21 @@ fn described_at(
     if let Some(described) = same.or_else(|| mutator.jit.described.get(&address).cloned()) {
         return described;
     }
-    let described = Rc::new(Described::of_frames_at(mutator, address));
+    let call = mutator.jit.return_call(return_address_of(address));
+    described_by(mutator, address, call)
+}
+
+/// `described_at` for whoever has the call that returns to `address`, or knows
+/// that none does.
+pub(super) fn described_by(
+    mutator: &mut Mutator<'_>,
+    address: u64,
+    call: Option<ReturnCall>,
+) -> Rc<Described> {
+    if let Some(described) = mutator.jit.described.get(&address) {
+        return Rc::clone(described);
+    }
+    let described = Rc::new(Described::of_frames_at(mutator, address, call));
     described.name_codes(&mut mutator.heap);
     (mutator.jit.described).insert(address, Rc::clone(&described));
     described
@@ -1337,7 +1353,7 @@ pub(super) fn stays_in(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(B
     let (index, frame) = read_frame_of(mutator, frame)?;
     let held = &mutator.jit.held[index];
     let read = known_frame(mutator, frame);
-    let body = read.described.call.body;
+    let body = read.described.call().body;
     let installed = &mutator.jit.bodies[body as usize];
     if held.leaving.get(read.itself.registers).is_some() || installed.given_up {
         return None;
@@ -1400,7 +1416,7 @@ fn topmost_is_optimized(mutator: &Mutator<'_>, index: usize) -> bool {
     let held = &mutator.jit.held[index];
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
-    Described::of_frames_at(mutator, step.frame.return_address).is_optimized()
+    mutator.jit.bodies[step.frame.call.body as usize].tier == super::Tier::Optimized
 }
 
 /// The held stretch the frame with a scope at `frame` stands in, which was read,

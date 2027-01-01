@@ -2380,9 +2380,10 @@ pub(crate) struct JitState {
     #[cfg(ns_jit)]
     held_found: Cell<usize>,
     /// What the code says of the frames that wait for a call to return to an
-    /// address, by it: of each met since the last collection, so that a walk, an
-    /// unwind and whoever walks again read a description once. No more than the
-    /// zone holds calls.
+    /// address or left the code there, by it: of each met since the last
+    /// collection, so that a walk, an unwind, an exit, a rebuilding and whoever
+    /// comes there again read a description once. No more than the zone holds
+    /// calls, those of its exits among them.
     #[cfg(ns_jit)]
     described: IdentityMap<u64, Rc<materialize::Described>>,
     /// How many descriptions were read for it, which a test holds a walk's
@@ -3495,6 +3496,13 @@ impl JitState {
         #[cfg(test)]
         self.return_lookups.update(|lookups| lookups + 1);
         self.returns.get(&offset).copied()
+    }
+
+    /// Whether some call returns to `address`.
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn a_call_returns_to(&self, address: u64) -> bool {
+        let offset = address - self.zone_address();
+        u32::try_from(offset).is_ok_and(|offset| self.returns.contains_key(&offset))
     }
 
     /// The body an address inside the code lies in, by the byte before it

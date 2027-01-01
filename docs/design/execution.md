@@ -17342,11 +17342,16 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   moved once into a list of their own (`ReadFrames::settle`). So all lists
   together have room for four times the frames they hold at most, and for what
   is kept (`the_lists_of_read_frames_have_room_for_a_few_times_those`). What the
-  code says at a return address is found once for every frame that waits there
-  (`JitState::described`, `materialize::Described`), as V8 keeps the safepoint
-  entry of an address (`InnerPointerToCodeCache`, `prior-art/v8`,
-  `src/execution/frames.cc`), and a recursion's frames hand it on from one to
-  the next. It holds the bodies it names, and so goes at every collection, and
+  code says at an address is decoded once, for every frame that waits there or
+  left the code there by an exit (`JitState::described`, `materialize::Described`,
+  `held::described_at`), as V8 keeps the safepoint entry of an address
+  (`InnerPointerToCodeCache`, `prior-art/v8`, `src/execution/frames.cc`), and a
+  recursion's frames hand it on from one to the next. Everyone takes it from
+  there: who steps to a frame or reads it, the exit and the unwind that rebuild
+  one, and the decision of a send in an inlined scope that asks for the scope's
+  class. So where the same code is left again nothing is decoded
+  (`a_description_is_decoded_once_an_address`), and no more is kept than the zone
+  holds calls. It holds the bodies it names, and so goes at every collection, and
   where code is reclaimed or moved. The classes of a frame's inlined scopes,
   which need each scope's receiver, are found when one is asked for. So a signal
   that goes through ten thousand frames searches as often as one that goes

@@ -34,7 +34,7 @@
 //! the address inside the code an exit or a leaf call
 //! hands over its body (`JitState::body_of`).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -1102,36 +1102,79 @@ impl Kept {
     }
 }
 
-/// What the code a frame waits in says of it at its return address.
+/// What the code says of a frame at an address: the one a call the frame waits
+/// for returns to, or one the frame left the code at by an exit of its own.
 pub(crate) struct Described {
-    /// The call that returns there, by which the walk steps to the frame.
-    pub(super) call: ReturnCall,
+    /// The call that returns there, by which the walk steps to the frame; `None`
+    /// at an exit.
+    call: Option<ReturnCall>,
+    /// That address.
+    address: usize,
     pub(crate) installed: Installed,
     /// The copy's metadata and what it says of the address, of optimized code;
     /// `None` for baseline code, whose frame is the interpreter's but for its
     /// header.
     pub(super) optimized: Option<(Rc<OptimizedMetadata>, Point)>,
+    /// What the copy says of a frame whose call was refused there, whose send
+    /// runs again: read by the first exit that asks.
+    refused: OnceCell<Point>,
 }
 
 impl Described {
-    /// Of the frames that wait for a call to return to `address`.
-    pub(super) fn of_frames_at(mutator: &Mutator<'_>, address: u64) -> Described {
+    /// Of the frames the code says something of at `address`: those that wait
+    /// for `call` to return there, or for none one that left the code there.
+    pub(super) fn of_frames_at(
+        mutator: &Mutator<'_>,
+        address: u64,
+        call: Option<ReturnCall>,
+    ) -> Described {
         #[cfg(test)]
         (mutator.jit.descriptions_read).set(mutator.jit.descriptions_read.get() + 1);
+        #[cfg(debug_assertions)]
+        assert!(
+            call.is_some() || !mutator.jit.a_call_returns_to(address),
+            "internal: a step to a frame that waits there asks for its call"
+        );
         let address = return_address_of(address);
-        let found = (mutator.jit.return_call(address))
-            .and_then(|call| Some((call, mutator.jit.returned_into(&call)?)));
-        let Some((call, installed)) = found else {
-            unreachable!("internal: a compiled frame's return address lies in an installed body");
+        let installed = match &call {
+            Some(call) => mutator.jit.returned_into(call),
+            None => mutator.jit.body_at_code_address(address),
+        };
+        let Some(installed) = installed else {
+            unreachable!("internal: a compiled frame stands or left in an installed body");
         };
         let optimized = installed
             .optimized
             .then(|| description_at(mutator, &installed, address, false));
         Described {
             call,
+            address,
             installed,
             optimized,
+            refused: OnceCell::new(),
         }
+    }
+
+    /// The call a frame described as one that waits for it does.
+    pub(super) fn call(&self) -> &ReturnCall {
+        let Some(call) = &self.call else {
+            unreachable!("internal: a frame that stands waits for a call");
+        };
+        call
+    }
+
+    /// The copy a frame of optimized code runs, and what the frame is there:
+    /// where the value of the call it made is awaited, or for a `refused` call
+    /// where the send runs again.
+    fn left_as(&self, mutator: &Mutator<'_>, refused: bool) -> (&Rc<OptimizedMetadata>, &Point) {
+        let Some((copy, point)) = &self.optimized else {
+            unreachable!("internal: only a frame of optimized code is rebuilt from what it says");
+        };
+        if !refused {
+            return (copy, point);
+        }
+        let decode = || description_at(mutator, &self.installed, self.address, true).1;
+        (copy, self.refused.get_or_init(decode))
     }
 
     /// Whether the frame runs optimized code.
@@ -1854,13 +1897,13 @@ enum ClassedReceiver {
 /// its header, where its call or the run loop's push wrote it, since code that
 /// makes such a send keeps the word (`graph::OwnClass`). An inlined
 /// scope's is found as the exit finds it (`scope_class`), from the
-/// receivers the address's description names, outermost scope first, and
+/// receivers the address's description names, and
 /// not from the scope's header, which holds a class only where the
 /// scope's code wrote it for an instruction that reads it there. Makes no
-/// object and writes nothing.
+/// object and writes nothing into the frame.
 #[cold]
 pub(crate) fn current_class_at<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     (installed, running): (&Installed, &RunningCode),
     return_address: usize,
     register_base: StackPosition,
@@ -1869,33 +1912,9 @@ pub(crate) fn current_class_at<'gc>(
         let header = register_base.header(running.code.argument_count);
         return own_class(&mutator.heap, installed.layout, header);
     }
-    let (copy, point) = description_at(mutator, installed, return_address, false);
-    let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
-    for scope in point.scopes.iter().rev() {
-        let class = match copy.inlined_scope(scope.scope) {
-            None => {
-                let header = register_base.header(installed.code.argument_count);
-                own_class(&mutator.heap, installed.layout, header)
-            }
-            Some(inlined) => {
-                let receiver = classed_receiver(&mutator.heap, register_base, scope.receiver);
-                Some(scope_class(
-                    &mutator.heap,
-                    receiver,
-                    inlined.class,
-                    |source| among(&classes, source),
-                ))
-            }
-        };
-        if let Some(class) = class {
-            classes.push((scope.scope, class));
-        }
-    }
-    let innermost = point.scopes[0].scope;
-    classes
-        .iter()
-        .find(|(scope, _)| *scope == innermost)
-        .map(|(_, class)| *class)
+    let described = super::held::described_at(mutator, return_address as u64, None);
+    let innermost = described.left_as(mutator, false).1.scopes[0].scope;
+    described.class_of(&mutator.heap, register_base, &[], innermost)
 }
 
 /// The receiver at `place` of a frame waiting for a call, whose registers
@@ -2063,7 +2082,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     if installed.optimized {
         rebuild_walked(
             mutator,
-            (&installed, return_address_of(return_address)),
+            (return_address, Some(call)),
             callee,
             record.as_ref(),
             WalkedFor {
@@ -2108,7 +2127,7 @@ pub(super) fn rebuild_standing(
     if installed.optimized {
         rebuild_walked(
             mutator,
-            (&installed, return_address_of(walked.return_address)),
+            (walked.return_address, Some(walked.call)),
             callee,
             record,
             WalkedFor {
@@ -2229,20 +2248,22 @@ struct WalkedFor {
     exits: bool,
 }
 
-/// The frame of the copy of optimized code `installed` a walk met at
-/// `address`, rebuilt: the one `callee` says machine code pushed, or the
-/// stretch's entry frame. `record` is the frame's, where it has one.
+/// The frame of optimized code a walk met at `address`, waiting for `call`, or
+/// that left it there, rebuilt: the one `callee` says machine code pushed, or
+/// the stretch's entry frame. `record` is the frame's, where it has one.
 /// Answers how many inlined scopes the frame stood for (`inlined_depth`), which
 /// the depth count lacks unless a call inside one of them counted them.
 fn rebuild_walked(
     mutator: &mut Mutator<'_>,
-    (installed, address): (&Installed, usize),
+    (address, call): (u64, Option<ReturnCall>),
     callee: Option<Callee>,
     record: Option<&LeavingFrame>,
     WalkedFor { refused, exits }: WalkedFor,
 ) -> i64 {
     mutator.jit.statistics.optimized_frames_materialized += 1;
-    let (copy, point) = description_at(mutator, installed, address, refused);
+    let described = super::held::described_by(mutator, address, call);
+    let installed = &described.installed;
+    let (copy, point) = described.left_as(mutator, refused);
     let (frame, header) = match callee {
         None => {
             let Some(entry) = mutator.heap.innermost_frame() else {
@@ -2261,18 +2282,19 @@ fn rebuild_walked(
     let left = LeftFrame {
         frame,
         installed,
-        copy: &copy,
+        copy,
         header,
         record,
     };
-    let _ = rebuild(mutator, &left, &point, None);
+    let _ = rebuild(mutator, &left, point, None);
     if !trapped && (!exits || says_nothing_against_the_copy(mutator)) {
-        go_on_interpreted_where_the_copy_loops(mutator, (installed, &copy), &point, frame);
+        go_on_interpreted_where_the_copy_loops(mutator, (installed, copy), point, frame);
     }
-    let inlined = inlined_depth(&point);
+    let inlined = inlined_depth(point);
     #[cfg(test)]
     if exits {
-        super::inlining_tests::note_left_at_poll(mutator, (installed, address), &copy, frame);
+        let address = return_address_of(address);
+        super::inlining_tests::note_left_at_poll(mutator, (installed, address), copy, frame);
     }
     // A refused push counts against the copy, as any exit inside one of its
     // scopes does.
@@ -2319,7 +2341,7 @@ pub(crate) fn materialize_innermost(
         if installed.optimized {
             let inlined = rebuild_walked(
                 mutator,
-                (&installed, address),
+                (code_address, None),
                 Some(callee),
                 None,
                 WalkedFor {
@@ -2353,12 +2375,14 @@ pub(crate) fn materialize_at_entry(
     if kind == ExitKind::PushRefused as u64 {
         return None;
     }
-    let address = return_address_of(mutator.jit.block.get(BlockWord::ExitCodeAddress.index()));
+    let code_address = mutator.jit.block.get(BlockWord::ExitCodeAddress.index());
+    let address = return_address_of(code_address);
     let installed = mutator.jit.body_of(address)?;
     if !installed.optimized {
         return None;
     }
-    let (copy, point) = description_at(mutator, &installed, address, false);
+    let described = super::held::described_by(mutator, code_address, None);
+    let (copy, point) = described.left_as(mutator, false);
     let frame = Heap::physical_frame_of(entry);
     // Only a frame that waits for a callee is told to leave its code.
     debug_assert!(
@@ -2368,11 +2392,11 @@ pub(crate) fn materialize_at_entry(
         "internal: the entry frame an exit left has no record"
     );
     let trapped = note_trap(mutator, &installed, frame);
-    let inlined = inlined_depth(&point);
+    let inlined = inlined_depth(point);
     let left = LeftFrame {
         frame,
         installed: &installed,
-        copy: &copy,
+        copy,
         header: if inlined > 0 {
             FrameHeader::Waiting
         } else {
@@ -2380,12 +2404,12 @@ pub(crate) fn materialize_at_entry(
         },
         record: None,
     };
-    let _ = rebuild(mutator, &left, &point, None);
+    let _ = rebuild(mutator, &left, point, None);
     if !trapped && says_nothing_against_the_copy(mutator) {
-        go_on_interpreted_where_the_copy_loops(mutator, (&installed, &copy), &point, frame);
+        go_on_interpreted_where_the_copy_loops(mutator, (&installed, copy), point, frame);
     }
     #[cfg(test)]
-    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), &copy, frame);
+    super::inlining_tests::note_left_at_poll(mutator, (&installed, address), copy, frame);
     if inlined == 0 {
         return None;
     }
