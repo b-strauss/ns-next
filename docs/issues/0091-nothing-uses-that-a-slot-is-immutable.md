@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-10
 origin: "Noted with the user on 2026-11-10 as an option, not decided"
-related: [92]
+related: [92, 468]
 ---
 
 ### The direction

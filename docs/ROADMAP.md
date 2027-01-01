@@ -25,6 +25,14 @@ A built step names its entry in [PROGRESS.md](PROGRESS.md) and the design
 section that describes it; an open step names its issues. What comes next is
 [OPEN-WORK.md](OPEN-WORK.md)'s "Next".
 
+## The goal
+
+The finished system is to be faster than Java (the user, 2027-01-01), held to
+the programs of "Against Java and CPython" and to larger ones. Steps 1 to 9
+follow what the best known systems do; passing them takes what Newspeak
+guarantees and Java does not, and methods of ns-next's own ("After step 9:
+passing Java", below).
+
 ## Step 1, the memory layer -- built
 
 Built 2026-09-29: `crates/ns-memory`, which reserves one contiguous address
@@ -277,6 +285,14 @@ stages built: [issue
 415](issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md)
 and [issue
 416](issues/0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md).
+
+## After step 9: passing Java
+
+A design of its own, made once the work planned before it is built: what
+Newspeak guarantees and Java does not -- values without identity, immutable
+slots without global state, a program that provably cannot change itself, images
+that carry machine code -- and what it costs more today, memory and checks
+([issue 468](issues/0468-no-design-says-how-ns-next-passes-java.md)).
 
 ## Last, after step 9: whether pointer compression pays
 

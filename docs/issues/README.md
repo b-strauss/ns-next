@@ -205,6 +205,7 @@ copy.
 | [463](0463-an-evaluation-before-a-caught-exceptions-stop-loses-the-stop.md) | An evaluation before a caught exception's stop loses the stop | bug | debugger | P2 |
 | [464](0464-closing-the-plugins-dap-connection-can-throw-while-an-answer-arrives.md) | Closing the plugin's DAP connection can throw while an answer arrives | bug | plugin, debugger | P2 |
 | [465](0465-a-block-keeps-every-variable-of-the-vector-it-shares.md) | A block keeps every variable of the vector it shares, not only its own | design-question | compiler, memory | P2 |
+| [468](0468-no-design-says-how-ns-next-passes-java.md) | No design says how the finished ns-next becomes faster than Java | design-question | jit, memory, image | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
