@@ -2517,8 +2517,9 @@ pub(crate) struct JitState {
     /// The block every entry hands machine code (`stubs::BlockWord`), kept
     /// from one entry to the next: an entry writes only the words that
     /// name its frame and its code, the others when `block_stale` says
-    /// what they name has changed.
-    block: EntryBlock,
+    /// what they name has changed. Shared by an `Rc`, which an entry clones
+    /// without the locked count the words' own owner keeps.
+    block: Rc<EntryBlock>,
     /// Whether a word of `block` that an entry does not write may no
     /// longer name what it named when it was written: the zone made or
     /// replaced, the global cache resized (`mark_block_stale`).
@@ -2810,7 +2811,7 @@ impl JitState {
             #[cfg(debug_assertions)]
             interprets_callees: stress.interpret_callees.is_on(),
             cut_declined_for_the_debugger: false,
-            block: layout.entry_block(),
+            block: Rc::new(layout.entry_block()),
             block_stale: true,
             compaction_requested: false,
             zone_exhausted: false,
@@ -4051,7 +4052,7 @@ impl JitState {
             #[cfg(debug_assertions)]
             interprets_callees: false,
             cut_declined_for_the_debugger: false,
-            block: EntryBlock::new(),
+            block: Rc::default(),
             block_stale: true,
             compaction_requested: false,
             zone_exhausted: false,
@@ -10858,7 +10859,7 @@ fn prepared_block(
     register_base: StackPosition,
     machine_entry: u64,
     (stack_pointer, return_address): (u64, u64),
-) -> EntryBlock {
+) -> Rc<EntryBlock> {
     use stubs::BlockWord;
 
     // Held apart from the mutator, which `enter` lends to the code.
@@ -10878,26 +10879,38 @@ fn prepared_block(
 /// Writes the words of `block` that last between entries afresh, where
 /// something marked them stale.
 #[cfg(ns_jit)]
+#[inline]
 fn refresh_lasting_words(mutator: &mut Mutator<'_>, block: &EntryBlock) {
-    let Some(zone) = mutator.jit.zone.as_ref() else {
-        unreachable!("internal: machine code is entered in a zone");
-    };
-    let exit_stub = zone.writer.zone().executable_address(zone.exit_stub) as u64;
     if mutator.jit.block_stale {
-        for (word, value) in lasting_block_words(mutator, exit_stub) {
-            block.set(word.index(), value);
-        }
-        #[cfg(debug_assertions)]
-        refuse_code_addresses(mutator);
-        mutator.jit.block_stale = false;
+        write_lasting_words(mutator, block);
     } else {
         debug_assert!(
-            lasting_block_words(mutator, exit_stub)
+            lasting_block_words(mutator, exit_stub_address(mutator))
                 .iter()
                 .all(|(word, value)| block.get(word.index()) == *value),
             "internal: a word of the entry block changed and nothing marked it stale"
         );
     }
+}
+
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn write_lasting_words(mutator: &mut Mutator<'_>, block: &EntryBlock) {
+    for (word, value) in lasting_block_words(mutator, exit_stub_address(mutator)) {
+        block.set(word.index(), value);
+    }
+    #[cfg(debug_assertions)]
+    refuse_code_addresses(mutator);
+    mutator.jit.block_stale = false;
+}
+
+#[cfg(ns_jit)]
+fn exit_stub_address(mutator: &Mutator<'_>) -> u64 {
+    let Some(zone) = mutator.jit.zone.as_ref() else {
+        unreachable!("internal: machine code is entered in a zone");
+    };
+    zone.writer.zone().executable_address(zone.exit_stub) as u64
 }
 
 /// Starts the counts code that counts keeps in `block` afresh, which the
