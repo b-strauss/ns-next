@@ -14,6 +14,8 @@ use super::leaving_tests::SEARCHES_AT_THE_TOP;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on, expect_ok};
 use crate::bytecode::{CompiledCode, Instruction};
 use crate::debugger::{Command, Evaluation, Event, LineBreakpoint, ModuleName};
+#[cfg(debug_assertions)]
+use crate::heap::read_scopes::FollowedRoom;
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
 use crate::mixin::MethodEntry;
@@ -536,7 +538,8 @@ crate::for_each_lowering! {
 /// second has no machine code. At the bottom a collection runs (1), an error is
 /// signalled that a handler there resumes (2), one that `run:` takes (3), a
 /// block returns from `run:` (4), or errors are taken there `few` or `many`
-/// times (5 and 6), many again after one at every second level (7). Each frame holds an object and a `Float` across its call.
+/// times (5 and 6), many again after one at every second level (7). Each frame
+/// holds an object and a `Float` across its call.
 const ALTERNATING: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | tiny = 1.0e-120. numbers = {1. 2. 3}. deepest ::= 0. lowest ::= 0. |
@@ -772,6 +775,108 @@ crate::for_each_lowering! {
             subject.interpreter.collect_now();
             let room = (subject.interpreter).enter(|mutator| mutator.heap.read_frames().room());
             assert!(room.0 <= 256 && room.1 == 0, "{room:?}");
+        }
+    }
+}
+
+/// `run:` goes down `levels` levels, each of them compiled frames below one of
+/// `between:`, which has no machine code and takes errors that it resumes: one
+/// signalled above a recursion of `depth` frames (`far`), whose handler lies below
+/// that, and one of its own, whose handler the level below has: the frames of that
+/// one stay read while it stands. The far one is the first (1) or the last (2), or
+/// the levels take turns with them (3).
+#[cfg(debug_assertions)]
+const FAR_AND_NEAR: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | recursion ::= 20. order ::= 1. |
+    ) (
+      between: left = (
+        order = 1 ifTrue: [self far. Exception new signal].
+        order = 2 ifTrue: [Exception new signal. self far].
+        order = 3 ifTrue: [
+          left \\\\ 2 = 0 ifTrue: [self far] ifFalse: [Exception new signal]
+        ].
+        ^self level: left
+      )
+
+      down: left = (
+        left = 0 ifTrue: [^self signalled].
+        ^(self down: left - 1) + 1
+      )
+
+      far = (
+        ^[self down: recursion] on: Exception do: [:error | error resume: 0]
+      )
+
+      level: left = (
+        left = 0 ifTrue: [^0].
+        ^([self between: left - 1] on: Exception do: [:error | error resume: 0]) + 1
+      )
+
+      signalled = (
+        ^Exception new signal
+      )
+
+      public takes: way = (
+        order:: way.
+        ^way
+      )
+
+      public reaches: depth = (
+        recursion:: depth.
+        ^depth
+      )
+
+      public run: levels = (
+        ^self level: levels
+      )
+    ) : ()
+"};
+
+#[cfg(debug_assertions)]
+crate::for_each_lowering! {
+    /// The lists of the frames read have room for no more than a few times those
+    /// frames, and for what one list had that was emptied: in whichever order the
+    /// walks of a deep stretch and of a shallow one come, at twice the levels and
+    /// at twice the recursion. And each frame is copied a few times at most.
+    // spec: vm.machine.standing-frames
+    fn the_lists_of_read_frames_have_room_for_a_few_times_those(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(FAR_AND_NEAR, lowering, optimizes);
+            body(&mut subject, "between:").jit.refuse();
+            body(&mut subject, "signalled").jit.refuse();
+            for order in [3, 2, 1] {
+                subject.warm("takes:", order, order);
+                subject.warm("run:", 20, 20);
+            }
+            for order in [1, 2, 3] {
+                subject.send("takes:", order);
+                let mut room = |levels: i64, depth: i64| {
+                    subject.send("reaches:", depth);
+                    subject.interpreter.collect_now();
+                    subject.interpreter.enter(|mutator| {
+                        mutator.heap.read_frames_mut().followed = Some(FollowedRoom::default());
+                    });
+                    assert_eq!(subject.send("run:", levels).answer, levels);
+                    let followed = (subject.interpreter)
+                        .enter(|mutator| mutator.heap.read_frames_mut().followed.take());
+                    followed.expect("it is followed")
+                };
+                let rooms = [(100, 500), (200, 500), (200, 1_000)]
+                    .map(|(levels, depth)| room(levels, depth));
+                let counted = format!("{order}, {optimizes}: {rooms:?}");
+                for room in rooms {
+                    assert!(room.beyond <= room.largest, "{counted}");
+                    assert!(room.copied <= 5 * room.added, "{counted}");
+                }
+                if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                    for (room, depth) in rooms.into_iter().zip([500, 500, 1_000]) {
+                        // A body may be inlined into itself once.
+                        assert!(room.read >= depth / 2, "{counted}");
+                        assert!(room.largest <= 4 * (depth + 100), "{counted}");
+                    }
+                }
+            }
         }
     }
 }

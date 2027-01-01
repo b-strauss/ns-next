@@ -17334,9 +17334,15 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   held, which is made once and stays until a collection, so that an error taken
   above thousands of stretches pays for those it goes through alone
   (`an_error_at_the_top_costs_nothing_for_the_stretches_below`). The roomiest
-  list that was emptied is kept for the next stretch, and given back at the next
-  collection with the rows of a peak (`ReadFrames::forget_all`). What the code
-  says at a return address is found once for every frame that waits there
+  list that was emptied is kept for the next stretch, so that a walk does not
+  grow its list from nothing each time, and given back at the next collection
+  with the rows of a peak (`ReadFrames::forget_all`). One stretch has that list
+  at a time, and leaves it again when another is read for the first time or a
+  roomier one is to be kept: where its frames fill less than a quarter, they are
+  moved once into a list of their own (`ReadFrames::settle`). So all lists
+  together have room for four times the frames they hold at most, and for what
+  is kept (`the_lists_of_read_frames_have_room_for_a_few_times_those`). What the
+  code says at a return address is found once for every frame that waits there
   (`JitState::described`, `materialize::Described`), as V8 keeps the safepoint
   entry of an address (`InnerPointerToCodeCache`, `prior-art/v8`,
   `src/execution/frames.cc`), and a recursion's frames hand it on from one to
@@ -17475,8 +17481,8 @@ off unread (`frames_passed`) and those rebuilt (`frames_peeled`).
 Rejected: an ordered map of the frames read, by where each lies, in which a walk
 searches some twenty times a frame for the questions it asks of it; a word per
 frame that notes which frames of a stretch have been told, which every return
-would have to keep; and telling every frame of a stretch as its copy is given up,
-one walk of the whole stretch for each body.
+would have to keep; and telling every frame of a stretch as its copy is given
+up, one walk of the whole stretch for each body.
 
 ### A stop leaves the frames standing
 

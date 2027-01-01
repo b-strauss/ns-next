@@ -40,9 +40,14 @@ pub(crate) struct ReadFrames {
     stretches: Vec<Option<Box<ReadStretch>>>,
     /// The roomiest of the lists emptied since everything was forgotten last, for
     /// the next stretch: a signal reads the frames it goes through twice, and a
-    /// list made anew copies itself each time it has to grow. Never roomier than
-    /// the frames of one stretch stood, whose number the activation stack bounds.
-    emptied: Option<Box<ReadStretch>>,
+    /// list made anew copies itself each time it has to grow. None while `filled`
+    /// has it.
+    spare: Option<Box<ReadStretch>>,
+    /// The stretch a walk read last for the first time, whose list is the one that
+    /// was kept, however few its frames are. It gives it back before the next
+    /// stretch gets it or a roomier one is kept (`settle`), so that every other
+    /// list has room for a few times its frames at most, and only one for more.
+    filled: Option<u32>,
     /// Those that have some, by the interpreter's frame above.
     by_above: BTreeMap<FromOutermost, u32>,
     last: Cell<ReadAt>,
@@ -58,6 +63,26 @@ pub(crate) struct ReadFrames {
     /// How many lists were made, none emptied being at hand.
     #[cfg(test)]
     pub(crate) lists: Cell<u64>,
+    /// What the lists have room for, where a test has it followed.
+    #[cfg(test)]
+    pub(crate) followed: Option<FollowedRoom>,
+}
+
+/// The room of the lists as a test follows it, in frames.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct FollowedRoom {
+    /// The most frames that were read at once.
+    pub(crate) read: usize,
+    /// The most that all lists had room for at once.
+    pub(crate) room: usize,
+    /// The most that they had beyond four times the frames read then.
+    pub(crate) beyond: usize,
+    /// The most that one list had.
+    pub(crate) largest: usize,
+    /// How many frames were added, and how often one was copied since.
+    pub(crate) added: usize,
+    pub(crate) copied: usize,
 }
 
 /// A frame that is read: its stretch, and its number among that one's frames.
@@ -86,6 +111,11 @@ pub(crate) struct ReadStretch {
     /// The runs by where their topmost frames lie, once there are several.
     by_topmost: BTreeMap<FromOutermost, u32>,
 }
+
+/// How much room a list has at most for each frame it holds, but for the one that
+/// has the room kept: what one has that grew for its first frame, so that none is
+/// copied that only grew.
+const ROOM_FOR_EACH: usize = 4;
 
 /// Whom a frame that is read returns to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +167,26 @@ impl ReadFrame {
 }
 
 impl ReadStretch {
+    /// The list of the stretch at `place`, of no frame yet.
+    fn with_room(place: StretchPlace, frames: usize, runs: usize) -> ReadStretch {
+        ReadStretch {
+            above: place.above,
+            first: place.first,
+            topmost: None,
+            frames: Vec::with_capacity(frames),
+            runs: Vec::with_capacity(runs),
+            by_topmost: BTreeMap::new(),
+        }
+    }
+
+    /// Makes it the list of no frame, its room kept.
+    fn empty(&mut self) {
+        self.topmost = None;
+        self.frames.clear();
+        self.runs.clear();
+        self.by_topmost.clear();
+    }
+
     pub(crate) fn topmost(&self) -> Option<u32> {
         self.topmost
     }
@@ -150,14 +200,6 @@ impl ReadStretch {
         let only = self.by_topmost.is_empty().then_some(0).into_iter();
         let runs = only.chain(self.by_topmost.values().rev().copied());
         runs.flat_map(|run| &self.frames[self.run(run)])
-    }
-
-    /// Makes it the list of no frame, its room kept.
-    fn empty(&mut self) {
-        self.topmost = None;
-        self.frames.clear();
-        self.runs.clear();
-        self.by_topmost.clear();
     }
 
     fn run(&self, run: u32) -> Range<usize> {
@@ -360,42 +402,91 @@ impl ReadFrames {
                 .update(|rows| rows + (index + 1 - self.stretches.len()) as u64);
             self.stretches.resize_with(index + 1, || None);
         }
-        let stretch = self.stretches[index].get_or_insert_with(|| {
-            let number = u32::try_from(index).expect("no more stretches than frames");
-            self.by_above.insert(place.above.into(), number);
-            self.between
-                .set(<(FromOutermost, FromOutermost)>::default());
-            if let Some(mut emptied) = self.emptied.take() {
-                (emptied.above, emptied.first) = (place.above, place.first);
-                return emptied;
-            }
-            #[cfg(test)]
-            self.lists.update(|lists| lists + 1);
-            Box::new(ReadStretch {
-                above: place.above,
-                first: place.first,
-                topmost: None,
-                frames: Vec::new(),
-                runs: Vec::new(),
-                by_topmost: BTreeMap::new(),
-            })
-        });
+        #[cfg(test)]
+        self.follow_an_addition(index);
+        if self.stretches[index].is_none() {
+            self.begin(index, place);
+        }
+        let Some(stretch) = self.stretches[index].as_deref_mut() else {
+            unreachable!("internal: its list was begun");
+        };
         stretch.add(read, callee)
     }
 
+    /// Begins the list of the stretch numbered `index`, in the room kept.
+    fn begin(&mut self, index: usize, place: StretchPlace) {
+        let number = u32::try_from(index).expect("no more stretches than frames");
+        self.by_above.insert(place.above.into(), number);
+        self.between
+            .set(<(FromOutermost, FromOutermost)>::default());
+        self.settle();
+        self.filled = Some(number);
+        #[cfg(test)]
+        self.lists
+            .update(|lists| lists + u64::from(self.spare.is_none()));
+        self.stretches[index] = Some(match self.spare.take() {
+            Some(mut list) => {
+                (list.above, list.first) = (place.above, place.first);
+                list
+            }
+            None => Box::new(ReadStretch::with_room(place, 0, 0)),
+        });
+    }
+
+    /// Has the stretch that was given the list kept leave it, its frames moved into
+    /// one of their own, where it has more room than they need, and keeps it
+    /// again. They are moved once for that at most, since a stretch never gets the
+    /// list kept a second time and its own grows by itself from there on: no walk,
+    /// in whatever order it comes to the stretches, copies a frame more than a few
+    /// times.
+    fn settle(&mut self) {
+        let Some(filled) = self.filled.take() else {
+            return;
+        };
+        let Some(roomy) = &mut self.stretches[filled as usize] else {
+            unreachable!("internal: a stretch that was forgotten left the list itself");
+        };
+        if roomy.frames.capacity() <= ROOM_FOR_EACH * roomy.frames.len() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(followed) = &mut self.followed {
+            followed.copied += roomy.frames.len();
+        }
+        let place = StretchPlace {
+            above: roomy.above,
+            first: roomy.first,
+        };
+        let mut own = ReadStretch::with_room(place, roomy.frames.len(), roomy.runs.len());
+        own.topmost = roomy.topmost.take();
+        own.frames.append(&mut roomy.frames);
+        own.runs.append(&mut roomy.runs);
+        own.by_topmost = std::mem::take(&mut roomy.by_topmost);
+        self.spare = Some(std::mem::replace(roomy, Box::new(own)));
+    }
+
     /// Forgets what was read of the stretch numbered `index`, and keeps its list
-    /// for the next.
+    /// for the next, unless the one that is kept has more room.
     pub(crate) fn forget(&mut self, index: usize) {
         let Some(mut forgotten) = self.stretches.get_mut(index).and_then(Option::take) else {
             return;
         };
+        #[cfg(test)]
+        self.follow_room();
         self.by_above.remove(&forgotten.above.into());
         self.between
             .set(<(FromOutermost, FromOutermost)>::default());
-        let room = (self.emptied.as_ref()).map_or(0, |emptied| emptied.frames.capacity());
+        let filled = self.filled.filter(|filled| *filled as usize != index);
+        self.filled = filled;
+        let kept = match filled {
+            Some(filled) => self.stretch(filled as usize),
+            None => self.spare.as_deref(),
+        };
+        let room = kept.map_or(0, |list| list.frames.capacity());
         if forgotten.frames.capacity() > room {
+            self.settle();
             forgotten.empty();
-            self.emptied = Some(forgotten);
+            self.spare = Some(forgotten);
         }
     }
 
@@ -409,7 +500,7 @@ impl ReadFrames {
         }
         self.between
             .set(<(FromOutermost, FromOutermost)>::default());
-        self.emptied = None;
+        (self.filled, self.spare) = (None, None);
         #[cfg(test)]
         self.rows
             .update(|rows| rows + self.stretches.len().saturating_sub(held) as u64);
@@ -420,11 +511,45 @@ impl ReadFrames {
         }
     }
 
+    #[cfg(test)]
+    fn follow_an_addition(&mut self, index: usize) {
+        let list = self.stretches[index].as_ref().map(|list| &list.frames);
+        let grows = list.filter(|frames| frames.len() == frames.capacity());
+        let copied = grows.map_or(0, Vec::len);
+        let begins = list.is_none();
+        if let Some(followed) = &mut self.followed {
+            followed.added += 1;
+            followed.copied += copied;
+            if begins || copied > 0 {
+                self.follow_room();
+            }
+        }
+    }
+
+    /// Notes what all lists have room for now.
+    #[cfg(test)]
+    fn follow_room(&mut self) {
+        let Some(mut followed) = self.followed else {
+            return;
+        };
+        let lists = self.stretches.iter().flatten().map(|list| &list.frames);
+        let (mut read, mut room) = (0, self.room().1);
+        for frames in lists {
+            read += frames.len();
+            room += frames.capacity();
+            followed.largest = followed.largest.max(frames.capacity());
+        }
+        followed.read = followed.read.max(read);
+        followed.room = followed.room.max(room);
+        followed.beyond = followed.beyond.max(room.saturating_sub(4 * read));
+        self.followed = Some(followed);
+    }
+
     /// How many rows and how many frames there is room for beyond those read.
     #[cfg(test)]
     pub(crate) fn room(&self) -> (usize, usize) {
-        let emptied = self.emptied.as_ref();
-        let frames = emptied.map_or(0, |emptied| emptied.frames.capacity());
+        let spare = self.spare.as_ref();
+        let frames = spare.map_or(0, |list| list.frames.capacity());
         (self.stretches.capacity(), frames)
     }
 }
