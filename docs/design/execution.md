@@ -14041,29 +14041,27 @@ call's return address, as a baseline frame's.
 
 ### Exits, abandonment and the code zone
 
-An exit of optimized code counts against the optimized code's own
-`EXIT_BUDGET`, 64; spent, it abandons the optimized code alone
-(`jit::abandon_optimized`), and a trap, which counts against no exit
-budget, makes it not entrant at a second trap at its site or at its
-copy's `TRAP_LIMIT`th, 5 (`jit::count_trap`). Both retire the copy
-alike (`jit::retire_optimized`): freed, its cells, dispatching rows and
-machine entry row written afresh to enter the baseline code, which
-stays installed with its exits, its version raised -- the key's row's,
-or the slot's own for a body's one uncustomized copy -- and the body's
-budget armed again at the budget times 4 to the version
-(`optimization_budget_after`), Strongtalk's wait before a recompile. A
-copy compiles with traps up to `LAST_VERSION`, 3, and without past it
-(`optimizing::Speculation::at_version`); one that fails past it is
-refused for good, its key never requested again ("Speculation",
-"Versions and the refusal for good"). The decay at every collection halves each copy's traps with
-the exits (`JitSlot::decay_exits`); a version never decays. An exit of
-baseline code abandons the body as before, its optimized code with it,
-and raises no version.
-**An exit that says nothing of the code counts against neither
-budget**: `FORCE_DEOPTS`'s forced exits; the debugger's exits -- one at a slot a
-breakpoint patched, and a non-local return the cut declined because the debugger
-follows the frames it would pop (`JitState::cut_declined_for_the_debugger`) --
-which say nothing of the code and, counted, would abandon a body stopped at often; a call whose callee has no
+An exit of optimized code counts against the optimized code's own `EXIT_BUDGET`,
+64; spent, it abandons the optimized code alone (`jit::abandon_optimized`), and
+a trap, which counts against no exit budget, makes it not entrant at a second
+trap at its site or at its copy's `TRAP_LIMIT`th, 5 (`jit::count_trap`). Both
+retire the copy alike (`jit::retire_optimized`): freed, its cells, dispatching
+rows and machine entry row written afresh to enter the baseline code, which
+stays installed with its exits, its version raised -- the key's row's, or the
+slot's own for a body's one uncustomized copy -- and the body's budget armed
+again at the budget times 4 to the version (`optimization_budget_after`),
+Strongtalk's wait before a recompile. A copy compiles with traps up to
+`LAST_VERSION`, 3, and without past it (`optimizing::Speculation::at_version`);
+one that fails past it is refused for good, its key never requested again
+("Speculation", "Versions and the refusal for good"). The decay at every
+collection halves each copy's traps with the exits (`JitSlot::decay_exits`); a
+version never decays. An exit of baseline code abandons the body as before, its
+optimized code with it, and raises no version. **An exit that says nothing of
+the code counts against neither budget**: `FORCE_DEOPTS`'s forced exits; the
+debugger's exits -- one at a slot a breakpoint patched, and a non-local return
+the cut declined because the debugger follows the frames it would pop
+(`JitState::cut_declined_for_the_debugger`) -- which say nothing of the code
+and, counted, would abandon a body stopped at often; a call whose callee has no
 machine code, whatever keeps it from it, since the caller's code is no worse for
 its callee (`JitState::refused_for_an_uncompiled_callee`, for the few such calls
 that are exits: "The interpreter runs above standing frames"); a call of a
@@ -14071,12 +14069,17 @@ builtin operation, a row of the VM mirror, whether the body sends to the mirror
 itself or its send's callee is a method that only does
 (`jit::is_at_a_builtin_operation`), since the operation is the VM's, and a body
 given up for it, with every send it makes, would run interpreted for work the
-interpreter does no faster; and a push a
-callee's prologue refused at the depth limit word while a real safepoint request
-stands -- the request lowered the word to 0, and it is often the optimization
-request of a callee whose budget just ran out, so that, counted, it would
-abandon a hot caller of callees optimized one after another. The prologue's
-refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and
+interpreter does no faster. What is refused decides. `value` and its kin only
+say which block to run and refuse nothing, and machine code does that itself, by
+the closure stub: what is refused there is the push of the block, for a wrong
+count of arguments, for want of room or at the depth limit, and counts as any
+method's. It never comes to the block of `valueWithArguments:`, so that what is
+refused there is always the operation (`inline_cache::calls_a_row_at`); and a
+push a callee's prologue refused at the depth limit word while a real safepoint
+request stands -- the request lowered the word to 0, and it is often the
+optimization request of a callee whose budget just ran out, so that, counted, it
+would abandon a hot caller of callees optimized one after another. The
+prologue's refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and
 `resumption_after_exit` reads whether a real request stands
 (`Heap::real_safepoint_requested`); the interpreter's push at the safepoint
 decides the depth limit, and a refusal at the word with no request standing is a
@@ -17627,8 +17630,10 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   (`a_signal_passes_each_frame_once`,
   `a_search_past_handlers_takes_steps_in_proportion`).
 - **No call of a builtin operation counts against a body's `EXIT_BUDGET`**,
-  whichever way it goes: a row that stays an exit says nothing of the code that
-  sends it, which would leave as often after it was compiled again. The profile
+  whichever way it goes, by a mirror send of the body's own or by a send whose
+  callee is the row: a row that stays an exit says nothing of the code that
+  sends it, which would leave as often after it was compiled again. The push of
+  a block that `value` runs is the block's, not the operation's. The profile
   counts each call as the row's, as it counts a mirror leaf's.
 
 ### A stop leaves the frames standing

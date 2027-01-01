@@ -324,6 +324,55 @@ const SIGNALS: &str = indoc! {"
     ) : ()
 "};
 
+/// `wrongs:` has a block run with a list of two arguments, which takes one, and
+/// answers how many of its sends raised.
+const WRONG_LIST: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Error = platform kernel Error.
+        block = [:each | each].
+      |
+    ) (
+      wrong: number = (
+        ^block valueWithArguments: {number. number}
+      )
+
+      public wrongs: count = (
+        | raised ::= 0. |
+        1 to: count do: [:index |
+          [wrong: index] on: Error do: [:error |
+            raised:: raised + 1.
+            error return: nil
+          ]
+        ].
+        ^raised
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// Machine code leaves for `valueWithArguments:` before its block is come
+    /// to, so that the operation is what is refused, even where the block's
+    /// push would be too: no caller is charged, where a `value` that only the
+    /// push refuses is
+    /// (`a_call_of_a_block_with_a_wrong_count_counts_against_its_caller`).
+    fn a_block_run_with_a_wrong_list_is_charged_to_no_caller(lowering) {
+        let calls = i64::from(crate::jit::EXIT_BUDGET) + 10;
+        let mut subject = Subject::new(WRONG_LIST, lowering, false);
+        // Under it no exit counts.
+        (subject.interpreter).set_stress(StressMode::CompileEarly, false);
+        subject.send("wrongs:", 2);
+        let ran = subject.send("wrongs:", calls);
+        assert_eq!(ran.answer, calls);
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        let exits = ran.after.exits - ran.before.exits;
+        assert!(exits > u64::from(crate::jit::EXIT_BUDGET), "{exits} exits");
+        assert!(!body(&mut subject, "wrong:").jit.is_abandoned());
+    }
+}
+
 crate::for_each_lowering! {
     /// The search for an exception's handler runs in machine code from the
     /// signal to the handler: none of its rows leaves it, and no body of it is

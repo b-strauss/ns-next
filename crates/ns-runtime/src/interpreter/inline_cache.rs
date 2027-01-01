@@ -3034,8 +3034,14 @@ pub(crate) fn entry_called_at<'gc>(
 /// operation: a method that forwards to a row of the VM mirror, or a primitive
 /// that is one. Asks the entry the send's cells name, as `entry_called_at`
 /// does, which the call that machine code just left went through or the miss
-/// leaf wrote, so that nothing is decided again. A row that runs its receiver,
-/// a block, is a call of that block, no operation of the VM's.
+/// leaf wrote, so that nothing is decided again.
+///
+/// What is refused decides. `value` and its kin say which block to run and
+/// refuse nothing, and machine code does that itself, by a closure stub: what
+/// is refused there is the push of the block, for a wrong count of arguments,
+/// for want of room or at the depth limit, as any method's is. Every other row
+/// without machine code is refused before anything of it was done,
+/// `valueWithArguments:` among them, whose block machine code never comes to.
 #[cfg(ns_jit)]
 #[cold]
 pub(crate) fn calls_a_row_at(
