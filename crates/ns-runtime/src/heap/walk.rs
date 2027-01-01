@@ -78,6 +78,18 @@ impl StackPosition {
         u64::from(self.0)
     }
 
+    /// The position `as_machine_words` answered as `words`, read back from the
+    /// entry block.
+    #[cfg(ns_jit)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the word was written from a position"
+    )]
+    pub(crate) fn of_machine_words(words: u64) -> StackPosition {
+        debug_assert!(u32::try_from(words).is_ok());
+        StackPosition(words as u32)
+    }
+
     /// Where register `register` lies of the frame whose register 0 lies
     /// here.
     #[inline(always)]

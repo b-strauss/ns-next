@@ -456,11 +456,11 @@ const TURNS: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// A call of an interpreted callee and its return find the code they left
-    /// once, and take no step down a stretch, whether few frames and few
+    /// A call of an interpreted callee that a cell named and its return look up
+    /// no code, and take no step down a stretch, whether few frames and few
     /// stretches stand or twice and four times as many.
     // spec: vm.machine.interpreted-callee
-    fn a_call_and_its_return_look_their_code_up_once_at_any_depth(lowering) {
+    fn a_call_and_its_return_look_nothing_up_at_any_depth(lowering) {
         for optimizes in [false, true] {
             let mut subject = Subject::new(TURNS, lowering, optimizes);
             for selector in ["callee:", "up:"] {
@@ -492,7 +492,7 @@ crate::for_each_lowering! {
                     continue;
                 }
                 let of_a_hundred = [many[0] - few[0], many[1] - few[1]];
-                assert_eq!(of_a_hundred, [100, 0], "{depth}, {optimizes}");
+                assert_eq!(of_a_hundred, [0, 0], "{depth}, {optimizes}");
             }
         }
     }

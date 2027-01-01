@@ -439,17 +439,8 @@ pub(super) fn walk_down<W: WalkCompiled>(
 /// one answer for the stub and the walk.
 #[inline]
 pub(super) fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
-    let block = &mutator.jit.block;
-    let address = block.get(BlockWord::StackOrigin.index())
-        - block.get(BlockWord::RegisterBase.index()) * WORD_BYTES;
-    let Some(registers) = mutator.heap.position_of_machine_address(address) else {
-        unreachable!("internal: the entry's frame lies in the activation stack");
-    };
-    registers
+    StackPosition::of_machine_words(mutator.jit.block.get(BlockWord::RegisterBase.index()))
 }
-
-/// The bytes of a word of the activation stack.
-const WORD_BYTES: u64 = 8;
 
 /// The copy of optimized code a frame of `installed` runs, and what the
 /// frame is at `address` of its code: where the value of the call it made

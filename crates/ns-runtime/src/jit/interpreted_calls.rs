@@ -19,7 +19,9 @@ use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, Value};
 #[cfg(debug_assertions)]
 use crate::interpreter::inline_cache::verify_found_by_cell;
-use crate::interpreter::inline_cache::{Found, found_by_cell, interpreted_step_at};
+use crate::interpreter::inline_cache::{
+    Found, found_by_cell, interpreted_step_at, push_what_a_cell_names,
+};
 use crate::interpreter::{
     Arguments, DEPTH_RESERVE, MAX_ACTIVATION_DEPTH, Mutator, Place, Signal, Step, StepArguments,
 };
@@ -63,6 +65,15 @@ pub(super) struct InterpretedCallee {
 #[inline(never)]
 pub(super) fn call(mutator: &mut Mutator<'_>, frame_address: u64) -> bool {
     let return_address = (mutator.jit.block).get(BlockWord::RefusedReturnAddress.index());
+    push_named(mutator, frame_address, return_address)
+        || call_by_a_step(mutator, frame_address, return_address)
+}
+
+/// `call` where the cell names no body the frame can be pushed from: the send's
+/// step is made and its activation pushed. Out of line, since what it keeps on
+/// the stack would be made room for at every call.
+#[inline(never)]
+fn call_by_a_step(mutator: &mut Mutator<'_>, frame_address: u64, return_address: u64) -> bool {
     // The call stub's, whose caller is the interpreter's.
     let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
         return false;
@@ -83,6 +94,108 @@ pub(super) fn call(mutator: &mut Mutator<'_>, frame_address: u64) -> bool {
     let pushed = refused.push_callee(mutator, arguments);
     room.release();
     pushed
+}
+
+/// `call` where the cell the call went through names the body to run itself, a
+/// method's or a factory's: nothing of the call is looked up, since the frame
+/// lies on its slots and the cell is that of a send machine code made. Answers
+/// `false`, nothing done, for every other call, and while the profile counts the
+/// calls by their sends.
+#[inline(always)]
+fn push_named(mutator: &mut Mutator<'_>, frame_address: u64, return_address: u64) -> bool {
+    let cell = mutator.jit.block.get(BlockWord::RefusedCell.index());
+    if cell == 0 || mutator.jit.profile.is_some() {
+        return false;
+    }
+    #[cfg(test)]
+    if super::inlining_tests::uncompiled_callees_leave() {
+        return false;
+    }
+    let Some(slots) = mutator.heap.position_of_machine_address(frame_address) else {
+        return false;
+    };
+    #[cfg(debug_assertions)]
+    let for_stress = named_as_decided(mutator, cell, frame_address, return_address);
+    #[cfg(not(debug_assertions))]
+    let for_stress = false;
+    if mutator.heap.counted_depth() >= MAX_ACTIVATION_DEPTH {
+        return false;
+    }
+    let top = mutator.heap.activation_stack_top();
+    // Without room nothing is pushed, by a step no more than here.
+    let Some(Ok(pushed)) = push_what_a_cell_names(mutator, cell, slots) else {
+        return false;
+    };
+    let above = AboveStanding {
+        registers: slots,
+        header: slots.header(pushed.argument_count),
+        past_slots: false,
+        return_address,
+    };
+    let entry = entry_registers(mutator);
+    held::hold_below_a_call(mutator, (entry, top), above, slots);
+    // A factory's entry the miss leaf counted.
+    left_for(mutator, pushed.activation, !pushed.is_factory, for_stress);
+    mutator.jit.statistics.callees_from_cells += 1;
+    true
+}
+
+/// What the run loop finds once machine code has left for `activation`, the
+/// callee just pushed.
+#[inline(always)]
+fn left_for(
+    mutator: &mut Mutator<'_>,
+    activation: ActivationReference,
+    counts_entry: bool,
+    for_stress: bool,
+) {
+    #[cfg(debug_assertions)]
+    if for_stress {
+        mutator.stress.interpret_callees.act();
+    }
+    mutator.jit.interpreted_callee = Some(InterpretedCallee {
+        activation,
+        // A push that counts one may enter the machine code there is.
+        counts_entry: counts_entry && !for_stress,
+    });
+    mutator.jit.statistics.interpreted_calls += 1;
+    (mutator.jit.block).set(
+        BlockWord::ExitKind.index(),
+        ExitKind::CallInterpreted as u64,
+    );
+}
+
+/// Holds what the cell names to what the send is decided to, and says whether
+/// the callee has machine code the stress mode `INTERPRET_CALLEES` keeps the
+/// call from.
+#[cfg(debug_assertions)]
+fn named_as_decided(
+    mutator: &mut Mutator<'_>,
+    cell: u64,
+    frame_address: u64,
+    return_address: u64,
+) -> bool {
+    #[cfg(test)]
+    let counted = mutator.jit.counted_lookups();
+    let receiver = mutator.heap.machine_callee_receiver();
+    let found = found_by_cell(mutator, cell, receiver, |heap| heap.machine_callee_class());
+    let for_stress = found.is_some_and(|found| {
+        let address = return_address_of(return_address);
+        let Some(call) = mutator.jit.return_call(address) else {
+            unreachable!("internal: a send with a cell is made by an installed body");
+        };
+        let facts = unrecorded_send(mutator, frame_address, return_address);
+        verify_found_by_cell(
+            mutator,
+            &found,
+            &facts,
+            (call.selector, call.argument_count),
+        );
+        mutator.jit.runs_for_stress(address, found.code())
+    });
+    #[cfg(test)]
+    mutator.jit.count_lookups(counted);
+    for_stress
 }
 
 /// A call refused for a callee without machine code.
@@ -157,9 +270,7 @@ impl Refused {
             0
         };
         let registers = self.slots.register(u32::from(shift));
-        if mutator.heap.counted_depth() >= MAX_ACTIVATION_DEPTH
-            || !mutator.heap.has_ordinary_room_at(registers, code)
-        {
+        if mutator.heap.counted_depth() >= MAX_ACTIVATION_DEPTH {
             return false;
         }
         let address = return_address_of(self.return_address);
@@ -185,30 +296,19 @@ impl Refused {
         };
         let pushed =
             mutator.push_step_placed(step, Arguments::Values(&arguments), None, false, place);
+        // Refused for want of room, which the push alone asks, with nothing
+        // written.
         let Ok(activation) = pushed else {
             return false;
         };
         let entry = entry_registers(mutator);
         held::hold_below_a_call(mutator, (entry, top), above, self.slots);
         mutator.jit.refused_for_an_uncompiled_callee = false;
-        mutator.jit.interpreted_callee = Some(InterpretedCallee {
-            activation,
-            // A push that counts one may enter the machine code there is.
-            counts_entry: counts_entry && !for_stress,
-        });
-        #[cfg(debug_assertions)]
-        if for_stress {
-            mutator.stress.interpret_callees.act();
-        }
-        mutator.jit.statistics.interpreted_calls += 1;
+        left_for(mutator, activation, counts_entry, for_stress);
         mutator.jit.statistics.callees_from_cells += u64::from(by_a_cell);
         if let Some(counted) = counted {
             self.count_in_the_profile(mutator, &counted);
         }
-        (mutator.jit.block).set(
-            BlockWord::ExitKind.index(),
-            ExitKind::CallInterpreted as u64,
-        );
         true
     }
 
@@ -224,7 +324,8 @@ impl Refused {
             #[cfg(test)]
             let counted = mutator.jit.counted_lookups();
             let facts = unrecorded_send(mutator, self.frame_address, self.return_address);
-            verify_found_by_cell(mutator, &found, &facts, self.call.selector);
+            let sent = (self.call.selector, self.call.argument_count);
+            verify_found_by_cell(mutator, &found, &facts, sent);
             #[cfg(test)]
             mutator.jit.count_lookups(counted);
         }
@@ -325,6 +426,10 @@ impl Callee<'_> {
     /// `step`'s, for a call that placed `placed` arguments; `None` where the
     /// push would raise. A block's code is kept in `block`, since its step names
     /// the closure alone.
+    ///
+    /// The push counts the arguments again, for the interpreter's sends, and its
+    /// refusal is no answer here: one of a block abandons what the block was to
+    /// return into, and the send has yet to run from its start.
     #[inline(always)]
     fn pushed_by<'step, 'gc>(
         mutator: &Mutator<'gc>,

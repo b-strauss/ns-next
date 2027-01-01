@@ -2700,10 +2700,10 @@ impl<'gc> Mutator<'gc> {
         values: Option<&[Value<'gc>]>,
         temporaries: usize,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        // The caller made sure of the depth and the room, and no cold path may
-        // push elsewhere: it would write over the frames that stand.
+        // The caller made sure of the depth, and a push without room is refused:
+        // no cold path may push elsewhere, over the frames that stand.
         (self.heap)
-            .push_above_standing(header, registers, values, temporaries)
+            .push_above_standing(header.lent_for_a_call(), registers, values, temporaries)
             .map_err(|PushRefused| recursion_too_deep(header))
     }
 

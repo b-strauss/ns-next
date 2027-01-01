@@ -3608,6 +3608,89 @@ pub(crate) fn found_by_cell<'gc>(
     }
 }
 
+/// Pushes the body the cell or global row at `cell_address` names for the send
+/// that went through it above the compiled frame that stands whose call it is,
+/// on the slots the call placed its arguments in, from `registers` on. `None`,
+/// nothing done, where what the entry names is not itself the body to run, and
+/// the send is acted on (`found_by_cell`): a method with a fast path, which may
+/// run something else or nothing, a message's handler, any other target, and a
+/// factory no push has given its range of sites yet.
+///
+/// The callee is machine code's own: it placed the arguments the selector
+/// counts, and enters a compiled body on them without a look at their number
+/// too. Everything is lent from the entry, so that a call costs the frame's
+/// words and no count of an owner.
+#[cfg(ns_jit)]
+#[inline(always)]
+pub(crate) fn push_what_a_cell_names<'gc>(
+    mutator: &mut Mutator<'gc>,
+    cell_address: u64,
+    registers: crate::heap::walk::StackPosition,
+) -> Option<Result<PushedByACell, crate::heap::PushRefused>> {
+    let Mutator { caches, heap, .. } = mutator;
+    let receiver = heap.machine_callee_receiver();
+    let (header, is_factory) = match caches.target_of_cell(cell_address)? {
+        Target::Method {
+            method,
+            feedback_base,
+            chain,
+            level: _,
+        } => {
+            let is_handler = matches!(
+                chain,
+                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
+            );
+            if is_handler || method.fast_path().is_some() {
+                return None;
+            }
+            let header = crate::heap::LentHeader {
+                receiver,
+                current_class: Some(heap.machine_callee_class()?),
+                kind: ActivationKind::Method(method.selector),
+                method: Some(method),
+                feedback_base: *feedback_base,
+                code: &method.code,
+                counted: true,
+            };
+            (header, false)
+        }
+        Target::Factory { code, .. } => {
+            let class = receiver.as_object()?;
+            let header = crate::heap::LentHeader {
+                receiver,
+                current_class: Some(class),
+                kind: ActivationKind::Factory(class),
+                method: None,
+                feedback_base: caches.known_base(code)?,
+                code,
+                counted: true,
+            };
+            (header, true)
+        }
+        _ => return None,
+    };
+    debug_assert!(
+        header.feedback_base != FeedbackBase::NOT_ASSIGNED,
+        "internal: a method's entry names the range of its sites"
+    );
+    let argument_count = header.code.argument_count;
+    let temporaries = header.code.registers_above_header();
+    let pushed = heap.push_above_standing(header, registers, None, temporaries);
+    Some(pushed.map(|activation| PushedByACell {
+        activation,
+        argument_count,
+        is_factory,
+    }))
+}
+
+/// What `push_what_a_cell_names` pushed.
+#[cfg(ns_jit)]
+pub(crate) struct PushedByACell {
+    pub(crate) activation: ActivationReference,
+    pub(crate) argument_count: u16,
+    pub(crate) is_factory: bool,
+}
+
 /// Holds what a cell named for the send of `facts` to what the send is decided
 /// to, by the same lookup the interpreter makes.
 #[cfg(all(ns_jit, debug_assertions))]
@@ -3615,7 +3698,7 @@ pub(crate) fn verify_found_by_cell<'gc>(
     mutator: &mut Mutator<'gc>,
     found: &Found<'gc>,
     facts: &SendFacts<'gc>,
-    selector: Symbol,
+    (selector, argument_count): (Symbol, u16),
 ) {
     let decided = decision_at(mutator, facts).expect("internal: a send with a cell is cached");
     assert_eq!(
@@ -3654,10 +3737,31 @@ pub(crate) fn verify_found_by_cell<'gc>(
         same,
         "internal: the cell a send went through names what it is decided to"
     );
+    let handles = matches!(
+        found.resolved,
+        Resolved::Method {
+            chain: Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand,
+            ..
+        }
+    );
+    assert!(
+        handles || found.code().argument_count == argument_count,
+        "internal: machine code places the arguments its callee takes"
+    );
 }
 
 #[cfg(ns_jit)]
 impl<'gc> Found<'gc> {
+    /// The body a method or a factory names.
+    #[cfg(debug_assertions)]
+    pub(crate) fn code(&self) -> &Rc<CompiledCode> {
+        match &self.resolved {
+            Resolved::Method { method, .. } => &method.code,
+            Resolved::Factory { code, .. } => code,
+            _ => unreachable!("internal: a cell names a body by a method or a factory"),
+        }
+    }
+
     /// Whether a send of `receiver` on `arguments` that resolved to this pushes
     /// an activation and does nothing else (`pushes_alone`).
     #[inline(always)]

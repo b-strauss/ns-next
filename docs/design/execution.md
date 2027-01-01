@@ -17255,13 +17255,21 @@ budget.
 - **The callee is the one the call's cell names**, not decided again. The
   refusing stub hands over the address of the cell the call went through
   (`BlockWord::RefusedCell`), a site's own, a slot of its polymorphic block or a
-  row of the global cache, and the entry beside it is the decision
-  (`inline_cache::found_by_cell`). What no cache records is read afresh there,
-  as the run loop reads it on a hit: whether the receiver is a block, a
-  method's fast path, the arguments' count, the limit. A debug build decides
-  the send besides and holds the two to each other. A call no cell led to --
-  through the miss stub, an initializer's, a future's -- hands over 0 and is
-  decided (`interpreted_step_at`).
+  row of the global cache, and the entry beside it is the decision. What no
+  cache records is read afresh there, as the run loop reads it on a hit:
+  whether the receiver is a block, a method's fast path, the limit. A debug
+  build decides the send besides and holds the two to each other. A call no
+  cell led to -- through the miss stub, an initializer's, a future's -- hands
+  over 0 and is decided (`interpreted_step_at`).
+- **A method's or a factory's frame is pushed straight from that entry**
+  (`inline_cache::push_what_a_cell_names`), everything the frame's words are
+  made of lent from it (`LentHeader`). No step is built, and nothing of the call
+  is looked up: the frame lies on the slots, the cell is that of a send, and the
+  arguments are as many as the body takes, since machine code placed what the
+  selector counts, as for a compiled callee, whose entry counts none either. The
+  push alone asks for room, refused with nothing written. Every other callee --
+  a block, a method with a fast path, a handler -- goes by a step
+  (`found_by_cell`), for which the call's selector and arguments are read.
 - **The callee's frame is written complete at its push**, its continuation
   `IntoStanding` included, which has no row in the continuation table, and the
   arguments are read where the call placed them. The stretch's record is made in
@@ -17273,10 +17281,10 @@ budget.
   calls it saw, would be a place off in every return of the Rust functions the
   code was entered through, each mispredicted. The exit stub returns
   to its own next instruction instead, which costs one.
-- **Coming back reads the call's descriptions once**: the record knows where the
-  call placed its arguments (`HeldStretch::slots`), and the one lookup by return
-  address answers the rest. No list of what stands is made unless someone reads
-  the frames.
+- **Coming back looks nothing up**: the record knows where the call placed its
+  arguments (`HeldStretch::slots`) and where it returns to. No list of what
+  stands is made unless someone reads the frames. The one lookup by return
+  address a call makes is at the call, where its callee goes by a step.
 
 - **The callee may gain machine code while it runs**, by its own backward jumps
   or by the entries of calls below it; its return is no other for that. Its next

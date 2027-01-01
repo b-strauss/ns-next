@@ -1150,13 +1150,6 @@ impl FrameStack {
         end + (self.limit - self.ordinary_limit) >= self.ordinary_limit
     }
 
-    /// Whether an ordinary frame may end at position `end`: a push of one
-    /// that may is refused by nothing but the operating system.
-    #[cfg(ns_jit)]
-    pub(super) fn ordinary_room_reaches(&self, end: usize) -> bool {
-        end <= self.ordinary_limit
-    }
-
     /// Commits whole pages from the committed end on, downwards, to at least
     /// `top + words`: double what is committed, at least `MINIMUM_GROWTH`
     /// and at most `MAXIMUM_GROWTH` more, within the reservation, or just

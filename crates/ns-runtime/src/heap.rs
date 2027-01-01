@@ -681,6 +681,46 @@ pub struct ActivationHeader<'gc> {
     pub counted: bool,
 }
 
+/// An `ActivationHeader` but its continuation, lent: what the frame's words are
+/// made of, for a push that takes nothing of the code it runs.
+#[derive(Clone, Copy)]
+pub(crate) struct LentHeader<'code, 'gc> {
+    pub(crate) receiver: Value<'gc>,
+    pub(crate) current_class: Option<ClassReference<'gc>>,
+    pub(crate) kind: ActivationKind<'gc>,
+    pub(crate) method: Option<&'code Rc<MixinMethod>>,
+    pub(crate) feedback_base: FeedbackBase,
+    pub(crate) code: &'code Rc<crate::bytecode::CompiledCode>,
+    pub(crate) counted: bool,
+}
+
+impl<'gc> ActivationHeader<'gc> {
+    #[inline(always)]
+    fn lent(&self) -> LentHeader<'_, 'gc> {
+        LentHeader {
+            receiver: self.receiver,
+            current_class: self.current_class,
+            kind: self.kind,
+            method: self.method.as_ref(),
+            feedback_base: self.feedback_base,
+            code: &self.code,
+            counted: self.counted,
+        }
+    }
+
+    /// The header for a push that says itself what the frame returns into: one
+    /// that delivers its value.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    pub(crate) fn lent_for_a_call(&self) -> LentHeader<'_, 'gc> {
+        debug_assert!(
+            matches!(self.then, Continuation::Deliver),
+            "internal: a call machine code makes delivers its value"
+        );
+        self.lent()
+    }
+}
+
 /// A push the activation stack's reservation cannot hold
 /// (`Heap::push_activation`): nothing was pushed, and the header comes
 /// back, so that the caller can raise the depth limit's error for the
@@ -10608,7 +10648,7 @@ impl<'gc> Heap<'gc> {
     #[inline(always)]
     fn header_words(
         &mut self,
-        header: &ActivationHeader<'gc>,
+        header: LentHeader<'_, 'gc>,
         caller: Word,
         argument_count: u16,
         temporary_count: usize,
@@ -10656,10 +10696,10 @@ impl<'gc> Heap<'gc> {
             matches!(header.kind, ActivationKind::Method(_)),
             "internal: a header names its method exactly for a method's activation"
         );
-        let code = match &header.method {
+        let code = match header.method {
             Some(method) => {
                 debug_assert!(
-                    Rc::ptr_eq(&method.code, &header.code),
+                    Rc::ptr_eq(&method.code, header.code),
                     "internal: a method's activation runs its method's body"
                 );
                 debug_assert!(
@@ -10668,7 +10708,7 @@ impl<'gc> Heap<'gc> {
                 );
                 self.code_id_of_method(method)
             }
-            None => self.code_id(&header.code),
+            None => self.code_id(header.code),
         };
         let flags = FrameFlags::new(kind_tag, argument_count, header.counted, false);
         #[cfg(debug_assertions)]
@@ -10748,7 +10788,8 @@ impl<'gc> Heap<'gc> {
         // Pushed at the top: its first argument is the top's word.
         let top = self.stack.frames.top();
         let caller = self.caller_word(top);
-        let mut header_words = self.header_words(header, caller, argument_count, temporary_count);
+        let mut header_words =
+            self.header_words(header.lent(), caller, argument_count, temporary_count);
         let Heap {
             stack,
             continuations,
@@ -10905,7 +10946,8 @@ impl<'gc> Heap<'gc> {
             "internal: a send's slots end inside its sender's window"
         );
         let caller = self.caller_word(start);
-        let mut header_words = self.header_words(header, caller, argument_count, temporary_count);
+        let mut header_words =
+            self.header_words(header.lent(), caller, argument_count, temporary_count);
         let Heap {
             stack,
             continuations,
@@ -10937,7 +10979,7 @@ impl<'gc> Heap<'gc> {
     #[inline(always)]
     pub(crate) fn push_above_standing(
         &mut self,
-        header: &ActivationHeader<'gc>,
+        header: LentHeader<'_, 'gc>,
         registers: StackPosition,
         values: Option<&[Value<'gc>]>,
         temporary_count: usize,
@@ -10946,10 +10988,6 @@ impl<'gc> Heap<'gc> {
         debug_assert!(
             values.is_none_or(|values| values.len() == usize::from(argument_count)),
             "internal: a callee above a standing frame is handed what it takes"
-        );
-        debug_assert!(
-            matches!(header.then, Continuation::Deliver),
-            "internal: a call machine code makes delivers its value"
         );
         let start = registers.words();
         let offset = start + usize::from(argument_count);
@@ -11402,19 +11440,6 @@ impl<'gc> Heap<'gc> {
             entered.caller = link;
             entered.continuation = continuation;
         }
-    }
-
-    /// Whether the frame of `code` whose register 0 lies at `registers` ends
-    /// where an ordinary one may, so that its push is not refused.
-    #[cfg(ns_jit)]
-    pub(crate) fn has_ordinary_room_at(
-        &self,
-        registers: StackPosition,
-        code: &CompiledCode,
-    ) -> bool {
-        let words =
-            usize::from(code.argument_count) + frame_header::COUNT + code.registers_above_header();
-        (self.stack.frames).ordinary_room_reaches(registers.words() + words)
     }
 
     /// `stack_is_within_the_reserve_of_its_limit` where machine code stands
