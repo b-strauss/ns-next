@@ -138,7 +138,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             let answered = mutator.heap.machine_word_of(value);
             if searches && value.as_object().is_some() {
                 let asked = mutator.heap.machine_word_of(subject);
-                mutator.jit.handlers_found.0.insert(asked, answered);
+                mutator.jit.handlers_found.note(asked, answered);
             }
             answered
         }
@@ -214,20 +214,82 @@ pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> Signal<'gc> {
 /// What lies below an activation that still runs waits for it, so only what is
 /// written from outside changes what its search finds: whether an `on:do:` is
 /// enabled. So an answer holds until a register of a waiting frame is written
-/// (`held::set_register`), until machine code is left, and until words may name
-/// what has moved (`held::forget_what_was_read`). A handler's invocation
-/// disables what its search passed, so that no more are kept than one search
-/// finds.
+/// (`held::set_register`) and until machine code is left (`enter_block`), which
+/// it is before any object moves and before any code or class changes.
+///
+/// A search goes on from what it found last, so that one that begins anywhere
+/// else is another, and takes the place of the last. So they are never more
+/// than the handlers one search passes, whether it found one that handles the
+/// exception or none and however often a program signals.
 #[derive(Default)]
-pub(super) struct HandlersFound(IdentityMap<u64, u64>);
+pub(super) struct HandlersFound {
+    answers: IdentityMap<u64, u64>,
+    /// The last answer, where there is one.
+    last: u64,
+}
+
+/// The most answers it keeps the room for: clearing a table goes over its room,
+/// which a search past many handlers would leave to every later one.
+const ROOM_OF_HANDLERS_FOUND: usize = 32;
 
 impl HandlersFound {
+    fn note(&mut self, asked: u64, answered: u64) {
+        if asked != self.last {
+            self.forget();
+        }
+        self.answers.insert(asked, answered);
+        self.last = answered;
+        #[cfg(test)]
+        COUNTS.with_borrow_mut(|counts| {
+            counts.most_handlers = counts.most_handlers.max(self.answers.len());
+        });
+    }
+
     #[inline(always)]
     pub(super) fn forget(&mut self) {
-        if !self.0.is_empty() {
-            self.0.clear();
+        if !self.answers.is_empty() {
+            self.empty();
         }
     }
+
+    fn empty(&mut self) {
+        if self.answers.capacity() > ROOM_OF_HANDLERS_FOUND {
+            self.answers = IdentityMap::default();
+        } else {
+            #[cfg(test)]
+            COUNTS.with_borrow_mut(|counts| counts.cleared += self.answers.capacity() as u64);
+            self.answers.clear();
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.answers.is_empty()
+    }
+
+    /// How many answers it has room for.
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.answers.capacity()
+    }
+}
+
+/// What the tests count of what `HandlersFound` holds.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Counts {
+    /// The most answers `HandlersFound` held at once.
+    pub(crate) most_handlers: usize,
+    /// The room it went over to clear them.
+    pub(crate) cleared: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTS: std::cell::RefCell<Counts> =
+        const { std::cell::RefCell::new(Counts {
+            most_handlers: 0,
+            cleared: 0,
+        }) };
 }
 
 /// The word of the handler the search from the activation `subject` found last,
@@ -239,7 +301,7 @@ fn found_before<'gc>(mutator: &Mutator<'gc>, subject: Value<'gc>) -> Option<u64>
         return None;
     }
     let asked = mutator.heap.machine_word_of(subject);
-    let handler = *mutator.jit.handlers_found.0.get(&asked)?;
+    let handler = *mutator.jit.handlers_found.answers.get(&asked)?;
     let frame = mutator.heap.object_frame(subject.as_object()?)?;
     mutator.heap.physical_frame_of_frame(frame)?;
     Some(handler)

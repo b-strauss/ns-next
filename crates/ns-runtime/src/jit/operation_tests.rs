@@ -4,6 +4,7 @@
 use indoc::indoc;
 
 use super::interpreted_call_tests::body;
+use super::operations::{COUNTS, Counts};
 use super::optimizing::plan::INLINES_THE_HANDLER_SEARCH;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
@@ -626,6 +627,117 @@ crate::for_each_lowering! {
             assert_eq!((near.0, far.0), (200, 200), "{optimizes}");
             assert_eq!((near.1, far.1), (0, 0), "{optimizes}");
             assert_eq!(near.2, far.2, "{optimizes}");
+        }
+    }
+}
+
+/// Signals that end in every way, `count` of them from below `depth` `on:do:`
+/// that handle none: of `quiet:` each finds no handler, so that no search is
+/// followed by a handler's run. `signals:` and `depth:` say which of the two
+/// the argument is, the other being a few.
+const ENDINGS: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Exception = platform kernel Exception.
+        Error = platform kernel Error.
+      |
+    ) (
+      class Notice = Exception new () (
+        public defaultAction = (
+          ^1
+        )
+      )
+
+      endings = (
+        | sum |
+        sum:: Notice new signal.
+        sum:: sum + ([Exception new signal. 0] on: Exception do: [:each | each return: 1]).
+        sum:: sum + ([Exception new signal] on: Exception do: [:each | each resume: 1]).
+        sum:: sum + ([[Exception new signal. 0] on: Exception do: [:each | each pass]] on: Exception do: [:each | each return: 1]).
+        sum:: sum + ([[Exception new signal. 0] on: Exception do: [:each | Notice new signal]] on: Error do: [:each | 0]).
+        ^sum + ([[Notice new signal] on: Notice do: [:each | each pass]] on: Error do: [:each | 0])
+      )
+
+      below: depth times: count = (
+        | index ::= 0. sum ::= 0. |
+        depth = 0 ifFalse: [^[below: depth - 1 times: count] on: Error do: [:each | 0]].
+        [index < count] whileTrue: [
+          sum:: sum + endings.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      unhandled: count = (
+        | index ::= 0. sum ::= 0. |
+        [index < count] whileTrue: [
+          sum:: sum + Notice new signal.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      public unhandled: depth times: count = (
+        depth = 0 ifTrue: [^unhandled: count].
+        ^[unhandled: depth - 1 times: count] on: Error do: [:each | 0]
+      )
+
+      public quiet: count = (
+        ^unhandled: 2 times: count
+      )
+
+      public signals: count = (
+        ^below: 2 times: count
+      )
+
+      public depth: depth = (
+        ^below: depth times: 30
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// What a search for a handler found is kept until the next begins, in
+    /// whatever way the signal ends: twice as many signals hold no more, twice
+    /// as many handlers twice as much, clearing it costs what it holds, and no
+    /// room for a great many stays.
+    fn what_a_search_found_is_held_for_one_search(lowering) {
+        let mut interpreted = Subject::new(ENDINGS, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let mut answers = |selector: &str, count: i64| interpreted.send(selector, count).answer;
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(ENDINGS, lowering, optimizes);
+            subject.warm("signals:", 3, answers("signals:", 3));
+            subject.warm("quiet:", 3, 3);
+            let mut held = |selector: &str, count: i64| {
+                let expected = answers(selector, count);
+                COUNTS.take();
+                let ran = subject.send(selector, count);
+                assert_eq!(ran.answer, expected);
+                let room = (subject.interpreter).enter(|mutator| mutator.jit.handlers_found.room());
+                (COUNTS.take(), room)
+            };
+            let (few, many) = (held("signals:", 1000), held("signals:", 2000));
+            let (silent, quiet) = (held("quiet:", 1000), held("quiet:", 2000));
+            let (low, high) = (held("depth:", 200), held("depth:", 400));
+            let after = held("signals:", 1000);
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let most = |(counts, _): &(Counts, usize)| counts.most_handlers;
+            assert_eq!((most(&silent), most(&quiet)), (2, 2), "{optimizes}");
+            assert!(most(&few) > 0 && most(&few) <= 6, "{few:?}");
+            assert_eq!(most(&few), most(&many), "{optimizes}");
+            assert!(most(&low) >= 200 && most(&low) <= 206, "{low:?}");
+            assert!(most(&high) >= 400 && most(&high) <= 406, "{high:?}");
+            for (_, room) in [silent, quiet, few, many, low, high, after] {
+                assert!(room <= 32, "{room}");
+            }
+            let cleared = |(counts, _): &(Counts, usize)| counts.cleared;
+            assert!(10 * cleared(&quiet) <= 22 * cleared(&silent), "{silent:?} {quiet:?}");
+            assert!(10 * cleared(&many) <= 22 * cleared(&few), "{few:?} {many:?}");
+            assert!(10 * cleared(&high) <= 25 * cleared(&low), "{low:?} {high:?}");
+            assert!(10 * cleared(&after) <= 11 * cleared(&few), "{few:?} {after:?}");
         }
     }
 }

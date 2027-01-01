@@ -1267,7 +1267,6 @@ pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     let held = mutator.jit.held.len();
     mutator.heap.read_frames_mut().forget_all(held);
     mutator.jit.described.clear();
-    mutator.jit.handlers_found.forget();
 }
 
 /// Sets the whole frame of `running`, a scope of optimized code that was read,

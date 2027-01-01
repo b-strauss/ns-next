@@ -17619,7 +17619,10 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   it, and only whether an `on:do:` is enabled can change there, which is written
   from outside. So what a search answered is kept by the activation it began at
   (`operations::HandlersFound`), until such a write, until machine code is left,
-  and until objects move. A search past n handlers takes
+  which it is before any object moves, and until a search begins that does not
+  go on from the last answer. So it holds the handlers one search passes,
+  however many signals find none, and no room for a great many stays
+  (`what_a_search_found_is_held_for_one_search`). A search past n handlers takes
   steps in proportion to the frames between them
   (`a_signal_passes_each_frame_once`,
   `a_search_past_handlers_takes_steps_in_proportion`).

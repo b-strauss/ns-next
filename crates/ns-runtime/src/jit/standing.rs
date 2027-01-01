@@ -933,6 +933,10 @@ pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
     // What was read of the frames names objects no map lists, and what the code
     // says of them keeps bodies alive, whether a frame stands or not.
     super::held::forget_what_was_read(mutator);
+    debug_assert!(
+        mutator.jit.handlers_found.is_empty(),
+        "internal: no object moves while machine code runs"
+    );
     if mutator.jit.held.is_empty() {
         mutator.heap.stand_below(Vec::new());
         return;
