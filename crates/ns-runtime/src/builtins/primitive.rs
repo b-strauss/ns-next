@@ -1031,10 +1031,23 @@ pub enum MachineCall {
     /// in range -- in machine code and calls the row's leaf for every
     /// other, so that the row's failures stay the leaf's.
     Stub(RowStub),
+    /// By a call the sender waits for as it waits for any callee, with every
+    /// compiled frame standing (`jit::operations`): a row that reads frames,
+    /// writes a register of one or gives one an object, and answers a value,
+    /// or declines before it changed anything. It runs no Newspeak code,
+    /// pushes nothing and collects nothing, as a leaf-safe row; but where
+    /// that one may read no frame, this one has the frames it reads made
+    /// readable first (`jit::held`), which takes a sender that is described
+    /// at its call.
+    Standing,
+    /// In the code itself: `currentActivation`, which gives the frame that
+    /// asks for it its object and so runs only in code that divorces the
+    /// frame, as a `MakeClosure` does (`jit::closures::own_activation`).
+    OwnActivation,
     /// Through an exit: the interpreter runs the send. Every row's
     /// default, and the only call for a row whose leaf answers a step
-    /// other than a value, reads or changes an activation, or depends on
-    /// a safepoint the send's return reaches.
+    /// other than a value or depends on a safepoint the send's return
+    /// reaches.
     Exit,
 }
 
@@ -1044,6 +1057,14 @@ impl MachineCall {
     /// or without.
     pub fn is_leaf_safe(self) -> bool {
         matches!(self, MachineCall::Leaf | MachineCall::Stub(_))
+    }
+
+    /// Whether a `SendMirror` of the row is a call whose callee would lie on
+    /// its argument slots (`MachineCall::Standing`): the return address lies
+    /// where that callee's header would begin, so that a body keeps nothing
+    /// there across it (`leftovers::taint_start`).
+    pub(crate) fn lies_on_the_slots(self) -> bool {
+        matches!(self, MachineCall::Standing)
     }
 }
 
@@ -1205,6 +1226,17 @@ const fn mirror(
 const fn leaf(entry: MirrorEntry) -> MirrorEntry {
     MirrorEntry {
         machine_call: MachineCall::Leaf,
+        ..entry
+    }
+}
+
+/// `entry`, called by machine code with its frames standing
+/// (`MachineCall::Standing`): only for a row whose leaf was read and found to
+/// answer a value or to decline before it changed anything, and to read no
+/// frame before it is readable.
+const fn standing(entry: MirrorEntry) -> MirrorEntry {
+    MirrorEntry {
+        machine_call: MachineCall::Standing,
         ..entry
     }
 }
@@ -1865,36 +1897,42 @@ pub const MIRROR: &[MirrorEntry] = &[
         "superclass",
         Primitive::Behavior(BehaviorPrimitive::Superclass),
     )),
-    mirror(
-        "currentActivation:ifFail:",
-        "currentActivation",
-        Primitive::Activation(ActivationPrimitive::Current),
-    ),
-    mirror(
+    MirrorEntry {
+        machine_call: MachineCall::OwnActivation,
+        ..mirror(
+            "currentActivation:ifFail:",
+            "currentActivation",
+            Primitive::Activation(ActivationPrimitive::Current),
+        )
+    },
+    // Standing, as the five after it: each has the frame its subject names
+    // made readable before it reads it, and the handler search each it passes
+    // (`builtins::activation`).
+    standing(mirror(
         "activationSender:ifFail:",
         "sender",
         Primitive::Activation(ActivationPrimitive::Sender),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationMethodName:ifFail:",
         "methodName",
         Primitive::Activation(ActivationPrimitive::MethodName),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationNextHandler:ifFail:",
         "nextHandler",
         Primitive::Activation(ActivationPrimitive::NextHandler),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationHandlerClass:ifFail:",
         "handlerClass",
         Primitive::Activation(ActivationPrimitive::HandlerClass),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activation:handlerActive:ifFail:",
         "handlerActive:",
         Primitive::Activation(ActivationPrimitive::SetHandlerActive),
-    ),
+    )),
     mirror(
         "activation:returnValue:ifFail:",
         "returnValue:",
@@ -3456,15 +3494,16 @@ pub const MIRROR: &[MirrorEntry] = &[
         "exceptionUnhandled",
         Primitive::Activation(ActivationPrimitive::ExceptionUnhandled),
     )),
-    // An exit: it answers the handler of the `on:do:` activation, its
-    // argument, which it reads off that activation, and so is no leaf.
-    // The search reads the handler through it, so that reporting the
-    // catch costs no send of its own.
-    mirror(
+    // Standing: it answers the handler of the `on:do:` activation, its
+    // argument, which it reads off that activation. The search reads the
+    // handler through it, so that reporting the catch costs no send of its
+    // own. With a debugger attached the interpreter runs it, whose next
+    // safepoint the stop is taken at (`jit::operations`).
+    standing(mirror(
         "exceptionCaught:at:ifFail:",
         "exceptionCaughtAt:",
         Primitive::Activation(ActivationPrimitive::ExceptionCaught),
-    ),
+    )),
     // An exit, as `value`'s rows: it activates the block, with the
     // elements of an Array as its arguments (`builtins::block`).
     mirror(

@@ -73,8 +73,8 @@ const SITE_BLOCK_CODE: usize = 2;
 const SITE_WORDS: usize = 3;
 
 /// `Leaf::ClosureSite`: writes the closure site at `site_address`, of the
-/// `MakeClosure` at `program_counter` of the body `code_address` lies in,
-/// afresh -- the code table's current epoch, and the code ids of the body,
+/// `MakeClosure`, or of the `SendMirror` of `currentActivation`, at
+/// `program_counter` of the body `code_address` lies in, afresh -- the code table's current epoch, and the code ids of the body,
 /// registered with its method when it is one's body, as the frame it runs
 /// in names it (`materialize::code_id`), and of the block, as a closure of
 /// it names it -- each registered if a full collection freed it.
@@ -94,16 +94,18 @@ pub(crate) fn refill_site(
     let Some(installed) = mutator.jit.body_of(code_address) else {
         unreachable!("internal: a closure site's leaf is called from an installed body");
     };
-    let Instruction::MakeClosure { code: block, .. } = installed.code.instruction(program_counter)
-    else {
-        unreachable!("internal: a closure site's leaf is called at a `MakeClosure`");
-    };
+    let instruction = installed.code.instruction(program_counter);
     let frame_code = super::materialize::code_id(
         &mut mutator.heap,
         &installed.code,
         installed.method.as_ref(),
     );
-    let block_code = mutator.heap.code_id(&block);
+    let block_code = match &instruction {
+        Instruction::MakeClosure { code: block, .. } => mutator.heap.code_id(block),
+        // `own_activation`, which makes no block: nothing reads the word.
+        Instruction::SendMirror { .. } => frame_code,
+        other => unreachable!("internal: {other:?} gives its frame no object"),
+    };
     let words = [
         mutator.heap.code_table_epoch(),
         Heap::machine_count_word(frame_code.index()),
@@ -231,8 +233,27 @@ pub(super) fn make_closure(
     Lowering::Template
 }
 
-/// `MakeClosure` in a lean body: the frame transferred into the body's
-/// twin, which makes the closure at the same program counter
+/// `SendMirror` of `currentActivation` in a body's twin: the frame is given
+/// its object as `make_closure` gives it one, and the object is the row's
+/// answer (`Mutator::new_activation_object`). The mirror is not asked for:
+/// only the shipped modules send to it, and each one's slot was held to it
+/// before its instance was recorded (`r[vm.mirror.slot-checked-before-recording]`);
+/// nor is the subject, which the row does not read.
+pub(super) fn own_activation(body: &mut BodyAssembler, destination: u16) -> Lowering {
+    let site = body.macro_assembler.take_body_words(SITE_WORDS);
+    let registers = ClosureRegisters::of_assembler(&body.macro_assembler);
+    let destination = body.result_operand(destination);
+    store_program_counter(body);
+    check_site(body, site, &registers);
+    reify_frame(body, site, false, &registers);
+    body.macro_assembler
+        .store_operand(destination, registers.object);
+    Lowering::Template
+}
+
+/// `MakeClosure` in a lean body, or the `SendMirror` of `currentActivation`:
+/// the frame transferred into the body's twin, which makes the closure, or the
+/// activation (`own_activation`), at the same program counter
 /// (`docs/design/execution.md`, "A frame reifies only in its body's
 /// twin"). The twin's address of the instruction is read from a data word
 /// of the body; while it is 0 the twin leaf compiles the twin and fills

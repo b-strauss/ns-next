@@ -1846,6 +1846,15 @@ impl Emitter<'_> {
         // once the exit has materialized the scopes.
         let lowering = match instruction {
             SnapshotInstruction::MakeClosure { .. } if inlined => Lowering::Exit,
+            // A body that gives its frame an object so stays in its baseline
+            // code (`Refusal::MakesItsActivation`); one a test has optimized
+            // leaves for the interpreter.
+            SnapshotInstruction::SendMirror { primitive, .. }
+                if crate::builtins::primitive::mirror_entry(*primitive).machine_call
+                    == crate::builtins::primitive::MachineCall::OwnActivation =>
+            {
+                Lowering::Exit
+            }
             SnapshotInstruction::MakeClosure {
                 destination,
                 copied,

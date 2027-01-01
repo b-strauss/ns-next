@@ -13300,9 +13300,10 @@ of every frame an observer sees.
 - **A frame pushed by compiled code that no one wrote since returns by a
   bare `ret`.** It was pushed by a send, so its continuation is
   `Deliver`; it counts against the depth limit; and only its own code can
-  have reified it, since every other reifier -- a handler search, a
-  `currentActivation` leaf, the depth reserve, a suspension -- runs after
-  an exit. Whether a return must divorce a frame object is therefore
+  have reified it, since every other reifier -- a handler search, the
+  depth reserve, a suspension -- runs after an exit, or has the frame
+  leave its code at its callee's return ("A row called with the frames
+  standing"). Whether a return must divorce a frame object is therefore
   known from the code: only code with an instruction that reifies its own
   frame tests it, and every other return tests nothing. The continuation
   word and the reified word are read only on the loop's path, as
@@ -17314,7 +17315,7 @@ budget.
   raises, and a message not understood so near them that its handler needs their
   reserve; a send that has no call site, every one of the reference lowering
   among them; a send that pushes no activation, or not one alone -- a mirror row
-  that is no leaf, a slot that handles a message not understood, one nothing
+  that machine code does not call, a slot that handles a message not understood, one nothing
   handles, a wrong count of arguments, a nested class's creation
   (`interpreted_calls::call`).
 
@@ -17353,7 +17354,7 @@ returns by has it forgotten first (`held::forget_what_was_read`).
 | Reader | What it reads |
 |---|---|
 | the leaves on an activation (`builtins/activation.rs`) | the scopes down to the one asked for, and to its sender for `sender`; an unwind marker's registers |
-| the handler search (`next_active_handler`) | the scopes it passes and each marker's registers; while an expression is evaluated none below the evaluation's base |
+| the handler search (`next_active_handler`), from the interpreter or from machine code ("A row called with the frames standing") | the scopes it passes and each marker's registers; while an expression is evaluated none below the evaluation's base |
 | a debugger's stop (`debugger/stack.rs`, `RunFrames`) | the scopes down to the one a command names, and those a page of the frame list holds |
 | a debugger's step (`debugger/stepping.rs`) | the scopes between the topmost and the one the step is taken in, and those a block nests in |
 | the last unhandled stack, an overrun of the depth limit's reserve | every scope |
@@ -17548,6 +17549,71 @@ searches some twenty times a frame for the questions it asks of it; a word per
 frame that notes which frames of a stretch have been told, which every return
 would have to keep; and telling every frame of a stretch as its copy is given
 up, one walk of the whole stretch for each body.
+
+### A row called with the frames standing
+
+Built, decided with the user on 2027-01-01 (`jit/operations.rs`;
+`MachineCall::Standing`; `r[vm.machine.standing-frames]`,
+`r[vm.machine.leaf-contract]`). A signal is Newspeak code whose search asks the
+VM mirror about the activations on the stack. Seven rows read one or give one an
+object: `activationSender:`, `activationMethodName:`, `activationNextHandler:`,
+`activationHandlerClass:`, `activation:handlerActive:`, `exceptionCaught:at:` and
+`currentActivation:`. Left to the interpreter, each was an exit of the body that
+asked, and a body of the search was given up after `EXIT_BUDGET` of them, so that
+a program that signals often ran its signals in the interpreter. HotSpot calls
+such an operation from compiled code with the frames where they are
+(`JRT_ENTRY`, `prior-art/jdk`, `runtime/interfaceSupport.inline.hpp`), and V8
+likewise (`CEntry`, `prior-art/v8`, `src/builtins/x64/builtins-x64.cc`).
+
+- **The row is called as any callee is.** The template places the arguments on
+  the instruction's slots, hands over the mirror and the subject in the machine
+  words and calls one stub (`sends::call_operation`,
+  `stubs::assemble_operation_stub`). So the frame waits as for a send's callee:
+  one of baseline code is the interpreter's, one of optimized code is described
+  at the address the call returns to, with every value that lives past it in a
+  slot, and no frame is written for the call. Where calls push, the return
+  address lies where a callee's header would begin, so the instruction taints
+  what lies above its slots, as a send does, and no body keeps anything there
+  (`MachineCall::lies_on_the_slots`, `leftovers::taint_start`).
+- **While the row runs the stretch is held**, the call its callee
+  (`held::hold_while_asked`), and goes on as it was afterwards
+  (`held::goes_on`). The row reads each frame where it stands and only when it
+  asks for it, by the readers the interpreter's rows use, so that it costs what
+  it reads however many frames stand below. A frame it gives an object, or
+  writes a register of, has a record from then on and leaves its code at its
+  callee's return. That may be the frame that called: its value then goes
+  through the return stub.
+- **The row's outcome** is its value, in the register of a send's answer; a word
+  of its own where it declined, on which the code goes on at the failure block;
+  or none, where the row did not run. The stub refuses the call then, and the
+  interpreter runs the send. A row declines before it changes anything, and so
+  none is run again after an effect.
+- **What the interpreter still runs** (`operations::is_the_interpreters`): every
+  such row while the debugger evaluates an expression, whose checked form asks
+  each for its effect; and `exceptionCaught:at:` with a debugger attached, whose
+  stop is due at the send's own safepoint.
+- **`currentActivation:` is answered in the code itself**
+  (`MachineCall::OwnActivation`, `closures::own_activation`): it gives the
+  running frame an object, which only code that divorces its frame may, so a
+  lean body goes on in its reifying twin there as at a `MakeClosure`. The bodies
+  that send it -- `signal` is the one a program runs often -- are not optimized
+  and are inlined nowhere (`Refusal::MakesItsActivation`, traced as
+  `makes-its-activation`).
+- **A signal goes over the frames once.** It searches twice from the same
+  activation, to find the handler and then, for the array of those it passed,
+  again. What a row read is forgotten when it answers, since the code goes on and
+  its frames return. But what lies below an activation that runs waits for it,
+  and only whether an `on:do:` is enabled can change there, which is written from
+  outside. So what a search answered is kept by the activation it began at
+  (`operations::HandlersFound`), until such a write, until machine code is left,
+  and until objects move. A search past n handlers takes steps in proportion to
+  the frames between them
+  (`a_signal_passes_each_frame_once`,
+  `a_search_past_handlers_takes_steps_in_proportion`).
+- **No call of a builtin operation counts against a body's `EXIT_BUDGET`**,
+  whichever way it goes: a row that stays an exit says nothing of the code that
+  sends it, which would leave as often after it was compiled again. The profile
+  counts each call as the row's, as it counts a mirror leaf's.
 
 ### A stop leaves the frames standing
 
@@ -19341,8 +19407,9 @@ sends and the inline caches in machine code.
   asks for before its method returns, say -- read through
   `Heap::real_safepoint_requested`, clearing the compiled bit of a frame it
   would have resumed.
-- **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror` and
-  exits for every other row. A row is leaf-safe (`r[vm.machine.leaf-contract]`;
+- **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror`; a row
+  that reads activations is called with the frames standing ("A row called with
+  the frames standing"), and every other row is an exit. A row is leaf-safe (`r[vm.machine.leaf-contract]`;
   `MachineCall::Leaf`); each row says so, the default is the exit, and every row
   marked leaf-safe is listed with the reason in `AUDITED_LEAF_ROWS`
   (`tests/jit.rs`). The mirror leaf is handed the mirror and the subject,
@@ -19768,7 +19835,8 @@ three lowerings:
 2. **A leaf call**: the instruction's own interpreter step, a Rust
    function shared with `vm::run`, called through the leaf stub. Only an instruction that runs no Newspeak
    code, cannot collect and reads no other activation's frame may take it, but
-   for the outer local of an activation that has registers off the stack
+   for the outer local of an activation that has registers off the stack and for
+   a mirror row called with the frames standing
    (`r[vm.machine.leaf-contract]`) --
    HotSpot's `JRT_LEAF` class (`share/runtime/interfaceSupport.inline.hpp:300-314`).
 3. **An exit that re-executes it**: the frame is materialized and handed
@@ -20155,8 +20223,9 @@ Strongtalk, V8 and HotSpot again for it.
   row -- takes an exit, and the interpreter runs the send. The stub is chosen
   from the target because the target is immutable
   (`r[vm.dispatch.method-never-changed-in-place]`).
-- **`SendMirror` runs a leaf-safe row through the leaf shim** and exits
-  for every other row. A row is leaf-safe as
+- **`SendMirror` runs a leaf-safe row through the leaf shim**, calls one
+  that reads activations with the frames standing, and exits for every
+  other row. A row is leaf-safe as
   `r[vm.machine.leaf-contract]` says; each row says so, and the
   default is the exit.
 - **The depth count and the activation stack's committed end are machine

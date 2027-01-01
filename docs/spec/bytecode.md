@@ -112,9 +112,9 @@ window's first register on.
 
 r[bytecode.register.leftovers]
 A register the frame did not write since it was last overwritten by a
-callee is dead. When a send but `SendMirror` executes, every register from
-the end of its window, or from the local count when that is higher, is
-dead: the callee's header and registers lie over them. When an
+callee is dead. When a send executes, every register from the end of its
+window, or from the local count when that is higher, is dead, but after a
+`SendMirror` whose row machine code does not call on those registers: the callee's header and registers lie over them. When an
 `InitializeSuperclass` or an `InitializeAppliedLevel` executes, every
 register from the start of its window is dead, since its callee may take
 none of the arguments and lie on them. No instruction

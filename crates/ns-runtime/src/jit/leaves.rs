@@ -21,7 +21,9 @@
 //! Beside
 //! them the table holds the cut's two steps (`jit::cut`), which are no
 //! leaves by that rule: they read and pop the compiled frames of the
-//! current stretch, as no leaf may. A
+//! current stretch, as no leaf may; and the run of a mirror row that reads
+//! activations (`jit::operations`), which reads those frames where they
+//! stand. A
 //! template or a stub names one by its index in `table` (`Leaf::index`),
 //! and every call through the table is counted once
 //! (`JitStatistics::leaf_calls`).
@@ -49,6 +51,7 @@ use crate::vm::future_of;
 use super::cut::cut;
 use super::macro_assembler::{LeafIndex, Spend};
 use super::materialize;
+use super::operations::operation;
 use super::stubs::{BlockWord, ExitKind, REFUSED_WITHOUT_MACHINE_CODE};
 use super::{Installed, RunningCode};
 
@@ -123,6 +126,9 @@ pub(crate) enum Leaf {
     /// Decides whether the frames of an exit stand through the safepoint it
     /// asks for (`standing::stands`).
     Stands = 23,
+    /// Runs a mirror row that reads frames, the compiled ones standing
+    /// (`operations::operation`).
+    Operation = 24,
 }
 
 impl Leaf {
@@ -132,7 +138,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 24] = [
+    const ALL: [Leaf; 25] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -157,6 +163,7 @@ impl Leaf {
         Leaf::WalkExit,
         Leaf::OuterLocal,
         Leaf::Stands,
+        Leaf::Operation,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -187,6 +194,7 @@ impl Leaf {
             Leaf::WalkExit => "walk-exit",
             Leaf::OuterLocal => "outer-local",
             Leaf::Stands => "stands",
+            Leaf::Operation => "operation",
         }
     }
 
@@ -207,7 +215,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::Stands as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::Operation as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -227,7 +235,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 25] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -256,6 +264,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
         counted!(walk_exit),
         counted!(outer_local),
         counted!(stands),
+        counted!(operation),
     ]
 }
 
@@ -269,7 +278,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 25] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -295,6 +304,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] 
         counting::<{ Leaf::WalkExit as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::OuterLocal as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Stands as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Operation as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -340,6 +350,15 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
             // A leaf is called from an installed body, so this always
             // finds one.
             let (code, program_counter) = site()?;
+            let (primitive, _) = mirror_send(&code, program_counter);
+            (
+                ProfileKind::Mirror(primitive),
+                Some((code, program_counter)),
+            )
+        }
+        Leaf::Operation => {
+            let [_, return_address, _] = arguments;
+            let (code, program_counter) = super::operations::asked_at(mutator, return_address);
             let (primitive, _) = mirror_send(&code, program_counter);
             (
                 ProfileKind::Mirror(primitive),
@@ -410,7 +429,7 @@ fn count_after(
 /// The row of the `SendMirror` at `program_counter` of `code`, which the
 /// mirror leaf runs, and how many arguments the send gives it.
 #[inline(always)]
-fn mirror_send(code: &CompiledCode, program_counter: usize) -> (MirrorPrimitive, u16) {
+pub(super) fn mirror_send(code: &CompiledCode, program_counter: usize) -> (MirrorPrimitive, u16) {
     let body = code.body();
     let (primitive, count) = match code.slot(program_counter) {
         CompactInstruction::SendMirror {

@@ -7,6 +7,7 @@ use std::rc::{Rc, Weak};
 use indoc::indoc;
 
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
+use super::operations::searching_each_way;
 use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Ran, Subject, a_stress_mode_is_on, expect_ok};
 use super::unattended::attach_unattended;
@@ -1175,45 +1176,47 @@ crate::for_each_lowering! {
     // spec: vm.machine.leaving-frames
     // spec: runtime.forward-identity
     fn a_scope_keeps_its_class_across_an_install_and_a_become(lowering) {
-        for how in 1..=4 {
-            let answers = [false, true].map(|jit| {
-                let mut subject = Subject::new(CHANGED_ABOVE, lowering, true);
-                subject.interpreter.set_jit_enabled(jit);
-                let mirror = subject.interpreter.enter(|mutator| {
-                    let mirror = mutator.vm_mirror();
-                    mutator.stash(mirror)
+        searching_each_way(|| {
+            for how in 1..=4 {
+                let answers = [false, true].map(|jit| {
+                    let mut subject = Subject::new(CHANGED_ABOVE, lowering, true);
+                    subject.interpreter.set_jit_enabled(jit);
+                    let mirror = subject.interpreter.enter(|mutator| {
+                        let mirror = mutator.vm_mirror();
+                        mutator.stash(mirror)
+                    });
+                    let instance = &subject.instance;
+                    let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
+                    expect_ok(handed, "take:");
+                    body(&mut subject, "change").jit.refuse();
+                    let plain = subject.send("run:", 0).answer;
+                    subject.warm("run:", 0, plain);
+                    SET_APART.set(0);
+                    (subject.interpreter)
+                        .enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
+                    let ran = subject.send("run:", how);
+                    subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                    (ran, subject.send("run:", 0).answer)
                 });
-                let instance = &subject.instance;
-                let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
-                expect_ok(handed, "take:");
-                body(&mut subject, "change").jit.refuse();
-                let plain = subject.send("run:", 0).answer;
-                subject.warm("run:", 0, plain);
-                SET_APART.set(0);
-                (subject.interpreter)
-                    .enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
-                let ran = subject.send("run:", how);
-                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-                (ran, subject.send("run:", 0).answer)
-            });
-            let [(interpreted, afterwards), (ran, compiled_afterwards)] = answers;
-            assert_eq!(ran.answer, interpreted.answer, "{how}");
-            assert_eq!(compiled_afterwards, afterwards, "{how}");
-            if a_stress_mode_is_on() || lowering == Lowering::Reference {
-                continue;
+                let [(interpreted, afterwards), (ran, compiled_afterwards)] = answers;
+                assert_eq!(ran.answer, interpreted.answer, "{how}");
+                assert_eq!(compiled_afterwards, afterwards, "{how}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let (before, after) = (ran.before, ran.after);
+                assert!(how <= 2 || SET_APART.get() >= 4, "{how}: {}", SET_APART.get());
+                // `inner:on:` returns to its caller in the same frame, those of
+                // `down:` to theirs; all but the one on top are entered again.
+                assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
+                // One where the change asked for a collection, which the next
+                // return serves with every frame the interpreter's on top; and each
+                // of those set apart above the handler, which a resumption ends.
+                let peeled = after.frames_peeled - before.frames_peeled;
+                assert!(peeled <= 1 || how > 2, "{how}: {after:?}");
+                assert!(after.frames_read - before.frames_read >= 5, "{how}: {after:?}");
             }
-            let (before, after) = (ran.before, ran.after);
-            assert!(how <= 2 || SET_APART.get() >= 4, "{how}: {}", SET_APART.get());
-            // `inner:on:` returns to its caller in the same frame, those of
-            // `down:` to theirs; all but the one on top are entered again.
-            assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
-            // One where the change asked for a collection, which the next
-            // return serves with every frame the interpreter's on top; and each
-            // of those set apart above the handler, which a resumption ends.
-            let peeled = after.frames_peeled - before.frames_peeled;
-            assert!(peeled <= 1 || how > 2, "{how}: {after:?}");
-            assert!(after.frames_read - before.frames_read >= 5, "{how}: {after:?}");
-        }
+        });
     }
 }
 
@@ -1432,8 +1435,7 @@ thread_local! {
 /// Answers how many run in a frame that another of them runs in.
 fn hold_scopes_to_their_names(mutator: &mut crate::interpreter::Mutator<'_>) -> usize {
     use crate::heap::walk::ScopeCursor;
-    super::held::read_all(mutator);
-    let scopes: Vec<_> = mutator.heap.standing_scopes().collect();
+    let scopes = super::held::scopes_running(mutator);
     let names: Vec<_> = (scopes.iter())
         .map(|scope| scope.name().expect("it is on the stack"))
         .collect();
@@ -1464,7 +1466,7 @@ fn hold_scopes_to_their_names(mutator: &mut crate::interpreter::Mutator<'_>) -> 
 /// sender's.
 fn see_the_senders(mutator: &mut crate::interpreter::Mutator<'_>) {
     let mut seen = Vec::new();
-    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     while seen.len() < 4 {
         super::held::make_sender_readable(mutator, scope);
         scope = scope
@@ -1505,44 +1507,46 @@ crate::for_each_lowering! {
     // spec: vm.machine.standing-frames
     // spec: vm.activation.reify-once
     fn the_handler_search_and_sender_name_an_inlined_scope(lowering) {
-        let mut subject = Subject::new(SIGNALS_ABOVE, lowering, true);
-        // The senders are looked for on the stack, which a suspension takes
-        // apart.
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        body(&mut subject, "signalling:").jit.refuse();
-        subject.warm("run:", 6, 1_708);
-        SENDERS.take();
-        let rebuilt = subject.interpreter.jit_statistics().frames_peeled;
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
-        let ran = subject.send("run:", 6);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        assert_eq!(ran.answer, 1_708);
-        assert!(no_frame_leaves(&mut subject));
-        let seen = SENDERS.take();
-        assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
-        subject.interpreter.enter(|mutator| {
-            let pairs = (seen.windows(2)).flat_map(|pair| pair[0].0.iter().zip(&pair[1].0));
-            for ((selector, first), (again, second)) in pairs {
-                assert_eq!(selector, again);
-                let first = mutator.fetch(first).as_object().expect("an activation");
-                let second = mutator.fetch(second).as_object().expect("an activation");
-                assert!(first.same(second), "{selector}: one object while it runs");
-                let frame = mutator.heap.object_frame(first).expect("a frame object");
-                assert!(!mutator.heap.frame_is_running(frame), "{selector} returned");
-                assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+        searching_each_way(|| {
+            let mut subject = Subject::new(SIGNALS_ABOVE, lowering, true);
+            // The senders are looked for on the stack, which a suspension takes
+            // apart.
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            body(&mut subject, "signalling:").jit.refuse();
+            subject.warm("run:", 6, 1_708);
+            SENDERS.take();
+            let rebuilt = subject.interpreter.jit_statistics().frames_peeled;
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
+            let ran = subject.send("run:", 6);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert_eq!(ran.answer, 1_708);
+            assert!(no_frame_leaves(&mut subject));
+            let seen = SENDERS.take();
+            assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
+            subject.interpreter.enter(|mutator| {
+                let pairs = (seen.windows(2)).flat_map(|pair| pair[0].0.iter().zip(&pair[1].0));
+                for ((selector, first), (again, second)) in pairs {
+                    assert_eq!(selector, again);
+                    let first = mutator.fetch(first).as_object().expect("an activation");
+                    let second = mutator.fetch(second).as_object().expect("an activation");
+                    assert!(first.same(second), "{selector}: one object while it runs");
+                    let frame = mutator.heap.object_frame(first).expect("a frame object");
+                    assert!(!mutator.heap.frame_is_running(frame), "{selector} returned");
+                    assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+                }
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
             }
+            // Under a mode the frames may have been rebuilt, or never compiled.
+            assert!(INLINED.get() > 0, "a scope that was inlined was met");
+            // What a resumption takes off the stack in between is rebuilt.
+            assert_eq!([seen[0].1, seen[1].1], [rebuilt; 2], "a search rebuilds no frame");
+            assert_eq!(seen[2].1, seen[3].1, "nor the second");
+            let read = ran.after.frames_read - ran.before.frames_read;
+            assert!(read >= 8, "{read} frames were read where they stood");
+            assert!(ran.after.exits_at_a_return > ran.before.exits_at_a_return);
         });
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        // Under a mode the frames may have been rebuilt, or never compiled.
-        assert!(INLINED.get() > 0, "a scope that was inlined was met");
-        // What a resumption takes off the stack in between is rebuilt.
-        assert_eq!([seen[0].1, seen[1].1], [rebuilt; 2], "a search rebuilds no frame");
-        assert_eq!(seen[2].1, seen[3].1, "nor the second");
-        let read = ran.after.frames_read - ran.before.frames_read;
-        assert!(read >= 8, "{read} frames were read where they stood");
-        assert!(ran.after.exits_at_a_return > ran.before.exits_at_a_return);
     }
 }
 
@@ -1553,31 +1557,33 @@ crate::for_each_lowering! {
     // spec: vm.activation.divorce-on-pop
     // spec: runtime.unwind
     fn an_unwind_ends_the_object_of_a_frame_that_was_shown(lowering) {
-        let source = SIGNALS_ABOVE.replace("exception resume: 7", "exception return: 7");
-        let mut subject = Subject::new(&source, lowering, true);
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        body(&mut subject, "signalling:").jit.refuse();
-        subject.warm("run:", 6, 700);
-        SENDERS.take();
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
-        let ran = subject.send("run:", 6);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        assert_eq!(ran.answer, 700);
-        assert!(no_frame_leaves(&mut subject));
-        let seen = SENDERS.take();
-        assert!(!seen.is_empty(), "the signal looks for its handler");
-        subject.interpreter.enter(|mutator| {
-            for (selector, shown) in seen.iter().flat_map(|(scopes, _)| scopes) {
-                let shown = mutator.fetch(shown).as_object().expect("an activation");
-                let frame = mutator.heap.object_frame(shown).expect("a frame object");
-                assert!(!mutator.heap.frame_is_running(frame), "{selector} is over");
-                assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+        searching_each_way(|| {
+            let source = SIGNALS_ABOVE.replace("exception resume: 7", "exception return: 7");
+            let mut subject = Subject::new(&source, lowering, true);
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            body(&mut subject, "signalling:").jit.refuse();
+            subject.warm("run:", 6, 700);
+            SENDERS.take();
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_senders));
+            let ran = subject.send("run:", 6);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert_eq!(ran.answer, 700);
+            assert!(no_frame_leaves(&mut subject));
+            let seen = SENDERS.take();
+            assert!(!seen.is_empty(), "the signal looks for its handler");
+            subject.interpreter.enter(|mutator| {
+                for (selector, shown) in seen.iter().flat_map(|(scopes, _)| scopes) {
+                    let shown = mutator.fetch(shown).as_object().expect("an activation");
+                    let frame = mutator.heap.object_frame(shown).expect("a frame object");
+                    assert!(!mutator.heap.frame_is_running(frame), "{selector} is over");
+                    assert!(mutator.heap.frame_is_uncontinuable(frame), "{selector}");
+                }
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
             }
+            assert!(ran.after.frames_passed > ran.before.frames_passed, "others are passed");
         });
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        assert!(ran.after.frames_passed > ran.before.frames_passed, "others are passed");
     }
 }
 
@@ -1719,7 +1725,7 @@ thread_local! {
 /// Has the object made of the sender of `signalling:`, as a mirror asks for a
 /// sender's.
 fn see_the_block(mutator: &mut crate::interpreter::Mutator<'_>) {
-    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     let mut found = false;
     while !found {
         let signalling = Symbol::intern("signalling:");
@@ -1761,27 +1767,29 @@ crate::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.eliminated-block-made-once
     fn a_block_made_over_a_standing_frame_shares_its_variables(lowering) {
-        let mut subject = Subject::new(SIGNALS_IN_A_BLOCK, lowering, true);
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        body(&mut subject, "signalling:").jit.refuse();
-        subject.warm("run:", 7, 2_424);
-        BLOCKS.take();
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_block));
-        let ran = subject.send("run:", 7);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        assert_eq!(ran.answer, 2_424);
-        let blocks = BLOCKS.take();
-        subject.interpreter.enter(|mutator| {
-            let closures: Vec<_> = (blocks.iter())
-                .map(|(closure, _)| mutator.fetch(closure).as_object().expect("a closure"))
-                .collect();
-            assert!(closures.windows(2).all(|pair| pair[0].same(pair[1])), "one block");
+        searching_each_way(|| {
+            let mut subject = Subject::new(SIGNALS_IN_A_BLOCK, lowering, true);
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            body(&mut subject, "signalling:").jit.refuse();
+            subject.warm("run:", 7, 2_424);
+            BLOCKS.take();
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(see_the_block));
+            let ran = subject.send("run:", 7);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert_eq!(ran.answer, 2_424);
+            let blocks = BLOCKS.take();
+            subject.interpreter.enter(|mutator| {
+                let closures: Vec<_> = (blocks.iter())
+                    .map(|(closure, _)| mutator.fetch(closure).as_object().expect("a closure"))
+                    .collect();
+                assert!(closures.windows(2).all(|pair| pair[0].same(pair[1])), "one block");
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
+            }
+            assert!(blocks[0].1, "the frame stood, and its block was not made");
+            assert!(!blocks[1].1, "one that was set apart is not again");
         });
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        assert!(blocks[0].1, "the frame stood, and its block was not made");
-        assert!(!blocks[1].1, "one that was set apart is not again");
     }
 }
 
@@ -1940,8 +1948,8 @@ struct ReadOfAScope {
 
 /// What a reader finds of every scope on the stack, each in optimized code where
 /// it stands, and how many of them are in it.
-fn read_every_scope(mutator: &crate::interpreter::Mutator<'_>) -> (Vec<ReadOfAScope>, usize) {
-    let scopes: Vec<_> = mutator.heap.standing_scopes().collect();
+fn read_every_scope(mutator: &mut crate::interpreter::Mutator<'_>) -> (Vec<ReadOfAScope>, usize) {
+    let scopes = super::held::scopes_running(mutator);
     read_scopes(mutator, &scopes)
 }
 
@@ -2037,7 +2045,6 @@ fn hold_what_is_read(mutator: &mut crate::interpreter::Mutator<'_>) {
             .collect()
     };
     let before = words(mutator);
-    super::held::read_all(mutator);
     let (_, compiled) = read_every_scope(mutator);
     let after = words(mutator);
     for range in super::held::words_of_optimized(mutator) {
@@ -2256,29 +2263,31 @@ crate::for_each_lowering! {
     // spec: vm.machine.standing-frames
     // spec: vm.machine.observers-after-exit
     fn a_scope_that_stands_is_read_as_the_interpreters(lowering) {
-        let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
-        interpreted.interpreter.set_jit_enabled(false);
-        let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
-        let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
-        subject.warm("run:", 0, expected[0]);
-        subject.warm("run:", 1, expected[1]);
-        READ_SCOPES.set(0);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
-        (subject.interpreter)
-            .enter(|mutator| mutator.jit.rebuild_at_return = Some(rebuild_what_is_read));
-        for how in 0..7 {
-            let answer = subject.send("run:", how).answer;
-            assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{how}");
-        }
-        subject.interpreter.enter(|mutator| {
-            mutator.jit.before_search = None;
-            mutator.jit.rebuild_at_return = None;
+        searching_each_way(|| {
+            let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+            let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
+            subject.warm("run:", 0, expected[0]);
+            subject.warm("run:", 1, expected[1]);
+            READ_SCOPES.set(0);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.rebuild_at_return = Some(rebuild_what_is_read));
+            for how in 0..7 {
+                let answer = subject.send("run:", how).answer;
+                assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{how}");
+            }
+            subject.interpreter.enter(|mutator| {
+                mutator.jit.before_search = None;
+                mutator.jit.rebuild_at_return = None;
+            });
+            assert!(no_frame_leaves(&mut subject));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
+            }
+            assert!(READ_SCOPES.get() > 40, "{}", READ_SCOPES.get());
         });
-        assert!(no_frame_leaves(&mut subject));
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        assert!(READ_SCOPES.get() > 40, "{}", READ_SCOPES.get());
     }
 }
 
@@ -2290,10 +2299,9 @@ thread_local! {
 /// Sets every frame of optimized code that stands apart, and holds what is read
 /// of each scope from then on to what was read of it before.
 fn set_every_frame_apart(mutator: &mut crate::interpreter::Mutator<'_>) {
-    super::held::read_all(mutator);
     let (before, _) = read_every_scope(mutator);
     let set_apart = mutator.jit.statistics.frames_set_apart;
-    let scopes: Vec<_> = (mutator.heap.standing_scopes())
+    let scopes: Vec<_> = (super::held::scopes_running(mutator).into_iter())
         .filter_map(crate::heap::walk::ScopeCursor::compiled)
         .collect();
     for scope in &scopes {
@@ -2319,44 +2327,46 @@ crate::for_each_lowering! {
     // spec: vm.machine.leaving-frames
     // spec: vm.heap.roots-complete
     fn a_frame_set_apart_goes_on_from_there(lowering) {
-        let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
-        interpreted.interpreter.set_jit_enabled(false);
-        let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
-        let modes = [
-            None,
-            Some(StressMode::CollectNursery),
-            Some(StressMode::CollectHeap),
-            Some(StressMode::MoveObjects),
-            Some(StressMode::LeaveCallers),
-            Some(StressMode::CompactCode),
-        ];
-        let rebuilds: [Option<crate::jit::held::RebuildAtReturn>; 2] = [None, Some(rebuild_what_is_read)];
-        for (mode, rebuild) in modes.into_iter().flat_map(|mode| rebuilds.map(|each| (mode, each))) {
-            let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
-            subject.warm("run:", 0, expected[0]);
-            subject.warm("run:", 1, expected[1]);
-            if let Some(mode) = mode {
-                subject.interpreter.set_stress(mode, true);
+        searching_each_way(|| {
+            let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+            let modes = [
+                None,
+                Some(StressMode::CollectNursery),
+                Some(StressMode::CollectHeap),
+                Some(StressMode::MoveObjects),
+                Some(StressMode::LeaveCallers),
+                Some(StressMode::CompactCode),
+            ];
+            let rebuilds: [Option<crate::jit::held::RebuildAtReturn>; 2] = [None, Some(rebuild_what_is_read)];
+            for (mode, rebuild) in modes.into_iter().flat_map(|mode| rebuilds.map(|each| (mode, each))) {
+                let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
+                subject.warm("run:", 0, expected[0]);
+                subject.warm("run:", 1, expected[1]);
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                SET_APART.set(0);
+                subject.interpreter.enter(|mutator| {
+                    mutator.jit.before_search = Some(set_every_frame_apart);
+                    mutator.jit.rebuild_at_return = rebuild;
+                });
+                for how in 0..7 {
+                    let answer = subject.send("run:", how).answer;
+                    assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{mode:?}, {how}");
+                }
+                subject.interpreter.enter(|mutator| {
+                    mutator.jit.before_search = None;
+                    mutator.jit.rebuild_at_return = None;
+                });
+                assert!(no_frame_leaves(&mut subject));
+                if a_stress_mode_is_on() || lowering == Lowering::Reference || mode.is_some() {
+                    continue;
+                }
+                assert!(SET_APART.get() > 20, "{}", SET_APART.get());
             }
-            SET_APART.set(0);
-            subject.interpreter.enter(|mutator| {
-                mutator.jit.before_search = Some(set_every_frame_apart);
-                mutator.jit.rebuild_at_return = rebuild;
-            });
-            for how in 0..7 {
-                let answer = subject.send("run:", how).answer;
-                assert_eq!(answer, expected[usize::try_from(how).unwrap()], "{mode:?}, {how}");
-            }
-            subject.interpreter.enter(|mutator| {
-                mutator.jit.before_search = None;
-                mutator.jit.rebuild_at_return = None;
-            });
-            assert!(no_frame_leaves(&mut subject));
-            if a_stress_mode_is_on() || lowering == Lowering::Reference || mode.is_some() {
-                continue;
-            }
-            assert!(SET_APART.get() > 20, "{}", SET_APART.get());
-        }
+        });
     }
 }
 
@@ -2437,27 +2447,29 @@ crate::for_each_lowering! {
     // spec: vm.heap.shared-registers-traced-through-closures
     // spec: runtime.memory.variable-lifetime
     fn a_frame_set_apart_keeps_for_no_block_that_is_gone(lowering) {
-        let mut subject = Subject::new(HELD_BY_A_BLOCK, lowering, true);
-        subject.warm("run:", 0, 0);
-        subject.warm("run:", 1, 11);
-        SET_APART.set(0);
-        (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
-        for (value, answer) in [(0, 0), (1, 11), (0, 0)] {
-            assert_eq!(subject.send("run:", value).answer, answer, "{value}");
-        }
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        assert!(no_frame_leaves(&mut subject));
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        assert!(SET_APART.get() >= 3, "{}", SET_APART.get());
+        searching_each_way(|| {
+            let mut subject = Subject::new(HELD_BY_A_BLOCK, lowering, true);
+            subject.warm("run:", 0, 0);
+            subject.warm("run:", 1, 11);
+            SET_APART.set(0);
+            (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
+            for (value, answer) in [(0, 0), (1, 11), (0, 0)] {
+                assert_eq!(subject.send("run:", value).answer, answer, "{value}");
+            }
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert!(no_frame_leaves(&mut subject));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
+            }
+            assert!(SET_APART.get() >= 3, "{}", SET_APART.get());
+        });
     }
 }
 
 /// Writes 555 over the 333 that `holding:` holds, and an array of 9 over its
 /// array.
 fn write_what_is_held(mutator: &mut crate::interpreter::Mutator<'_>) {
-    let mut scope = crate::heap::walk::ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     let holding = Symbol::intern("holding:");
     while !matches!(
         scope.kind(&mutator.heap),
@@ -2494,20 +2506,22 @@ crate::for_each_lowering! {
     // spec: vm.activation.registers-apart
     // spec: runtime.memory.variable-lifetime
     fn a_variable_written_from_above_lets_go_of_what_it_held(lowering) {
-        let mut subject = Subject::new(WRITTEN_FROM_ABOVE, lowering, true);
-        // The frame is looked for on the stack, which a suspension takes apart.
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        subject.warm("run:", 3, 3_333);
-        let before = subject.interpreter.jit_statistics().frames_set_apart;
-        (subject.interpreter)
-            .enter(|mutator| mutator.jit.before_search = Some(write_what_is_held));
-        let ran = subject.send("run:", 3);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        assert_eq!(ran.answer, 19_555);
-        if a_stress_mode_is_on() || lowering == Lowering::Reference {
-            return;
-        }
-        assert_eq!(ran.after.frames_set_apart, before + 1, "it stood");
+        searching_each_way(|| {
+            let mut subject = Subject::new(WRITTEN_FROM_ABOVE, lowering, true);
+            // The frame is looked for on the stack, which a suspension takes apart.
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            subject.warm("run:", 3, 3_333);
+            let before = subject.interpreter.jit_statistics().frames_set_apart;
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(write_what_is_held));
+            let ran = subject.send("run:", 3);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            assert_eq!(ran.answer, 19_555);
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                return;
+            }
+            assert_eq!(ran.after.frames_set_apart, before + 1, "it stood");
+        });
     }
 }
 
@@ -2621,9 +2635,8 @@ fn evaluate_below(mutator: &mut crate::interpreter::Mutator<'_>) {
     use crate::bytecode::HEADER_REGISTERS;
     use crate::bytecode::leftovers::Asked;
     use crate::debugger::{evaluation, stack::StackFrame};
-    use crate::heap::walk::ScopeCursor;
     let mut made = MADE.take().expect("the test put it there");
-    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     let (index, text) = loop {
         let code = scope.code(&mutator.heap);
         if Rc::ptr_eq(&code, &made.counting) {
@@ -2693,74 +2706,76 @@ crate::for_each_lowering! {
     // spec: vm.activation.evaluation-retains-reached-frames
     // spec: vm.machine.written-frame-goes-on-interpreted
     fn a_block_a_debugger_made_shares_a_standing_frame_s_variables(lowering) {
-        // What the frames go on with, and what the blocks answer afterwards.
-        let expected = ((343 * 1000 + 454) * 10 + 3) * 1_000_000 + 353 * 1_000 + 464;
-        for (jit, optimizes, is_inlined) in [
-            (false, false, true),
-            (true, false, true),
-            (true, true, true),
-            (true, true, false),
-        ] {
-            for mode in [None, Some(StressMode::MoveObjects), Some(StressMode::CollectHeap)] {
-                // `twice:` is too heavy to inline, or not.
-                let more = "self yourself. ".repeat(if is_inlined { 0 } else { 40 });
-                assert_eq!(EVALUATED_BELOW.matches("block value: 1.").count(), 1);
-                let source = EVALUATED_BELOW
-                    .replace("block value: 1.", &format!("{more}block value: 1."));
-                let mut subject = Subject::new(&source, lowering, optimizes);
-                // The frames are looked for on the stack, which a suspension
-                // takes apart.
-                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-                // Under one, every variable is kept.
-                let _debugger = attach_unattended(&mut subject.interpreter);
-                subject.interpreter.set_jit_enabled(jit);
-                let made = subject.interpreter.enter(|mutator| {
-                    let class = mutator.builtin_class(crate::BuiltinClass::Array);
-                    let nil = crate::Value::nil();
-                    let made = mutator.heap.allocate_array(class, &[nil, nil]);
-                    mutator.stash(crate::Value::object(made))
-                });
-                let taken = subject.interpreter.send(
-                    &subject.instance,
-                    Symbol::intern("take:"),
-                    std::slice::from_ref(&made),
-                );
-                expect_ok(taken, "take:");
-                let plain = ((333 * 1000 + 443) * 10 + 3) * 1_000_000;
-                if optimizes {
-                    subject.warm("run:", 3, plain);
-                } else {
-                    assert_eq!(subject.send("run:", 3).answer, plain);
-                    assert_eq!(subject.send("run:", 3).answer, plain);
+        searching_each_way(|| {
+            // What the frames go on with, and what the blocks answer afterwards.
+            let expected = ((343 * 1000 + 454) * 10 + 3) * 1_000_000 + 353 * 1_000 + 464;
+            for (jit, optimizes, is_inlined) in [
+                (false, false, true),
+                (true, false, true),
+                (true, true, true),
+                (true, true, false),
+            ] {
+                for mode in [None, Some(StressMode::MoveObjects), Some(StressMode::CollectHeap)] {
+                    // `twice:` is too heavy to inline, or not.
+                    let more = "self yourself. ".repeat(if is_inlined { 0 } else { 40 });
+                    assert_eq!(EVALUATED_BELOW.matches("block value: 1.").count(), 1);
+                    let source = EVALUATED_BELOW
+                        .replace("block value: 1.", &format!("{more}block value: 1."));
+                    let mut subject = Subject::new(&source, lowering, optimizes);
+                    // The frames are looked for on the stack, which a suspension
+                    // takes apart.
+                    subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                    // Under one, every variable is kept.
+                    let _debugger = attach_unattended(&mut subject.interpreter);
+                    subject.interpreter.set_jit_enabled(jit);
+                    let made = subject.interpreter.enter(|mutator| {
+                        let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                        let nil = crate::Value::nil();
+                        let made = mutator.heap.allocate_array(class, &[nil, nil]);
+                        mutator.stash(crate::Value::object(made))
+                    });
+                    let taken = subject.interpreter.send(
+                        &subject.instance,
+                        Symbol::intern("take:"),
+                        std::slice::from_ref(&made),
+                    );
+                    expect_ok(taken, "take:");
+                    let plain = ((333 * 1000 + 443) * 10 + 3) * 1_000_000;
+                    if optimizes {
+                        subject.warm("run:", 3, plain);
+                    } else {
+                        assert_eq!(subject.send("run:", 3).answer, plain);
+                        assert_eq!(subject.send("run:", 3).answer, plain);
+                    }
+                    if let Some(mode) = mode {
+                        subject.interpreter.set_stress(mode, true);
+                    }
+                    MADE.set(Some(Made {
+                        blocks: made,
+                        holding: body(&mut subject, "holding:"),
+                        counting: body(&mut subject, "counting:"),
+                        opened_at: [0; 2],
+                        went_on: false,
+                        stood: 0,
+                        ended: 0,
+                    }));
+                    (subject.interpreter)
+                        .enter(|mutator| mutator.jit.before_search = Some(evaluate_below));
+                    let ran = subject.send("run:", 3);
+                    subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                    let context = format!("{jit}, {optimizes}, {is_inlined}, {mode:?}");
+                    assert_eq!(ran.answer, expected, "{context}");
+                    assert!(no_frame_leaves(&mut subject));
+                    let made = MADE.take().expect("it is there");
+                    assert!(made.went_on, "{context}");
+                    assert_eq!(made.ended > 0, lowering == Lowering::Optimized, "{context}");
+                    if a_stress_mode_is_on() || lowering == Lowering::Reference || !optimizes {
+                        continue;
+                    }
+                    assert_eq!(made.stood, 2, "{context}");
                 }
-                if let Some(mode) = mode {
-                    subject.interpreter.set_stress(mode, true);
-                }
-                MADE.set(Some(Made {
-                    blocks: made,
-                    holding: body(&mut subject, "holding:"),
-                    counting: body(&mut subject, "counting:"),
-                    opened_at: [0; 2],
-                    went_on: false,
-                    stood: 0,
-                    ended: 0,
-                }));
-                (subject.interpreter)
-                    .enter(|mutator| mutator.jit.before_search = Some(evaluate_below));
-                let ran = subject.send("run:", 3);
-                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-                let context = format!("{jit}, {optimizes}, {is_inlined}, {mode:?}");
-                assert_eq!(ran.answer, expected, "{context}");
-                assert!(no_frame_leaves(&mut subject));
-                let made = MADE.take().expect("it is there");
-                assert!(made.went_on, "{context}");
-                assert_eq!(made.ended > 0, lowering == Lowering::Optimized, "{context}");
-                if a_stress_mode_is_on() || lowering == Lowering::Reference || !optimizes {
-                    continue;
-                }
-                assert_eq!(made.stood, 2, "{context}");
             }
-        }
+        });
     }
 }
 
@@ -2794,9 +2809,8 @@ thread_local! {
 /// forgotten before each, as a collection between two has it.
 fn evaluate_far_above_the_home(mutator: &mut crate::interpreter::Mutator<'_>) {
     use crate::debugger::{evaluation, stack::StackFrame};
-    use crate::heap::walk::ScopeCursor;
     const TEXT: &str = "mine:: mine + own. mine";
-    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     while !(scope.runs_a_block(&mutator.heap)
         && scope.code(&mutator.heap).argument_count == 1
         && scope.captured(&mutator.heap).is_some())
@@ -2833,26 +2847,28 @@ crate::for_each_lowering! {
     /// apart than those two.
     // spec: vm.machine.standing-frames
     fn a_home_far_below_is_walked_to_once(lowering) {
-        let mut subject = Subject::new(A_HOME_FAR_BELOW, lowering, true);
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        let _debugger = attach_unattended(&mut subject.interpreter);
-        let answer = |depth: i64| (6 + depth) * 1000 + 6;
-        subject.warm("run:", 50, answer(50));
-        for depth in [50, 10_000] {
-            (subject.interpreter)
-                .enter(|mutator| mutator.jit.before_search = Some(evaluate_far_above_the_home));
-            let ran = subject.send("run:", depth);
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-            assert_eq!(ran.answer, answer(depth));
-            assert!(no_frame_leaves(&mut subject));
-            let read = READ_BY_EACH.take();
-            assert!(read.len() >= 4);
-            if a_stress_mode_is_on() || lowering == Lowering::Reference {
-                continue;
+        searching_each_way(|| {
+            let mut subject = Subject::new(A_HOME_FAR_BELOW, lowering, true);
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            let _debugger = attach_unattended(&mut subject.interpreter);
+            let answer = |depth: i64| (6 + depth) * 1000 + 6;
+            subject.warm("run:", 50, answer(50));
+            for depth in [50, 10_000] {
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(evaluate_far_above_the_home));
+                let ran = subject.send("run:", depth);
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                assert_eq!(ran.answer, answer(depth));
+                assert!(no_frame_leaves(&mut subject));
+                let read = READ_BY_EACH.take();
+                assert!(read.len() >= 4);
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                assert!(read[0] >= depth.cast_unsigned() / 20, "{read:?}");
+                assert!(read[1..].iter().all(|each| *each <= 3), "{read:?}");
             }
-            assert!(read[0] >= depth.cast_unsigned() / 20, "{read:?}");
-            assert!(read[1..].iter().all(|each| *each <= 3), "{read:?}");
-        }
+        });
     }
 }
 
@@ -2912,10 +2928,9 @@ fn keep_a_block_over(
     ) -> bool,
 ) {
     use crate::debugger::{evaluation, stack::StackFrame};
-    use crate::heap::walk::ScopeCursor;
     const TEXT: &str = "[other:: other + 10. other]";
     let blocks = KEPT_BLOCK.take().expect("the test put it there");
-    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     while !is_meant(mutator, scope) {
         super::held::make_sender_readable(mutator, scope);
         scope = scope.below(&mutator.heap).expect("it lies below");
@@ -2945,35 +2960,37 @@ crate::for_each_lowering! {
     // spec: vm.activation.evaluation-retains-reached-frames
     // spec: vm.machine.cut-pops-as-returns-pop
     fn a_home_left_by_its_block_keeps_what_a_debugger_s_block_reaches(lowering) {
-        for (jit, optimizes) in [(false, false), (true, false), (true, true)] {
-            let mut subject = Subject::new(A_HOME_LEFT_BY_ITS_BLOCK, lowering, optimizes);
-            // The frames are looked for on the stack, which a suspension
-            // takes apart.
-            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-            // Under one, every variable is kept.
-            let _debugger = attach_unattended(&mut subject.interpreter);
-            subject.interpreter.set_jit_enabled(jit);
-            let blocks = subject.interpreter.enter(|mutator| {
-                let class = mutator.builtin_class(crate::BuiltinClass::Array);
-                let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
-                mutator.stash(crate::Value::object(made))
-            });
-            let taken = subject.interpreter.send(
-                &subject.instance,
-                Symbol::intern("take:"),
-                std::slice::from_ref(&blocks),
-            );
-            expect_ok(taken, "take:");
-            subject.warm("run:", 3, 2);
-            KEPT_BLOCK.set(Some(blocks));
-            (subject.interpreter)
-                .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_home));
-            let ran = subject.send("run:", 3);
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-            KEPT_BLOCK.take();
-            assert_eq!(ran.answer, 2, "{jit}, {optimizes}");
-            assert_eq!(subject.send("after:", 0).answer, 53, "{jit}, {optimizes}");
-        }
+        searching_each_way(|| {
+            for (jit, optimizes) in [(false, false), (true, false), (true, true)] {
+                let mut subject = Subject::new(A_HOME_LEFT_BY_ITS_BLOCK, lowering, optimizes);
+                // The frames are looked for on the stack, which a suspension
+                // takes apart.
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                // Under one, every variable is kept.
+                let _debugger = attach_unattended(&mut subject.interpreter);
+                subject.interpreter.set_jit_enabled(jit);
+                let blocks = subject.interpreter.enter(|mutator| {
+                    let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                    let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
+                    mutator.stash(crate::Value::object(made))
+                });
+                let taken = subject.interpreter.send(
+                    &subject.instance,
+                    Symbol::intern("take:"),
+                    std::slice::from_ref(&blocks),
+                );
+                expect_ok(taken, "take:");
+                subject.warm("run:", 3, 2);
+                KEPT_BLOCK.set(Some(blocks));
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_home));
+                let ran = subject.send("run:", 3);
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                KEPT_BLOCK.take();
+                assert_eq!(ran.answer, 2, "{jit}, {optimizes}");
+                assert_eq!(subject.send("after:", 0).answer, 53, "{jit}, {optimizes}");
+            }
+        });
     }
 }
 
@@ -3021,32 +3038,34 @@ crate::for_each_lowering! {
     // spec: vm.activation.evaluation-retains-reached-frames
     // spec: vm.machine.switch-into-optimized-code
     fn a_caller_a_debugger_made_a_block_in_enters_no_copy_that_keeps_nothing(lowering) {
-        let mut subject = Subject::new(A_CALLER_OF_A_LOOP, lowering, false);
-        // The frames are looked for on the stack, which a suspension takes
-        // apart.
-        subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-        let _debugger = attach_unattended(&mut subject.interpreter);
-        let blocks = subject.interpreter.enter(|mutator| {
-            let class = mutator.builtin_class(crate::BuiltinClass::Array);
-            let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
-            mutator.stash(crate::Value::object(made))
+        searching_each_way(|| {
+            let mut subject = Subject::new(A_CALLER_OF_A_LOOP, lowering, false);
+            // The frames are looked for on the stack, which a suspension takes
+            // apart.
+            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+            let _debugger = attach_unattended(&mut subject.interpreter);
+            let blocks = subject.interpreter.enter(|mutator| {
+                let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                let made = mutator.heap.allocate_array(class, &[crate::Value::nil()]);
+                mutator.stash(crate::Value::object(made))
+            });
+            let taken = subject.interpreter.send(
+                &subject.instance,
+                Symbol::intern("take:"),
+                std::slice::from_ref(&blocks),
+            );
+            expect_ok(taken, "take:");
+            subject.warm("warm:", 9, 58);
+            subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
+            KEPT_BLOCK.set(Some(blocks));
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_caller));
+            let ran = subject.send("run:", 50);
+            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+            KEPT_BLOCK.take();
+            assert_eq!(ran.answer, 140);
+            assert_eq!(subject.send("after:", 0).answer, 100);
         });
-        let taken = subject.interpreter.send(
-            &subject.instance,
-            Symbol::intern("take:"),
-            std::slice::from_ref(&blocks),
-        );
-        expect_ok(taken, "take:");
-        subject.warm("warm:", 9, 58);
-        subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
-        KEPT_BLOCK.set(Some(blocks));
-        (subject.interpreter)
-            .enter(|mutator| mutator.jit.before_search = Some(keep_a_block_over_the_caller));
-        let ran = subject.send("run:", 50);
-        subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-        KEPT_BLOCK.take();
-        assert_eq!(ran.answer, 140);
-        assert_eq!(subject.send("after:", 0).answer, 100);
     }
 }
 

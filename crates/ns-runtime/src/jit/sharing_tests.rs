@@ -6,6 +6,7 @@ use super::baseline::BodyRole;
 use super::inlining_tests::Recorder;
 use super::leaving_tests::body;
 use super::macro_assembler::{Abi, MacroAssembler};
+use super::operations::searching_each_way;
 use super::optimizing::build::build_represented;
 use super::optimizing::graph::{
     BlockId, Graph, Node, Representation, SharingState, SharingWay, Split,
@@ -33,12 +34,11 @@ thread_local! {
 /// `shared`, as an evaluation in the frame does, once.
 fn make_a_block(mutator: &mut crate::interpreter::Mutator<'_>) {
     use crate::debugger::{evaluation, stack::StackFrame};
-    use crate::heap::walk::ScopeCursor;
     const TEXT: &str = "[shared:: shared + 1000. shared]";
     let Some(method) = MADE_OVER.take() else {
         return;
     };
-    let mut scope = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let mut scope = super::held::innermost_running(mutator);
     while !Rc::ptr_eq(&scope.code(&mutator.heap), &method) {
         super::held::make_sender_readable(mutator, scope);
         scope = scope.below(&mutator.heap).expect("it lies below");
@@ -133,41 +133,43 @@ crate::for_each_lowering! {
     // spec: vm.machine.refusal-is-feedback
     // spec: vm.machine.switch-into-optimized-code
     fn a_marked_frame_a_copy_has_no_way_for_gets_one(lowering) {
-        let expected = 3 + 5 + (0..3000).sum::<i64>();
-        for (limit, warm) in [(SPLIT_LIMIT, true), (SPLIT_LIMIT, false), (0, true), (0, false)] {
-            let _limit = SplitUpTo::new(limit);
-            let mut subject = looping(NOTHING_MADE, lowering);
-            let _debugger = attach_unattended(&mut subject.interpreter);
-            if warm {
-                subject.warm("run:", 3, expected);
-            } else {
-                (subject.interpreter).set_stress(StressMode::OptimizeEarly, true);
+        searching_each_way(|| {
+            let expected = 3 + 5 + (0..3000).sum::<i64>();
+            for (limit, warm) in [(SPLIT_LIMIT, true), (SPLIT_LIMIT, false), (0, true), (0, false)] {
+                let _limit = SplitUpTo::new(limit);
+                let mut subject = looping(NOTHING_MADE, lowering);
+                let _debugger = attach_unattended(&mut subject.interpreter);
+                if warm {
+                    subject.warm("run:", 3, expected);
+                } else {
+                    (subject.interpreter).set_stress(StressMode::OptimizeEarly, true);
+                    assert_eq!(subject.send("run:", 3).answer, expected);
+                }
+                went_their_ways(&switches_of(&mut subject, "summing:"), limit);
+                (subject.interpreter)
+                    .enter(|mutator| mutator.jit.before_search = Some(make_a_block));
+                let mut marked = 0;
+                for _ in 0..3 {
+                    // The block is made over each of these frames, and the third
+                    // finds the copy the first led to.
+                    let code = body(&mut subject, "summing:");
+                    MADE_OVER.set(Some(code));
+                    assert_eq!(subject.send("run:", 3).answer, expected);
+                    assert!(MADE_OVER.take().is_none(), "the block was made");
+                    let switches = switches_of(&mut subject, "summing:");
+                    went_their_ways(&switches, limit);
+                    marked += switches.iter().filter(|(marked, _)| *marked).count();
+                }
+                // Without a block, it goes on as it did.
                 assert_eq!(subject.send("run:", 3).answer, expected);
-            }
-            went_their_ways(&switches_of(&mut subject, "summing:"), limit);
-            (subject.interpreter)
-                .enter(|mutator| mutator.jit.before_search = Some(make_a_block));
-            let mut marked = 0;
-            for _ in 0..3 {
-                // The block is made over each of these frames, and the third
-                // finds the copy the first led to.
-                let code = body(&mut subject, "summing:");
-                MADE_OVER.set(Some(code));
-                assert_eq!(subject.send("run:", 3).answer, expected);
-                assert!(MADE_OVER.take().is_none(), "the block was made");
                 let switches = switches_of(&mut subject, "summing:");
                 went_their_ways(&switches, limit);
-                marked += switches.iter().filter(|(marked, _)| *marked).count();
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                assert!(marked > 0, "{limit}, {warm}: a marked frame went on");
             }
-            // Without a block, it goes on as it did.
-            assert_eq!(subject.send("run:", 3).answer, expected);
-            let switches = switches_of(&mut subject, "summing:");
-            went_their_ways(&switches, limit);
-            if a_stress_mode_is_on() || lowering == Lowering::Reference {
-                continue;
-            }
-            assert!(marked > 0, "{limit}, {warm}: a marked frame went on");
-        }
+        });
     }
 }
 

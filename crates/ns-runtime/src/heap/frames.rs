@@ -76,7 +76,7 @@ thread_local! {
 /// code's frames saying at most `words`: how a test has a stretch reach further
 /// down than the word can say, which takes gibibytes of stack otherwise. Ends
 /// with `body`, as `with_stack_reservation` does.
-#[cfg(all(test, ns_jit))]
+#[cfg(all(test, ns_jit, debug_assertions))]
 pub(crate) fn with_longest_distance<T>(words: usize, body: impl FnOnce() -> T) -> T {
     LONGEST_DISTANCE_OVERRIDE.set(Some(words));
     let _reset = core::mem::DropGuard::new((), |()| LONGEST_DISTANCE_OVERRIDE.set(None));

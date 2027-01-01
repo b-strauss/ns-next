@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use crate::Symbol;
 use crate::builtins::primitive::{
     AnyIntegerPrimitive, BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive,
-    MIRROR, ObjectPrimitive, Primitive, StringPrimitive, ValuePrimitive,
+    MIRROR, ObjectPrimitive, Primitive, StringPrimitive, ValuePrimitive, mirror_entry,
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, leftovers};
 use crate::heap::{ApplicationIndex, CodeId};
@@ -1403,14 +1403,18 @@ impl Before {
 /// themselves for an initializer's invocation, whose callee may take none
 /// of them and lie on them (`leftovers::taint_start`), or past the window
 /// for a callee pushed above it. `None` for an instruction whose callee covers
-/// none: a mirror send's, whose leaf lands above the window as well and
-/// whose slots a body may go on reading past (`leftovers::check`).
+/// none: a mirror send's whose row lays nothing on the slots, which a body may
+/// go on reading past (`leftovers::check`).
 pub(super) fn callee_covers_from(
     facts: &BodyFacts,
     instruction: &SnapshotInstruction,
 ) -> Option<u16> {
     match instruction {
-        SnapshotInstruction::SendMirror { .. } => None,
+        SnapshotInstruction::SendMirror { primitive, .. }
+            if !mirror_entry(*primitive).machine_call.lies_on_the_slots() =>
+        {
+            None
+        }
         SnapshotInstruction::InitializeInstance { .. }
         | SnapshotInstruction::ResolveFuture { .. } => Some(facts.window_end()),
         SnapshotInstruction::InitializeSuperclass { argument_base, .. }

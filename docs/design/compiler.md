@@ -1115,8 +1115,11 @@ hold a word the body did not write, at each instruction
   none of them. Registers below `local_count` -- the arguments, the
   header's numbers and the named locals -- are never tainted: no callee is
   laid below the scratch, and the push fills them.
-- **A send** other than `SendMirror` taints the registers at and above its
-  slot end. A mirror send's leaf lands above its sender's window.
+- **A send** taints the registers at and above its slot end, but a
+  `SendMirror` whose row lays nothing there. Machine code calls a row that
+  reads activations as it calls any callee, the return address where the
+  slots end (`MachineCall::lies_on_the_slots`), so that one taints as a send
+  does; every other row's leaf lands above its sender's window.
 - **An initializer's invocation** that names slots, `InitializeSuperclass`
   or `InitializeAppliedLevel`, taints them too. The initializer it reaches
   past levels that run nothing takes none of the arguments, and machine code
@@ -1256,11 +1259,11 @@ derived once, in `leftovers.rs`:
   operations per instruction, where `words` is `ceil(register_count / 64)`,
   `leaving` and `entering` count the blocks whose stretch ends or starts
   there, and `held`, at a loop's head, the blocks whose open stretch ends
-  inside that loop. An instruction takes at most three bitset operations
+  inside that loop. An instruction takes at most four bitset operations
   of the leftovers: the OR of a reached target's bitset (taking it over is
   a swap); a loop head's floor; and one more, a send's taint or a forward
-  jump's OR or copy, never both, since the one send that jumps,
-  `SendMirror`, taints nothing. The lifetimes add one more, the OR of the
+  jump's OR or copy, and both for a `SendMirror` that taints, the one send
+  that jumps. The lifetimes add one more, the OR of the
   outside bitset after a merge or at a loop head, never both, and four
   operations a block's registers at a time (`Stretches::cross`,
   `Stretches::taint_loop_head`): each stretch it leaves there, set in the

@@ -311,6 +311,7 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
     let above = mutator.heap.machine_activation_at(callee.header);
     mutator.heap.return_into_standing(above);
     hold_below(mutator, (entry, top), callee, None, Some(entered));
+    mutator.jit.statistics.stretches_held += 1;
     left_by_the_run_loop(mutator, entered);
     true
 }
@@ -330,6 +331,64 @@ pub(super) fn hold_below_a_call(
     slots: StackPosition,
 ) {
     hold_below(mutator, bounds, callee, Some(slots), None);
+    mutator.jit.statistics.stretches_held += 1;
+}
+
+/// Holds the frames that stand below a call machine code made of a leaf, while
+/// the leaf reads them (`jit::operations`): `callee` is where that call's callee
+/// would lie. The stretch is the one that runs, and goes on once the leaf has
+/// answered (`goes_on`). So the stack reads as reaching past the call
+/// meanwhile, and to `window_end`, where the registers of the frame that made
+/// it end, as it does past an interpreted callee's frame.
+pub(super) fn hold_while_asked(
+    mutator: &mut Mutator<'_>,
+    callee: AboveStanding,
+    window_end: StackPosition,
+) {
+    let entry = super::materialize::entry_registers(mutator);
+    let top = mutator.heap.activation_stack_top();
+    let Some(innermost) = mutator.heap.innermost_frame() else {
+        unreachable!("internal: machine code runs above its entry's frame");
+    };
+    let innermost_activation = mutator.heap.entered_activation_at(innermost);
+    let by_call = mutator.jit.block.get(BlockWord::EnteredByCall.index()) != 0;
+    let entered = if by_call {
+        EnteredBy::ACall {
+            sender: innermost_activation,
+            // Read by whoever makes the exit's frames, which this is none.
+            counted: true,
+        }
+    } else {
+        EnteredBy::APush(innermost_activation)
+    };
+    hold_below(mutator, (entry, top), callee, None, Some(entered));
+    let past_the_call = callee.header.header().register(1);
+    let further = |one: StackPosition, other| if one.is_above(other) { one } else { other };
+    let end = further(further(top, past_the_call), window_end);
+    mutator.heap.view_frames_below(innermost, end);
+}
+
+/// Ends `hold_while_asked`: the stretch runs again as it did, with the records
+/// of the frames the leaf gave objects. Answers the address the call returns
+/// to, the return stub's where that is so of the frame that made it.
+pub(super) fn goes_on(mutator: &mut Mutator<'_>) -> u64 {
+    let Some(index) = mutator.jit.held.len().checked_sub(1) else {
+        unreachable!("internal: the stretch a leaf reads is held");
+    };
+    forget_read(mutator, index);
+    mutator.jit.held[index].view_below(&mut mutator.heap);
+    let Some(held) = mutator.jit.held.pop() else {
+        unreachable!("internal: there is one at `index`");
+    };
+    mutator.jit.leaving = held.leaving;
+    mutator.jit.mark = match held.known {
+        Known::Nothing => None,
+        Known::Below(mark) => Some(mark),
+        Known::Everything(_) => {
+            unreachable!("internal: no frame of a stretch that runs is the call's callee")
+        }
+    };
+    held.callee.return_address
 }
 
 /// Says how the run loop came into the stretch `hold_below_a_call` held.
@@ -387,7 +446,6 @@ fn hold_below(
         leaving,
         known,
     });
-    mutator.jit.statistics.stretches_held += 1;
 }
 
 /// What is known of the stretch below `callee` whose mark was `mark`.
@@ -629,6 +687,31 @@ pub(super) fn scopes_at_a_return<'gc>(
         }
         AtReturn::Rebuilt => ScopeCursor::innermost(heap).expect("it was rebuilt"),
     };
+    std::iter::successors(Some(innermost), |scope| scope.below(heap)).collect()
+}
+
+/// The innermost scope of the run, for a test's hook that looks at the stack: the
+/// interpreter's own, or that of the frame that waits for the row the hook is
+/// run in, which machine code called (`hold_while_asked`), read.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn innermost_running<'gc>(mutator: &mut Mutator<'gc>) -> ScopeCursor<'gc> {
+    let innermost = mutator.heap.innermost_frame().expect("a frame runs");
+    let above = (mutator.jit.held.last()).map(|held| held.callee.header);
+    let Some(above) = above.filter(|above| above.is_above(innermost)) else {
+        return ScopeCursor::innermost(&mutator.heap).expect("a frame runs");
+    };
+    let index = mutator.jit.held.len() - 1;
+    read_caller_of(mutator, index, None);
+    ScopeCursor::innermost_below(&mutator.heap, above)
+}
+
+/// Every scope on the stack, innermost first, each read, for a test's hook
+/// (`innermost_running`).
+#[cfg(all(test, debug_assertions))]
+pub(super) fn scopes_running<'gc>(mutator: &mut Mutator<'gc>) -> Vec<ScopeCursor<'gc>> {
+    read_all(mutator);
+    let innermost = innermost_running(mutator);
+    let heap = &mutator.heap;
     std::iter::successors(Some(innermost), |scope| scope.below(heap)).collect()
 }
 
@@ -1171,6 +1254,7 @@ pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
     let held = mutator.jit.held.len();
     mutator.heap.read_frames_mut().forget_all(held);
     mutator.jit.described.clear();
+    mutator.jit.handlers_found.forget();
 }
 
 /// Sets the whole frame of `running`, a scope of optimized code that was read,
@@ -1691,6 +1775,8 @@ pub(crate) fn set_register<'gc>(
     register: u16,
     value: Value<'gc>,
 ) {
+    // It may be what says whether an `on:do:` is enabled.
+    mutator.jit.handlers_found.forget();
     let Some(running) = scope.compiled() else {
         return scope.set_register(&mut mutator.heap, register, value);
     };

@@ -43,6 +43,10 @@ pub(crate) struct ReadFrames {
     /// list made anew copies itself each time it has to grow. None while `filled`
     /// has it.
     spare: Option<Box<ReadStretch>>,
+    /// Another one emptied, of a little room: a signal from compiled code goes
+    /// through two stretches, the one that runs, whose frames are read anew for
+    /// each row (`jit::operations`), and the one its handler stands in.
+    second: Option<Box<ReadStretch>>,
     /// The stretch a walk read last for the first time, whose list is the one that
     /// was kept, however few its frames are. It gives it back before the next
     /// stretch gets it or a roomier one is kept (`settle`), so that every other
@@ -116,6 +120,9 @@ pub(crate) struct ReadStretch {
 /// has the room kept: what one has that grew for its first frame, so that none is
 /// copied that only grew.
 const ROOM_FOR_EACH: usize = 4;
+
+/// The most frames `ReadFrames::second` has room for.
+const ROOM_OF_THE_SECOND: usize = 16;
 
 /// Whom a frame that is read returns to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -423,8 +430,8 @@ impl ReadFrames {
         self.filled = Some(number);
         #[cfg(test)]
         self.lists
-            .update(|lists| lists + u64::from(self.spare.is_none()));
-        self.stretches[index] = Some(match self.spare.take() {
+            .update(|lists| lists + u64::from(self.spare.is_none() && self.second.is_none()));
+        self.stretches[index] = Some(match self.spare.take().or_else(|| self.second.take()) {
             Some(mut list) => {
                 (list.above, list.first) = (place.above, place.first);
                 list
@@ -486,17 +493,21 @@ impl ReadFrames {
         self.by_above.remove(&forgotten.above.into());
         self.between
             .set(<(FromOutermost, FromOutermost)>::default());
-        let filled = self.filled.filter(|filled| *filled as usize != index);
-        self.filled = filled;
-        let kept = match filled {
-            Some(filled) => self.stretch(filled as usize),
-            None => self.spare.as_deref(),
+        self.filled = self.filled.filter(|filled| *filled as usize != index);
+        // The stretch read still has the list kept, or leaves it here.
+        self.settle();
+        forgotten.empty();
+        let room = (self.spare.as_ref()).map_or(0, |list| list.frames.capacity());
+        let other = if forgotten.frames.capacity() > room {
+            self.spare.replace(forgotten)
+        } else {
+            Some(forgotten)
         };
-        let room = kept.map_or(0, |list| list.frames.capacity());
-        if forgotten.frames.capacity() > room {
-            self.settle();
-            forgotten.empty();
-            self.spare = Some(forgotten);
+        if let Some(other) = other
+            && self.second.is_none()
+            && other.frames.capacity() <= ROOM_OF_THE_SECOND
+        {
+            self.second = Some(other);
         }
     }
 
@@ -510,7 +521,7 @@ impl ReadFrames {
         }
         self.between
             .set(<(FromOutermost, FromOutermost)>::default());
-        (self.filled, self.spare) = (None, None);
+        (self.filled, self.spare, self.second) = (None, None, None);
         #[cfg(test)]
         self.rows
             .update(|rows| rows + self.stretches.len().saturating_sub(held) as u64);

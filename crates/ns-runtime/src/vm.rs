@@ -3221,10 +3221,12 @@ fn deliver<'gc, Mode: RunMode>(
 
 /// Where an exit of a called body's machine code left the run loop
 /// (`Mutator::enter_sent`): the innermost frame it materialized, which the
-/// loop goes on running interpreted, or takes a safepoint at first.
+/// loop goes on running interpreted, or takes a safepoint at first; or a frame
+/// that left its code at its callee's return, as one does a row called by
+/// machine code gave an object (`jit::operations`), whose send has its value.
 #[cold]
 #[inline(never)]
-fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff) -> Transfer {
+fn stopped(mutator: &mut Mutator<'_>, resumption: Resumption, handoff: &mut Handoff) -> Transfer {
     let (activation, program_counter, transfer) = match resumption {
         // A callee the exit pushed, whose header is its own.
         Resumption::Pushed {
@@ -3248,7 +3250,11 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             activation,
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
-        Resumption::Returned { .. } | Resumption::ReturnedToSend { .. } => {
+        Resumption::ReturnedToSend { sender, value } => {
+            let value = mutator.heap.machine_value(value);
+            return resume_caller(mutator, sender, value, handoff);
+        }
+        Resumption::Returned { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
     };

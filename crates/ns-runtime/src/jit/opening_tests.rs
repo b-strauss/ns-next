@@ -4,6 +4,7 @@
 //! alone gives.
 
 use super::leaving_tests::body;
+use super::operations::searching_each_way;
 use super::optimizing::split::random_ways::RandomWays;
 use super::standing_tests::{Subject, a_stress_mode_is_on, expect_ok};
 use super::unattended::attach_unattended;
@@ -54,7 +55,7 @@ thread_local! {
 
 /// Every scope there is, innermost first, each read.
 fn all_scopes<'gc>(mutator: &mut Mutator<'gc>) -> Vec<ScopeCursor<'gc>> {
-    let innermost = ScopeCursor::innermost(&mutator.heap).expect("it runs");
+    let innermost = super::held::innermost_running(mutator);
     let mut scopes = vec![innermost];
     let mut last = innermost;
     loop {
@@ -299,6 +300,7 @@ fn run_opened(
     }));
     subject.interpreter.enter(|mutator| {
         mutator.jit.before_search = Some(read_and_open);
+        mutator.jit.searches_stand = seed.is_multiple_of(2);
         mutator.jit.rebuild_at_return = Some(rebuild_a_third);
     });
     let mut answers = vec![plain];
@@ -583,23 +585,25 @@ crate::for_each_lowering! {
     // spec: vm.activation.registers-apart
     // spec: vm.machine.standing-frames
     fn a_frame_opened_goes_on_as_it_was(lowering) {
-        for source in [RETURNS_FROM_AN_INLINED_BLOCK, INTERPRETED_BELOW_MACHINE_CODE] {
-            let source = source.replace("HEAVY", &"self yourself. ".repeat(60));
-            let mut interpreted = Subject::new(&source, lowering, false);
-            interpreted.interpreter.set_jit_enabled(false);
-            let expected = interpreted.send("run:", 5).answer;
-            let mut subject = Subject::new(&source, lowering, true);
-            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-            let _debugger = attach_unattended(&mut subject.interpreter);
-            subject.warm("run:", 5, expected);
-            DOWN.set(Some(body(&mut subject, "down:")));
-            (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(open_down));
-            for _ in 0..3 {
-                assert_eq!(subject.send("run:", 5).answer, expected, "{source}");
+        searching_each_way(|| {
+            for source in [RETURNS_FROM_AN_INLINED_BLOCK, INTERPRETED_BELOW_MACHINE_CODE] {
+                let source = source.replace("HEAVY", &"self yourself. ".repeat(60));
+                let mut interpreted = Subject::new(&source, lowering, false);
+                interpreted.interpreter.set_jit_enabled(false);
+                let expected = interpreted.send("run:", 5).answer;
+                let mut subject = Subject::new(&source, lowering, true);
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                let _debugger = attach_unattended(&mut subject.interpreter);
+                subject.warm("run:", 5, expected);
+                DOWN.set(Some(body(&mut subject, "down:")));
+                (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(open_down));
+                for _ in 0..3 {
+                    assert_eq!(subject.send("run:", 5).answer, expected, "{source}");
+                }
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                DOWN.set(None);
             }
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-            DOWN.set(None);
-        }
+        });
     }
 }
 
@@ -667,39 +671,41 @@ crate::for_each_lowering! {
     // spec: vm.machine.shared-variable-in-its-slot
     // spec: vm.activation.evaluation-retains-reached-frames
     fn a_loop_reads_what_an_evaluations_block_writes(lowering) {
-        for limit in [None, Some(0)] {
-            let _limit = limit.map(crate::jit::optimizing::plan::SplitUpTo::new);
-            let mut subject = Subject::new(LOOPS_WITHOUT_A_BLOCK, lowering, true);
-            subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-            let _debugger = attach_unattended(&mut subject.interpreter);
-            let blocks = subject.interpreter.enter(|mutator| {
-                let class = mutator.builtin_class(crate::BuiltinClass::Array);
-                let blocks = mutator.heap.allocate_array(class, &[Value::nil()]);
-                mutator.stash(Value::object(blocks))
-            });
-            let handed = std::slice::from_ref(&blocks);
-            let taken =
-                (subject.interpreter).send(&subject.instance, Symbol::intern("take:"), handed);
-            expect_ok(taken, "take:");
-            // The block handed to it at first writes nothing.
-            subject.warm("run:", 2_000, 2_000);
-            DOWN.set(Some(body(&mut subject, "turning:")));
-            OPENING.set(Some(Opening {
-                dice: Dice(1),
-                blocks,
-                log: Vec::new(),
-                returns: 0,
-                openings: 0,
-                rebuilds: false,
-                stood: 0,
-            }));
-            (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(write_seen));
-            for _ in 0..8 {
-                assert_eq!(subject.send("run:", 2_000).answer, 2_001_000, "{limit:?}");
+        searching_each_way(|| {
+            for limit in [None, Some(0)] {
+                let _limit = limit.map(crate::jit::optimizing::plan::SplitUpTo::new);
+                let mut subject = Subject::new(LOOPS_WITHOUT_A_BLOCK, lowering, true);
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                let _debugger = attach_unattended(&mut subject.interpreter);
+                let blocks = subject.interpreter.enter(|mutator| {
+                    let class = mutator.builtin_class(crate::BuiltinClass::Array);
+                    let blocks = mutator.heap.allocate_array(class, &[Value::nil()]);
+                    mutator.stash(Value::object(blocks))
+                });
+                let handed = std::slice::from_ref(&blocks);
+                let taken =
+                    (subject.interpreter).send(&subject.instance, Symbol::intern("take:"), handed);
+                expect_ok(taken, "take:");
+                // The block handed to it at first writes nothing.
+                subject.warm("run:", 2_000, 2_000);
+                DOWN.set(Some(body(&mut subject, "turning:")));
+                OPENING.set(Some(Opening {
+                    dice: Dice(1),
+                    blocks,
+                    log: Vec::new(),
+                    returns: 0,
+                    openings: 0,
+                    rebuilds: false,
+                    stood: 0,
+                }));
+                (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(write_seen));
+                for _ in 0..8 {
+                    assert_eq!(subject.send("run:", 2_000).answer, 2_001_000, "{limit:?}");
+                }
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                DOWN.set(None);
+                OPENING.set(None);
             }
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-            DOWN.set(None);
-            OPENING.set(None);
-        }
+        });
     }
 }

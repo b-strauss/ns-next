@@ -4148,7 +4148,9 @@ the handler it found, just before it runs it, through
 `exceptionCaught:at:ifFail:`, which answers the `on:do:` activation's
 handler and reports the catch to the caught-exception breakpoint and a
 step in progress, which goes on into the handler block; the report
-costs no send of its own. Neither row runs Newspeak code, so the
+costs no send of its own, and without a debugger machine code calls the
+row with its frames standing ([execution.md](execution.md), "A row
+called with the frames standing"). Neither row runs Newspeak code, so the
 search pushes no activation it did not push before
 (`r[vm.dispatch.exception-reports-change-nothing]`), and the outcome of
 every program without a debugger is unchanged. A test resumes an

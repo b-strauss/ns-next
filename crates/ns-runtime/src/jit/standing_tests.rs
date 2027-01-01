@@ -92,6 +92,45 @@ impl Subject {
         let origin = crate::SourceOrigin::File("test.ns".into());
         let resolved = crate::resolve(module, source.into(), origin)
             .unwrap_or_else(|_| panic!("the module resolves"));
+        Subject::of_module(&resolved, lowering, optimizes, doctor, |interpreter| {
+            ("usingPlatform:", vec![interpreter.platform()])
+        })
+    }
+
+    /// `new` of a module whose sends to its `vmMirror`, which it is instantiated
+    /// with, go to the mirror as the kernel's do: no program's module has any.
+    pub(super) fn on_the_mirror(source: &str, lowering: Lowering, optimizes: bool) -> Subject {
+        let module = ns_syntax::parse(source).expect("parse");
+        let origin = crate::SourceOrigin::File("test.ns".into());
+        let resolved = crate::resolver::resolve_kernel(module, source.into(), origin)
+            .unwrap_or_else(|_| panic!("the module resolves"));
+        Subject::of_module(
+            &resolved,
+            lowering,
+            optimizes,
+            |_, _| {},
+            |interpreter| {
+                let mirror = interpreter.enter(|mutator| {
+                    let mirror = mutator.vm_mirror();
+                    mutator.stash(mirror)
+                });
+                (
+                    "usingPlatform:vmMirror:",
+                    vec![interpreter.platform(), mirror],
+                )
+            },
+        )
+    }
+
+    /// `resolved`'s, its class handed to `doctor` and then sent what `factory`
+    /// says.
+    fn of_module(
+        resolved: &crate::ResolvedModule,
+        lowering: Lowering,
+        optimizes: bool,
+        doctor: impl for<'gc> FnOnce(&mut Mutator<'gc>, ClassReference<'gc>),
+        factory: impl FnOnce(&mut Interpreter) -> (&'static str, Vec<Root>),
+    ) -> Subject {
         let mut interpreter = Interpreter::bootstrap_with(lowering);
         interpreter.set_stress(StressMode::ClearCaches, false);
         interpreter.set_stress(StressMode::PatchStatements, false);
@@ -102,15 +141,15 @@ impl Subject {
         // that size asks for the next.
         interpreter.set_collection_floor(1 << 20);
         interpreter.set_optimization_budget(i64::MAX);
-        let class = interpreter.load_module(&resolved);
+        let class = interpreter.load_module(resolved);
         interpreter.enter(|mutator| {
             let class = mutator.fetch(&class).as_object().expect("the class");
             doctor(mutator, class);
         });
-        let platform = interpreter.platform();
+        let (selector, arguments) = factory(&mut interpreter);
         let instance = expect_ok(
-            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
-            "usingPlatform:",
+            interpreter.send(&class, Symbol::intern(selector), &arguments),
+            selector,
         );
         Subject {
             lowering,

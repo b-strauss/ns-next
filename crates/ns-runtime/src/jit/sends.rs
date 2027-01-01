@@ -979,6 +979,59 @@ pub(super) fn send_mirror(
     Lowering::Transfer
 }
 
+/// `SendMirror` of a row that reads frames (`MachineCall::Standing`): a call
+/// as any send's is, of the stub that has Rust run the row
+/// (`stubs::assemble_operation_stub`), its arguments on the instruction's
+/// slots and the mirror and the subject handed over in the machine words. So
+/// the frame waits as for a callee, every value that lives past the call where
+/// its description says, and every frame below as its own call left it. The
+/// row's value is the send's; a declined row goes on at `failure`, nothing
+/// written; and one that did not run refuses the call, after which the
+/// interpreter runs the send.
+pub(super) fn call_operation(
+    body: &mut BodyAssembler,
+    operands: [u16; 2],
+    (argument_base, argument_sources): (u16, &[u16]),
+    destination: u16,
+    failure: u32,
+) -> Lowering {
+    let count = crate::heap::register_number(argument_sources.len());
+    let first_slot = callee_slot(&body.macro_assembler, argument_base, count);
+    let placement = Placement::of_arguments(body, first_slot, argument_sources);
+    if placement.impossible {
+        return Lowering::Exit;
+    }
+    let [mirror, subject] = operands.map(|operand| body.operand(operand));
+    let destination = body.result_operand(destination);
+    let TemplateRegisters { first, second, .. } = body.registers();
+    let macro_assembler = &mut body.macro_assembler;
+    let handed = [
+        macro_assembler.operand_in_register(mirror, first),
+        macro_assembler.operand_in_register(subject, second),
+    ];
+    macro_assembler.hand_leaf_operands(handed);
+    place(macro_assembler, &placement);
+    let roles = macro_assembler.roles();
+    let stub = macro_assembler.block_word(BlockWord::OperationStub);
+    macro_assembler
+        .assembler()
+        .load(Width::Word64, roles.send_entry, stub);
+    store_program_counter(body);
+    call_on_slots(
+        body,
+        (argument_base, count),
+        roles.send_entry,
+        Annotation::Stub(BlockWord::OperationStub.name()),
+    );
+    let answer = roles.leaf_result;
+    body.macro_assembler
+        .assembler()
+        .compare_immediate(answer, ROW_DECLINED_IMMEDIATE);
+    body.jump_to_if(Condition::Equal, failure);
+    body.macro_assembler.store_operand(destination, answer);
+    Lowering::Transfer
+}
+
 /// The first of `operands` when each lies in the frame's word after the
 /// one before it; any, when there is none.
 fn consecutive_slots(operands: &[Operand]) -> Option<FrameSlot> {

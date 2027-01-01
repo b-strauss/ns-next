@@ -200,6 +200,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         entries_returned: entries_since(after.entries_returned, before.entries_returned),
         stands: after.stands - before.stands,
         stretches_held: after.stretches_held - before.stretches_held,
+        operations_called: after.operations_called - before.operations_called,
         returns_into_standing: after.returns_into_standing - before.returns_into_standing,
         frames_peeled: after.frames_peeled - before.frames_peeled,
         frames_set_apart: after.frames_set_apart - before.frames_set_apart,
@@ -6347,7 +6348,7 @@ ns_runtime::for_each_lowering! {
                 last.optimized_bodies_resumed
             );
             assert!(
-                last.returns_into_standing >= 29_990,
+                last.returns_into_standing >= 19_990,
                 "{} returns into frames that stand",
                 last.returns_into_standing
             );

@@ -1997,9 +1997,9 @@ Every instruction's register effects -- what it reads, what it writes,
 where it jumps, whether it falls through, its successors, a send's
 argument slots and the message it delivers -- are declared in exhaustive
 matches that the leftover analysis, both lowerings' checks and the
-decoder share; at entry every scratch register is tainted, a send other
-than a mirror send taints its slot end and above and writes none of its
-slots for certain, an initializer's invocation taints its slots too, and a
+decoder share; at entry every scratch register is tainted, a send taints
+its slot end and above, but a mirror send whose row lays nothing there, and
+writes none of its slots for certain, an initializer's invocation taints its slots too, and a
 join is tainted where either path is.
 
 Protects:
@@ -2591,7 +2591,9 @@ search decides: without a debugger the unhandled row answers what its
 failure would and the caught row answers the handler and records
 nothing, with one the caught row answers the same handler; neither runs
 Newspeak code nor collects, and the caught row, which reads another
-activation, is an exit, never a leaf.
+activation, is no leaf: machine code calls it with its frames standing
+([`vm.machine.leaf-contract`](#r-vm.machine.leaf-contract)), and with a
+debugger attached leaves it to the interpreter, whose next safepoint stops.
 
 Protects:
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
@@ -2606,7 +2608,9 @@ which read the frames that stand through them
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) -- a suspension,
 the unwinder, the leaves that read activations, a deoptimization, an interpreted
 callee, a debugger's stop, an image writer -- runs only after machine code has
-exited to the run loop. From that exit on the topmost physical frame reads as
+exited to the run loop, or, a leaf that reads activations, while the code that
+called it waits at that call and every frame of the stretch stands
+([`vm.machine.leaf-contract`](#r-vm.machine.leaf-contract)). From that exit on the topmost physical frame reads as
 interpreted frames word for word, but where it called a callee without machine
 code, and so stands with the others
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), one for
@@ -3227,7 +3231,9 @@ of the frame it entered. A frame that stands below the interpreter may be given
 an object there, and leaves its code when its callee returns
 ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). A lean body's
 frame is never reified while its baseline code runs: its closure creation
-transfers the frame into the body's reifying twin. An optimized copy whose code
+transfers the frame into the body's reifying twin, and so does a mirror send
+that answers the running activation, whose body is not optimized. An optimized
+copy whose code
 reaches a closure creation of the body's own scope makes the closure over its
 frame itself, the first one the frame's object, once the values the block copies
 are in their frame words; one of an inlined scope has its callee sent instead
@@ -3433,7 +3439,17 @@ call has placed in its callee's slots, or that a mirror send's lie in, one after
 another, or were placed in its argument slots, and, for a lexical or a `super`
 send no cell decided, what the current class of the sending code is found from
 -- the header of the frame whose code it is, or the receiver of a scope
-optimized code inlined. The one leaf that takes a frame is the divorce of a
+optimized code inlined. One leaf reads other activations, and belongs to the
+mirror sends whose rows do: it is called as a callee is, from the instruction's
+slots, so that the frame that calls it stands and is described at the address
+the call returns to, as every frame below it is at its own. It reads each only
+where it stands
+([`vm.machine.observers-after-exit`](#r-vm.machine.observers-after-exit)), and
+one it gives an object or writes a register of leaves its code at its callee's
+return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
+search for a handler answered it may answer again while the activation the
+search began at runs, until a register of a waiting activation is written from
+outside, machine code is left or objects move. The one leaf that takes a frame is the divorce of a
 reified frame that retains its registers, at its return: it keeps them for the
 frame object. No other leaf has a handle of the running frame, so that none can
 reify one. The outer-local leaf alone reaches a register of another activation,

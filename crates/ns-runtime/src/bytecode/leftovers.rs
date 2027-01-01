@@ -5,8 +5,9 @@
 //! A send's callee is laid on its argument slots, so its header and window
 //! go over every register of the sender above the slots, and after the
 //! send returns those registers hold whatever the callee left there. Every
-//! send but `SendMirror`, whose leaf's activation lands above its sender's
-//! window, therefore *taints* the registers at and above its slot end. A
+//! send therefore *taints* the registers at and above its slot end, but a
+//! `SendMirror` of a row that is not called with its frames standing
+//! (`MachineCall::lies_on_the_slots`), whose leaf lays nothing there. A
 //! send writes none of its slots for certain -- the run loop reads one
 //! argument, or consecutive ones, where they stand, and a primitive or an
 //! accessor answers without a push -- so a slot keeps whatever status it
@@ -68,6 +69,7 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use crate::builtins::primitive::mirror_entry;
 use crate::hash::IdentityMap;
 use crate::jit::optimizing::snapshot::DeadSets;
 
@@ -275,7 +277,7 @@ pub(crate) fn with_ended_temporaries(
 /// `tainted`, what `Asked::Tainted` answers at `instruction` of a body of
 /// `register_count` registers, `local_count` of them locals, once its callee
 /// has the arguments; `None` for an instruction whose callee lies on none of
-/// them, a mirror send among them, whose callee lies above the window. Any
+/// them, a mirror send whose row lays nothing there among them. Any
 /// other callee's header and registers lie on what the instruction taints
 /// (`taint_start`), so that what an earlier one left there is gone: whoever
 /// writes a frame from the registers the answer leaves out would write over
@@ -2158,7 +2160,7 @@ fn analyze_within(
 /// up: where its slots end, or where they begin for the invocation of an
 /// initializer, whose callee may take none of them and lie on them; never
 /// below the scratch. `None` for an instruction that is no send, a mirror
-/// send, whose leaf lands above the window, and one that would taint none
+/// send whose row lays nothing on the slots, and one that would taint none
 /// of the register file. The optimizing tier's `plan::callee_covers_from`
 /// answers the same of a snapshot's instruction.
 pub(crate) fn taint_start(
@@ -2167,7 +2169,11 @@ pub(crate) fn taint_start(
     register_count: u16,
 ) -> Option<u16> {
     let start = match instruction {
-        Instruction::SendMirror { .. } => None,
+        Instruction::SendMirror { primitive, .. }
+            if !mirror_entry(*primitive).machine_call.lies_on_the_slots() =>
+        {
+            None
+        }
         Instruction::InitializeSuperclass { argument_base, .. }
         | Instruction::InitializeAppliedLevel { argument_base, .. } => {
             Some(usize::from(*argument_base))

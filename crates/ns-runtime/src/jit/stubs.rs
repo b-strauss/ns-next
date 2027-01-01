@@ -12,7 +12,7 @@ use ns_assembler::{Assembled, Condition, Memory, Width};
 use ns_memory::{ENTRY_BLOCK_WORDS, EntryBlock};
 
 use super::leaves::Leaf;
-use super::macro_assembler::{Abi, LeafArgument, MacroAssembler};
+use super::macro_assembler::{Abi, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE};
 use crate::heap::machine_words::MachineWord;
 
 /// The words of the entry block, by index. `CodeZone::enter` writes the
@@ -165,6 +165,10 @@ pub(crate) enum BlockWord {
     /// cell's hit (`emit_refusal_without_machine_code`). The interpreter takes
     /// the callee from its entry (`interpreted_calls`).
     RefusedCell = 38,
+    /// The address of the stub a `SendMirror` calls whose row runs with the
+    /// frames standing (`assemble_operation_stub`). Past the saved registers,
+    /// whose places every compiled body names.
+    OperationStub = 103,
 }
 
 impl BlockWord {
@@ -218,13 +222,14 @@ impl BlockWord {
             BlockWord::RefusedReturnAddress => "refused-return-address",
             BlockWord::StubReturnAddress => "stub-return-address",
             BlockWord::RefusedCell => "refused-cell",
+            BlockWord::OperationStub => "operation-stub",
         }
     }
 }
 
 /// Where the exit stub leaves the registers the exiting code held values
-/// in, past the block's named words: a word for each general-purpose
-/// register, by its number, then one for each float register, by its. The
+/// in, past the block's named words but the last: a word for each
+/// general-purpose register, by its number, then one for each float register, by its. The
 /// exit that rebuilds the frames reads a place a description says to be a
 /// register from there (`SavedRegisters`) before anything can collect.
 /// Frames that stand through a collection go on with all of them, which the
@@ -238,7 +243,11 @@ const REGISTER_NUMBERS: usize = 32;
 
 const SAVED_REGISTERS: usize = BlockWord::RefusedCell as usize + 1;
 const SAVED_FLOAT_REGISTERS: usize = SAVED_REGISTERS + REGISTER_NUMBERS;
-const _: () = assert!(SAVED_FLOAT_REGISTERS + REGISTER_NUMBERS == ENTRY_BLOCK_WORDS);
+const _: () = {
+    let past_them = SAVED_FLOAT_REGISTERS + REGISTER_NUMBERS;
+    assert!(past_them == BlockWord::OperationStub as usize);
+    assert!(past_them + 1 == ENTRY_BLOCK_WORDS);
+};
 
 impl SavedRegisters {
     /// The index in the block of the word the general-purpose register of
@@ -952,6 +961,34 @@ pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
     assembler.load(Width::Word64, roles.callee_receiver(), receiver);
     assembler.load(Width::Word64, roles.callee_class(), class);
     assembler.jump_register(answer);
+}
+
+/// The stub a `SendMirror` calls whose row runs with the compiled frames
+/// standing (`MachineCall::Standing`): called as any callee is, so that the
+/// sender is found and described by the address the call returns to, it has
+/// Rust run the row (`Leaf::Operation`) and returns what that answers: the
+/// row's value, or the word a declined row answers, which the sender tells
+/// apart. Where the row did not run it refuses the call, so that the
+/// interpreter runs the send from its start.
+pub(crate) fn assemble_operation_stub(abi: Abi) -> Assembled {
+    let mut macro_assembler = MacroAssembler::new(abi);
+    macro_assembler.begin_called_stub();
+    let roles = macro_assembler.roles();
+    macro_assembler.load_return_address(roles.return_address);
+    macro_assembler.call_leaf(
+        Leaf::Operation.index(),
+        [
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(roles.return_address),
+            LeafArgument::Immediate(0),
+        ],
+    );
+    macro_assembler
+        .assembler()
+        .compare_immediate(roles.leaf_result, NO_VALUE_IMMEDIATE);
+    macro_assembler.exit_if(Condition::Equal, ExitKind::PushRefused, 0);
+    macro_assembler.assembler().return_();
+    finish_stub(macro_assembler)
 }
 
 /// The stub a send's cell names for a target machine code does not run: a

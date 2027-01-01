@@ -160,7 +160,7 @@
 > the fast path switched off (`mixin.rs`, `MixinMethod::switch_fast_path`), the
 > machine code a patch frees and the patched index lowered as an exit
 > (`jit::free_for_patch`, `jit/baseline.rs`, `jit/optimizing/`, `jit/cut.rs`),
-> and the handler search's two rows, a leaf and an exit (`Kernel.ns`,
+> and the handler search's two rows (`Kernel.ns`,
 > `builtins/activation.rs`). The DAP agent is `crates/ns-cli/src/debug/`
 > (`mod.rs`, its start and the event pump; `wire.rs`; `connection.rs`, the
 > connection and its writer thread; `agent.rs`, `host.rs`, `protocol.rs`,
@@ -2532,8 +2532,8 @@ sharing the out-of-line arm of the simultaneous slot clauses; makes
 `MixinMethod::fast_path` a `Cell`, read by every hit as before; adds a
 leaf machine code calls without exiting to the kernel's handler search,
 `exceptionUnhandled:ifFail:` before every `defaultAction`, and reports
-a caught exception through the exit that reads the handler, which the
-search made before, now `exceptionCaught:at:ifFail:`, so that a caught
+a caught exception through the row that reads the handler, which the
+search sent before, now `exceptionCaught:at:ifFail:`, so that a caught
 exception costs no send it did not cost; and adds to the unwinder one
 test per unwind, whether a step is in progress or a method breakpoint
 set (`breakpoint::follows_unwinds`). Only then does it make the
@@ -5271,7 +5271,7 @@ false`, since the VM refuses to restart a frame of the core library.
 
 **Built** (`debugger/exceptions.rs`; `Command::SetExceptionBreakpoints`;
 the mirror rows `exceptionUnhandled:ifFail:`, a leaf, and
-`exceptionCaught:at:ifFail:`, an exit, `builtins/activation.rs`), but for
+`exceptionCaught:at:ifFail:`, `builtins/activation.rs`), but for
 "Create Method" and the declined `MessageNotUnderstood`'s forced `nil`,
 which are decided and not built
 ([issue 399](../issues/0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md)); the forced return they need is built ("Restart frame
@@ -5297,9 +5297,12 @@ stops nothing; nor does an exception an `ensure:` block of the debugger's
 termination raises, from the `Terminate` to the run's end, as the
 termination ends a step. `exceptionUnhandled:ifFail:` is a leaf machine
 code calls without exiting (`MachineCall::Leaf`), and
-`exceptionCaught:at:ifFail:` the exit the search made already to read the
-handler, which reads another activation and so is no leaf: a program
-without a debugger pays no send of its own for either report. Beyond the
+`exceptionCaught:at:ifFail:` the row the search sends anyway to read the
+handler. That one reads another activation, and machine code calls it with
+its frames standing ([execution.md](execution.md), "A row called with the
+frames standing"); with a debugger attached it exits, and the stop is taken
+at the send's own safepoint. So a program without a debugger pays no send of
+its own for either report. Beyond the
 handler the caught row answers, each only decides and records, and only
 with a debugger attached -- it reads the exception and its class chain,
 holds the `on:do:` activation and the handler as `Root`s, and sets a bit

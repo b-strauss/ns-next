@@ -21,7 +21,7 @@ use super::evidence::BodyEvidence;
 #[cfg(ns_jit)]
 use super::graph::OwnClass;
 use crate::Symbol;
-use crate::builtins::primitive::MirrorPrimitive;
+use crate::builtins::primitive::{MirrorPrimitive, mirror_entry};
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, EvaluationPart, HEADER_REGISTERS, InlinedLifetime,
     Instruction, IntegerOperation, Literal, falls_through, jump_target,
@@ -768,6 +768,13 @@ impl SnapshotInstruction {
                 selector: Symbol::RESOLVE,
                 takes_own_arguments: false,
             },
+            SnapshotInstruction::SendMirror { primitive, .. }
+                if mirror_entry(*primitive).machine_call.lies_on_the_slots() =>
+            {
+                Callee::OnSlots {
+                    selector: crate::interpreter::mirror::reported_selector(*primitive),
+                }
+            }
             SnapshotInstruction::SendInlinable { .. } | SnapshotInstruction::SendMirror { .. } => {
                 Callee::Interpreters
             }
@@ -905,7 +912,8 @@ pub(crate) enum Callee {
     },
     /// One on the argument slots that only the interpreter ever pushes,
     /// the template having left for it: a conditional's fallback send, and
-    /// a mirror row's that sends.
+    /// a mirror row's that sends. A row called with the frames standing is
+    /// called on its slots as a send is, though what it calls is Rust's.
     Interpreters,
 }
 

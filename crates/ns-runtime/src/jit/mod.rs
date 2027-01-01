@@ -233,6 +233,8 @@ mod opening_tests;
 mod operand_tests;
 #[cfg(all(test, ns_jit, debug_assertions))]
 mod operation_tests;
+#[cfg(ns_jit)]
+pub(crate) mod operations;
 pub(crate) mod optimizing;
 #[cfg(all(test, ns_jit, debug_assertions))]
 mod request_tests;
@@ -755,6 +757,8 @@ pub struct JitStatistics {
     pub frames_read: u64,
     /// Those an unwind took off the stack unread (`held::uncover`).
     pub frames_passed: u64,
+    /// Mirror rows run with the compiled frames standing (`jit::operations`).
+    pub operations_called: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
     /// Copies retired, invalidated or replaced while a compiled frame stood in
@@ -1710,6 +1714,9 @@ struct Zone {
     /// The stub a `NonLocalReturn`'s template calls to cut the return
     /// (`stubs::assemble_cut_stub`).
     cut_stub: CodeOffset,
+    /// The stub a `SendMirror` calls whose row reads frames
+    /// (`stubs::assemble_operation_stub`).
+    operation_stub: CodeOffset,
     /// The stub a send whose guard is not its cell's calls, and which a
     /// polymorphic site's cell names (`targets::assemble_polymorphic_stub`).
     polymorphic_stub: CodeOffset,
@@ -1821,6 +1828,10 @@ pub(crate) enum Refusal {
     /// slots reach past the last word of a frame a description names
     /// (`optimizing::allocate::Allocation::too_wide`); and for good.
     TooManyRegisters,
+    /// The body asks for its own activation (`MachineCall::OwnActivation`),
+    /// which gives its frame an object inline: only the baseline's twin does
+    /// that for a frame no block names; and for good.
+    MakesItsActivation,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions answers with a refusal rather than a
     /// panic: the check's source file and line
@@ -2395,6 +2406,10 @@ pub(crate) struct JitState {
     /// reclaimed takes them all.
     #[cfg(ns_jit)]
     described: IdentityMap<u64, Rc<materialize::Described>>,
+    /// Which handler each search for one found that machine code asked for since
+    /// it was entered (`operations::found_before`).
+    #[cfg(ns_jit)]
+    handlers_found: operations::HandlersFound,
     /// How many descriptions were read for it, which a test holds a walk's
     /// growth to.
     #[cfg(all(test, ns_jit))]
@@ -2477,6 +2492,11 @@ pub(crate) struct JitState {
     /// (`builtins::activation`).
     #[cfg(all(test, ns_jit))]
     pub(crate) before_search: Option<fn(&mut Mutator<'_>)>,
+    /// Whether the row that begins that search runs as it does without a hook,
+    /// called with the frames standing (`jit::operations`), where the hook does
+    /// not look from the interpreter's innermost frame down.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) searches_stand: bool,
     /// Whether optimized code compiled from now on gives no poll an entry,
     /// so that a test reaches the exit of a poll without one
     /// (`MacroAssembler::set_refuse_poll_entries`).
@@ -2763,6 +2783,8 @@ impl JitState {
             held_found: Cell::new(0),
             #[cfg(ns_jit)]
             described: IdentityMap::default(),
+            #[cfg(ns_jit)]
+            handlers_found: operations::HandlersFound::default(),
             #[cfg(all(test, ns_jit))]
             descriptions_read: Cell::new(0),
             #[cfg(all(test, ns_jit))]
@@ -2800,6 +2822,8 @@ impl JitState {
             left_at_poll: None,
             #[cfg(all(test, ns_jit))]
             before_search: None,
+            #[cfg(all(test, ns_jit))]
+            searches_stand: operations::SEARCHES_STAND.get(),
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
@@ -4004,6 +4028,8 @@ impl JitState {
             held_found: Cell::new(0),
             #[cfg(ns_jit)]
             described: IdentityMap::default(),
+            #[cfg(ns_jit)]
+            handlers_found: operations::HandlersFound::default(),
             #[cfg(all(test, ns_jit))]
             descriptions_read: Cell::new(0),
             #[cfg(all(test, ns_jit))]
@@ -4041,6 +4067,8 @@ impl JitState {
             left_at_poll: None,
             #[cfg(all(test, ns_jit))]
             before_search: None,
+            #[cfg(all(test, ns_jit))]
+            searches_stand: operations::SEARCHES_STAND.get(),
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
@@ -4545,6 +4573,7 @@ fn zone_with_paddings(
         miss_stub: CodeOffset(0),
         refusing_stub: CodeOffset(0),
         cut_stub: CodeOffset(0),
+        operation_stub: CodeOffset(0),
         polymorphic_stub: CodeOffset(0),
         megamorphic_stub: CodeOffset(0),
         dispatching_stub: CodeOffset(0),
@@ -4586,6 +4615,11 @@ fn zone_with_paddings(
     zone.refusing_stub =
         install(&mut zone, &stubs::assemble_refusing_stub(Abi::host()).bytes).ok()?;
     zone.cut_stub = install(&mut zone, &stubs::assemble_cut_stub(Abi::host()).bytes).ok()?;
+    zone.operation_stub = install(
+        &mut zone,
+        &stubs::assemble_operation_stub(Abi::host()).bytes,
+    )
+    .ok()?;
     zone.polymorphic_stub = install(
         &mut zone,
         &targets::assemble_polymorphic_stub(Abi::host()).bytes,
@@ -5203,7 +5237,7 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                         .get(row.index())
                         .map_or(act, |entry| address(*entry)),
                 ),
-                MachineCall::Exit => None,
+                MachineCall::Standing | MachineCall::OwnActivation | MachineCall::Exit => None,
             },
             _ => None,
         },
@@ -5323,6 +5357,14 @@ impl JitState {
     pub(crate) fn cut_stub_address(&self) -> u64 {
         self.zone.as_ref().map_or(0, |zone| {
             zone.writer.zone().executable_address(zone.cut_stub) as u64
+        })
+    }
+
+    /// The address of the stub that has Rust run a mirror row with the frames
+    /// standing (`stubs::assemble_operation_stub`); 0 where there is no zone.
+    pub(crate) fn operation_stub_address(&self) -> u64 {
+        self.zone.as_ref().map_or(0, |zone| {
+            zone.writer.zone().executable_address(zone.operation_stub) as u64
         })
     }
 
@@ -5669,6 +5711,15 @@ impl JitState {
             let _ = (address, code);
             false
         }
+    }
+
+    /// Whether the stress mode `INTERPRET_CALLEES` has the interpreter run the
+    /// mirror row the code at `address` calls (`jit::operations`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn keeps_an_operation(&self, address: usize) -> bool {
+        self.interprets_callees
+            && (self.installed_body_at(address))
+                .is_some_and(|caller| caller.tier == Tier::Optimized)
     }
 
     /// Halves the exit count of every body compiled into this zone and of
@@ -6048,6 +6099,7 @@ fn compile_into_slot(
             | Refusal::TooLarge
             | Refusal::TooManyDeadRegisters
             | Refusal::TooManyRegisters
+            | Refusal::MakesItsActivation
             | Refusal::Internal(_),
         ) => {
             code.jit.refuse();
@@ -7730,6 +7782,19 @@ struct RequestCause<'code> {
     walk_end: RecompileWalkEnd,
 }
 
+/// Whether `code` asks for its own activation (`MachineCall::OwnActivation`).
+#[cfg(ns_jit)]
+fn makes_its_activation(code: &CompiledCode) -> bool {
+    (0..code.instruction_count()).any(|index| {
+        matches!(
+            code.instruction(index),
+            crate::bytecode::Instruction::SendMirror { primitive, .. }
+                if crate::builtins::primitive::mirror_entry(primitive).machine_call
+                    == crate::builtins::primitive::MachineCall::OwnActivation
+        )
+    })
+}
+
 /// How many frames up the stack the walk for the recompilee goes at most
 /// (`find_recompilee`): Strongtalk's `MaxRecompilationSearchLength`
 /// (`recompiler/recompiler.cpp:56-121`). The frames a block's or a block
@@ -8502,14 +8567,19 @@ fn optimize(
     let started = std::time::Instant::now();
     let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
     let role = baseline::BodyRole::of_code(code, method.is_some());
-    let mut tree = optimizing::tree::SnapshotTree::take(
-        code,
-        &mut mutator.heap,
-        &mutator.caches,
-        feedback_base,
-        customization,
-        &optimizing::plan::Limits::of_a_compile(),
-    );
+    let makes_its_activation = makes_its_activation(code);
+    let mut tree = (!makes_its_activation)
+        .then(|| {
+            optimizing::tree::SnapshotTree::take(
+                code,
+                &mut mutator.heap,
+                &mutator.caches,
+                feedback_base,
+                customization,
+                &optimizing::plan::Limits::of_a_compile(),
+            )
+        })
+        .flatten();
     if let Some(tree) = &mut tree {
         tree.root.arrivals = code.jit.arrivals.borrow().of_key(key);
         if role == baseline::BodyRole::Factory {
@@ -8564,7 +8634,12 @@ fn optimize(
         // which no other build makes.
         assert!(!failing, "internal: the test's failed check");
         let Some(tree) = &tree else {
-            return (Err(Refusal::TooManyDeadRegisters), None);
+            let refusal = if makes_its_activation {
+                Refusal::MakesItsActivation
+            } else {
+                Refusal::TooManyDeadRegisters
+            };
+            return (Err(refusal), None);
         };
         let (compiled, decisions) = optimizing::compile_tree_explained(
             tree,
@@ -11100,6 +11175,7 @@ fn enter_block(
         block.get(BlockWord::ExitKind.index()),
         "internal: the exit stub answers the kind it wrote"
     );
+    mutator.jit.handlers_found.forget();
     // Before anything of the stack is read.
     #[cfg(debug_assertions)]
     if kind == stubs::ExitKind::Returned as u64 {
@@ -11713,7 +11789,7 @@ fn is_at_a_builtin_operation(
 /// `exit_stub`, the polymorphic stub and the cut stub -- and the global
 /// cache's mask.
 #[cfg(ns_jit)]
-fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockWord, u64); 13] {
+fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockWord, u64); 14] {
     use stubs::BlockWord;
     [
         (
@@ -11752,6 +11828,10 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
             mutator.heap.machine_entries_address() as u64,
         ),
         (BlockWord::CutStub, mutator.jit.cut_stub_address()),
+        (
+            BlockWord::OperationStub,
+            mutator.jit.operation_stub_address(),
+        ),
         (BlockWord::LiteralRows, mutator.heap.literal_rows_address()),
     ]
 }
@@ -17013,6 +17093,7 @@ mod cross_assembly_tests {
             ("resume", stubs::assemble_resume_stub(abi)),
             ("return", stubs::assemble_return_stub(abi)),
             ("cut", stubs::assemble_cut_stub(abi)),
+            ("operation", stubs::assemble_operation_stub(abi)),
         ]
         .into_iter()
         .chain(called_stubs(abi));

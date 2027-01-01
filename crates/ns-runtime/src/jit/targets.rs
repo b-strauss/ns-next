@@ -908,7 +908,10 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
                 [index, element, spare, free[3], roles.send_cells],
                 mirror_method,
             )),
-            MachineCall::Leaf | MachineCall::Exit => None,
+            MachineCall::Leaf
+            | MachineCall::Standing
+            | MachineCall::OwnActivation
+            | MachineCall::Exit => None,
         })
         .collect();
     debug_assert_eq!(row_stubs.len(), ROW_STUB_COUNT);

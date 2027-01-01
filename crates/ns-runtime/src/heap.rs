@@ -36,7 +36,7 @@ mod application_ids;
 mod compaction;
 mod frames;
 pub(crate) mod layout;
-#[cfg(all(test, ns_jit))]
+#[cfg(all(test, ns_jit, debug_assertions))]
 pub(crate) use frames::with_longest_distance;
 #[cfg(test)]
 pub(crate) use frames::with_stack_reservation;
@@ -14436,6 +14436,22 @@ impl<'gc> Heap<'gc> {
         let activation = self.activation_handle_at(frame.offset());
         self.check_activation(activation);
         activation
+    }
+
+    /// The activation of `frame`, the one the run loop entered machine code at,
+    /// while that runs: its header may wait beside the stack, and is read
+    /// there. The handle the run loop pushed it by, made again for whoever
+    /// holds the stretch as the run loop would.
+    #[cfg(ns_jit)]
+    pub(crate) fn entered_activation_at(&self, frame: PhysicalFrame) -> ActivationReference {
+        ActivationReference {
+            offset: frame.offset(),
+            #[cfg(debug_assertions)]
+            origin: self.heap_id,
+            #[cfg(debug_assertions)]
+            generation: FrameFlags::of_word(self.walked_word_of_header(frame, frame_header::FLAGS))
+                .generation,
+        }
     }
 
     /// Makes `closure` the closure of `activation`, an inlined block's

@@ -561,6 +561,9 @@ pub enum CompileRefusal {
     /// The registers of the body and of what it inlines, times the steps of
     /// their graph, are more than an optimizing compile takes.
     TooManyRegisters,
+    /// The body asks for its own activation, as `signal` does, which only
+    /// baseline code gives its frame.
+    MakesItsActivation,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:
     /// the check's source file and line (`check`).
@@ -580,6 +583,7 @@ impl CompileRefusal {
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
             crate::jit::Refusal::TooManyDeadRegisters => CompileRefusal::TooManyDeadRegisters,
             crate::jit::Refusal::TooManyRegisters => CompileRefusal::TooManyRegisters,
+            crate::jit::Refusal::MakesItsActivation => CompileRefusal::MakesItsActivation,
             crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
@@ -591,6 +595,7 @@ impl CompileRefusal {
             CompileRefusal::TooManyInstructions => "too-many-instructions",
             CompileRefusal::TooManyDeadRegisters => "too-many-dead-registers",
             CompileRefusal::TooManyRegisters => "too-many-registers",
+            CompileRefusal::MakesItsActivation => "makes-its-activation",
             CompileRefusal::Unassembled => "unassembled",
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",

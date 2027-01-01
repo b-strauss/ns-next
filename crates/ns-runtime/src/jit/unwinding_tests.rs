@@ -9,6 +9,7 @@ use indoc::indoc;
 
 use super::held::{reified, set_register};
 use super::interpreted_call_tests::{AtStop, alternated, alternating, stopped_at};
+use super::operations::searching_each_way;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
 
@@ -437,7 +438,7 @@ fn show_every_method(mutator: &mut Mutator<'_>) {
         "on:do:",
     ];
     super::held::read_all(mutator);
-    let mut next = ScopeCursor::innermost(&mutator.heap);
+    let mut next = Some(super::held::innermost_running(mutator));
     let mut number = 0;
     let heap = &mutator.heap;
     let mut above_handlers = std::iter::successors(next, |scope| scope.below(heap))
@@ -531,48 +532,50 @@ crate::for_each_lowering! {
     // spec: vm.machine.standing-frames
     // spec: runtime.unwind
     fn a_passed_frame_with_an_object_is_over_as_the_interpreters_is(lowering) {
-        let mut interpreted = Subject::new(KEPT_BY_BLOCKS, lowering, false);
-        interpreted.interpreter.set_jit_enabled(false);
-        let expected: Vec<i64> = (0..6).map(|how| interpreted.send("run:", how).answer).collect();
-        let modes = [
-            None,
-            Some(StressMode::CollectNursery),
-            Some(StressMode::CollectHeap),
-            Some(StressMode::MoveObjects),
-            Some(StressMode::LeaveCallers),
-            Some(StressMode::InterpretCallees),
-            Some(StressMode::SuspendFrames),
-            Some(StressMode::ForceDeopts),
-        ];
-        // The reference lowering's sends all leave machine code, slowly.
-        let modes = match lowering {
-            Lowering::Optimized => &modes[..],
-            Lowering::Reference => &modes[..2],
-        };
-        for (mode, optimizes, attaches) in modes
-            .iter()
-            .copied()
-            .flat_map(|mode| [(mode, false, false), (mode, true, false), (mode, true, true)])
-        {
-            let mut subject = Subject::new(KEPT_BY_BLOCKS, lowering, optimizes);
-            let _debugger = attaches.then(|| attach_unattended(&mut subject.interpreter));
-            subject.warm("run:", 1, expected[1]);
-            if let Some(mode) = mode {
-                subject.interpreter.set_stress(mode, true);
+        searching_each_way(|| {
+            let mut interpreted = Subject::new(KEPT_BY_BLOCKS, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let expected: Vec<i64> = (0..6).map(|how| interpreted.send("run:", how).answer).collect();
+            let modes = [
+                None,
+                Some(StressMode::CollectNursery),
+                Some(StressMode::CollectHeap),
+                Some(StressMode::MoveObjects),
+                Some(StressMode::LeaveCallers),
+                Some(StressMode::InterpretCallees),
+                Some(StressMode::SuspendFrames),
+                Some(StressMode::ForceDeopts),
+            ];
+            // The reference lowering's sends all leave machine code, slowly.
+            let modes = match lowering {
+                Lowering::Optimized => &modes[..],
+                Lowering::Reference => &modes[..2],
+            };
+            for (mode, optimizes, attaches) in modes
+                .iter()
+                .copied()
+                .flat_map(|mode| [(mode, false, false), (mode, true, false), (mode, true, true)])
+            {
+                let mut subject = Subject::new(KEPT_BY_BLOCKS, lowering, optimizes);
+                let _debugger = attaches.then(|| attach_unattended(&mut subject.interpreter));
+                subject.warm("run:", 1, expected[1]);
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                let before = subject.interpreter.jit_statistics();
+                for how in [0, 1, 2, 3, 4, 5, 4, 3, 2] {
+                    let answer = subject.send("run:", how).answer;
+                    let expected = expected[usize::try_from(how).unwrap()];
+                    assert_eq!(answer, expected, "{mode:?}, {optimizes}, {attaches}, {how}");
+                }
+                assert!(holds_nothing(&mut subject));
+                let after = subject.interpreter.jit_statistics();
+                if !a_stress_mode_is_on() && lowering == Lowering::Optimized && mode.is_none() {
+                    let passed = after.frames_passed - before.frames_passed;
+                    assert!(passed > 60, "{optimizes}, {attaches}: {passed} {after:?}");
+                }
             }
-            let before = subject.interpreter.jit_statistics();
-            for how in [0, 1, 2, 3, 4, 5, 4, 3, 2] {
-                let answer = subject.send("run:", how).answer;
-                let expected = expected[usize::try_from(how).unwrap()];
-                assert_eq!(answer, expected, "{mode:?}, {optimizes}, {attaches}, {how}");
-            }
-            assert!(holds_nothing(&mut subject));
-            let after = subject.interpreter.jit_statistics();
-            if !a_stress_mode_is_on() && lowering == Lowering::Optimized && mode.is_none() {
-                let passed = after.frames_passed - before.frames_passed;
-                assert!(passed > 60, "{optimizes}, {attaches}: {passed} {after:?}");
-            }
-        }
+        });
     }
 }
 
@@ -671,11 +674,9 @@ fn count_of(code: &crate::bytecode::CompiledCode) -> u16 {
 
 /// Each scope on the stack that runs the method `selector`.
 fn scopes_of<'gc>(mutator: &mut Mutator<'gc>, selector: &str) -> Vec<ScopeCursor<'gc>> {
-    super::held::read_all(mutator);
-    let heap = &mutator.heap;
-    std::iter::successors(ScopeCursor::innermost(heap), |scope| scope.below(heap))
-        .filter(|scope| runs_method(heap, *scope, selector))
-        .collect()
+    let mut scopes = super::held::scopes_running(mutator);
+    scopes.retain(|scope| runs_method(&mutator.heap, *scope, selector));
+    scopes
 }
 
 /// A subject of `KEPT_BY_REFERENCE` that only interprets, and one warm in the
@@ -731,27 +732,29 @@ crate::for_each_lowering! {
     // spec: vm.activation.registers-apart
     // spec: vm.activation.divorce-on-pop
     fn a_register_written_in_a_passed_frame_is_what_its_block_finds(lowering) {
-        for optimizes in [false, true] {
-            let [interpreted, subject] = by_reference(lowering, optimizes);
-            let [(unwritten, expected), (_, said)] = [interpreted, subject].map(|mut subject| {
-                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-                let unwritten = subject.send("run:", 2).answer;
-                subject.interpreter.enter(|mutator| {
-                    mutator.jit.before_search = Some(|mutator| {
-                        for scope in scopes_of(mutator, "keeping:way:for:") {
-                            let count = count_of(&scope.code(&mutator.heap));
-                            let written = crate::Value::small_integer(700);
-                            set_register(mutator, scope, count, written);
-                        }
+        searching_each_way(|| {
+            for optimizes in [false, true] {
+                let [interpreted, subject] = by_reference(lowering, optimizes);
+                let [(unwritten, expected), (_, said)] = [interpreted, subject].map(|mut subject| {
+                    subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                    let unwritten = subject.send("run:", 2).answer;
+                    subject.interpreter.enter(|mutator| {
+                        mutator.jit.before_search = Some(|mutator| {
+                            for scope in scopes_of(mutator, "keeping:way:for:") {
+                                let count = count_of(&scope.code(&mutator.heap));
+                                let written = crate::Value::small_integer(700);
+                                set_register(mutator, scope, count, written);
+                            }
+                        });
                     });
+                    let answer = subject.send("run:", 2).answer;
+                    subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                    (unwritten, answer)
                 });
-                let answer = subject.send("run:", 2).answer;
-                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
-                (unwritten, answer)
-            });
-            assert_ne!(unwritten, expected);
-            assert_eq!(said, expected, "{optimizes}");
-        }
+                assert_ne!(unwritten, expected);
+                assert_eq!(said, expected, "{optimizes}");
+            }
+        });
     }
 }
 
@@ -762,37 +765,39 @@ crate::for_each_lowering! {
     // spec: vm.activation.divorce-on-pop
     // spec: vm.machine.leaving-frames
     fn a_shown_home_of_an_unmade_block_keeps_what_the_block_names(lowering) {
-        for optimizes in [false, true] {
-            let [expected, said] = by_reference(lowering, optimizes).map(|mut subject| {
-                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
-                SHOWN.take();
-                subject.interpreter.enter(|mutator| {
-                    mutator.jit.before_search = Some(|mutator| {
-                        for scope in scopes_of(mutator, "taking:way:for:") {
-                            let frame = reified(mutator, scope);
-                            let object = mutator.new_activation_object(frame);
-                            let object = mutator.stash(crate::Value::object(object));
-                            SHOWN.with_borrow_mut(|all| all.push((String::new(), true, object)));
-                        }
+        searching_each_way(|| {
+            for optimizes in [false, true] {
+                let [expected, said] = by_reference(lowering, optimizes).map(|mut subject| {
+                    subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                    SHOWN.take();
+                    subject.interpreter.enter(|mutator| {
+                        mutator.jit.before_search = Some(|mutator| {
+                            for scope in scopes_of(mutator, "taking:way:for:") {
+                                let frame = reified(mutator, scope);
+                                let object = mutator.new_activation_object(frame);
+                                let object = mutator.stash(crate::Value::object(object));
+                                SHOWN.with_borrow_mut(|all| all.push((String::new(), true, object)));
+                            }
+                        });
                     });
+                    subject.send("run:", 2);
+                    subject.interpreter.enter(|mutator| {
+                        mutator.jit.before_search = None;
+                        let count = |(_, _, object): (String, bool, Root)| {
+                            let object = mutator.fetch(&object).as_object().expect("an activation");
+                            let frame = mutator.heap.object_frame(object).expect("a frame object");
+                            let code = mutator.heap.frame_code(frame).expect("its code");
+                            assert!(mutator.heap.frame_registers_kept(frame), "{optimizes}");
+                            mutator.heap.frame_held(frame, count_of(&code))?.as_small_integer()
+                        };
+                        SHOWN.take().into_iter().map(count).collect::<Vec<_>>()
+                    })
                 });
-                subject.send("run:", 2);
-                subject.interpreter.enter(|mutator| {
-                    mutator.jit.before_search = None;
-                    let count = |(_, _, object): (String, bool, Root)| {
-                        let object = mutator.fetch(&object).as_object().expect("an activation");
-                        let frame = mutator.heap.object_frame(object).expect("a frame object");
-                        let code = mutator.heap.frame_code(frame).expect("its code");
-                        assert!(mutator.heap.frame_registers_kept(frame), "{optimizes}");
-                        mutator.heap.frame_held(frame, count_of(&code))?.as_small_integer()
-                    };
-                    SHOWN.take().into_iter().map(count).collect::<Vec<_>>()
-                })
-            });
-            // Each is shown at both searches of the one signal.
-            assert!(expected.len() >= 10, "{expected:?}");
-            assert_eq!(said, expected, "{optimizes}");
-        }
+                // Each is shown at both searches of the one signal.
+                assert!(expected.len() >= 10, "{expected:?}");
+                assert_eq!(said, expected, "{optimizes}");
+            }
+        });
     }
 }
 
