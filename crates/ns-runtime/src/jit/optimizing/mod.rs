@@ -683,7 +683,7 @@ fn type_case_arms(graph: &graph::Graph) -> u32 {
 /// -- a lexical send past depth 0, an arm the graph does not express --
 /// is no scope of the copy: it has no interrupt point, and the copy
 /// relies on its body no more than on any send's.
-#[cfg(ns_jit)]
+#[cfg(any(ns_jit, test))]
 pub(super) fn laid_out_scopes(graph: &graph::Graph) -> Vec<bool> {
     let mut laid_out = vec![false; graph.scopes.len()];
     if let Some(root) = laid_out.first_mut() {

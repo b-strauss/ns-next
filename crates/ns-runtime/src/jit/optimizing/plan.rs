@@ -2917,7 +2917,6 @@ struct ScopeFacts {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(debug_assertions)]
     use crate::StressMode;
     use indoc::{formatdoc, indoc};
 
@@ -3006,6 +3005,10 @@ mod tests {
         // statement.
         #[cfg(debug_assertions)]
         interpreter.set_stress(StressMode::PatchStatements, false);
+        // The stress modes that optimize a body at its first spend compile it
+        // before its sites ran: a site such a copy trapped at is sent from then
+        // on, though the program never got past it.
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(
