@@ -151,6 +151,35 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
         functions: 1,
     },
+    // Measured 510 and 0: the way of a call whose cell names its callee. The
+    // way by a step stands out of line (`call_by_a_step`); inline, it made
+    // 2,881 and 14.
+    Budget {
+        function: "ns_runtime::jit::interpreted_calls::call",
+        instructions: 570,
+        wide_loads: 2,
+        never_calls: &[],
+        functions: 1,
+    },
+    // Measured 167 and 6. Out of line, so that the record is made in its
+    // place in the list; the name is missing from the listing once it is
+    // inlined, and the gate fails.
+    Budget {
+        function: "ns_runtime::jit::held::hold_below_a_call",
+        instructions: 190,
+        wide_loads: 8,
+        never_calls: &[],
+        functions: 1,
+    },
+    // Measured 481 and 0, out of line so that the run loop's own pushes do
+    // not carry it.
+    Budget {
+        function: "<ns_runtime::interpreter::Mutator>::push_above_standing",
+        instructions: 530,
+        wide_loads: 2,
+        never_calls: &[],
+        functions: 1,
+    },
     // Measured 251 and 0, with the copy of the registers a frame retains
     // out of line (`Heap::copy_retained_registers`): inline, what decides
     // which of them are kept made it 573.
