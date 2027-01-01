@@ -36,6 +36,7 @@ use super::plan::EliminatedId;
 use super::snapshot::SnapshotInstruction;
 use super::tries::ValueSet;
 use super::verify::{FloatWords, VerifyError};
+use super::ways::LiveBlocks;
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate, Word};
@@ -271,13 +272,18 @@ fn numbered(objects: &mut Vec<EliminatedId>, block: EliminatedId) -> u16 {
 /// (`r[vm.activation.dead-registers-nilled]`), which in a call, which has its
 /// arguments, are fewer than the metadata names, and the body's own apart
 /// from them the registers only blocks may still read (`FrameAt::shared`).
-fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<ResultKind>) -> Point {
+fn described_point(
+    graph: &Graph,
+    point: &InterruptPoint,
+    delivered: Option<ResultKind>,
+    live: &mut LiveBlocks,
+) -> Point {
     let standing = match delivered {
         Some(_) => Standing::InSend,
         None => Standing::Before,
     };
     let frame = graph.frame_at(point.stands_at, standing);
-    let dead = frame.unneeded();
+    let dead = frame.unneeded(live);
     let shared = if graph.keeps_every_variable {
         SortedRanges::default()
     } else {
@@ -459,9 +465,9 @@ pub(crate) fn unlisted_words(
 /// first instruction, its arguments and its header's words where its caller
 /// and its prologue put them, and no register past the header, which the exit
 /// fills as a push does (`ResultKind::Entered`).
-fn entry_point(graph: &Graph) -> InterruptPoint {
+fn entry_point(graph: &Graph, live: &mut LiveBlocks) -> InterruptPoint {
     let entry = graph.block(BlockId(0));
-    let unnamed = (graph.frame_at(entry.stands_at, Standing::Before)).unneeded();
+    let unnamed = (graph.frame_at(entry.stands_at, Standing::Before)).unneeded(live);
     let mut point = point_at(
         graph,
         (entry.stands_at, Resumes::Reexecute),
@@ -484,20 +490,21 @@ fn descriptions(
 ) -> PointDescriptions {
     let mut writer = DescriptionWriter::default();
     let header = header_words(graph);
+    let mut live = LiveBlocks::default();
     for (places, point) in allocation.points.iter().zip(points) {
         let delivered = result_of(graph, places.block, places.kind)
-            .map(|result| described_point(graph, point, Some(result)));
+            .map(|result| described_point(graph, point, Some(result), &mut live));
         let mut unplaced = header.clone();
         unplaced.extend(&places.word_slots);
         writer.add(
-            &described_point(graph, point, None),
+            &described_point(graph, point, None, &mut live),
             delivered.as_ref(),
             &unplaced,
         );
     }
     let mut entry = Point {
         result: ResultKind::Entered,
-        ..described_point(graph, &entry_point(graph), None)
+        ..described_point(graph, &entry_point(graph, &mut live), None, &mut live)
     };
     // Nor of one past the header is there a word yet that a block may read.
     let first_filled = (graph.scopes.first()).map_or(0, |root| {
@@ -746,6 +753,7 @@ fn replay(
     let float_survivors = &allocation.float_allocatable
         [allocation.float_allocatable.len() - allocation.float_survive_leaf_calls..];
     let mut entered: HashSet<BlockId> = HashSet::new();
+    let mut live = LiveBlocks::default();
     let mut points = allocation.points.iter().zip(&metadata.points).enumerate();
     let float_words = FloatWords::of_graph(graph);
     let mut replay = Replay {
@@ -766,7 +774,7 @@ fn replay(
     if !graph.scopes.is_empty() {
         description(
             &replay,
-            &entry_point(graph),
+            &entry_point(graph, &mut live),
             None,
             (&metadata.descriptions, metadata.points.len()),
             &[],
@@ -940,7 +948,7 @@ fn replay(
                 let bound = replay.interpreter[usize::from(*register)];
                 let holds_it = bound.is_some_and(|bound| replay.is_read_as(bound, *source))
                     || constant_of(graph, *source) == Some(Word::DEAD_REGISTER_BITS)
-                        && begins_sharing_without(graph, (*block, index), *register);
+                        && begins_sharing_without(graph, (*block, index), *register, &mut live);
                 if !graph.shared.contains(*register) || !holds_it {
                     return Err(VerifyError::StaleFrameWord {
                         register: *register,
@@ -979,9 +987,9 @@ fn replay(
             // once a head.
             let head = poll_target(graph, *block).filter(|head| entered.insert(*head));
             if let Some(head) = head
-                && let Some(restores) = head_restores(graph, allocation, described, head)
+                && let Some(restores) = head_restores(graph, allocation, described, head, &mut live)
             {
-                replay_head_entry(graph, allocation, described, &restores, head)?;
+                replay_head_entry(graph, allocation, described, &restores, head, &mut live)?;
             }
         }
         if graph.end_trap(*block).is_some() {
@@ -1000,7 +1008,7 @@ fn replay(
         apply(&mut replay, allocation, positions.end_definition(*block))?;
         for successor in graph.block(*block).end.successors() {
             if !graph.shared_in(successor).is_empty()
-                && let Some(register) = left_unshared(graph, successor, &replay.unshared)
+                && let Some(register) = left_unshared(graph, successor, &replay.unshared, &mut live)
             {
                 return Err(VerifyError::StaleFrameWord {
                     register,
@@ -1034,13 +1042,18 @@ fn named_and_not_shared(graph: &Graph, block: BlockId, node: &Node) -> Option<u1
 /// The first of `unshared` whose word the code had to store before it goes on
 /// in `block`, on a way that shares it: every one but an argument the frame
 /// needs no more, whose word is its sender's.
-fn left_unshared(graph: &Graph, block: BlockId, unshared: &HashSet<u16>) -> Option<u16> {
+fn left_unshared(
+    graph: &Graph,
+    block: BlockId,
+    unshared: &HashSet<u16>,
+    live: &mut LiveBlocks,
+) -> Option<u16> {
     let stands_at = graph.block(block).stands_at;
     let arguments = graph.scope(ScopeId::ROOT).argument_count;
-    let is_sender_s = |register: u16| {
+    let mut is_sender_s = |register: u16| {
         register < arguments
             && stands_at.scope() == ScopeId::ROOT
-            && (graph.frame_at(stands_at, Standing::Before).unneeded()).contains(register)
+            && (graph.frame_at(stands_at, Standing::Before).unneeded(live)).contains(register)
     };
     (unshared.iter().copied())
         .filter(|each| !is_sender_s(*each))
@@ -1051,11 +1064,16 @@ fn left_unshared(graph: &Graph, block: BlockId, unshared: &HashSet<u16>) -> Opti
 /// which it shares no register yet and needs its `register` no more: a block
 /// made there names it in none that is still to be made, so that its word is a
 /// dropped variable's.
-fn begins_sharing_without(graph: &Graph, (block, index): (BlockId, usize), register: u16) -> bool {
+fn begins_sharing_without(
+    graph: &Graph,
+    (block, index): (BlockId, usize),
+    register: u16,
+    live: &mut LiveBlocks,
+) -> bool {
     let (_, stands_at) = graph.block(block).step_at(index);
     stands_at.scope() == ScopeId::ROOT
         && graph.state_in(block) == Some(SharingState::Free)
-        && (graph.frame_at(stands_at, Standing::Before).unneeded()).contains(register)
+        && (graph.frame_at(stands_at, Standing::Before).unneeded(live)).contains(register)
 }
 
 /// The next of `points`, which must be the one `kind` at `position`.
@@ -1336,8 +1354,8 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 /// of its chain it still needs (`FrameAt::unneeded`), which the collector
 /// traces and keeps current. What only a block may still read is not among
 /// them, so that a loop head's entry reads none of those.
-fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
-    let unneeded = &(graph.frame_at(described.stands_at, Standing::Before)).unneeded();
+fn kept_at(graph: &Graph, described: &InterruptPoint, live: &mut LiveBlocks) -> Vec<u16> {
+    let unneeded = &(graph.frame_at(described.stands_at, Standing::Before)).unneeded(live);
     described
         .scopes
         .iter()
@@ -1419,8 +1437,8 @@ fn word_of_constant(graph: &Graph, value: ValueId) -> Option<u64> {
 /// keeps (`kept_at`), and the receiver and the current class of each scope,
 /// words of the header, which it never drops.
 /// A set, since every register bound at a head is looked up in it.
-fn held_at(graph: &Graph, described: &InterruptPoint) -> HashSet<u16> {
-    let mut held: HashSet<u16> = kept_at(graph, described).into_iter().collect();
+fn held_at(graph: &Graph, described: &InterruptPoint, live: &mut LiveBlocks) -> HashSet<u16> {
+    let mut held: HashSet<u16> = kept_at(graph, described, live).into_iter().collect();
     for stopped in &described.scopes {
         let scope = graph.scope(stopped.scope);
         held.insert(scope.header_register(HeaderBinding::Receiver));
@@ -1446,8 +1464,9 @@ pub(crate) fn head_restores(
     allocation: &Allocation,
     described: &InterruptPoint,
     head: BlockId,
+    live: &mut LiveBlocks,
 ) -> Option<Vec<HeadRestore>> {
-    let held = held_at(graph, described);
+    let held = held_at(graph, described, live);
     let mut restores = Vec::new();
     for each in values_at_head(graph, allocation, head)? {
         let value = each.value;
@@ -1657,6 +1676,7 @@ pub(crate) fn entry_facts(
     described: &InterruptPoint,
     head: BlockId,
     known: KnownOfScope<'_>,
+    live: &mut LiveBlocks,
 ) -> EntryFacts {
     let scopes: Vec<ScopeFact> = described
         .scopes
@@ -1681,7 +1701,7 @@ pub(crate) fn entry_facts(
             .scopes
             .iter()
             .any(|stopped| graph.scope(stopped.scope).block.is_some());
-    let held = held_at(graph, described);
+    let held = held_at(graph, described, live);
     let mut words = Vec::new();
     let values = values_at_head(graph, allocation, head).unwrap_or_default();
     let listed: HashSet<ValueId> = values.iter().map(|each| each.value).collect();
@@ -1752,10 +1772,11 @@ fn replay_head_entry(
     described: &InterruptPoint,
     restores: &[HeadRestore],
     head: BlockId,
+    live: &mut LiveBlocks,
 ) -> Result<(), VerifyError> {
     let position = allocation.positions.entry(head);
     let misplaced = |value: ValueId| VerifyError::Misplaced { value, position };
-    let held = held_at(graph, described);
+    let held = held_at(graph, described, live);
     let values = values_at_head(graph, allocation, head).ok_or(VerifyError::Unaligned)?;
     let root = graph.scope(ScopeId::ROOT);
     // What a word of the frame is known to hold, the body's own receiver being
@@ -2601,9 +2622,11 @@ pub(crate) fn verify_head_entry_with(
         .find(|(_, places)| places.kind == PointKind::Poll)
         .expect("the body loops");
     let head = poll_target(graph, places.block).expect("a poll's block jumps to a head");
-    let mut restores = head_restores(graph, allocation, point, head).expect("a frame enters");
+    let mut live = LiveBlocks::default();
+    let mut restores =
+        head_restores(graph, allocation, point, head, &mut live).expect("a frame enters");
     change(&mut restores);
-    replay_head_entry(graph, allocation, point, &restores, head)
+    replay_head_entry(graph, allocation, point, &restores, head, &mut live)
 }
 
 #[cfg(test)]

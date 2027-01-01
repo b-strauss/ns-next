@@ -32,6 +32,7 @@ use crate::bytecode::leftovers::SortedRanges;
 
 use super::graph::{BlockId, End, Graph, Node, Split, Standing, StandingPlace, ValueId};
 use super::tries::{BindingMap, BindingMaps, ValueSet, ValueSets};
+use super::ways::LiveBlocks;
 
 /// The blocks reachable from block 0 in reverse postorder: every block
 /// after each predecessor it has that is not reached through it, so that
@@ -417,6 +418,7 @@ pub(crate) fn entry_bindings(
     // What each block left the successors not yet reached with.
     let mut left: Vec<Option<BindingMap>> = vec![None; graph.blocks.len()];
     let mut bindings = BoundRegisters::new(register_count);
+    let mut live = LiveBlocks::default();
     for block in &positions.order {
         let mut entry = left[block.index()].take().unwrap_or_default();
         // A register no description names at a loop's head holds what no one
@@ -424,7 +426,7 @@ pub(crate) fn entry_bindings(
         // Elsewhere one stays bound, and no point names it.
         if positions.is_reached_again(graph, *block) {
             let head = graph.block(*block);
-            let unnamed = graph.frame_at(head.stands_at, Standing::Before).unneeded();
+            let unnamed = (graph.frame_at(head.stands_at, Standing::Before)).unneeded(&mut live);
             entry = maps.without(entry, &unnamed);
         }
         let shared = graph.shared_in(*block);
@@ -632,7 +634,12 @@ impl UnnamedThere {
 
 /// What the interrupt point `kind` of `block` leaves unnamed: what the
 /// liveness keeps no value for and the descriptions list none of.
-pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> UnnamedThere {
+pub(crate) fn unnamed_there(
+    graph: &Graph,
+    block: BlockId,
+    kind: PointKind,
+    live: &mut LiveBlocks,
+) -> UnnamedThere {
     let (place, _) = point_of(graph, block, kind);
     let calls = match kind {
         PointKind::Frame { node } => match &graph.block(block).nodes[node] {
@@ -641,7 +648,7 @@ pub(crate) fn unnamed_there(graph: &Graph, block: BlockId, kind: PointKind) -> U
         },
         PointKind::Poll | PointKind::Trap { .. } => false,
     };
-    let unnamed = |standing| graph.frame_at(place, standing).unneeded();
+    let mut unnamed = |standing| graph.frame_at(place, standing).unneeded(live);
     UnnamedThere {
         before: unnamed(Standing::Before),
         in_send: calls.then(|| unnamed(Standing::InSend)),
@@ -668,6 +675,7 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
     let mut leaf_calls = Vec::new();
     let mut polls = Vec::new();
     let mut bindings = BoundRegisters::new(register_count);
+    let mut live = LiveBlocks::default();
     for block in order {
         bindings.enter(&entry_bindings, *block);
         let shared = graph.shared_in(*block);
@@ -706,7 +714,11 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
                             .map(|(_, value)| (position, *value, Need::Anywhere)),
                     );
                     let kind = PointKind::Frame { node: index };
-                    name(&bindings, unnamed_there(graph, *block, kind), position);
+                    name(
+                        &bindings,
+                        unnamed_there(graph, *block, kind, &mut live),
+                        position,
+                    );
                 }
                 Node::Copy { .. } => {}
                 _ => {
@@ -717,7 +729,11 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
             }
             if node.trap().is_some() {
                 let kind = PointKind::Trap { node: Some(index) };
-                name(&bindings, unnamed_there(graph, *block, kind), position);
+                name(
+                    &bindings,
+                    unnamed_there(graph, *block, kind, &mut live),
+                    position,
+                );
             }
             if node.calls_leaf() {
                 leaf_calls.push(position);
@@ -730,11 +746,11 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
         }
         if poll_target(graph, *block).is_some() {
             polls.push(end_use);
-            let there = unnamed_there(graph, *block, PointKind::Poll);
+            let there = unnamed_there(graph, *block, PointKind::Poll, &mut live);
             name(&bindings, there, end_use);
         }
         if graph.end_trap(*block).is_some() {
-            let there = unnamed_there(graph, *block, PointKind::Trap { node: None });
+            let there = unnamed_there(graph, *block, PointKind::Trap { node: None }, &mut live);
             name(&bindings, there, end_use);
         }
         for value in named.drain(..) {
@@ -1152,6 +1168,7 @@ pub(crate) mod tests {
         use super::super::{Bindings, Intervals, Need, Ranges, bind, poll_target, unnamed_there};
         use crate::jit::optimizing::graph::{BlockId, Graph, Node, ValueId};
         use crate::jit::optimizing::liveness::PointKind;
+        use crate::jit::optimizing::ways::LiveBlocks;
 
         type Read = (u32, ValueId, Need);
 
@@ -1171,7 +1188,7 @@ pub(crate) mod tests {
             bindings: &Bindings,
             reads: &mut Vec<Read>,
         ) {
-            let there = unnamed_there(graph, block, kind);
+            let there = unnamed_there(graph, block, kind, &mut LiveBlocks::default());
             let ways = [
                 (Some(&there.before), position),
                 (there.in_send.as_ref(), position + 1),

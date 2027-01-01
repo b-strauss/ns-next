@@ -134,6 +134,44 @@ pub(crate) struct FrameAt<'graph> {
     standing: Standing,
 }
 
+/// The eliminated blocks found live at a point (`FrameAt::unneeded`). One is kept
+/// over a walk that asks at many points: a body of many blocks holds as many at
+/// each of its steps, so none is looked for among the others, and the room is
+/// taken once.
+#[derive(Debug, Default)]
+pub(crate) struct LiveBlocks {
+    found: Vec<EliminatedId>,
+    /// Whether the block of each number is among them.
+    is_found: Vec<bool>,
+    /// How many blocks were looked at to add those found.
+    #[cfg(test)]
+    pub(crate) looked_at: u64,
+}
+
+impl LiveBlocks {
+    /// Begins another point, with none.
+    fn clear(&mut self) {
+        for block in self.found.drain(..) {
+            self.is_found[block.0 as usize] = false;
+        }
+    }
+
+    /// Adds `block`, once.
+    fn add(&mut self, block: EliminatedId) {
+        #[cfg(test)]
+        {
+            self.looked_at += 1;
+        }
+        let number = block.0 as usize;
+        if number >= self.is_found.len() {
+            self.is_found.resize(number + 1, false);
+        }
+        if !std::mem::replace(&mut self.is_found[number], true) {
+            self.found.push(block);
+        }
+    }
+}
+
 /// A scope a frame stands in: `FrameAt::outward`.
 #[derive(Clone, Copy)]
 pub(crate) struct StandsIn<'graph> {
@@ -223,18 +261,18 @@ impl<'graph> FrameAt<'graph> {
     /// The builder, the liveness, the collector's pre-pass and the descriptions
     /// ask this one function, so that a register has a value wherever a
     /// description names it, and a value lives no longer than something names or
-    /// reads it.
-    pub(crate) fn unneeded(self) -> SortedRanges {
+    /// reads it. `live` is the caller's, over all the points it asks at.
+    pub(crate) fn unneeded(self, live: &mut LiveBlocks) -> SortedRanges {
         let chain: Vec<StandsIn<'_>> = self.outward().collect();
         if chain.is_empty() {
             return SortedRanges::default();
         }
         // The eliminated blocks found live, and what their homes keep for them:
         // each may have captured another.
-        let mut live: Vec<EliminatedId> = Vec::new();
+        live.clear();
         loop {
-            let mut found = chain_registers_at(&chain, &live);
-            let known = live.len();
+            let mut found = chain_registers_at(&chain, &live.found);
+            let known = live.found.len();
             for (each, dead) in chain.iter().zip(found.each()) {
                 let held = (each.blocks())
                     .filter(|(register, _)| {
@@ -243,25 +281,21 @@ impl<'graph> FrameAt<'graph> {
                     })
                     .map(|(_, block)| block);
                 for block in each.owner.block.into_iter().chain(held) {
-                    if !live.contains(&block) {
-                        live.push(block);
-                    }
+                    live.add(block);
                 }
             }
             let mut captured: Vec<u16> = Vec::new();
             let mut next = 0;
-            while let Some(block) = live.get(next).copied() {
+            while let Some(block) = live.found.get(next).copied() {
                 next += 1;
                 for made in chain.iter().filter_map(|each| each.owner.made(block)) {
                     captured.extend(made.captured.iter().map(|captured| captured.register));
                     for block in made.captured.iter().filter_map(|captured| captured.block) {
-                        if !live.contains(&block) {
-                            live.push(block);
-                        }
+                        live.add(block);
                     }
                 }
             }
-            if live.len() > known {
+            if live.found.len() > known {
                 continue;
             }
             // Each scope's below the slots the next one in lies on.

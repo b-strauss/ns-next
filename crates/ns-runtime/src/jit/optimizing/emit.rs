@@ -53,6 +53,7 @@ use super::graph::{
 use super::liveness::{PointKind, poll_target};
 use super::metadata::{HeadSlot, HeadSource, Metadata};
 use super::snapshot::{Snapshot, SnapshotInstruction};
+use super::ways::LiveBlocks;
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::FrameLayout;
@@ -2280,12 +2281,17 @@ impl Emitter<'_> {
         for (head, exit, point) in exits {
             heads.entry(head).or_default().push((exit, point));
         }
+        let mut live = LiveBlocks::default();
         for (head, polls) in heads {
             // Every poll of a head stands where the head does.
             let described = &self.metadata.points[polls[0].1];
-            let Some(restores) =
-                super::metadata::head_restores(self.graph, self.allocation, described, head)
-            else {
+            let Some(restores) = super::metadata::head_restores(
+                self.graph,
+                self.allocation,
+                described,
+                head,
+                &mut live,
+            ) else {
                 continue;
             };
             let innermost = &described.scopes[0];

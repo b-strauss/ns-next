@@ -90,7 +90,7 @@ use super::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
 use super::split::{self, Holds, Runs};
 use super::tree::SnapshotTree;
 use super::verify::immediate_dominators;
-use super::ways::EliminatedBefore;
+use super::ways::{EliminatedBefore, LiveBlocks};
 
 /// The input of a loop head's phi whose back edge is not seen yet.
 const UNFILLED: ValueId = ValueId(u32::MAX);
@@ -232,9 +232,10 @@ pub(crate) fn build_represented(
 /// so that a compile builds at most two. One more follows where two blocks that
 /// live at once captured a register that was written in between
 /// (`Flat::of_plan`), which no code of the compiler's does to a variable it
-/// copies, but a block that assigns it by reference and an image's may. A fold made on the built graph may
-/// cut a block off later (`represent::choose_representations`): the graph is
-/// not built again for that, and goes on saying that it may make one.
+/// copies, but a block that assigns it by reference and an image's may. A fold
+/// made on the built graph may cut a block off later
+/// (`represent::choose_representations`): the graph is not built again for that,
+/// and goes on saying that it may make one.
 ///
 /// Refused where the graph would have too many registers for its steps, or
 /// the steps' dead registers are more than the snapshots left the compile
@@ -1486,9 +1487,10 @@ impl<'snapshot> Flat<'snapshot> {
     fn name_registers(&mut self, left: &RangesLeft) -> Result<(), Refusal> {
         let mut left = left.clone();
         let stretches = stretches_of_chains(&self.graph_scopes);
+        let mut live = LiveBlocks::default();
         self.unnamed = (0..self.steps.len())
             .map(|step| {
-                let unnamed = self.frame_before(step).unneeded();
+                let unnamed = self.frame_before(step).unneeded(&mut live);
                 // The step's own copy, which goes with the build, and past it
                 // those each of its interrupt points keeps
                 // (`liveness::Interrupt::unneeded`), with the stretches that

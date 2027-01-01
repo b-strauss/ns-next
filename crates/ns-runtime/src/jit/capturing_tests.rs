@@ -31,10 +31,10 @@ const OVERWRITES: i64 = 99;
 /// `straight:` evaluates the block, in which a `count` past 1,000 is met for the
 /// first time; `leaving:` meets one while the block waits; `calling:` calls a
 /// method too heavy to inline, which fills eden and has the old space collected,
-/// meanwhile; `twice:` makes another over the same variable after it; `turning:` makes the block anew at each turn of a loop; `halving:`
-/// does so over a `Float` it computed; `nesting:` over a block over a value; and
-/// `sharing:` in a loop whose `keeping`, no Boolean, keeps at one turn a block
-/// that names `sum`.
+/// meanwhile; `twice:` makes another over the same variable after it; `turning:`
+/// makes the block anew at each turn of a loop; `halving:` does so over a `Float`
+/// it computed; `nesting:` over a block over a value; and `sharing:` in a loop
+/// whose `keeping`, no Boolean, keeps at one turn a block that names `sum`.
 const PROGRAMS: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |

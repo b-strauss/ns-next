@@ -491,6 +491,7 @@ fn compile_planned(
     };
     let mut facts_of: std::collections::HashMap<graph::BlockId, std::rc::Rc<metadata::EntryFacts>> =
         std::collections::HashMap::new();
+    let mut live = ways::LiveBlocks::default();
     let polls = polls
         .into_iter()
         .map(|poll| emit::PollEntry {
@@ -498,7 +499,8 @@ fn compile_planned(
             entry: bound(poll.entry),
             facts: std::rc::Rc::clone(facts_of.entry(poll.head).or_insert_with(|| {
                 let described = &metadata.points[poll.point as usize];
-                metadata::entry_facts(&graph, &allocation, described, poll.head, &known).into()
+                metadata::entry_facts(&graph, &allocation, described, poll.head, &known, &mut live)
+                    .into()
             })),
             #[cfg(test)]
             machine_sources: poll.machine_sources,

@@ -4658,6 +4658,48 @@ mod tests {
         }
     }
 
+    /// What a frame needs no more is asked at every step of a compile. Twice the
+    /// blocks live over twice the steps are four times the blocks live at the
+    /// steps, each looked at a fixed number of times and not once for each other.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn the_blocks_live_at_each_step_are_looked_at_once_each() {
+        let looked_at = |count: usize| {
+            let made: String = (0..count)
+                .map(|number| format!("block{number} = [value + {number}]. "))
+                .collect();
+            let steps = "    sum:: sum + 1.\n".repeat(count);
+            let evaluated: String = (0..count)
+                .map(|number| format!(" sum:: sum + block{number} value."))
+                .collect();
+            let body = format!(
+                "    | sum ::= 0. {made}|\n{steps}    value > 1000 ifTrue: [{evaluated}].\n"
+            );
+            let (mut interpreter, class) = run(&looking(&body));
+            let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
+            let plan = plan(&tree, Speculation::Traps);
+            let eliminated = (plan.blocks.values())
+                .filter(|block| matches!(block, BlockPlan::Eliminated(_)))
+                .count();
+            assert_eq!(eliminated, count, "every block is eliminated");
+            let graph =
+                crate::jit::optimizing::build::build_inlined_copy(&tree, &plan, Speculation::Traps)
+                    .expect("a small body");
+            let mut live = crate::jit::optimizing::ways::LiveBlocks::default();
+            for block in &graph.blocks {
+                for index in 0..block.nodes.len() {
+                    let (_, place) = block.step_at(index);
+                    let standing = crate::jit::optimizing::graph::Standing::Before;
+                    graph.frame_at(place, standing).unneeded(&mut live);
+                }
+            }
+            live.looked_at
+        };
+        let (once, twice) = (looked_at(40), looked_at(80));
+        assert!(once > 40 * 40, "{once}");
+        assert!(twice <= 4 * once, "{once}, {twice}");
+    }
+
     /// A variable assigned one of many blocks holds a mixture of them, listed
     /// once where the ways meet and not at every instruction after it.
     #[test]
