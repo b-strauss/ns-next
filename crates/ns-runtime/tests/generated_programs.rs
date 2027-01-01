@@ -37,7 +37,7 @@ use generated_runs::{Passed, Seeds, Splits, check_each, longest};
 
 /// The seeds of the programs every run of the suite takes: which are run, and
 /// nothing else, decides what is covered.
-const SEEDS: std::ops::Range<u64> = 9..13;
+const SEEDS: std::ops::Range<u64> = 33..37;
 
 /// How long an agent waits for an event before it fails: long enough for a
 /// debug build whose every thread runs a program.

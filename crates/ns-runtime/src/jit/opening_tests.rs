@@ -26,7 +26,7 @@ use generated_programs::{BLOCKS, Dice, KEPT, LeftOut, MOST_METHODS, VALUES, dept
 use generated_runs::{Passed, Seeds, Splits, check_each};
 
 /// The seeds of the programs every run of the suite opens.
-const SEEDS: std::ops::Range<u64> = 7..13;
+const SEEDS: std::ops::Range<u64> = 19..25;
 
 /// What a debugger does at each search for a handler.
 struct Opening {

@@ -1449,6 +1449,61 @@ struct Uses {
     handed_at: HashMap<(ScopeId, u32), Vec<BlockKey>>,
     /// The blocks each scope makes.
     made_in: HashMap<ScopeId, Vec<BlockKey>>,
+    /// What the blocks nested in each scope reach of its frame.
+    reached: HashMap<ScopeId, Reached>,
+    /// The mixtures that escaped, and so every block listed in them: each is
+    /// followed once.
+    followed: HashSet<usize>,
+}
+
+/// The registers of one scope's frame that the blocks nested in it read or write
+/// by reference, by the instructions looked at so far, and what the other
+/// registers may hold at those.
+///
+/// What lies past a callee sent after all may make a block that reaches a
+/// register the instructions before it hold a block in, which a loop leads back
+/// to. So a register is asked about once more when it enters `registers`, over
+/// what was found in it before.
+#[derive(Default)]
+struct Reached {
+    registers: HashSet<u16>,
+    /// Whether a nested block was not snapshotted, which may reach any.
+    any: bool,
+    /// Each nested block read, by the number of steps it lies out.
+    read: HashSet<(CodeId, u16)>,
+    /// What each register not reached may hold at an instruction looked at, what
+    /// it holds at several in a row once.
+    holders: HashMap<u16, Vec<Held>>,
+}
+
+impl Reached {
+    /// Notes that `register` may hold `held` at an instruction; whether a nested
+    /// block reaches it.
+    fn holds(&mut self, register: u16, held: Held) -> bool {
+        if self.any || self.registers.contains(&register) {
+            return true;
+        }
+        let holders = self.holders.entry(register).or_default();
+        if holders.last() != Some(&held) {
+            holders.push(held);
+        }
+        false
+    }
+
+    /// Has a nested block reach `register`; what was found in it before.
+    fn reach(&mut self, register: u16) -> Vec<Held> {
+        self.registers.insert(register);
+        self.holders.remove(&register).unwrap_or_default()
+    }
+
+    /// Has nested blocks reach every register; what was found in them before.
+    fn reach_any(&mut self) -> Vec<Held> {
+        self.any = true;
+        std::mem::take(&mut self.holders)
+            .into_values()
+            .flatten()
+            .collect()
+    }
 }
 
 struct Planner<'tree> {
@@ -1477,6 +1532,10 @@ struct Planner<'tree> {
     /// at.
     #[cfg(test)]
     looked_at: u64,
+    /// The instructions of nested blocks read to find what those reach of a
+    /// scope's frame and whether one returns from it.
+    #[cfg(test)]
+    walked: u64,
 }
 
 impl<'tree> Planner<'tree> {
@@ -1498,6 +1557,8 @@ impl<'tree> Planner<'tree> {
             running: HashMap::new(),
             #[cfg(test)]
             looked_at: 0,
+            #[cfg(test)]
+            walked: 0,
         };
         planner.add_scope(
             ScopePlan {
@@ -2385,17 +2446,7 @@ impl<'tree> Planner<'tree> {
         for block in &eliminated {
             uses.made_in.entry(block.0).or_default().push(*block);
         }
-        let every: BTreeMap<ScopeId, Vec<u32>> = (self.scopes.iter().enumerate())
-            .filter(|(_, scope)| scope.alive)
-            .map(|(index, scope)| {
-                let reached = (0..)
-                    .zip(&scope.ways)
-                    .filter(|(_, way)| **way != CompiledWay::Unreached)
-                    .map(|(program_counter, _)| program_counter);
-                (ScopeId::of_index(index), reached.collect())
-            })
-            .collect();
-        let mut escaping = self.uses(&every, &eliminated, &mut uses);
+        let mut escaping = self.uses(&self.every_reached(), &eliminated, &mut uses);
         loop {
             let mut dropped = Vec::new();
             if escaping.is_empty() {
@@ -2404,6 +2455,8 @@ impl<'tree> Planner<'tree> {
                     self.drop_scope(scope, InlineDecline::CreatesABlock, &mut dropped);
                 }
                 if dropped.is_empty() {
+                    #[cfg(debug_assertions)]
+                    self.check_that_none_escapes(&eliminated);
                     return eliminated;
                 }
             }
@@ -2426,6 +2479,40 @@ impl<'tree> Planner<'tree> {
             escaping.extend(self.uses(&taken_in, &eliminated, &mut uses));
             escaping.retain(|block| eliminated.contains(block));
         }
+    }
+
+    /// The instructions of each live scope the graph builds.
+    fn every_reached(&self) -> BTreeMap<ScopeId, Vec<u32>> {
+        (self.scopes.iter().enumerate())
+            .filter(|(_, scope)| scope.alive)
+            .map(|(index, scope)| {
+                let reached = (0..)
+                    .zip(&scope.ways)
+                    .filter(|(_, way)| **way != CompiledWay::Unreached)
+                    .map(|(program_counter, _)| program_counter);
+                (ScopeId::of_index(index), reached.collect())
+            })
+            .collect()
+    }
+
+    /// Checks that nothing the graph builds lets one of `eliminated` escape,
+    /// asked afresh of all of it once: `decide_blocks` looks at each instruction
+    /// when the plan reaches it, and what it found there must hold for what the
+    /// plan took in since.
+    #[cfg(debug_assertions)]
+    fn check_that_none_escapes(&mut self, eliminated: &BTreeSet<BlockKey>) {
+        #[cfg(test)]
+        let counted = (self.looked_at, self.walked);
+        let escaping = self.uses(&self.every_reached(), eliminated, &mut Uses::default());
+        #[cfg(test)]
+        {
+            (self.looked_at, self.walked) = counted;
+        }
+        assert!(
+            escaping.is_empty(),
+            "internal: the plan of {:?} eliminates blocks that escape: {escaping:?}",
+            self.tree.root.code_id
+        );
     }
 
     /// What the graph builds again of the live senders of the scopes `dropped`,
@@ -2539,10 +2626,10 @@ impl<'tree> Planner<'tree> {
         }
     }
 
-    /// The registers of a frame running `scope`'s body that a block
-    /// literal nested in it reads or writes by reference
-    /// (`LoadOuterLocal`, `StoreOuterLocal`); `None` when a nested block
-    /// was not snapshotted, which may reach any. A block the scope makes
+    /// Adds to `reached` the registers of a frame running `scope`'s body that
+    /// the blocks it makes at `program_counters`, and those nested in them, read
+    /// or write by reference (`LoadOuterLocal`, `StoreOuterLocal`), and answers
+    /// what was found in those registers before. A block the scope makes
     /// only on a way that ends in a trap, or at the trap -- a conditional's
     /// closure for a receiver that is no Boolean, where none ever came --
     /// is made by no code of the compile: the trap's exit hands the frame
@@ -2551,20 +2638,41 @@ impl<'tree> Planner<'tree> {
     /// No block reaches a register of a fallback closure's body, and none
     /// counts such a body on its way out (`Heap::frame_outward`). Each
     /// block is read once for each number of steps it lies out from
-    /// `scope`, however many bodies make it, so the walk is bounded by the
-    /// blocks below the scope times how deep they nest.
-    fn outer_accessed(&self, scope: &Scope<'tree>) -> Option<HashSet<u16>> {
-        let mut accessed = HashSet::new();
-        if scope.snapshot.facts.stands_in {
-            return Some(accessed);
+    /// `scope`, however many bodies make it, so all walks of a scope together
+    /// are bounded by the blocks below it times how deep they nest.
+    fn reach_further(
+        &self,
+        scope: &Scope<'tree>,
+        program_counters: &[u32],
+        reached: &mut Reached,
+        #[cfg(test)] walked: &mut u64,
+    ) -> Vec<Held> {
+        if scope.snapshot.facts.stands_in || reached.any {
+            return Vec::new();
         }
-        let mut seen: HashSet<(CodeId, u16)> = HashSet::new();
-        let mut work: Vec<(&Snapshot, u16)> = vec![(scope.snapshot, 0)];
-        while let Some((body, depth)) = work.pop() {
-            for (program_counter, instruction) in body.instructions.iter().enumerate() {
-                if depth == 0 && scope.ways[program_counter] != CompiledWay::Runs {
-                    continue;
+        let mut work: Vec<(CodeId, u16)> = (program_counters.iter())
+            .filter(|program_counter| scope.ways[**program_counter as usize] == CompiledWay::Runs)
+            .filter_map(|program_counter| {
+                match &scope.snapshot.instructions[*program_counter as usize] {
+                    SnapshotInstruction::MakeClosure { block, .. } => Some((*block, 1)),
+                    _ => None,
                 }
+            })
+            .collect();
+        let mut found = Vec::new();
+        while let Some((block, depth)) = work.pop() {
+            if !reached.read.insert((block, depth)) {
+                continue;
+            }
+            let Some(body) = self.tree.blocks.get(&block) else {
+                found.extend(reached.reach_any());
+                return found;
+            };
+            #[cfg(test)]
+            {
+                *walked += body.instructions.len() as u64;
+            }
+            for instruction in &body.instructions {
                 match instruction {
                     SnapshotInstruction::LoadOuterLocal {
                         depth: reach,
@@ -2575,20 +2683,15 @@ impl<'tree> Planner<'tree> {
                         depth: reach,
                         index,
                         ..
-                    } if *reach == depth && depth > 0 => {
-                        accessed.insert(*index);
-                    }
+                    } if *reach == depth => found.extend(reached.reach(*index)),
                     SnapshotInstruction::MakeClosure { block, .. } => {
-                        let steps = depth + u16::from(!body.facts.stands_in);
-                        if seen.insert((*block, steps)) {
-                            work.push((self.tree.blocks.get(block)?, steps));
-                        }
+                        work.push((*block, depth + u16::from(!body.facts.stands_in)));
                     }
                     _ => {}
                 }
             }
         }
-        Some(accessed)
+        found
     }
 
     /// Which of `eliminated` escape by what the instructions `looked` at do
@@ -2601,7 +2704,8 @@ impl<'tree> Planner<'tree> {
     /// nothing past the trap is built.
     ///
     /// One look at each instruction and at each register that holds a block
-    /// before it.
+    /// before it. What those looked at before hold is asked again only for a
+    /// register the blocks nested in the scope reach now (`Reached`).
     fn uses(
         &mut self,
         looked: &BTreeMap<ScopeId, Vec<u32>>,
@@ -2610,11 +2714,18 @@ impl<'tree> Planner<'tree> {
     ) -> BTreeSet<BlockKey> {
         let mut escaping: Vec<Held> = Vec::new();
         #[cfg(test)]
-        let mut looked_at = 0_u64;
+        let (mut looked_at, mut walked) = (0_u64, 0_u64);
         for (id, program_counters) in looked {
             let id = *id;
             let scope = &self.scopes[id.index()];
-            let accessed = self.outer_accessed(scope);
+            let reached = uses.reached.entry(id).or_default();
+            escaping.extend(self.reach_further(
+                scope,
+                program_counters,
+                reached,
+                #[cfg(test)]
+                &mut walked,
+            ));
             for program_counter in program_counters {
                 let program_counter = *program_counter as usize;
                 let instruction = &scope.snapshot.instructions[program_counter];
@@ -2631,9 +2742,7 @@ impl<'tree> Planner<'tree> {
                     // the interpreter's on every one.
                     let is_mixed = matches!(value, Held::Mixture(_))
                         && !dead_at(scope.snapshot, program_counter, *register);
-                    let is_reached = accessed
-                        .as_ref()
-                        .is_none_or(|accessed| accessed.contains(register));
+                    let is_reached = reached.holds(*register, *value);
                     if is_mixed || is_reached {
                         escaping.push(*value);
                     }
@@ -2675,10 +2784,10 @@ impl<'tree> Planner<'tree> {
         #[cfg(test)]
         {
             self.looked_at += looked_at;
+            self.walked += walked;
         }
         // Whatever may be in a mixture that escapes does.
         let mut found = BTreeSet::new();
-        let mut followed = vec![false; self.mixtures.len()];
         while let Some(held) = escaping.pop() {
             match held {
                 Held::Block(block) => {
@@ -2687,7 +2796,7 @@ impl<'tree> Planner<'tree> {
                     }
                 }
                 Held::Mixture(mixture) => {
-                    if !std::mem::replace(&mut followed[mixture], true) {
+                    if uses.followed.insert(mixture) {
                         escaping.extend(&self.mixtures[mixture]);
                     }
                 }

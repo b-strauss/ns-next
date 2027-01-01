@@ -301,6 +301,19 @@ pub(crate) const CONSTRUCTS: &[Construct] = &[
         f#:: (t# value: f#) * 0.5].
       self noteFloat: f#.",
     ),
+    // What lies past a callee that ends in a trap on every way is left out of a
+    // plan, and taken in again since the callee makes a block and so is sent. It
+    // names the variable the turn before it holds a block in.
+    construct(
+        "a block kept past a callee that never comes back, in a loop",
+        4,
+        "fuel:: fuel - 4. j#:: 0. [j# < 40] whileTrue: [
+        k#:: [:x# | x# + 1]. j#:: j# + 1. a#:: a# + (k# value: j#).
+        j# > 33 ifTrue: [b#:: b# + keeper again].
+        k#:: nil. refuser refuse.
+        (self mostly: j# of: 33 or: keeper) ifTrue: [RAN. b#:: b# + (k# isNil ifTrue: [NEXT] ifFalse: [k# value: 2]). 3]].
+      b#:: b# + keeper again.",
+    ),
     construct(
         "no Boolean after many, in a loop in a loop",
         3,
@@ -1238,7 +1251,8 @@ const FRAME: &str = "
       leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. taken ::= 0.
       chooser = Chooser new. keeper = Keeper new. passer = Passer new. public values ::= nil.
-      turns ::= 0. reader = Reader new. within = Within new. around = Around new. |
+      turns ::= 0. reader = Reader new. within = Within new. around = Around new.
+      refuser = Refuser new. |
   ) (
     class Answering = Object new (| public cull ::= nil. |) ()
     class Exception = everyException new () ()
@@ -1271,6 +1285,11 @@ const FRAME: &str = "
     )
     class Reader = Object new () (
       public act: block at: at round: round rare: rare = (^block value: at)
+    )
+    class Refusing = Object new (| doesNotUnderstand ::= nil. |) ()
+    class Refuser = Refusing new () (
+      pass: block = (^block)
+      public refuse = (self pass: [2]. super unknown. ^1)
     )
     class Within = Object new () (WITHIN
     )
@@ -1468,7 +1487,7 @@ METHODS
       leaver = Leaver new. stayer = Stayer new.
       everyException = p kernel Exception. stored ::= nil. blocks = Array new: 4. chooser = Chooser new.
       keeper = Keeper new. passer = Passer new. public values ::= nil. turns ::= 0.
-      reader = Reader new. within = Within new. around = Around new. |
+      reader = Reader new. within = Within new. around = Around new. refuser = Refuser new. |
   )'.
       builder install.
       ^0

@@ -14905,7 +14905,15 @@ block escapes or it creates one, comes back as every send does, and what was
 left out is taken in again with nothing planned in it
 (`plan::Planner::senders_gone_on`). For each instruction the plan keeps how many
 ways from before it reach it, so that a way is left out once and taken in at
-most once, whatever the number of such callees. Over the inlining corpus the
+most once, whatever the number of such callees. What is taken in may make a
+block that names a variable the instructions before it, looked at already, hold
+an eliminated block in, and a loop leads back to them. So the plan keeps which
+registers of a frame its blocks name and, for each of the others, what it was
+found to hold, and a register a block comes to name lets all of that escape
+(`plan::Reached`). Each register is asked about so once, and each nested block
+is read once. A debug build asks all of a plan's instructions afresh when it is
+decided, one look at each, and refuses a plan that eliminates a block they let
+escape (`plan::Planner::check_that_none_escapes`). Over the inlining corpus the
 graphs lay out 13,989 of 14,138 scopes planned, and 12,746 of 14,526 without the
 stop, which left 868 blocks eliminated instead of 785. The scopes still not laid
 out lie past what only the graph knows, a type-case none of whose arms a
