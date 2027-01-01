@@ -391,6 +391,19 @@ pub(super) fn goes_on(mutator: &mut Mutator<'_>) -> u64 {
     held.callee.return_address
 }
 
+/// Leaves the stretch `hold_while_asked` held as one below a callee that is
+/// gone, which `entered` is how the run loop came into: the row ended in an
+/// unwind, which takes its frames off from the topmost down (`uncover`).
+pub(super) fn stays_held(mutator: &mut Mutator<'_>, entered: EnteredBy) {
+    let Some(index) = mutator.jit.held.len().checked_sub(1) else {
+        unreachable!("internal: the stretch a leaf reads is held");
+    };
+    mutator.jit.held[index].view_below(&mut mutator.heap);
+    mutator.jit.held[index].entered = Some(entered);
+    mutator.jit.statistics.stretches_held += 1;
+    left_by_the_run_loop(mutator, entered);
+}
+
 /// Says how the run loop came into the stretch `hold_below_a_call` held.
 pub(super) fn entered_by(mutator: &mut Mutator<'_>, entered: EnteredBy) {
     let Some(held) = mutator.jit.held.last_mut() else {

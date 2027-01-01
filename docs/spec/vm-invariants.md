@@ -3449,7 +3449,10 @@ one it gives an object or writes a register of leaves its code at its callee's
 return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
 search for a handler answered it may answer again while the activation the
 search began at runs, until a register of a waiting activation is written from
-outside, machine code is left or objects move. The one leaf that takes a frame is the divorce of a
+outside, machine code is left or objects move. Where the row ends in an unwind it
+has changed nothing and says where that ends, the stretch is left as at a call
+of a callee without machine code, and the run loop carries the unwind on: the
+send is not run again. The one leaf that takes a frame is the divorce of a
 reified frame that retains its registers, at its return: it keeps them for the
 frame object. No other leaf has a handle of the running frame, so that none can
 reify one. The outer-local leaf alone reaches a register of another activation,
@@ -3824,7 +3827,8 @@ bulk forward rewrites the same words.
 
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
-callee without machine code leaves all of them. The continuation of the frame
+callee without machine code leaves all of them, as does a mirror send whose row
+ends in an unwind, above which there is no frame then. The continuation of the frame
 above -- the rebuilt one, or the callee's -- says so, and its return enters the
 frame that called it again, in the code its call returns to, with the value
 where the callee's own return would have left it. That frame is made the

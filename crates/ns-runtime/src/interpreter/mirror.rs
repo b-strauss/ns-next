@@ -184,6 +184,10 @@ pub(crate) enum MachineMirrorAnswer<'gc> {
     Value(Value<'gc>),
     /// The leaf declined: the send goes on at its failure block.
     Failed,
+    /// An unwind to the activation of this frame, which returns the value:
+    /// nothing of it is done yet. Only a row called with the frames standing
+    /// ends so (`MachineCall::Unwinding`).
+    Returns(FrameReference<'gc>, Value<'gc>),
     /// Anything else -- a receiver that is not the mirror, an error, a
     /// step, a decline once a future exists -- which the interpreter
     /// runs, the send again from the start.
@@ -224,6 +228,7 @@ pub(crate) fn send_inlined_for_machine_code<'gc>(
     }
     match run_leaf(mutator, primitive, subject, leaf_arguments) {
         Some(Ok(Step::Value(value))) => MachineMirrorAnswer::Value(value),
+        Some(Err(Signal::Return(frame, value))) => MachineMirrorAnswer::Returns(frame, value),
         None if !mutator.futures_made => MachineMirrorAnswer::Failed,
         _ => MachineMirrorAnswer::Exit,
     }

@@ -1040,6 +1040,11 @@ pub enum MachineCall {
     /// readable first (`jit::held`), which takes a sender that is described
     /// at its call.
     Standing,
+    /// As `Standing`, for a row that ends in an unwind to an activation: the
+    /// run loop carries the unwind on, the compiled frames still standing, so
+    /// that those it passes are popped where they lie
+    /// (`jit::operations::leaves_for_the_unwind`).
+    Unwinding,
     /// In the code itself: `currentActivation`, which gives the frame that
     /// asks for it its object and so runs only in code that divorces the
     /// frame, as a `MakeClosure` does (`jit::closures::own_activation`).
@@ -1060,11 +1065,11 @@ impl MachineCall {
     }
 
     /// Whether a `SendMirror` of the row is a call whose callee would lie on
-    /// its argument slots (`MachineCall::Standing`): the return address lies
+    /// its argument slots (`MachineCall::Standing`, `Unwinding`): the return address lies
     /// where that callee's header would begin, so that a body keeps nothing
     /// there across it (`leftovers::taint_start`).
     pub(crate) fn lies_on_the_slots(self) -> bool {
-        matches!(self, MachineCall::Standing)
+        matches!(self, MachineCall::Standing | MachineCall::Unwinding)
     }
 }
 
@@ -1933,11 +1938,14 @@ pub const MIRROR: &[MirrorEntry] = &[
         "handlerActive:",
         Primitive::Activation(ActivationPrimitive::SetHandlerActive),
     )),
-    mirror(
-        "activation:returnValue:ifFail:",
-        "returnValue:",
-        Primitive::Activation(ActivationPrimitive::ReturnValue),
-    ),
+    MirrorEntry {
+        machine_call: MachineCall::Unwinding,
+        ..mirror(
+            "activation:returnValue:ifFail:",
+            "returnValue:",
+            Primitive::Activation(ActivationPrimitive::ReturnValue),
+        )
+    },
     mirror(
         "activationRestart:ifFail:",
         "restart",

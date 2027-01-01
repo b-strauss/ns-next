@@ -1952,7 +1952,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                 *destination,
                 *failure,
             ),
-            MachineCall::Standing => sends::call_operation(
+            MachineCall::Standing | MachineCall::Unwinding => sends::call_operation(
                 body,
                 [*mirror_register, *subject_register],
                 (*argument_base, argument_sources),

@@ -24350,6 +24350,82 @@ mod standing_frames {
         }
     }
 
+    /// Two calls below an `on:do:`, whose handler returns, an exception is
+    /// signalled; the program is warm when it stops there.
+    const HANDLED: &str = indoc! {"
+        class Handled usingPlatform: platform = Object new (
+          | Exception = platform kernel Exception. log ::= 0. |
+        ) (
+          signals = (
+            Exception new signal.
+            ^1
+          )
+          between = (
+            ^[self signals] ensure: [log:: log + 1]
+          )
+          handles = (
+            | answer |
+            answer:: [self between] on: Exception do: [:each | each return: 7].
+            log:: log + answer.
+            ^log
+          )
+          public run = (
+            log:: 0.
+            ^self handles * 10
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `HANDLED` stands at each step over from the signal
+    /// on, and what it comes to.
+    fn stepped_past_a_handlers_return(
+        lowering: Lowering,
+        compiles: bool,
+    ) -> (Vec<(String, String)>, i64) {
+        let (mut interpreter, class) = load(HANDLED, lowering);
+        interpreter.set_jit_enabled(compiles);
+        interpreter.set_stress(StressMode::CompileEarly, compiles);
+        let platform = interpreter.platform();
+        let instance = expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "instantiate",
+        );
+        for _ in 0..30 {
+            assert_eq!(send_answered(&mut interpreter, &instance, "run"), 80);
+        }
+        let remote = interpreter.attach_debugger();
+        let signal = LineBreakpoint::at_offset(line_start(HANDLED, "Exception new signal"));
+        set_line_breakpoints(&remote, "Handled", vec![signal]);
+        let (places, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_first_stop(remote, "Handled");
+                let places = (0..3)
+                    .map(|_| {
+                        step(remote, Command::StepOver);
+                        standing(remote, HANDLED)
+                    })
+                    .collect();
+                continue_stopped(remote);
+                places
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        (places, answered(&mut interpreter, result))
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step over a signal whose handler returns past the frame that stepped
+        /// stops where the program goes on, the row that unwinds having been
+        /// called from machine code, as it does interpreted.
+        // spec: vm.machine.standing-frames
+        fn a_step_over_a_signal_stops_where_its_handler_returns(lowering) {
+            let interpreted = stepped_past_a_handlers_return(lowering, false);
+            assert_eq!(interpreted.1, 80);
+            assert_eq!(stepped_past_a_handlers_return(lowering, true), interpreted);
+        }
+    }
+
     /// A method whose shielded block, in machine code, sends one the
     /// interpreter runs, which returns from the method past it.
     const RETURNING_PAST: &str = indoc! {"

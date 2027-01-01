@@ -84,18 +84,23 @@ crate::for_each_lowering! {
 /// Each row that reads frames, sent to the mirror as the kernel sends it, from
 /// `depth` calls deep: `names:` walks the senders out and answers a number made
 /// of their names, `declines:` has each row asked about what is no activation,
-/// about one that is over and about one that runs no `on:do:`, and `handles:`
-/// goes through what a signal does to an `on:do:` that runs.
+/// about one that is over and about one that runs no `on:do:`, `handles:` goes
+/// through what a signal does to an `on:do:` that runs, and `ends:` has no
+/// activation, one that is over and one that runs return a value. `own` is more
+/// than a send to the mirror, or it would be that row and have no activation.
 const ROWS: &str = indoc! {"
     class Subject usingPlatform: platform vmMirror: theMirror = Object new (
       |
         private vmMirror = theMirror.
         Exception = platform kernel Exception.
+        Error = platform kernel Error.
         kept ::= nil.
       |
     ) (
       own = (
-        ^vmMirror currentActivation: self ifFail: [nil]
+        | mine |
+        mine:: vmMirror currentActivation: self ifFail: [nil].
+        ^mine
       )
 
       number: name into: sum = (
@@ -154,6 +159,28 @@ const ROWS: &str = indoc! {"
       public handles: depth = (
         ^([inside: depth] on: Exception do: [:value | value + 32]) + 64
       )
+
+      answers: value to: target = (
+        vmMirror activation: target returnValue: value ifFail: [^value + 1].
+        ^0
+      )
+
+      below: depth from: target = (
+        depth = 0 ifTrue: [^answers: 500 to: target].
+        ^(below: depth - 1 from: target) + 1
+      )
+
+      answered: depth = (
+        ^(below: depth from: (vmMirror currentActivation: self ifFail: [nil])) + 1
+      )
+
+      public ends: depth = (
+        | sum |
+        kept:: own.
+        sum:: answers: 20 to: 3.
+        sum:: sum + ([answers: 1 to: kept] on: Error do: [:each | each return: 100]).
+        ^sum + (answered: depth)
+      )
     ) : ()
 "};
 
@@ -167,6 +194,8 @@ fn rows_interpreted(lowering: Lowering) -> Vec<(&'static str, i64, i64)> {
         ("declines:", 0),
         ("handles:", 0),
         ("handles:", 7),
+        ("ends:", 0),
+        ("ends:", 7),
     ]
     .map(|(selector, depth)| (selector, depth, subject.send(selector, depth).answer))
     .to_vec()
@@ -189,6 +218,7 @@ crate::for_each_lowering! {
         let expected = rows_interpreted(lowering);
         assert_eq!(expected[2].2, (63 * 64 + 56) * 64 + 56, "each declines but for what answers nil");
         assert_eq!(expected[3].2, 1 + 2 + 4 + 8 + 48 + 64);
+        assert_eq!(expected[5..].iter().map(|ends| ends.2).collect::<Vec<_>>(), [621, 621]);
         let modes = [
             None,
             Some(StressMode::MoveObjects),
@@ -413,6 +443,177 @@ crate::for_each_lowering! {
         if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
             // 200 frames and a few, and those again that the return takes off.
             assert!((200 * 100..2 * 250 * 100).contains(&taken), "{taken} steps");
+        }
+    }
+}
+
+/// What a handler does with an exception signalled `depth` calls below it, each
+/// call in an `ensure:` or an `ifCurtailed:` of its own where `guards:` says so,
+/// and with one signalled while another is handled.
+const OUTCOMES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Exception = platform kernel Exception.
+        Error = platform kernel Error.
+        left ::= 0.
+        tries ::= 0.
+        kept ::= nil.
+      |
+    ) (
+      down: depth = (
+        depth = 0 ifTrue: [^(Exception new signal) + 1].
+        ^(down: depth - 1) + 1
+      )
+
+      guarded: depth = (
+        depth = 0 ifTrue: [^(Exception new signal) + 1].
+        depth \\\\ 2 = 0 ifTrue: [^[(guarded: depth - 1) + 1] ensure: [left:: left + 1]].
+        ^[(guarded: depth - 1) + 1] ifCurtailed: [left:: left + 100]
+      )
+
+      public returns: depth = (
+        ^([down: depth] on: Exception do: [:each | each return: 7]) + 1000
+      )
+
+      public falls: depth = (
+        ^([down: depth] on: Exception do: [:each | 9]) + 1000
+      )
+
+      public resumes: depth = (
+        ^([down: depth] on: Exception do: [:each | each resume: 20]) + 1000
+      )
+
+      public leaves: depth = (
+        [down: depth] on: Exception do: [:each | ^depth + 5].
+        ^0
+      )
+
+      public retries: depth = (
+        tries:: 0.
+        ^[
+          tries:: tries + 1.
+          tries < 4 ifTrue: [down: depth] ifFalse: [tries]
+        ] on: Exception do: [:each | each retry]
+      )
+
+      public guards: depth = (
+        | value |
+        left:: 0.
+        value:: [guarded: depth] on: Exception do: [:each | each return: 3].
+        ^left * 1000 + value
+      )
+
+      public passes: depth = (
+        ^[
+          [down: depth] on: Exception do: [:inner | inner pass. 0]
+        ] on: Exception do: [:outermost | outermost return: 11]
+      )
+
+      public nests: depth = (
+        ^[
+          [down: depth] on: Exception do: [:each | (Error new signal) + 1]
+        ] on: Error do: [:each | each return: 40]
+      )
+
+      public late: depth = (
+        [down: depth] on: Exception do: [:each | kept:: each. each return: 1].
+        ^[kept return: 5. 0] on: Error do: [:each | each return: 77]
+      )
+    ) : ()
+"};
+
+const SELECTORS: [&str; 9] = [
+    "returns:", "falls:", "resumes:", "leaves:", "retries:", "guards:", "passes:", "nests:",
+    "late:",
+];
+
+crate::for_each_lowering! {
+    /// An unwind a row asks for that machine code calls goes on from the frames
+    /// as they stand: each that it passes runs its blocks and is popped once, and
+    /// the program goes on where the interpreter's would, under each mode that
+    /// moves, frees or leaves what it runs on, with a debugger attached too.
+    // spec: runtime.unwind
+    // spec: semantics.exception.handler
+    // spec: vm.machine.standing-frames
+    // spec: vm.activation.reexecuted-instruction-wrote-nothing
+    fn an_unwind_of_a_row_goes_on_from_the_frames_that_stand(lowering) {
+        let cases = || SELECTORS.iter().flat_map(|selector| [0, 1, 6].map(|depth| (*selector, depth)));
+        let mut interpreted = Subject::new(OUTCOMES, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected: Vec<i64> = cases()
+            .map(|(selector, depth)| interpreted.send(selector, depth).answer)
+            .collect();
+        assert_eq!(expected[..3], [1007, 1007, 1007]);
+        assert_eq!(expected[6..9], [1021, 1022, 1027]);
+        let modes = [
+            None,
+            Some(StressMode::MoveObjects),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::CollectNursery),
+            Some(StressMode::SuspendFrames),
+            Some(StressMode::CompactCode),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::InterpretCallees),
+        ];
+        for (mode, optimizes, attached) in modes
+            .into_iter()
+            .flat_map(|mode| [(mode, false, false), (mode, true, false), (mode, true, true)])
+        {
+            let mut subject = Subject::new(OUTCOMES, lowering, optimizes);
+            for ((selector, depth), answer) in cases().zip(&expected) {
+                subject.warm(selector, depth, *answer);
+            }
+            let _debugger = attached.then(|| attach_unattended(&mut subject.interpreter));
+            if let Some(mode) = mode {
+                subject.interpreter.set_stress(mode, true);
+            }
+            let mut unwound = 0;
+            for _ in 0..4 {
+                for ((selector, depth), answer) in cases().zip(&expected) {
+                    let ran = subject.send(selector, depth);
+                    assert_eq!(ran.answer, *answer, "{selector} {depth} {mode:?} {optimizes} {attached}");
+                    unwound += ran.after.operations_unwound - ran.before.operations_unwound;
+                }
+            }
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            match mode {
+                Some(StressMode::SuspendFrames) => {}
+                // It keeps optimized code from the rows.
+                Some(StressMode::InterpretCallees) if optimizes => {
+                    assert!(subject.interpreter.stress_count(StressMode::InterpretCallees) > 0);
+                }
+                _ => assert!(unwound > 0, "{mode:?} {optimizes} {attached}"),
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// A handler's return takes the frames between it and the signal off where
+    /// they lie, and makes none of them the interpreter's: no exit of the code
+    /// that asks for it, and as many frames rebuilt for a deep signal as for one
+    /// at the handler.
+    // spec: vm.machine.standing-frames
+    fn a_handlers_return_rebuilds_the_handlers_frame_alone(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(SIGNALS, lowering, optimizes);
+            let mut rebuilt = |selector: &str| {
+                subject.warm(selector, 3, 3);
+                let ran = subject.send(selector, 200);
+                assert_eq!(ran.answer, 200);
+                let unwound = ran.after.operations_unwound - ran.before.operations_unwound;
+                let exits = ran.after.exits - ran.before.exits;
+                (unwound, exits, ran.after.frames_peeled - ran.before.frames_peeled)
+            };
+            let (near, far) = (rebuilt("near:"), rebuilt("far:"));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert_eq!((near.0, far.0), (200, 200), "{optimizes}");
+            assert_eq!((near.1, far.1), (0, 0), "{optimizes}");
+            assert_eq!(near.2, far.2, "{optimizes}");
         }
     }
 }

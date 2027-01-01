@@ -15,8 +15,9 @@
 //! reads, however many frames stand below that.
 //!
 //! No row run here runs Newspeak code, pushes or collects, and each answers a
-//! value, or declines before it changed anything; so none is run a second time
-//! after an effect.
+//! value, declines before it changed anything, or ends in an unwind, which the
+//! run loop carries on from the frames as they stand
+//! (`MachineCall::Unwinding`); so none is run a second time after an effect.
 
 use std::rc::Rc;
 
@@ -25,15 +26,16 @@ use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
-use crate::interpreter::Mutator;
 use crate::interpreter::mirror::{MachineMirrorAnswer, send_inlined_for_machine_code};
+use crate::interpreter::{Mutator, Signal};
 
 use super::held::{self, AboveStanding};
 use super::leaves::{PlacedArguments, mirror_send};
 use super::macro_assembler::Abi;
 use super::materialize::{caller_of, return_address_of, return_address_place};
-use super::stubs::BlockWord;
-use super::{Installed, ReturnCall};
+use super::standing::EnteredBy;
+use super::stubs::{BlockWord, ExitKind};
+use super::{Installed, Resumption, ReturnCall};
 
 /// The code a call that returns to `return_address` lies in, an inlined
 /// scope's own among them, and the program counter it is made at.
@@ -109,8 +111,16 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let given = Arguments::Values(&values);
     let answer = send_inlined_for_machine_code(mutator, row, mirror, subject, given);
     room.release();
-    let returns_to = held::goes_on(mutator);
     mutator.jit.statistics.operations_called += 1;
+    if let MachineMirrorAnswer::Returns(target, value) = answer {
+        // The call is refused, which has the exit stub ask what stands.
+        mutator.jit.unwind = Some(UnwindOfARow {
+            target: mutator.heap.frame_word(target),
+            value: mutator.heap.machine_word_of(value),
+        });
+        return Word::NO_VALUE_BITS;
+    }
+    let returns_to = held::goes_on(mutator);
     let leaves = returns_to != return_address;
     if leaves {
         // The sender itself is to leave its code at the return: its value
@@ -136,8 +146,61 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         // nothing of: the send runs again, as a row that declined may.
         MachineMirrorAnswer::Failed if leaves => Word::NO_VALUE_BITS,
         MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
+        MachineMirrorAnswer::Returns(..) => {
+            unreachable!("internal: an unwind leaves the stretch held, above")
+        }
         MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
     }
+}
+
+/// The unwind a row ended in, between the row and the run loop, which nothing
+/// that moves an object comes between.
+pub(super) struct UnwindOfARow {
+    /// The word of the frame it ends at, and of the value that one returns.
+    target: u64,
+    value: u64,
+}
+
+/// Whether the call just refused is that of a row that ended in an unwind: then
+/// its frames stand as the row left them, held, nothing of the exit is left to
+/// do, and its kind is `ExitKind::Unwinds`. The row has run and is not run
+/// again.
+#[inline(always)]
+pub(super) fn leaves_for_the_unwind(mutator: &mut Mutator<'_>) -> bool {
+    if mutator.jit.unwind.is_none() {
+        return false;
+    }
+    let kind = BlockWord::ExitKind.index();
+    mutator.jit.block.set(kind, ExitKind::Unwinds as u64);
+    true
+}
+
+/// Where the run loop goes on once machine code it came into by `entered` left
+/// for a row's unwind: in that.
+pub(super) fn left_for_the_unwind(mutator: &mut Mutator<'_>, entered: EnteredBy) -> Resumption {
+    held::stays_held(mutator, entered);
+    mutator.jit.statistics.operations_unwound += 1;
+    if mutator.jit.withheld_by.is_some() {
+        super::settle_after_exit(mutator);
+    }
+    Resumption::Unwinds
+}
+
+/// The unwind `left_for_the_unwind` left, as the signal the interpreter's row
+/// raises. The frame that called the row is on top of the stack, as if what it
+/// called had just been popped, and the unwind takes off what it only passes
+/// (`Mutator::uncover_for_unwind`).
+pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> Signal<'gc> {
+    let Some(UnwindOfARow { target, value }) = mutator.jit.unwind.take() else {
+        unreachable!("internal: a stretch left for an unwind says which");
+    };
+    let value = mutator.heap.machine_value(value);
+    let target = mutator.heap.machine_value(target).as_object();
+    let Some(target) = target.and_then(|object| mutator.heap.object_frame(object)) else {
+        unreachable!("internal: an unwind's target is a frame");
+    };
+    mutator.uncover_for_unwind(target);
+    Signal::Return(target, value)
 }
 
 /// The `on:do:` activations that searches for a handler answered, each by the

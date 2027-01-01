@@ -323,6 +323,11 @@ pub(crate) enum ExitKind {
     /// no exit of the caller's, whose frame stands. No code names it, since
     /// the leaf makes a `PushRefused` exit one of this kind.
     CallInterpreted = 9,
+    /// A row the code called, its frames standing, ended in an unwind to an
+    /// activation, which the run loop carries on (`operations`): no exit of the
+    /// caller's, which nothing returns to. No code names it, since the leaf the
+    /// exit stub asks makes a `PushRefused` exit one of this kind.
+    Unwinds = 10,
 }
 
 impl ExitKind {
@@ -340,6 +345,7 @@ impl ExitKind {
             ExitKind::EdenFull => "eden-full",
             ExitKind::LeftAtReturn => "left-at-return",
             ExitKind::CallInterpreted => "call-interpreted",
+            ExitKind::Unwinds => "unwinds",
         }
     }
 }

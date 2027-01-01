@@ -786,6 +786,7 @@ fn run_first_in_machine_code(
         }
         Resumption::Safepoint { .. }
         | Resumption::Pushed { .. }
+        | Resumption::Unwinds
         | Resumption::ReturnedToSend { .. } => {
             panic!("{}: nothing polls or calls", case.name)
         }

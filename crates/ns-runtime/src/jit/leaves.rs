@@ -1287,6 +1287,9 @@ fn mirror(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     match answer {
         MachineMirrorAnswer::Value(value) => mutator.heap.machine_word_of(value),
         MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
+        MachineMirrorAnswer::Returns(..) => {
+            unreachable!("internal: no leaf-safe row ends in an unwind")
+        }
         MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
     }
 }
@@ -1500,12 +1503,16 @@ fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     materialize::walk_exit(mutator, frame_address)
 }
 
-/// The exit stub's question whether the frames stand: below a callee without
+/// The exit stub's question whether the frames stand: below the unwind a row
+/// they called ended in (`operations::leaves_for_the_unwind`), below a callee without
 /// machine code that they called, pushed here for the interpreter
 /// (`interpreted_calls::call`), or through the safepoint the exit asks for
 /// (`standing::stands`).
 fn stands(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, kind, code_address] = arguments;
+    if super::operations::leaves_for_the_unwind(mutator) {
+        return 1;
+    }
     let refused = kind == ExitKind::PushRefused as u64
         && mutator.jit.block.get(BlockWord::ExitProgramCounter.index())
             == u64::from(REFUSED_WITHOUT_MACHINE_CODE);

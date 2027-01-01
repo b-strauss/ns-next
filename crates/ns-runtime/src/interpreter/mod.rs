@@ -3510,6 +3510,20 @@ impl<'gc> Mutator<'gc> {
         self.release_depth_reserve_if_ended();
     }
 
+    /// Takes up an unwind to `target` that a row machine code called ended in,
+    /// whose compiled frames stand on top of the stack: as `pop_for_unwind_as`
+    /// leaves them that popped a frame above them.
+    #[cfg(ns_jit)]
+    pub(crate) fn uncover_for_unwind(&mut self, target: FrameReference<'gc>) {
+        let passes = if breakpoint::follows_unwinds(self) {
+            Passes::None
+        } else {
+            Passes::DownTo(self.heap.physical_frame_of_frame(target))
+        };
+        crate::jit::held::uncover(self, passes);
+        self.release_depth_reserve_if_ended();
+    }
+
     /// Pushes the activation a continuation decided (`resume`), in place of
     /// the one just popped; `replaced_counted` is that one's
     /// `Popped::counted`. The rule lives here rather than in the run loop,

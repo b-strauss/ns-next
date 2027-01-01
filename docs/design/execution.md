@@ -17557,13 +17557,14 @@ Built, decided with the user on 2027-01-01 (`jit/operations.rs`;
 `r[vm.machine.leaf-contract]`). A signal is Newspeak code whose search asks the
 VM mirror about the activations on the stack. Seven rows read one or give one an
 object: `activationSender:`, `activationMethodName:`, `activationNextHandler:`,
-`activationHandlerClass:`, `activation:handlerActive:`, `exceptionCaught:at:` and
-`currentActivation:`. Left to the interpreter, each was an exit of the body that
-asked, and a body of the search was given up after `EXIT_BUDGET` of them, so that
-a program that signals often ran its signals in the interpreter. HotSpot calls
-such an operation from compiled code with the frames where they are
-(`JRT_ENTRY`, `prior-art/jdk`, `runtime/interfaceSupport.inline.hpp`), and V8
-likewise (`CEntry`, `prior-art/v8`, `src/builtins/x64/builtins-x64.cc`).
+`activationHandlerClass:`, `activation:handlerActive:`, `exceptionCaught:at:`
+and `currentActivation:`. An eighth, `activation:returnValue:`, unwinds to one.
+Left to the interpreter, each was an exit of the body that asked, and a body of
+the search was given up after `EXIT_BUDGET` of them, so that a program that
+signals often ran its signals in the interpreter. HotSpot calls such an
+operation from compiled code with the frames where they are (`JRT_ENTRY`,
+`prior-art/jdk`, `runtime/interfaceSupport.inline.hpp`), and V8 likewise
+(`CEntry`, `prior-art/v8`, `src/builtins/x64/builtins-x64.cc`).
 
 - **The row is called as any callee is.** The template places the arguments on
   the instruction's slots, hands over the mirror and the subject in the machine
@@ -17588,6 +17589,20 @@ likewise (`CEntry`, `prior-art/v8`, `src/builtins/x64/builtins-x64.cc`).
   or none, where the row did not run. The stub refuses the call then, and the
   interpreter runs the send. A row declines before it changes anything, and so
   none is run again after an effect.
+- **A row that ends in an unwind** (`MachineCall::Unwinding`): a handler ends
+  by `activation:returnValue:`, for `return:` and `resume:` alike. It is called
+  the same way, and has nothing done yet when it says where the unwind ends. The
+  stretch stays held, the exit stub writes no frame
+  (`operations::leaves_for_the_unwind`, `ExitKind::Unwinds`), and the run loop
+  carries the unwind on from the frames as they stand
+  (`operations::take_unwind`, `held::uncover`), as where the interpreter popped a
+  frame above them. So each that it only passes is popped where it lies, the one
+  that called the row among them, and the one it ends at, or one with a block to
+  run, is made the interpreter's. It counts neither as an exit nor against a
+  budget, and the row is never run again
+  (`a_handlers_return_rebuilds_the_handlers_frame_alone`). One aimed at an
+  activation that has returned raises an error, which the interpreter's run of
+  the send does.
 - **What the interpreter still runs** (`operations::is_the_interpreters`): every
   such row while the debugger evaluates an expression, whose checked form asks
   each for its effect; and `exceptionCaught:at:` with a debugger attached, whose

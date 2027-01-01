@@ -759,6 +759,8 @@ pub struct JitStatistics {
     pub frames_passed: u64,
     /// Mirror rows run with the compiled frames standing (`jit::operations`).
     pub operations_called: u64,
+    /// Of those, the ones that ended in an unwind.
+    pub operations_unwound: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
     /// Copies retired, invalidated or replaced while a compiled frame stood in
@@ -2526,6 +2528,10 @@ pub(crate) struct JitState {
     /// frames that called it (`interpreted_calls`).
     #[cfg(ns_jit)]
     interpreted_callee: Option<interpreted_calls::InterpretedCallee>,
+    /// The unwind a row ended in that the code just left called
+    /// (`operations`), until the run loop takes it up.
+    #[cfg(ns_jit)]
+    unwind: Option<operations::UnwindOfARow>,
     /// Whether the stress mode `INTERPRET_CALLEES` is on: then no cell names a
     /// body or a closure stub, but the refusing stub or the miss stub
     /// (`hands_over_for_stress`), whose leaf sends the calls of optimized code to
@@ -2835,6 +2841,8 @@ impl JitState {
             refused_for_an_uncompiled_callee: false,
             #[cfg(ns_jit)]
             interpreted_callee: None,
+            #[cfg(ns_jit)]
+            unwind: None,
             #[cfg(debug_assertions)]
             interprets_callees: stress.interpret_callees.is_on(),
             cut_declined_for_the_debugger: false,
@@ -4080,6 +4088,8 @@ impl JitState {
             refused_for_an_uncompiled_callee: false,
             #[cfg(ns_jit)]
             interpreted_callee: None,
+            #[cfg(ns_jit)]
+            unwind: None,
             #[cfg(debug_assertions)]
             interprets_callees: false,
             cut_declined_for_the_debugger: false,
@@ -5237,7 +5247,10 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                         .get(row.index())
                         .map_or(act, |entry| address(*entry)),
                 ),
-                MachineCall::Standing | MachineCall::OwnActivation | MachineCall::Exit => None,
+                MachineCall::Standing
+                | MachineCall::Unwinding
+                | MachineCall::OwnActivation
+                | MachineCall::Exit => None,
             },
             _ => None,
         },
@@ -9356,6 +9369,10 @@ pub(crate) enum Resumption {
         sender: ActivationReference,
         value: u64,
     },
+    /// A row machine code called ended in an unwind, which nothing is done of
+    /// yet: the loop takes it up (`take_unwind`) and carries it on, from the
+    /// compiled frames that stand on top of the stack down.
+    Unwinds,
 }
 
 /// The frame above the innermost held stretch returned the value whose word
@@ -9363,6 +9380,13 @@ pub(crate) enum Resumption {
 #[cfg(ns_jit)]
 pub(crate) fn returned_into_standing(mutator: &mut Mutator<'_>, value: u64) -> Resumption {
     held::returned_into(mutator, value)
+}
+
+/// The signal of a stretch that `Resumption::Unwinds` left, its frames above
+/// what it has to go through yet popped or made the interpreter's.
+#[cfg(ns_jit)]
+pub(crate) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> crate::interpreter::Signal<'gc> {
+    operations::take_unwind(mutator)
 }
 
 /// The compiled frames that stood through the safepoint just served go on
@@ -10521,6 +10545,10 @@ impl JitState {
             "internal: a callee pushed for the interpreter runs before the next entry"
         );
         assert!(
+            self.unwind.is_none(),
+            "internal: a row's unwind is carried on before the next entry"
+        );
+        assert!(
             self.trapped_out.is_empty(),
             "internal: the frames a trap threw out are marked before the next entry"
         );
@@ -10572,6 +10600,9 @@ fn left_a_push(
     }
     if kind == ExitKind::CallInterpreted as u64 {
         return interpreted_calls::pushed(mutator, standing::EnteredBy::APush(activation));
+    }
+    if kind == ExitKind::Unwinds as u64 {
+        return operations::left_for_the_unwind(mutator, standing::EnteredBy::APush(activation));
     }
     if !held::hold(mutator, standing::EnteredBy::APush(activation)) {
         mutator.jit.forget_leaving_frames();
@@ -10836,6 +10867,12 @@ fn left_a_call(
         mutator.jit.walk.clear();
         let entered = standing::EnteredBy::ACall { sender, counted };
         return Called::Stopped(interpreted_calls::pushed(mutator, entered));
+    }
+    if kind == ExitKind::Unwinds as u64 {
+        // No walk took the seed.
+        mutator.jit.walk.clear();
+        let entered = standing::EnteredBy::ACall { sender, counted };
+        return Called::Stopped(operations::left_for_the_unwind(mutator, entered));
     }
     if !held::hold(mutator, standing::EnteredBy::ACall { sender, counted }) {
         mutator.jit.forget_leaving_frames();
@@ -11215,6 +11252,7 @@ fn verify_stands_at_extent(mutator: &mut Mutator<'_>, block: &EntryBlock, kind: 
     let left = kind == ExitKind::Returned as u64
         || kind == ExitKind::PushRefused as u64
         || kind == ExitKind::CallInterpreted as u64
+        || kind == ExitKind::Unwinds as u64
         || kind == ExitKind::LeftAtReturn as u64;
     if left || !abi.calls_push() {
         return;

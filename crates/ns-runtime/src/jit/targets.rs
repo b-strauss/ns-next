@@ -910,6 +910,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             )),
             MachineCall::Leaf
             | MachineCall::Standing
+            | MachineCall::Unwinding
             | MachineCall::OwnActivation
             | MachineCall::Exit => None,
         })

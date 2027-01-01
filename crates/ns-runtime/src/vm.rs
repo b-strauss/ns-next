@@ -3212,7 +3212,7 @@ fn deliver<'gc, Mode: RunMode>(
                     .set_register(sender.register_base, sender.destination, value);
                 Transfer::Next
             }
-            Ok(Sent::Stopped(resumption)) => stopped(mutator, resumption, handoff),
+            Ok(Sent::Stopped(resumption)) => stopped(mutator, resumption, floor, handoff),
             Err(signal) => unwind(mutator, signal, floor, handoff),
         },
         Err(signal) => unwind(mutator, signal, floor, handoff),
@@ -3226,7 +3226,12 @@ fn deliver<'gc, Mode: RunMode>(
 /// machine code gave an object (`jit::operations`), whose send has its value.
 #[cold]
 #[inline(never)]
-fn stopped(mutator: &mut Mutator<'_>, resumption: Resumption, handoff: &mut Handoff) -> Transfer {
+fn stopped(
+    mutator: &mut Mutator<'_>,
+    resumption: Resumption,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
     let (activation, program_counter, transfer) = match resumption {
         // A callee the exit pushed, whose header is its own.
         Resumption::Pushed {
@@ -3254,6 +3259,7 @@ fn stopped(mutator: &mut Mutator<'_>, resumption: Resumption, handoff: &mut Hand
             let value = mutator.heap.machine_value(value);
             return resume_caller(mutator, sender, value, handoff);
         }
+        Resumption::Unwinds => return unwind_of_a_row(mutator, floor, handoff),
         Resumption::Returned { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
@@ -3465,8 +3471,9 @@ fn into_standing<'gc>(
             }
             resumption @ (Resumption::Interpreted { .. }
             | Resumption::Pushed { .. }
+            | Resumption::Unwinds
             | Resumption::Safepoint { .. }) => {
-                return stopped(mutator, resumption, handoff);
+                return stopped(mutator, resumption, floor, handoff);
             }
         }
     }
@@ -3633,6 +3640,7 @@ fn machine_code_switch<'gc>(
                     FrameRegisters::of_activation(mutator, activation, 0),
                 );
             }
+            Resumption::Unwinds => unwind_of_a_row(mutator, floor, handoff),
             Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
                     Arrival::Pushed => &mut counts.at_a_push,
@@ -4302,6 +4310,30 @@ fn unwind<'gc>(
         };
         return handoff.switch_to(mutator, next, 0);
     }
+}
+
+/// The unwind a row ended in that machine code called, its frames standing
+/// (`jit::operations`): carried on as the interpreter's row's.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn unwind_of_a_row(
+    mutator: &mut Mutator<'_>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    let signal = crate::jit::take_unwind(mutator);
+    unwind(mutator, signal, floor, handoff)
+}
+
+/// Without a JIT no machine code calls a row.
+#[cfg(not(ns_jit))]
+fn unwind_of_a_row(
+    _mutator: &mut Mutator<'_>,
+    _floor: StackPosition,
+    _handoff: &mut Handoff,
+) -> Transfer {
+    unreachable!("internal: no row is called without a JIT")
 }
 
 /// The register a send writes its value to: where a callee's value goes when
