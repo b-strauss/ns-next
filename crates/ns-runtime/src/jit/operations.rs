@@ -26,7 +26,7 @@ use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
-use crate::interpreter::mirror::{MachineMirrorAnswer, send_inlined_for_machine_code};
+use crate::interpreter::mirror::{StandingRowAnswer, run_standing};
 use crate::interpreter::{Mutator, Signal};
 
 use super::held::{self, AboveStanding};
@@ -109,10 +109,10 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let window_end = window.register(installed.layout.extent);
     held::hold_while_asked(mutator, call, window_end);
     let given = Arguments::Values(&values);
-    let answer = send_inlined_for_machine_code(mutator, row, mirror, subject, given);
+    let answer = run_standing(mutator, row, mirror, subject, given);
     room.release();
     mutator.jit.statistics.operations_called += 1;
-    if let MachineMirrorAnswer::Returns(target, value) = answer {
+    if let StandingRowAnswer::Returns(target, value) = answer {
         // The call is refused, which has the exit stub ask what stands.
         mutator.jit.unwind = Some(UnwindOfARow {
             target: mutator.heap.frame_word(target),
@@ -134,7 +134,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         }
     }
     match answer {
-        MachineMirrorAnswer::Value(value) => {
+        StandingRowAnswer::Value(value) => {
             let answered = mutator.heap.machine_word_of(value);
             if searches && value.as_object().is_some() {
                 let asked = mutator.heap.machine_word_of(subject);
@@ -144,12 +144,12 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         }
         // It goes on at the failure block, which the return stub knows
         // nothing of: the send runs again, as a row that declined may.
-        MachineMirrorAnswer::Failed if leaves => Word::NO_VALUE_BITS,
-        MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
-        MachineMirrorAnswer::Returns(..) => {
+        StandingRowAnswer::Failed if leaves => Word::NO_VALUE_BITS,
+        StandingRowAnswer::Failed => Word::ROW_DECLINED_BITS,
+        StandingRowAnswer::Returns(..) => {
             unreachable!("internal: an unwind leaves the stretch held, above")
         }
-        MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
+        StandingRowAnswer::Exit => Word::NO_VALUE_BITS,
     }
 }
 

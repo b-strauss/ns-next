@@ -184,10 +184,6 @@ pub(crate) enum MachineMirrorAnswer<'gc> {
     Value(Value<'gc>),
     /// The leaf declined: the send goes on at its failure block.
     Failed,
-    /// An unwind to the activation of this frame, which returns the value:
-    /// nothing of it is done yet. Only a row called with the frames standing
-    /// ends so (`MachineCall::Unwinding`).
-    Returns(FrameReference<'gc>, Value<'gc>),
     /// Anything else -- a receiver that is not the mirror, an error, a
     /// step, a decline once a future exists -- which the interpreter
     /// runs, the send again from the start.
@@ -200,6 +196,9 @@ pub(crate) enum MachineMirrorAnswer<'gc> {
 /// anything changed -- the row's leaf declines or raises before it changes
 /// anything, and a decline once a program has made a future is seen
 /// through by the interpreter (`see_through_a_failed_row`), never here.
+/// That leaf alone calls it, so that it stays inline there
+/// (`cargo xtask gates codegen`); a row called with the frames standing has
+/// `run_standing`.
 pub(crate) fn send_inlined_for_machine_code<'gc>(
     mutator: &mut Mutator<'gc>,
     primitive: MirrorPrimitive,
@@ -228,9 +227,44 @@ pub(crate) fn send_inlined_for_machine_code<'gc>(
     }
     match run_leaf(mutator, primitive, subject, leaf_arguments) {
         Some(Ok(Step::Value(value))) => MachineMirrorAnswer::Value(value),
-        Some(Err(Signal::Return(frame, value))) => MachineMirrorAnswer::Returns(frame, value),
         None if !mutator.futures_made => MachineMirrorAnswer::Failed,
         _ => MachineMirrorAnswer::Exit,
+    }
+}
+
+/// How a row that machine code called with the frames standing ended
+/// (`run_standing`).
+pub(crate) enum StandingRowAnswer<'gc> {
+    /// Its value, the send's.
+    Value(Value<'gc>),
+    /// It declined: the send goes on at its failure block.
+    Failed,
+    /// An unwind to the activation of this frame, which returns the value:
+    /// nothing of it is done yet (`MachineCall::Unwinding`).
+    Returns(FrameReference<'gc>, Value<'gc>),
+    /// Anything else, before anything changed: the interpreter runs the send
+    /// again from the start.
+    Exit,
+}
+
+/// `send_inlined`, for a row machine code calls with the frames standing
+/// (`jit::operations`), which raises and declines before it changes anything as
+/// the rows of `send_inlined_for_machine_code` do.
+pub(crate) fn run_standing<'gc>(
+    mutator: &mut Mutator<'gc>,
+    primitive: MirrorPrimitive,
+    mirror: Value<'gc>,
+    subject: Value<'gc>,
+    leaf_arguments: Arguments<'_, 'gc>,
+) -> StandingRowAnswer<'gc> {
+    if !mutator.is_vm_mirror(mirror) {
+        return StandingRowAnswer::Exit;
+    }
+    match run_leaf(mutator, primitive, subject, leaf_arguments) {
+        Some(Ok(Step::Value(value))) => StandingRowAnswer::Value(value),
+        Some(Err(Signal::Return(frame, value))) => StandingRowAnswer::Returns(frame, value),
+        None if !mutator.futures_made => StandingRowAnswer::Failed,
+        _ => StandingRowAnswer::Exit,
     }
 }
 

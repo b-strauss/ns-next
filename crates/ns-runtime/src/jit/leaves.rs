@@ -1287,9 +1287,6 @@ fn mirror(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     match answer {
         MachineMirrorAnswer::Value(value) => mutator.heap.machine_word_of(value),
         MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
-        MachineMirrorAnswer::Returns(..) => {
-            unreachable!("internal: no leaf-safe row ends in an unwind")
-        }
         MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
     }
 }
