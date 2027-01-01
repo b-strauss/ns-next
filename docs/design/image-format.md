@@ -2157,7 +2157,9 @@ its applying row;
 [issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
 an `own_index` bound is unchecked at load;
 [issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
-the decoder's refusal of a wrongly sized class placeholder has no test.
+the decoder's refusal of a wrongly sized class placeholder has no test;
+[issue 470](../issues/0470-the-image-decoder-is-not-searched-for-work-that-grows-faster-than-the-image.md),
+the decoder is not searched for work that grows faster than the image.
 
 ## Reading an artifact
 

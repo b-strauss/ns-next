@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-11
 origin: "From `image-format.md`, \"A `Fraction` is a value on the wire too\". In `docs/OPEN-WORK.md` at the latest since `fdd7a263` (2026-10-11)."
+related: [470]
 ---
 
 ### What is slow or unexplained

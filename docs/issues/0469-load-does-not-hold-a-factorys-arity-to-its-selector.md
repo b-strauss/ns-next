@@ -8,7 +8,7 @@ opened: 2027-01-01
 closed: 2027-01-01
 resolution: "The decoder refuses such a factory, and a heap refuses a hand-built one"
 origin: "Re-review of the way from machine code into an interpreted callee, 2027-01-01, branch feature/standing-frames; older than the branch, filed on the user's word"
-related: [295]
+related: [295, 470]
 ---
 
 ### What happens
