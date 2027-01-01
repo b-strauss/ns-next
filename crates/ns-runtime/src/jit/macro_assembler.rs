@@ -2010,8 +2010,34 @@ impl MacroAssembler {
         let refused = self.block_word(BlockWord::RefusedReturnAddress);
         self.assembler.load_return_address(scratch);
         self.assembler.store(Width::Word64, refused, scratch);
+        self.end_the_call_for_the_return_predictor(scratch);
         if self.abi.calls_push() {
             self.forget_pushed_return_address();
+        }
+    }
+
+    /// Returns to the next operation instead of to the caller of the call that
+    /// reached the code, which nothing returns from any more, the stack pointer
+    /// where it stood. The processor predicts where a return goes by the calls
+    /// it saw; one that no return ends leaves every later return, all those of
+    /// the Rust functions the run loop called machine code through, a place
+    /// off, each mispredicted. This one is, and they are not.
+    fn end_the_call_for_the_return_predictor(&mut self, scratch: Register) {
+        // Where a return takes its address from: the word the call pushed, or
+        // the cursor of a walk that has not begun.
+        let place = if self.abi.calls_push() {
+            self.host_return_address()
+        } else {
+            self.block_word(BlockWord::WalkCursor)
+        };
+        let next = self.assembler.label();
+        self.assembler.load_label_address(scratch, next, 0);
+        self.assembler.store(Width::Word64, place, scratch);
+        self.assembler.restore_return_address(place);
+        self.assembler.return_();
+        self.assembler.bind(next);
+        if self.abi.calls_push() {
+            self.assembler.add_stack(-self.abi.stack_slot_bytes());
         }
     }
 

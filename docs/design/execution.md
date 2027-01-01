@@ -17268,6 +17268,11 @@ budget.
   its place in the list by the same leaf (`held::hold_below_a_call`): moved by
   value, its narrow words would be read back wide, a load no store forwards,
   which costs more than everything else the record does.
+- **The refused call is ended by a return** (`take_refused_return_address`).
+  Nothing ever returns from it, and the processor, which predicts returns by the
+  calls it saw, would be a place off in every return of the Rust functions the
+  code was entered through, each mispredicted. The exit stub returns
+  to its own next instruction instead, which costs one.
 - **Coming back reads the call's descriptions once**: the record knows where the
   call placed its arguments (`HeldStretch::slots`), and the one lookup by return
   address answers the rest. No list of what stands is made unless someone reads
