@@ -1507,8 +1507,31 @@ body the decoder synthesizes for the row's count: machine code enters that
 body without counting, and a host's `instantiate`, which passes what the
 factory takes and not what its selector does, can have it compiled before a
 program sends the selector
-(`a_factory_whose_argument_count_is_not_its_selectors_is_refused`). `inspect`
-runs no `verify_code_table`, so it shows such a send.
+(`a_factory_whose_argument_count_is_not_its_selectors_is_refused`).
+
+**A row's names take no argument, and the heap is never the stricter**
+(`r[image.verify.mixin-rows]`). Three names of a row are found by a send
+without being a method record. A slot's is its getter's selector, and with a
+`:` its setter's (`SlotNameTakesArguments`); a row's own is the selector of
+the accessor the enclosing declaration gives it
+(`DeclarationNameTakesArguments`); and `class side` is how a mixin is known
+for a class side, which an install that replaces one rests on
+(`ClassSideNameMismatch`). A lazy slot's getter is a method record of the
+slot's name besides (`LazySlotWithoutGetter`). A clause's message needs no such
+check: its selector is only compared with the factory's of the class the clause
+named, which raises an error where they differ, its flag for arguments only says
+whether the initializers must run, and the arguments the body passes are counted
+there.
+
+The heap panics on a mixin with an entry of another count than its selector's,
+which a host can build by hand. What it asks is `Mixin::entry_defect`, and
+`verify_mixins` asks the same function of every rebuilt mixin before a heap
+names any (`DecodeError::EntryDefect`), after the refusals above, which name
+most of it sooner. A rule for entries therefore goes into that function, or a
+crafted image meets the panic (`the_decoder_refuses_every_mixin_a_heap_refuses`,
+`no_overwritten_name_of_an_image_panics`).
+
+`inspect` runs no `verify_code_table`, so it shows a send of another count.
 
 **A program class's instances hold to its layout**
 (`r[image.verify.program-instances]`). Every object of a

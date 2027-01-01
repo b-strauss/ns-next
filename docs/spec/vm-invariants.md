@@ -1546,11 +1546,13 @@ pushed straight from the cell's entry for the interpreter
 only a debug build checks that push. What stands in for the check is that
 the call passes what its selector takes
 ([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity))
-and that a method and a factory take that many: one from source takes
-what its pattern names, the decoder refuses an image's of another count
-([`image.verify.mixin-rows`](image-format.md#r-image.verify.mixin-rows)),
-and a heap refuses a mixin a host built with an entry of another count,
-a slot's accessor and a primitive included, when it first names it.
+and that every entry of a method table takes that many: one from source
+takes what its pattern or its slot's name says, and a heap refuses to
+name a mixin with an entry of another count, a slot's accessor and a
+primitive included. Only a host that builds a mixin by hand meets that:
+the decoder asks the same of every row's mixin and answers an error
+before a heap names any
+([`image.verify.mixin-rows`](image-format.md#r-image.verify.mixin-rows)).
 
 Protects:
 [`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout),

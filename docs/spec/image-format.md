@@ -524,8 +524,12 @@ r[image.verify.texts]
 
 r[image.verify.mixin-rows]
 7. A mixin row holds to the declaration it describes: its source range
-   does not end before it starts; its factory and each of its methods
-   take at most 255 parameters
+   does not end before it starts; its name and each of its slots' names
+   are names a send without arguments can have, neither a keyword nor a
+   binary selector, since a nested declaration's accessor and a slot's
+   getter are sent by them and take none; a row is named `class side`
+   exactly when it is a declaration's class side; its factory and each of
+   its methods take at most 255 parameters
    ([`bytecode.limit.arguments`](bytecode.md#r-bytecode.limit.arguments)),
    the argument count of the factory and of each method record being its
    selector's arity, since every send passes that many

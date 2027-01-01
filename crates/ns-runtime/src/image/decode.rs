@@ -590,6 +590,32 @@ pub enum DecodeError {
         argument_count: usize,
         arity: usize,
     },
+    /// A mixin-table row's slot whose name takes arguments: the name is the
+    /// selector of its getter, which takes none, and the stem of its
+    /// setter's.
+    SlotNameTakesArguments {
+        slot: String,
+        arity: usize,
+    },
+    /// A mixin-table row whose name takes arguments: a declaration's name is
+    /// the selector of the accessor its enclosing declaration gives it,
+    /// which takes none.
+    DeclarationNameTakesArguments {
+        name: String,
+        arity: usize,
+    },
+    /// A mixin-table row that is a declaration's class side but not named
+    /// `class side`, or named so and no class side: the name is what a
+    /// class side is known by (`Mixin::is_class_side`), and an install that
+    /// replaces a mixin panics on a side that changed.
+    ClassSideNameMismatch {
+        row: u32,
+        name: String,
+        class_side: bool,
+    },
+    /// A rebuilt mixin with an entry the heap would panic on
+    /// (`Mixin::entry_defect`).
+    EntryDefect(crate::mixin::EntryDefect),
     /// A `local_count` past its body's register file.
     LocalCountOutOfRange {
         local_count: u16,
@@ -1288,6 +1314,27 @@ impl std::fmt::Display for DecodeError {
                 f,
                 "factory `{selector}` of a mixin-table row takes {argument_count} argument(s), but its selector takes {arity}"
             ),
+            DecodeError::SlotNameTakesArguments { slot, arity } => write!(
+                f,
+                "a slot of a mixin-table row is named `{slot}`, which takes {arity} argument(s), and its getter takes none"
+            ),
+            DecodeError::DeclarationNameTakesArguments { name, arity } => write!(
+                f,
+                "a mixin-table row is named `{name}`, which takes {arity} argument(s), and a declaration's accessor takes none"
+            ),
+            DecodeError::ClassSideNameMismatch {
+                row,
+                name,
+                class_side: true,
+            } => write!(
+                f,
+                "mixin-table row {row} is a class side, but is named `{name}`"
+            ),
+            DecodeError::ClassSideNameMismatch { row, name, .. } => write!(
+                f,
+                "mixin-table row {row} is named `{name}`, but is no class side"
+            ),
+            DecodeError::EntryDefect(defect) => write!(f, "a mixin-table row's {defect}"),
             DecodeError::SendArityMismatch {
                 body,
                 instruction,
@@ -1927,6 +1974,12 @@ pub fn verify_mixins(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
                 format!("method `{}`", method.selector),
                 method.argument_count,
             )?;
+        }
+        // What the heap asks of every mixin it names, and panics on. The
+        // rows' own errors and the one above name most of it sooner; this
+        // is what keeps the heap from being the stricter of the two.
+        if let Some(defect) = mixin.entry_defect() {
+            return Err(DecodeError::EntryDefect(defect));
         }
         // The same reconciliation for the three initializer bodies, each of
         // whose `argument_count` is the mixin's factory parameter count and

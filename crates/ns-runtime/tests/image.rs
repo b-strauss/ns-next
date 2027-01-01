@@ -15241,7 +15241,7 @@ fn a_class_side_method_named_like_the_factory_is_refused() {
         let codes = [Rc::new(every_instruction_once())];
         mixins::decode(
             &mut reader,
-            &table_with(&["X", "X class", "new", "other"]),
+            &table_with(&["X", "class side", "new", "other"]),
             &codes,
         )
     };
@@ -15310,7 +15310,7 @@ fn a_factory_of_256_parameters_is_refused() {
 // spec: image.verify.mixin-rows
 #[test]
 fn a_factory_whose_argument_count_is_not_its_selectors_is_refused() {
-    const NAMES: [&str; 5] = ["X", "make:", "make", "+", "make:with:"];
+    const NAMES: [&str; 6] = ["X", "make:", "make", "+", "make:with:", "class side"];
     // The factory's presence lies after the name, the access, the source
     // range and the count of slots, none.
     const PRESENCE: usize = 4 + 1 + 4 + 4 + 4;
@@ -15322,9 +15322,9 @@ fn a_factory_whose_argument_count_is_not_its_selectors_is_refused() {
         row.splice(PRESENCE + 1..PRESENCE + 1, factory);
         row
     };
-    let plain = || {
+    let plain = |name| {
         let mut writer = encode::Writer::new();
-        write_mixin_row(&mut writer, 0, &[], &[]);
+        write_mixin_row(&mut writer, name, &[], &[]);
         writer.into_bytes()
     };
     let decoded = |rows: &[Vec<u8>]| {
@@ -15345,9 +15345,9 @@ fn a_factory_whose_argument_count_is_not_its_selectors_is_refused() {
                     argument_count: usize::from(argument_count),
                     arity: usize::from(arity),
                 });
-            let row = || with_factory(plain(), selector as u32, argument_count);
-            assert_eq!(decoded(&[row()]), expected, "{selector} {argument_count}");
-            let class_side = [mixin_row_with_class_side(0, &[], 1), row()];
+            let row = |name| with_factory(plain(name), selector as u32, argument_count);
+            assert_eq!(decoded(&[row(0)]), expected, "{selector} {argument_count}");
+            let class_side = [mixin_row_with_class_side(0, &[], 1), row(5)];
             assert_eq!(
                 decoded(&class_side),
                 expected,
@@ -15355,7 +15355,7 @@ fn a_factory_whose_argument_count_is_not_its_selectors_is_refused() {
             );
         }
     }
-    let error = decoded(&[with_factory(plain(), 1, 0)]).expect("a refusal");
+    let error = decoded(&[with_factory(plain(0), 1, 0)]).expect("a refusal");
     assert_eq!(
         error.to_string(),
         "factory `make:` of a mixin-table row takes 0 argument(s), but its selector takes 1"
@@ -23452,3 +23452,380 @@ fn a_started_write_refuses_a_hashed_shipped_class_of_another_module() {
 }
 
 mod support;
+
+// ---------------------------------------------------------------------------
+// The names a mixin row brings, and the heap's own check of a mixin's entries.
+// ---------------------------------------------------------------------------
+
+/// The decoder's answer over a mixin table of `rows`, or its refusal's text:
+/// the rows read and built. The code table holds a method body of each count
+/// from 0 to 3, its id the count.
+fn rows_decoded(names: &[&str], rows: &[Vec<u8>]) -> Result<mixins::Decoded, String> {
+    let mut writer = encode::Writer::new();
+    writer.write_u32(rows.len() as u32);
+    for row in rows {
+        writer.write_raw(row);
+    }
+    writer.write_u32(0); // no obsolete tree
+    let bytes = writer.into_bytes();
+    let codes: Vec<Rc<CompiledCode>> = (0..4)
+        .map(|argument_count| body_taking(CodeKind::Method, argument_count))
+        .collect();
+    mixins::decode(&mut decode::Reader::new(&bytes), &table_with(names), &codes)
+        .map_err(|error| error.to_string())
+}
+
+/// A lazy slot's record, mutable or not.
+fn lazy_record(name: u32, mutable: bool) -> (u32, u8, u8) {
+    (
+        name,
+        mixins::slot_kind_tag(mutable, true),
+        mixins::access_tag(AccessModifier::Protected),
+    )
+}
+
+/// A body of `kind` that takes `argument_count` arguments.
+fn body_taking(kind: CodeKind, argument_count: u16) -> Rc<CompiledCode> {
+    let mut body = every_instruction_once();
+    body.kind = kind;
+    body.argument_count = argument_count;
+    Rc::new(body)
+}
+
+/// A row of `slots` and `methods`, each method of the arity its selector has
+/// and with the body of `rows_decoded`'s table that takes as many.
+fn row_of_members(
+    names: &[&str],
+    name: u32,
+    slots: &[(u32, u8, u8)],
+    methods: &[u32],
+    nested: &[u32],
+) -> Vec<u8> {
+    let methods: Vec<MethodShape> = methods
+        .iter()
+        .map(|&selector| MethodShape {
+            selector,
+            access: AccessModifier::Protected,
+            argument_count: selector_arity(names[selector as usize]),
+            code: u32::from(selector_arity(names[selector as usize])),
+        })
+        .collect();
+    let mut writer = encode::Writer::new();
+    write_mixin_row_with_method_shapes(&mut writer, name, slots, &methods, nested);
+    writer.into_bytes()
+}
+
+/// A slot's name is its getter's selector, which takes no argument, and the
+/// stem of its setter's: a slot of any kind, on an instance side and on a
+/// class side, whose name takes arguments is refused by its name.
+// spec: image.verify.mixin-rows
+#[test]
+fn a_slot_whose_name_takes_arguments_is_refused() {
+    const NAMES: [&str; 8] = [
+        "X",
+        "class side",
+        "slot",
+        "slot:",
+        "+",
+        "++t",
+        "at:put:",
+        ":",
+    ];
+    for (slot, slot_name) in (0u32..).zip(NAMES).skip(2) {
+        let arity = selector_arity(slot_name);
+        let eager = |mutable| slot_record(slot, mutable, AccessModifier::Protected);
+        let lazy = |mutable| lazy_record(slot, mutable);
+        for (kind, record, getter) in [
+            ("immutable", eager(false), None),
+            ("mutable", eager(true), None),
+            ("lazy", lazy(false), Some(slot)),
+            ("lazy mutable", lazy(true), Some(slot)),
+        ] {
+            let getter: Vec<u32> = getter.into_iter().collect();
+            let row = |name| row_of_members(&NAMES, name, &[record], &getter, &[]);
+            let expected = (arity != 0).then(|| {
+                format!(
+                    "a slot of a mixin-table row is named `{slot_name}`, which takes {arity} \
+                     argument(s), and its getter takes none"
+                )
+            });
+            let what = format!("{kind} {slot_name}");
+            assert_eq!(rows_decoded(&NAMES, &[row(0)]).err(), expected, "{what}");
+            let class_side = [mixin_row_with_class_side(0, &[], 1), row(1)];
+            assert_eq!(
+                rows_decoded(&NAMES, &class_side).err(),
+                expected,
+                "a class side's {what}"
+            );
+        }
+    }
+}
+
+/// A declaration's name is the selector of the accessor its enclosing
+/// declaration gives it, which takes no argument, so a row named otherwise is
+/// refused, a root's and a nested declaration's alike.
+// spec: image.verify.mixin-rows
+#[test]
+fn a_declaration_whose_name_takes_arguments_is_refused() {
+    const NAMES: [&str; 5] = ["X", "Inner", "inner:", "+", "at:put:"];
+    for (row_name, name) in (0u32..).zip(NAMES).skip(1) {
+        let arity = selector_arity(name);
+        let expected = (arity != 0).then(|| {
+            format!(
+                "a mixin-table row is named `{name}`, which takes {arity} argument(s), and a \
+                 declaration's accessor takes none"
+            )
+        });
+        let named = row_of_members(&NAMES, row_name, &[], &[], &[]);
+        let outer = row_of_members(&NAMES, 0, &[], &[], &[1]);
+        let root = rows_decoded(&NAMES, std::slice::from_ref(&named));
+        assert_eq!(root.err(), expected);
+        assert_eq!(rows_decoded(&NAMES, &[outer, named]).err(), expected);
+    }
+}
+
+/// A class side is known by its name, `class side`, which no declaration can
+/// spell: a class side's row of another name, and another row of that one, are
+/// refused.
+// spec: image.verify.mixin-rows
+#[test]
+fn a_row_named_as_the_side_it_is_not_is_refused() {
+    const NAMES: [&str; 3] = ["X", "class side", "Inner"];
+    let plain = |name| row_of_members(&NAMES, name, &[], &[], &[]);
+    let side = |name| [mixin_row_with_class_side(0, &[], 1), plain(name)];
+    let nested = |name| [row_of_members(&NAMES, 0, &[], &[], &[1]), plain(name)];
+    assert!(rows_decoded(&NAMES, &side(1)).is_ok());
+    assert!(rows_decoded(&NAMES, &nested(2)).is_ok());
+    assert_eq!(
+        rows_decoded(&NAMES, &side(2)).err().as_deref(),
+        Some("mixin-table row 1 is a class side, but is named `Inner`")
+    );
+    for rows in [&nested(1)[..], &[plain(1)]] {
+        let row = rows.len() - 1;
+        assert_eq!(
+            rows_decoded(&NAMES, rows).err(),
+            Some(format!(
+                "mixin-table row {row} is named `class side`, but is no class side"
+            ))
+        );
+    }
+}
+
+/// Whether a heap refuses to name `mixin`, by a panic.
+fn heap_refuses(interpreter: &mut Interpreter, mixin: &Rc<Mixin>) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interpreter.enter(|mutator| {
+            mutator.apply_mixin(mixin, None);
+        });
+    }))
+    .is_err()
+}
+
+/// The decoder refuses, with an error, every mixin a heap refuses with a
+/// panic: each kind of entry an image's row can bring, under selectors of each
+/// arity and with counts that are and are not theirs, and each kind a host can
+/// build, handed to the load path's last check.
+// spec: image.untrusted
+// spec: image.verify.mixin-rows
+#[test]
+fn the_decoder_refuses_every_mixin_a_heap_refuses() {
+    use ns_runtime::builtins::primitive::{ObjectPrimitive, Primitive, mirror_primitive_named};
+    use ns_runtime::mixin::{AccessorKind, MethodEntry, PrimitiveMethod, SlotAccessor};
+
+    const NAMES: [&str; 6] = ["X", "class side", "one", "one:", "+", "at:put:"];
+    let mut interpreter = Interpreter::bootstrap();
+
+    // What a row can say.
+    let mut rows = Vec::new();
+    for selector in 2..NAMES.len() as u32 {
+        for mutable in [false, true] {
+            let eager = slot_record(selector, mutable, AccessModifier::Protected);
+            let lazy = lazy_record(selector, mutable);
+            rows.push(row_of_members(&NAMES, 0, &[eager], &[], &[]));
+            rows.push(row_of_members(&NAMES, 0, &[lazy], &[selector], &[]));
+        }
+        for argument_count in 0..4 {
+            for code in 0..4 {
+                let mut writer = encode::Writer::new();
+                let method = MethodShape {
+                    selector,
+                    access: AccessModifier::Protected,
+                    argument_count,
+                    code,
+                };
+                write_mixin_row_with_method_shapes(&mut writer, 0, &[], &[method], &[]);
+                rows.push(writer.into_bytes());
+            }
+        }
+    }
+    let mut accepted = 0;
+    for row in &rows {
+        let Ok(decoded) = rows_decoded(&NAMES, std::slice::from_ref(row)) else {
+            continue;
+        };
+        // The rows name no initializer, which the check asks for after the
+        // entries.
+        let checked = decode::verify_mixins(&decoded);
+        let entries_hold = checked == Err(decode::DecodeError::MissingFullInitializer);
+        let heap = heap_refuses(&mut interpreter, &decoded.mixins[0]);
+        assert_eq!(entries_hold, !heap, "{:?}: {checked:?}", decoded.mixins[0]);
+        accepted += usize::from(entries_hold);
+    }
+    // A method under each of the four selectors and each kind of slot `one`.
+    assert_eq!(accepted, 4 + 4);
+
+    // What only a host can build.
+    let accessor = |kind| {
+        MethodEntry::SlotAccessor(SlotAccessor {
+            selector: Symbol::intern("one"),
+            access: AccessModifier::Public,
+            own_index: 0,
+            kind,
+        })
+    };
+    let primitive = |primitive| {
+        MethodEntry::Primitive(PrimitiveMethod {
+            primitive,
+            access: AccessModifier::Public,
+        })
+    };
+    let factory = |argument_count| {
+        ns_runtime::mixin::factory_entry(Some(ns_runtime::mixin::Factory {
+            selector: Symbol::intern("one"),
+            argument_count,
+        }))
+        .1
+    };
+    let row = mirror_primitive_named("object:identicalTo:ifFail:").expect("a row");
+    let entries = [
+        accessor(AccessorKind::Getter),
+        accessor(AccessorKind::Setter),
+        factory(0),
+        factory(1),
+        factory(2),
+        primitive(Primitive::Mirror(row)),
+        primitive(Primitive::Object(ObjectPrimitive::Identical)),
+    ];
+    let mut refused = 0;
+    for entry in entries {
+        for selector in ["one", "one:", "+", "at:put:", "a:b:c:"] {
+            let mixin = Rc::new(Mixin {
+                methods: std::iter::once((Symbol::intern(selector), entry.clone())).collect(),
+                // What the check asks of every row besides.
+                initializer_code: Some(body_taking(CodeKind::Initializer, 0)),
+                has_body: true,
+                ..Mixin::empty(Symbol::intern("X"))
+            });
+            let mut decoded = mixins::Decoded::empty();
+            decoded.mixins.push(Rc::clone(&mixin));
+            let heap = heap_refuses(&mut interpreter, &mixin);
+            let checked = decode::verify_mixins(&decoded);
+            assert_eq!(
+                checked.is_err(),
+                heap,
+                "{entry:?} under {selector}: {checked:?}"
+            );
+            refused += usize::from(heap);
+        }
+    }
+    assert!(refused > 20, "a heap refuses most of them, {refused}");
+}
+
+/// Every name of an image's symbol table, overwritten by others of its length
+/// that take arguments, one at a time: the load answers an error or an image
+/// that runs, never a panic, and refuses each name that stands for a member
+/// whose accessor takes none.
+// spec: image.untrusted
+// spec: image.verify.mixin-rows
+#[test]
+fn no_overwritten_name_of_an_image_panics() {
+    let (mut interpreter, class) = load(indoc! {"
+        class App = Object new (
+          | kept = 1. public changed ::= 2. |
+        ) (
+          lazy public late = 3 + 0.
+          class Above making: number = Object new () ()
+          class Mixed = Object new (| mixed = 4. |) ()
+          class Nested = Above making: 1 <: Mixed new (| inner ::= 5. |) ()
+          class TenLetters = Object new () ()
+          public main: platform args: arguments = (
+            ^changed + Nested new hash
+          )
+        ) : (
+          public helper = ( ^6 )
+        )
+    "});
+    let application = expect_ok(interpreter.instantiate(&class, &[]), "App new");
+    let identity = ModuleIdentity::undeclared("App.ns", "App");
+    let bytes = interpreter
+        .enter(|mutator| {
+            let modules = [image::ModuleSource {
+                class: class_reference(mutator, &class),
+                identity: &identity,
+                with_source: false,
+            }];
+            image::package(mutator, &modules, mutator.fetch(&application))
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    let start = image::inspect::inspect(&bytes)
+        .expect("inspect")
+        .sections
+        .iter()
+        .find(|section| section.name == "symbols")
+        .expect("a symbols section")
+        .start;
+    let u32_at = |offset: usize| {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes")) as usize
+    };
+    let accessed = [
+        "kept",
+        "changed",
+        "late",
+        "Above",
+        "Mixed",
+        "mixed",
+        "Nested",
+        "inner",
+        "TenLetters",
+    ];
+    let mut met = 0;
+    let mut offset = start + 4;
+    for _ in 0..u32_at(start) {
+        let text = offset + 4..offset + 4 + u32_at(offset);
+        offset = text.end;
+        let length = text.len();
+        let name = String::from_utf8(bytes[text.clone()].to_vec()).expect("a name");
+        if length < 2 {
+            continue;
+        }
+        let keyword = format!("{}:", &name[..length - 1]);
+        let binary = "+".repeat(length);
+        let class_side = "class side".get(..length).unwrap_or("class side");
+        let replaced = [keyword.as_str(), &binary, class_side];
+        for (index, other) in replaced.into_iter().enumerate() {
+            if other.len() != length {
+                continue;
+            }
+            let mut crafted = bytes.clone();
+            crafted[text.clone()].copy_from_slice(other.as_bytes());
+            let ran = std::panic::catch_unwind(|| {
+                let mut loaded = image::load(&crafted).ok()?;
+                let root = loaded.roots[0].clone();
+                let platform = loaded.interpreter.platform();
+                let arguments = loaded.interpreter.enter(|mutator| {
+                    let array = mutator.new_array(Vec::new());
+                    mutator.stash(Value::object(array))
+                });
+                let main = Symbol::MAIN_ARGUMENTS;
+                let _ = loaded.interpreter.send(&root, main, &[platform, arguments]);
+                Some(())
+            });
+            let ran = ran.unwrap_or_else(|_| panic!("`{name}` as `{other}` panics"));
+            if index < 2 && accessed.contains(&name.as_str()) {
+                assert!(ran.is_none(), "`{name}` as `{other}` loads");
+                met += 1;
+            }
+        }
+    }
+    assert_eq!(met, 2 * accessed.len(), "every accessed name was met");
+}

@@ -17273,11 +17273,11 @@ budget.
   is looked up: the frame lies on the slots and the cell is that of a send. Nor
   are the arguments counted, as a compiled callee's entry counts none
   (`r[vm.activation.push-checks-arity]`). Machine code placed what the selector
-  counts, and a method and a factory take that many: the decoder holds an
-  image's to it, and the heap every entry of a mixin a host built by hand
-  (`Mixin::assert_entries_take_their_selectors`). The push alone asks for
-  room, refused with nothing written. Every other callee --
-  a block, a method with a fast path, a handler -- goes by a step
+  counts, and a method and a factory take that many: one rule over a mixin's
+  entries (`Mixin::entry_defect`) is asked by the decoder, which answers an
+  error, and by the heap of every mixin it first names, which panics. The push
+  alone asks for room, refused with nothing written. Every other callee -- a
+  block, a method with a fast path, a handler -- goes by a step
   (`found_by_cell`), for which the call's selector and arguments are read.
 - **The callee's frame is written complete at its push**, its continuation
   `IntoStanding` included, which has no row in the continuation table, and the

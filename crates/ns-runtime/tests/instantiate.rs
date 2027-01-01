@@ -425,7 +425,7 @@ fn a_hand_built_class_runs_its_factory() {
 /// its body, compiled by the host's own instantiations, would be entered by
 /// the program's sends on the wrong arguments.
 #[should_panic(
-    expected = "`make:` of the mixin class side takes 0 argument(s), but its selector takes 1"
+    expected = "the mixin class side: entry `make:` takes 0 argument(s), but its selector takes 1"
 )]
 // spec: vm.activation.push-checks-arity
 #[test]
@@ -551,14 +551,14 @@ fn every_kind_of_entry_takes_what_its_selector_does() {
         assert_eq!(
             refusal_of_an_entry(&mut interpreter, selector, entry),
             Some(format!(
-                "`{selector}` of the mixin Made takes {count} argument(s), but its selector takes {arity}"
+                "the mixin Made: entry `{selector}` takes {count} argument(s), but its selector takes {arity}"
             ))
         );
     }
     let no_row = primitive(Primitive::Object(ObjectPrimitive::Identical));
     let refusal = refusal_of_an_entry(&mut interpreter, "+", no_row);
     assert!(
-        refusal.is_some_and(|text| text.contains("names a row of the VM mirror")),
+        refusal.is_some_and(|text| text.contains("names no row of the VM mirror")),
         "a primitive that is no row of the mirror"
     );
 }
@@ -641,7 +641,7 @@ fn a_hand_built_class_runs_its_method() {
 /// first names its mixin: its body, compiled by the host's sends of its own
 /// selector, would be entered by the program's on the wrong arguments.
 #[should_panic(
-    expected = "`reply:` of the mixin Made takes 0 argument(s), but its selector takes 1"
+    expected = "the mixin Made: entry `reply:` takes 0 argument(s), but its selector takes 1"
 )]
 // spec: vm.activation.push-checks-arity
 #[test]
