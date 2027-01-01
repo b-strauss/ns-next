@@ -431,7 +431,9 @@ impl Callee<'_> {
     /// count says first whether missing machine code is what refused the call: a
     /// call of a wrong count is refused whatever the callee has, and its exit
     /// counts against the caller, as one for an uncompiled callee does not
-    /// (`JitState::refused_for_an_uncompiled_callee`).
+    /// (`JitState::refused_for_an_uncompiled_callee`). A wrong list handed to
+    /// `valueWithArguments:` comes here too and counts against none, since that
+    /// row has no machine code itself (`inline_cache::calls_a_row_at`).
     #[inline(always)]
     fn pushed_by<'step, 'gc>(
         mutator: &Mutator<'gc>,
