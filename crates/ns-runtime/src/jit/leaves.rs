@@ -1501,8 +1501,8 @@ fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 }
 
 /// The exit stub's question whether the frames stand: below the unwind a row
-/// they called ended in (`operations::leaves_for_the_unwind`), below a callee without
-/// machine code that they called, pushed here for the interpreter
+/// they called ended in (`operations::leaves_for_the_unwind`), below a callee
+/// without machine code that they called, pushed here for the interpreter
 /// (`interpreted_calls::call`), or through the safepoint the exit asks for
 /// (`standing::stands`).
 fn stands(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {

@@ -282,14 +282,14 @@ fn is_the_interpreters(
 
 #[cfg(test)]
 thread_local! {
-    /// What an interpreter made on this thread begins `JitState::searches_stand`
-    /// as.
+    /// What an interpreter made on this thread begins
+    /// `JitState::searches_stand` as.
     pub(super) static SEARCHES_STAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `run` twice: with the searches its hook comes before
-/// (`JitState::before_search`) run by the interpreter, above the compiled frames,
-/// and as they run without a hook, called by the topmost of those.
+/// (`JitState::before_search`) run by the interpreter, above the compiled
+/// frames, and as they run without a hook, called by the topmost of those.
 #[cfg(all(test, debug_assertions))]
 pub(super) fn searching_each_way(run: impl Fn()) {
     for stands in [false, true] {

@@ -135,7 +135,8 @@ crate::for_each_lowering! {
     fn a_marked_frame_a_copy_has_no_way_for_gets_one(lowering) {
         searching_each_way(|| {
             let expected = 3 + 5 + (0..3000).sum::<i64>();
-            for (limit, warm) in [(SPLIT_LIMIT, true), (SPLIT_LIMIT, false), (0, true), (0, false)] {
+            let each_way = |limit| [true, false].map(|warm| (limit, warm));
+            for (limit, warm) in [SPLIT_LIMIT, 0].into_iter().flat_map(each_way) {
                 let _limit = SplitUpTo::new(limit);
                 let mut subject = looping(NOTHING_MADE, lowering);
                 let _debugger = attach_unattended(&mut subject.interpreter);
@@ -150,8 +151,8 @@ crate::for_each_lowering! {
                     .enter(|mutator| mutator.jit.before_search = Some(make_a_block));
                 let mut marked = 0;
                 for _ in 0..3 {
-                    // The block is made over each of these frames, and the third
-                    // finds the copy the first led to.
+                    // The block is made over each of these frames, and the
+                    // third finds the copy the first led to.
                     let code = body(&mut subject, "summing:");
                     MADE_OVER.set(Some(code));
                     assert_eq!(subject.send("run:", 3).answer, expected);

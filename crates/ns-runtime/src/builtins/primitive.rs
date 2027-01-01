@@ -1065,9 +1065,9 @@ impl MachineCall {
     }
 
     /// Whether a `SendMirror` of the row is a call whose callee would lie on
-    /// its argument slots (`MachineCall::Standing`, `Unwinding`): the return address lies
-    /// where that callee's header would begin, so that a body keeps nothing
-    /// there across it (`leftovers::taint_start`).
+    /// its argument slots (`MachineCall::Standing`, `Unwinding`): the return
+    /// address lies where that callee's header would begin, so that a body
+    /// keeps nothing there across it (`leftovers::taint_start`).
     pub(crate) fn lies_on_the_slots(self) -> bool {
         matches!(self, MachineCall::Standing | MachineCall::Unwinding)
     }

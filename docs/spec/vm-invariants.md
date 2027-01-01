@@ -1996,14 +1996,14 @@ Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers)
 
 r[vm.compiler.register-effects-declared]
-Every instruction's register effects -- what it reads, what it writes,
-where it jumps, whether it falls through, its successors, a send's
-argument slots and the message it delivers -- are declared in exhaustive
-matches that the leftover analysis, both lowerings' checks and the
-decoder share; at entry every scratch register is tainted, a send taints
-its slot end and above, but a mirror send whose row lays nothing there, and
-writes none of its slots for certain, an initializer's invocation taints its slots too, and a
-join is tainted where either path is.
+Every instruction's register effects -- what it reads, what it writes, where it
+jumps, whether it falls through, its successors, a send's argument slots and the
+message it delivers -- are declared in exhaustive matches that the leftover
+analysis, both lowerings' checks and the decoder share; at entry every scratch
+register is tainted, a send taints its slot end and above, but a mirror send
+whose row lays nothing there, and writes none of its slots for certain, an
+initializer's invocation taints its slots too, and a join is tainted where
+either path is.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -2613,20 +2613,21 @@ the unwinder, the leaves that read activations, a deoptimization, an interpreted
 callee, a debugger's stop, an image writer -- runs only after machine code has
 exited to the run loop, or, a leaf that reads activations, while the code that
 called it waits at that call and every frame of the stretch stands
-([`vm.machine.leaf-contract`](#r-vm.machine.leaf-contract)). From that exit on the topmost physical frame reads as
-interpreted frames word for word, but where it called a callee without machine
-code, and so stands with the others
+([`vm.machine.leaf-contract`](#r-vm.machine.leaf-contract)). From that exit on
+the topmost physical frame reads as interpreted frames word for word, but where
+it called a callee without machine code, and so stands with the others
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)), one for
 each scope it stands for, its program counter written by the exit; the frames
 that called it stand below the interpreter
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), and an observer
 reads one of them where it stands, its scopes and their registers from where the
 description of its code says. No word of a frame of optimized code is changed
-for it, and of one of baseline code only its header is completed. Where a scope's
-receiver, the block it runs or a register is no object yet -- a `Float64` held
-raw or a block that was not made -- an observer that needs one has the frame set
-apart ([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), as
-one that stores an object in it does. What was read holds only until the next
+for it, and of one of baseline code only its header is completed. Where a
+scope's receiver, the block it runs or a register is no object yet -- a
+`Float64` held raw or a block that was not made -- an observer that needs one
+has the frame set apart
+([`vm.activation.registers-apart`](#r-vm.activation.registers-apart)), as one
+that stores an object in it does. What was read holds only until the next
 collection, move of the objects, compaction or change of a word a frame returns
 by, before each of which it is forgotten. An observer that needs a frame in the
 interpreter's layout has it written so, stopped at its call: a switch into
@@ -3426,10 +3427,10 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.method.return`](language/semantics.md#r-semantics.method.return)
 
 r[vm.machine.leaf-contract]
-An instruction is lowered as a leaf only if its step runs no Newspeak
-code, cannot collect, reads no other activation's frame -- but for an outer
-local, below -- and pushes nothing: the one leaf that pushes belongs to no
-instruction, but to the exit stub, for a callee without machine code
+An instruction is lowered as a leaf only if its step runs no Newspeak code,
+cannot collect, reads no other activation's frame -- but for an outer local,
+below -- and pushes nothing: the one leaf that pushes belongs to no instruction,
+but to the exit stub, for a callee without machine code
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)); a leaf
 that allocates places as the interpreter's cold path does, its scavenge left to
 the next poll's exit, only the miss, initializer, forcing and twin leaves
@@ -3452,10 +3453,10 @@ one it gives an object or writes a register of leaves its code at its callee's
 return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
 search for a handler answered it may answer again while the activation the
 search began at runs, until a register of a waiting activation is written from
-outside, machine code is left or objects move. Where the row ends in an unwind it
-has changed nothing and says where that ends, the stretch is left as at a call
-of a callee without machine code, and the run loop carries the unwind on: the
-send is not run again. The one leaf that takes a frame is the divorce of a
+outside, machine code is left or objects move. Where the row ends in an unwind
+it has changed nothing and says where that ends, the stretch is left as at a
+call of a callee without machine code, and the run loop carries the unwind on:
+the send is not run again. The one leaf that takes a frame is the divorce of a
 reified frame that retains its registers, at its return: it keeps them for the
 frame object. No other leaf has a handle of the running frame, so that none can
 reify one. The outer-local leaf alone reaches a register of another activation,
@@ -3831,10 +3832,10 @@ bulk forward rewrites the same words.
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
 callee without machine code leaves all of them, as does a mirror send whose row
-ends in an unwind, above which there is no frame then. The continuation of the frame
-above -- the rebuilt one, or the callee's -- says so, and its return enters the
-frame that called it again, in the code its call returns to, with the value
-where the callee's own return would have left it. That frame is made the
+ends in an unwind, above which there is no frame then. The continuation of the
+frame above -- the rebuilt one, or the callee's -- says so, and its return
+enters the frame that called it again, in the code its call returns to, with the
+value where the callee's own return would have left it. That frame is made the
 interpreter's instead, whose send takes the value, where a stack has no room for
 the entry and where a collection, a scavenge, a compaction of the code zone or a
 debugger's stop, pause or held step waits, or anything of a debugger's while an
@@ -3847,8 +3848,8 @@ have, every object of its scopes divorced
 ([`vm.activation.divorce-on-pop`](#r-vm.activation.divorce-on-pop)), unless it
 is the unwind's target, marks an `ensure:` or an `ifCurtailed:`, is the one the
 run loop pushed, or has registers to keep that its words do not hold or its code
-does not know are kept. A frame of one is made the interpreter's only as
-the topmost of its stretch. It counts in the depth as before, its inlined scopes
+does not know are kept. A frame of one is made the interpreter's only as the
+topmost of its stretch. It counts in the depth as before, its inlined scopes
 too, and what an exit costs does not grow with the frames it leaves standing.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),

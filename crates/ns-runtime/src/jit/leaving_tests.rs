@@ -1186,7 +1186,8 @@ crate::for_each_lowering! {
                         mutator.stash(mirror)
                     });
                     let instance = &subject.instance;
-                    let handed = subject.interpreter.send(instance, Symbol::intern("take:"), &[mirror]);
+                    let take = Symbol::intern("take:");
+                    let handed = subject.interpreter.send(instance, take, &[mirror]);
                     expect_ok(handed, "take:");
                     body(&mut subject, "change").jit.refuse();
                     let plain = subject.send("run:", 0).answer;
@@ -1208,10 +1209,12 @@ crate::for_each_lowering! {
                 assert!(how <= 2 || SET_APART.get() >= 4, "{how}: {}", SET_APART.get());
                 // `inner:on:` returns to its caller in the same frame, those of
                 // `down:` to theirs; all but the one on top are entered again.
-                assert!(after.inlined_frames_materialized >= before.inlined_frames_materialized + 2);
+                let inlined = before.inlined_frames_materialized;
+                assert!(after.inlined_frames_materialized >= inlined + 2);
                 // One where the change asked for a collection, which the next
-                // return serves with every frame the interpreter's on top; and each
-                // of those set apart above the handler, which a resumption ends.
+                // return serves with every frame the interpreter's on top; and
+                // each of those set apart above the handler, which a resumption
+                // ends.
                 let peeled = after.frames_peeled - before.frames_peeled;
                 assert!(peeled <= 1 || how > 2, "{how}: {after:?}");
                 assert!(after.frames_read - before.frames_read >= 5, "{how}: {after:?}");
@@ -1522,7 +1525,11 @@ crate::for_each_lowering! {
             assert_eq!(ran.answer, 1_708);
             assert!(no_frame_leaves(&mut subject));
             let seen = SENDERS.take();
-            assert_eq!(seen.len(), 4, "each signal finds its handler and then the handlers up to it");
+            assert_eq!(
+                seen.len(),
+                4,
+                "each signal finds its handler and then the handlers up to it"
+            );
             subject.interpreter.enter(|mutator| {
                 let pairs = (seen.windows(2)).flat_map(|pair| pair[0].0.iter().zip(&pair[1].0));
                 for ((selector, first), (again, second)) in pairs {
@@ -2266,12 +2273,14 @@ crate::for_each_lowering! {
         searching_each_way(|| {
             let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
             interpreted.interpreter.set_jit_enabled(false);
-            let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+            let answers = (0..7).map(|how| interpreted.send("run:", how).answer);
+            let expected: Vec<i64> = answers.collect();
             let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
             subject.warm("run:", 0, expected[0]);
             subject.warm("run:", 1, expected[1]);
             READ_SCOPES.set(0);
-            subject.interpreter.enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(hold_what_is_read));
             (subject.interpreter)
                 .enter(|mutator| mutator.jit.rebuild_at_return = Some(rebuild_what_is_read));
             for how in 0..7 {
@@ -2330,7 +2339,8 @@ crate::for_each_lowering! {
         searching_each_way(|| {
             let mut interpreted = Subject::new(EVERY_WAY_PAST, lowering, false);
             interpreted.interpreter.set_jit_enabled(false);
-            let expected: Vec<i64> = (0..7).map(|how| interpreted.send("run:", how).answer).collect();
+            let answers = (0..7).map(|how| interpreted.send("run:", how).answer);
+            let expected: Vec<i64> = answers.collect();
             let modes = [
                 None,
                 Some(StressMode::CollectNursery),
@@ -2339,8 +2349,10 @@ crate::for_each_lowering! {
                 Some(StressMode::LeaveCallers),
                 Some(StressMode::CompactCode),
             ];
-            let rebuilds: [Option<crate::jit::held::RebuildAtReturn>; 2] = [None, Some(rebuild_what_is_read)];
-            for (mode, rebuild) in modes.into_iter().flat_map(|mode| rebuilds.map(|each| (mode, each))) {
+            let rebuilds: [Option<crate::jit::held::RebuildAtReturn>; 2] =
+                [None, Some(rebuild_what_is_read)];
+            let each_way = |mode| rebuilds.map(|rebuild| (mode, rebuild));
+            for (mode, rebuild) in modes.into_iter().flat_map(each_way) {
                 let mut subject = Subject::new(EVERY_WAY_PAST, lowering, true);
                 subject.warm("run:", 0, expected[0]);
                 subject.warm("run:", 1, expected[1]);
@@ -2452,7 +2464,8 @@ crate::for_each_lowering! {
             subject.warm("run:", 0, 0);
             subject.warm("run:", 1, 11);
             SET_APART.set(0);
-            (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
+            (subject.interpreter)
+                .enter(|mutator| mutator.jit.before_search = Some(set_every_frame_apart));
             for (value, answer) in [(0, 0), (1, 11), (0, 0)] {
                 assert_eq!(subject.send("run:", value).answer, answer, "{value}");
             }
@@ -2508,7 +2521,8 @@ crate::for_each_lowering! {
     fn a_variable_written_from_above_lets_go_of_what_it_held(lowering) {
         searching_each_way(|| {
             let mut subject = Subject::new(WRITTEN_FROM_ABOVE, lowering, true);
-            // The frame is looked for on the stack, which a suspension takes apart.
+            // The frame is looked for on the stack, which a suspension takes
+            // apart.
             subject.interpreter.set_stress(StressMode::SuspendFrames, false);
             subject.warm("run:", 3, 3_333);
             let before = subject.interpreter.jit_statistics().frames_set_apart;
@@ -2707,7 +2721,8 @@ crate::for_each_lowering! {
     // spec: vm.machine.written-frame-goes-on-interpreted
     fn a_block_a_debugger_made_shares_a_standing_frame_s_variables(lowering) {
         searching_each_way(|| {
-            // What the frames go on with, and what the blocks answer afterwards.
+            // What the frames go on with, and what the blocks answer
+            // afterwards.
             let expected = ((343 * 1000 + 454) * 10 + 3) * 1_000_000 + 353 * 1_000 + 464;
             for (jit, optimizes, is_inlined) in [
                 (false, false, true),
@@ -2722,8 +2737,8 @@ crate::for_each_lowering! {
                     let source = EVALUATED_BELOW
                         .replace("block value: 1.", &format!("{more}block value: 1."));
                     let mut subject = Subject::new(&source, lowering, optimizes);
-                    // The frames are looked for on the stack, which a suspension
-                    // takes apart.
+                    // The frames are looked for on the stack, which a
+                    // suspension takes apart.
                     subject.interpreter.set_stress(StressMode::SuspendFrames, false);
                     // Under one, every variable is kept.
                     let _debugger = attach_unattended(&mut subject.interpreter);

@@ -335,9 +335,9 @@ pub(super) fn hold_below_a_call(
 }
 
 /// Holds the frames that stand below a call machine code made of a leaf, while
-/// the leaf reads them (`jit::operations`): `callee` is where that call's callee
-/// would lie. The stretch is the one that runs, and goes on once the leaf has
-/// answered (`goes_on`). So the stack reads as reaching past the call
+/// the leaf reads them (`jit::operations`): `callee` is where that call's
+/// callee would lie. The stretch is the one that runs, and goes on once the
+/// leaf has answered (`goes_on`). So the stack reads as reaching past the call
 /// meanwhile, and to `window_end`, where the registers of the frame that made
 /// it end, as it does past an interpreted callee's frame.
 pub(super) fn hold_while_asked(
@@ -703,9 +703,9 @@ pub(super) fn scopes_at_a_return<'gc>(
     std::iter::successors(Some(innermost), |scope| scope.below(heap)).collect()
 }
 
-/// The innermost scope of the run, for a test's hook that looks at the stack: the
-/// interpreter's own, or that of the frame that waits for the row the hook is
-/// run in, which machine code called (`hold_while_asked`), read.
+/// The innermost scope of the run, for a test's hook that looks at the stack:
+/// the interpreter's own, or that of the frame that waits for the row the hook
+/// is run in, which machine code called (`hold_while_asked`), read.
 #[cfg(all(test, debug_assertions))]
 pub(super) fn innermost_running<'gc>(mutator: &mut Mutator<'gc>) -> ScopeCursor<'gc> {
     let innermost = mutator.heap.innermost_frame().expect("a frame runs");

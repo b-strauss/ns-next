@@ -97,8 +97,9 @@ impl Subject {
         })
     }
 
-    /// `new` of a module whose sends to its `vmMirror`, which it is instantiated
-    /// with, go to the mirror as the kernel's do: no program's module has any.
+    /// `new` of a module whose sends to its `vmMirror`, which it is
+    /// instantiated with, go to the mirror as the kernel's do: no program's
+    /// module has any.
     pub(super) fn on_the_mirror(source: &str, lowering: Lowering, optimizes: bool) -> Subject {
         let module = ns_syntax::parse(source).expect("parse");
         let origin = crate::SourceOrigin::File("test.ns".into());

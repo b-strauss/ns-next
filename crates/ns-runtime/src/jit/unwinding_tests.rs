@@ -535,7 +535,8 @@ crate::for_each_lowering! {
         searching_each_way(|| {
             let mut interpreted = Subject::new(KEPT_BY_BLOCKS, lowering, false);
             interpreted.interpreter.set_jit_enabled(false);
-            let expected: Vec<i64> = (0..6).map(|how| interpreted.send("run:", how).answer).collect();
+            let answers = (0..6).map(|how| interpreted.send("run:", how).answer);
+            let expected: Vec<i64> = answers.collect();
             let modes = [
                 None,
                 Some(StressMode::CollectNursery),
@@ -776,7 +777,8 @@ crate::for_each_lowering! {
                                 let frame = reified(mutator, scope);
                                 let object = mutator.new_activation_object(frame);
                                 let object = mutator.stash(crate::Value::object(object));
-                                SHOWN.with_borrow_mut(|all| all.push((String::new(), true, object)));
+                                let shown = (String::new(), true, object);
+                                SHOWN.with_borrow_mut(|all| all.push(shown));
                             }
                         });
                     });

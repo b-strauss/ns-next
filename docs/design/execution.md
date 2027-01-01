@@ -17308,13 +17308,13 @@ budget.
   binary search
   (`machine_code_and_interpreter_alternate_to_the_depth_limit`,
   `what_goes_through_the_stretches_takes_a_step_a_frame`).
-- **Full exits stay**, the interpreter running the send from its start: a call at
-  the depth limit or without room on the stack, whose errors the interpreter
+- **Full exits stay**, the interpreter running the send from its start: a call
+  at the depth limit or without room on the stack, whose errors the interpreter
   raises, and a message not understood so near them that its handler needs their
   reserve; a send that has no call site, every one of the reference lowering
   among them; a send that pushes no activation, or not one alone -- a mirror row
-  that machine code does not call, a slot that handles a message not understood, one nothing
-  handles, a wrong count of arguments, a nested class's creation
+  that machine code does not call, a slot that handles a message not understood,
+  one nothing handles, a wrong count of arguments, a nested class's creation
   (`interpreted_calls::call`).
 
 `NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
@@ -17587,17 +17587,17 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   or none, where the row did not run. The stub refuses the call then, and the
   interpreter runs the send. A row declines before it changes anything, and so
   none is run again after an effect.
-- **A row that ends in an unwind** (`MachineCall::Unwinding`): a handler ends
-  by `activation:returnValue:`, for `return:` and `resume:` alike. It is called
-  the same way, and has nothing done yet when it says where the unwind ends. The
+- **A row that ends in an unwind** (`MachineCall::Unwinding`): a handler ends by
+  `activation:returnValue:`, for `return:` and `resume:` alike. It is called the
+  same way, and has nothing done yet when it says where the unwind ends. The
   stretch stays held, the exit stub writes no frame
   (`operations::leaves_for_the_unwind`, `ExitKind::Unwinds`), and the run loop
   carries the unwind on from the frames as they stand
-  (`operations::take_unwind`, `held::uncover`), as where the interpreter popped a
-  frame above them. So each that it only passes is popped where it lies, the one
-  that called the row among them, and the one it ends at, or one with a block to
-  run, is made the interpreter's. It counts neither as an exit nor against a
-  budget, and the row is never run again
+  (`operations::take_unwind`, `held::uncover`), as where the interpreter popped
+  a frame above them. So each that it only passes is popped where it lies, the
+  one that called the row among them, and the one it ends at, or one with a
+  block to run, is made the interpreter's. It counts neither as an exit nor
+  against a budget, and the row is never run again
   (`a_handlers_return_rebuilds_the_handlers_frame_alone`). One aimed at an
   activation that has returned raises an error, which the interpreter's run of
   the send does.
@@ -17614,13 +17614,13 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   `makes-its-activation`).
 - **A signal goes over the frames once.** It searches twice from the same
   activation, to find the handler and then, for the array of those it passed,
-  again. What a row read is forgotten when it answers, since the code goes on and
-  its frames return. But what lies below an activation that runs waits for it,
-  and only whether an `on:do:` is enabled can change there, which is written from
-  outside. So what a search answered is kept by the activation it began at
+  again. What a row read is forgotten when it answers, since the code goes on
+  and its frames return. But what lies below an activation that runs waits for
+  it, and only whether an `on:do:` is enabled can change there, which is written
+  from outside. So what a search answered is kept by the activation it began at
   (`operations::HandlersFound`), until such a write, until machine code is left,
-  and until objects move. A search past n handlers takes steps in proportion to
-  the frames between them
+  and until objects move. A search past n handlers takes
+  steps in proportion to the frames between them
   (`a_signal_passes_each_frame_once`,
   `a_search_past_handlers_takes_steps_in_proportion`).
 - **No call of a builtin operation counts against a body's `EXIT_BUDGET`**,
@@ -19422,16 +19422,17 @@ sends and the inline caches in machine code.
   would have resumed.
 - **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror`; a row
   that reads activations is called with the frames standing ("A row called with
-  the frames standing"), and every other row is an exit. A row is leaf-safe (`r[vm.machine.leaf-contract]`;
-  `MachineCall::Leaf`); each row says so, the default is the exit, and every row
-  marked leaf-safe is listed with the reason in `AUDITED_LEAF_ROWS`
-  (`tests/jit.rs`). The mirror leaf is handed the mirror and the subject,
-  through the machine words, and the address the arguments start at: where they
-  lie, when they lie in consecutive words of the frame in their order, and
-  otherwise where a callee would take them, into which the template places them
-  (`sends::send_mirror`), as the interpreter's `vm::argument_window` does, so a
-  row that declines or is refused may have written those slots -- which nothing
-  reads after the send but the send itself, re-executed -- and nothing else.
+  the frames standing"), and every other row is an exit. A row is leaf-safe
+  (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`); each row says so, the
+  default is the exit, and every row marked leaf-safe is listed with the reason
+  in `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf is handed the mirror
+  and the subject, through the machine words, and the address the arguments
+  start at: where they lie, when they lie in consecutive words of the frame in
+  their order, and otherwise where a callee would take them, into which the
+  template places them (`sends::send_mirror`), as the interpreter's
+  `vm::argument_window` does, so a row that declines or is refused may have
+  written those slots -- which nothing reads after the send but the send itself,
+  re-executed -- and nothing else.
 
 Open: [issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md),
 whether a send calls through its cache cell or through a patched direct

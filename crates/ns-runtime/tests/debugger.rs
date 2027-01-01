@@ -24415,9 +24415,9 @@ mod standing_frames {
     }
 
     ns_runtime::for_each_lowering! {
-        /// A step over a signal whose handler returns past the frame that stepped
-        /// stops where the program goes on, the row that unwinds having been
-        /// called from machine code, as it does interpreted.
+        /// A step over a signal whose handler returns past the frame that
+        /// stepped stops where the program goes on, the row that unwinds having
+        /// been called from machine code, as it does interpreted.
         // spec: vm.machine.standing-frames
         fn a_step_over_a_signal_stops_where_its_handler_returns(lowering) {
             let interpreted = stepped_past_a_handlers_return(lowering, false);

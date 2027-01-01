@@ -26,8 +26,8 @@ const LEAVING: &str = indoc! {"
     ) : ()
 "};
 
-/// `compares:`, a loop that has the kernel compare two values by mirror sends of
-/// its own, since a slot of theirs defines its `=` itself.
+/// `compares:`, a loop that has the kernel compare two values by mirror sends
+/// of its own, since a slot of theirs defines its `=` itself.
 const COMPARING: &str = indoc! {"
     class Subject usingPlatform: platform = Value () (
       class Own = Value () (
@@ -58,9 +58,10 @@ const COMPARING: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// A call of a builtin operation that machine code leaves for counts against
-    /// no exit budget, whether the body sends to the mirror itself or to a method
-    /// that only does: the caller keeps its code however often it makes it.
+    /// A call of a builtin operation that machine code leaves for counts
+    /// against no exit budget, whether the body sends to the mirror itself or
+    /// to a method that only does: the caller keeps its code however often it
+    /// makes it.
     fn a_call_of_a_builtin_operation_is_charged_to_no_caller(lowering) {
         let calls = i64::from(crate::jit::EXIT_BUDGET) + 10;
         for (program, selector) in [(LEAVING, "shows:"), (COMPARING, "compares:")] {
@@ -206,17 +207,18 @@ fn called(ran: &Ran) -> u64 {
 }
 
 crate::for_each_lowering! {
-    /// A row that reads frames answers its caller in machine code what it answers
-    /// the interpreter, where it has a value and where it declines, whether the
-    /// caller runs baseline code, a twin or optimized code, and whether its scope
-    /// is the frame's own or one that was inlined; and under each mode that
-    /// moves, frees or leaves what it runs on.
+    /// A row that reads frames answers its caller in machine code what it
+    /// answers the interpreter, where it has a value and where it declines,
+    /// whether the caller runs baseline code, a twin or optimized code, and
+    /// whether its scope is the frame's own or one that was inlined; and under
+    /// each mode that moves, frees or leaves what it runs on.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.leaf-contract
     // spec: vm.activation.reexecuted-instruction-wrote-nothing
     fn a_row_that_reads_frames_answers_machine_code_alike(lowering) {
         let expected = rows_interpreted(lowering);
-        assert_eq!(expected[2].2, (63 * 64 + 56) * 64 + 56, "each declines but for what answers nil");
+        let declined = (63 * 64 + 56) * 64 + 56;
+        assert_eq!(expected[2].2, declined, "each declines but for what answers nil");
         assert_eq!(expected[3].2, 1 + 2 + 4 + 8 + 48 + 64);
         assert_eq!(expected[5..].iter().map(|ends| ends.2).collect::<Vec<_>>(), [621, 621]);
         let modes = [
@@ -252,7 +254,10 @@ crate::for_each_lowering! {
             for _ in 0..if mode.is_some() { 20 } else { 3 } {
                 for (selector, depth, answer) in &expected {
                     let ran = subject.send(selector, *depth);
-                    assert_eq!(ran.answer, *answer, "{selector} {depth} {mode:?} {optimizes} {inlines}");
+                    assert_eq!(
+                        ran.answer, *answer,
+                        "{selector} {depth} {mode:?} {optimizes} {inlines}"
+                    );
                     rows += called(&ran);
                 }
             }
@@ -273,8 +278,8 @@ crate::for_each_lowering! {
     }
 }
 
-/// `near:` and `far:` signal `count` times and return from the handler, above it
-/// and 200 calls deep; `resumes:` resumes into the code below.
+/// `near:` and `far:` signal `count` times and return from the handler, above
+/// it and 200 calls deep; `resumes:` resumes into the code below.
 const SIGNALS: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | Exception = platform kernel Exception. |
@@ -336,8 +341,8 @@ crate::for_each_lowering! {
 
 crate::for_each_lowering! {
     /// A frame that the interpreter called, which a row called above it gave an
-    /// object, leaves its code when its callee returns to it and hands the value
-    /// on as the callee's.
+    /// object, leaves its code when its callee returns to it and hands the
+    /// value on as the callee's.
     // spec: vm.machine.leaving-frames
     fn a_handlers_frame_the_interpreter_called_returns(lowering) {
         for optimizes in [false, true] {
@@ -355,9 +360,9 @@ crate::for_each_lowering! {
 }
 
 crate::for_each_lowering! {
-    /// With a debugger attached the catch of an exception is the interpreter's to
-    /// report, whose next safepoint stops, and every other row is called all the
-    /// same.
+    /// With a debugger attached the catch of an exception is the interpreter's
+    /// to report, whose next safepoint stops, and every other row is called all
+    /// the same.
     // spec: vm.dispatch.exception-reports-change-nothing
     fn the_report_of_a_catch_leaves_for_a_debugger(lowering) {
         let mut subject = Subject::new(SIGNALS, lowering, false);
@@ -448,8 +453,8 @@ crate::for_each_lowering! {
 }
 
 /// What a handler does with an exception signalled `depth` calls below it, each
-/// call in an `ensure:` or an `ifCurtailed:` of its own where `guards:` says so,
-/// and with one signalled while another is handled.
+/// call in an `ensure:` or an `ifCurtailed:` of its own where `guards:` says
+/// so, and with one signalled while another is handled.
 const OUTCOMES: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
@@ -529,15 +534,19 @@ const SELECTORS: [&str; 9] = [
 
 crate::for_each_lowering! {
     /// An unwind a row asks for that machine code calls goes on from the frames
-    /// as they stand: each that it passes runs its blocks and is popped once, and
-    /// the program goes on where the interpreter's would, under each mode that
-    /// moves, frees or leaves what it runs on, with a debugger attached too.
+    /// as they stand: each that it passes runs its blocks and is popped once,
+    /// and the program goes on where the interpreter's would, under each mode
+    /// that moves, frees or leaves what it runs on, with a debugger attached
+    /// too.
     // spec: runtime.unwind
     // spec: semantics.exception.handler
     // spec: vm.machine.standing-frames
     // spec: vm.activation.reexecuted-instruction-wrote-nothing
     fn an_unwind_of_a_row_goes_on_from_the_frames_that_stand(lowering) {
-        let cases = || SELECTORS.iter().flat_map(|selector| [0, 1, 6].map(|depth| (*selector, depth)));
+        let cases = || {
+            let each = |selector: &'static &'static str| [0, 1, 6].map(|depth| (*selector, depth));
+            SELECTORS.iter().flat_map(each)
+        };
         let mut interpreted = Subject::new(OUTCOMES, lowering, false);
         interpreted.interpreter.set_jit_enabled(false);
         let expected: Vec<i64> = cases()
@@ -571,7 +580,10 @@ crate::for_each_lowering! {
             for _ in 0..4 {
                 for ((selector, depth), answer) in cases().zip(&expected) {
                     let ran = subject.send(selector, depth);
-                    assert_eq!(ran.answer, *answer, "{selector} {depth} {mode:?} {optimizes} {attached}");
+                    assert_eq!(
+                        ran.answer, *answer,
+                        "{selector} {depth} {mode:?} {optimizes} {attached}"
+                    );
                     unwound += ran.after.operations_unwound - ran.before.operations_unwound;
                 }
             }
@@ -593,8 +605,8 @@ crate::for_each_lowering! {
 crate::for_each_lowering! {
     /// A handler's return takes the frames between it and the signal off where
     /// they lie, and makes none of them the interpreter's: no exit of the code
-    /// that asks for it, and as many frames rebuilt for a deep signal as for one
-    /// at the handler.
+    /// that asks for it, and as many frames rebuilt for a deep signal as for
+    /// one at the handler.
     // spec: vm.machine.standing-frames
     fn a_handlers_return_rebuilds_the_handlers_frame_alone(lowering) {
         for optimizes in [false, true] {

@@ -2408,8 +2408,8 @@ pub(crate) struct JitState {
     /// reclaimed takes them all.
     #[cfg(ns_jit)]
     described: IdentityMap<u64, Rc<materialize::Described>>,
-    /// Which handler each search for one found that machine code asked for since
-    /// it was entered (`operations::found_before`).
+    /// Which handler each search for one found that machine code asked for
+    /// since it was entered (`operations::found_before`).
     #[cfg(ns_jit)]
     handlers_found: operations::HandlersFound,
     /// How many descriptions were read for it, which a test holds a walk's

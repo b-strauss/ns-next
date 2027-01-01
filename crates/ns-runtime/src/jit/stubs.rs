@@ -227,14 +227,14 @@ impl BlockWord {
     }
 }
 
-/// Where the exit stub leaves the registers the exiting code held values
-/// in, past the block's named words but the last: a word for each
-/// general-purpose register, by its number, then one for each float register, by its. The
-/// exit that rebuilds the frames reads a place a description says to be a
-/// register from there (`SavedRegisters`) before anything can collect.
-/// Frames that stand through a collection go on with all of them, which the
-/// resume stub loads again, and those that hold a tagged value are roots of
-/// it (`standing::describe`). They are of the last exit alone.
+/// Where the exit stub leaves the registers the exiting code held values in,
+/// past the block's named words but the last: a word for each general-purpose
+/// register, by its number, then one for each float register, by its. The exit
+/// that rebuilds the frames reads a place a description says to be a register
+/// from there (`SavedRegisters`) before anything can collect. Frames that stand
+/// through a collection go on with all of them, which the resume stub loads
+/// again, and those that hold a tagged value are roots of it
+/// (`standing::describe`). They are of the last exit alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SavedRegisters;
 

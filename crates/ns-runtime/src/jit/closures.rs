@@ -74,10 +74,11 @@ const SITE_WORDS: usize = 3;
 
 /// `Leaf::ClosureSite`: writes the closure site at `site_address`, of the
 /// `MakeClosure`, or of the `SendMirror` of `currentActivation`, at
-/// `program_counter` of the body `code_address` lies in, afresh -- the code table's current epoch, and the code ids of the body,
-/// registered with its method when it is one's body, as the frame it runs
-/// in names it (`materialize::code_id`), and of the block, as a closure of
-/// it names it -- each registered if a full collection freed it.
+/// `program_counter` of the body `code_address` lies in, afresh -- the code
+/// table's current epoch, and the code ids of the body, registered with its
+/// method when it is one's body, as the frame it runs in names it
+/// (`materialize::code_id`), and of the block, as a closure of it names it --
+/// each registered if a full collection freed it.
 pub(crate) fn refill_site(
     mutator: &mut Mutator<'_>,
     site_address: u64,
@@ -233,12 +234,12 @@ pub(super) fn make_closure(
     Lowering::Template
 }
 
-/// `SendMirror` of `currentActivation` in a body's twin: the frame is given
-/// its object as `make_closure` gives it one, and the object is the row's
-/// answer (`Mutator::new_activation_object`). The mirror is not asked for:
-/// only the shipped modules send to it, and each one's slot was held to it
-/// before its instance was recorded (`r[vm.mirror.slot-checked-before-recording]`);
-/// nor is the subject, which the row does not read.
+/// `SendMirror` of `currentActivation` in a body's twin: the frame is given its
+/// object as `make_closure` gives it one, and the object is the row's answer
+/// (`Mutator::new_activation_object`). The mirror is not asked for: only the
+/// shipped modules send to it, and each one's slot was held to it before its
+/// instance was recorded (`r[vm.mirror.slot-checked-before-recording]`); nor is
+/// the subject, which the row does not read.
 pub(super) fn own_activation(body: &mut BodyAssembler, destination: u16) -> Lowering {
     let site = body.macro_assembler.take_body_words(SITE_WORDS);
     let registers = ClosureRegisters::of_assembler(&body.macro_assembler);

@@ -111,17 +111,16 @@ window's first register on.
 `InitializeInstance` passes its own body's arguments and names no window.
 
 r[bytecode.register.leftovers]
-A register the frame did not write since it was last overwritten by a
-callee is dead. When a send executes, every register from the end of its
-window, or from the local count when that is higher, is dead, but after a
-`SendMirror` whose row machine code does not call on those registers: the callee's header and registers lie over them. When an
-`InitializeSuperclass` or an `InitializeAppliedLevel` executes, every
-register from the start of its window is dead, since its callee may take
-none of the arguments and lie on them. No instruction
-reads a register that is dead along any path from the body's entry to it
--- a loop's back edges and the entry included, where every scratch
-register is dead -- and a reference lowering, an image and every
-compiled body are held to this rule.
+A register the frame did not write since it was last overwritten by a callee is
+dead. When a send executes, every register from the end of its window, or from
+the local count when that is higher, is dead, but after a `SendMirror` whose row
+machine code does not call on those registers: the callee's header and registers
+lie over them. When an `InitializeSuperclass` or an `InitializeAppliedLevel`
+executes, every register from the start of its window is dead, since its callee
+may take none of the arguments and lie on them. No instruction reads a register
+that is dead along any path from the body's entry to it -- a loop's back edges
+and the entry included, where every scratch register is dead -- and a reference
+lowering, an image and every compiled body are held to this rule.
 
 r[bytecode.register.inlined-lifetimes]
 A body carries its *inlined lifetimes*: entries of a range of its named
