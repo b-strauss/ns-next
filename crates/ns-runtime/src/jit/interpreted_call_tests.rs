@@ -197,8 +197,8 @@ crate::for_each_lowering! {
 }
 
 /// One caller for each further way machine code calls a body: by `super`, to a
-/// `private` method, at a site that saw six classes, for an initializer and for
-/// a future, whose callee is the kernel's `resolve`.
+/// `private` method, at a site that saw six classes, at one that saw three, for
+/// an initializer and for a future, whose callee is the kernel's `resolve`.
 const FURTHER_CALLERS: &str = indoc! {"
     class Subject usingPlatform: platform = Object new () (
       class Base = Object new () (
@@ -273,6 +273,15 @@ const FURTHER_CALLERS: &str = indoc! {"
         ^sum
       )
 
+      public polymorphic: count = (
+        | index ::= 0. sum ::= 0. all = {Base new. Two new. Three new}. |
+        [index < count] whileTrue: [
+          sum:: sum + ((all at: index \\\\ 3 + 1) heavy: 5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
       public initializer: count = (
         | index ::= 0. sum ::= 0. |
         [index < count] whileTrue: [
@@ -293,6 +302,15 @@ const FURTHER_CALLERS: &str = indoc! {"
       )
     ) : ()
 "};
+
+const FURTHER_KINDS: [&str; 6] = [
+    "super:",
+    "private:",
+    "megamorphic:",
+    "polymorphic:",
+    "initializer:",
+    "future:",
+];
 
 /// The body each caller of `FURTHER_CALLERS` calls.
 fn further_callee(subject: &mut Subject, caller: &str) -> Rc<CompiledCode> {
@@ -331,7 +349,7 @@ crate::for_each_lowering! {
     // spec: vm.machine.interpreted-callee
     fn every_way_of_calling_an_interpreted_body_leaves_its_caller_standing(lowering) {
         for optimizes in [false, true] {
-            for caller in ["super:", "private:", "megamorphic:", "initializer:", "future:"] {
+            for caller in FURTHER_KINDS {
                 let mut subject = Subject::new(FURTHER_CALLERS, lowering, optimizes);
                 further_callee(&mut subject, caller).jit.refuse();
                 subject.warm(caller, 12, 60);
@@ -346,6 +364,137 @@ crate::for_each_lowering! {
                     after.interpreted_calls - before.interpreted_calls >= 42,
                     "{caller}, {optimizes}: {after:?}"
                 );
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// The callee is the one the cell names that the call went through: the
+    /// site's own, a slot of its polymorphic block or a row of the global cache,
+    /// whatever kind of callee it is. An initializer's and a future's, which no
+    /// send's cell names, are decided.
+    // spec: vm.machine.interpreted-callee
+    fn a_call_hands_its_callee_over_from_the_cell_it_went_through(lowering) {
+        for optimizes in [false, true] {
+            for caller in KINDS.into_iter().chain(FURTHER_KINDS) {
+                let mut subject = if KINDS.contains(&caller) {
+                    let mut subject = Subject::new(CALLERS, lowering, optimizes);
+                    callee(&mut subject, caller).jit.refuse();
+                    subject
+                } else {
+                    let mut subject = Subject::new(FURTHER_CALLERS, lowering, optimizes);
+                    further_callee(&mut subject, caller).jit.refuse();
+                    subject
+                };
+                subject.warm(caller, 12, 60);
+                let ran = subject.send(caller, 42);
+                assert_eq!(ran.answer, 210, "{caller}, {optimizes}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let (before, after) = (ran.before, ran.after);
+                let called = after.interpreted_calls - before.interpreted_calls;
+                let named = after.callees_from_cells - before.callees_from_cells;
+                let by_a_cell = !["initializer:", "future:"].contains(&caller);
+                let expected = if by_a_cell { called } else { 0 };
+                assert_eq!(named, expected, "{caller}, {optimizes}: {called} calls");
+            }
+        }
+    }
+}
+
+/// `turns:` has `down:` and `up:` call each other down to the depth `levels:`
+/// was given, `up:` interpreted, and there calls the interpreted `callee:` as
+/// often as it was asked to.
+#[cfg(debug_assertions)]
+const TURNS: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | lowest ::= 0. asked ::= 0. |
+    ) (
+      callee: value = (
+        | last |
+        last:: value + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: value + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: value + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: value + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        ^last
+      )
+
+      calls: count = (
+        | index ::= 0. sum ::= 0. |
+        [index < count] whileTrue: [
+          sum:: sum + (self callee: 5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      up: depth = (
+        | last |
+        last:: depth + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: depth + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: depth + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        last:: depth + 1 - 1 + 2 - 2 + 3 - 3 + 4 - 4 + 5 - 5 + 6 - 6.
+        ^self down: last + 1
+      )
+
+      down: depth = (
+        depth = lowest ifTrue: [^self calls: asked].
+        ^self up: depth
+      )
+
+      public levels: depth = (
+        lowest:: depth.
+        ^depth
+      )
+
+      public turns: count = (
+        asked:: count.
+        ^self down: 0
+      )
+    ) : ()
+"};
+
+#[cfg(debug_assertions)]
+crate::for_each_lowering! {
+    /// A call of an interpreted callee and its return find the code they left
+    /// once, and take no step down a stretch, whether few frames and few
+    /// stretches stand or twice and four times as many.
+    // spec: vm.machine.interpreted-callee
+    fn a_call_and_its_return_look_their_code_up_once_at_any_depth(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(TURNS, lowering, optimizes);
+            for selector in ["callee:", "up:"] {
+                body(&mut subject, selector).jit.refuse();
+            }
+            subject.warm("levels:", 10, 10);
+            subject.warm("turns:", 20, 100);
+            let mut taken = |depth: i64, count: i64| {
+                subject.send("levels:", depth);
+                let counted = |subject: &mut Subject| {
+                    (subject.interpreter).enter(|mutator| {
+                        [mutator.jit.return_lookups.get(), mutator.jit.stood_in.steps.get()]
+                    })
+                };
+                let before = counted(&mut subject);
+                let ran = subject.send("turns:", count);
+                assert_eq!(ran.answer, 5 * count, "{depth}, {optimizes}");
+                let after = counted(&mut subject);
+                if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                    let held = ran.after.stretches_held - ran.before.stretches_held;
+                    assert_eq!(held, (depth + count).unsigned_abs(), "{depth}, {optimizes}");
+                }
+                [after[0] - before[0], after[1] - before[1]]
+            };
+            taken(40, 400);
+            for depth in [10, 20, 40] {
+                let (few, many) = (taken(depth, 100), taken(depth, 200));
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let of_a_hundred = [many[0] - few[0], many[1] - few[1]];
+                assert_eq!(of_a_hundred, [100, 0], "{depth}, {optimizes}");
             }
         }
     }
@@ -1221,5 +1370,229 @@ crate::for_each_lowering! {
             assert!(missed <= 6, "{never_ran}, {optimizes}: {missed} calls missed");
             subject.interpreter.verify_cells().expect("the cells");
         }
+    }
+}
+
+/// `changes:` sends `reply:` to a `Worker` eight times from one site, and its
+/// callee, on the way, has `change` do what the argument says: 1 gives the
+/// method another body, 2 removes it, so that the superclass's answers, 3
+/// forwards the receiver to an instance of another class, 4 fills the old space
+/// for a collection, and 0 nothing. `fails:` reads past an `Array`'s end, where
+/// the primitive method's own body runs, at a site that also reads inside it.
+/// `values:` sends `value:` at one site to a block and to an object that is none.
+const CHANGED_BETWEEN: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        mirror ::= nil.
+        worker ::= nil.
+        how ::= 0.
+        sent ::= 0.
+        numbers = {1. 2. 3}.
+      |
+    ) (
+      class Upper = Object new () (
+        public weigh: value = (
+          | last |
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          ^last
+        )
+
+        public reply: value to: subject = (
+          ^(self weigh: value) + 1000
+        )
+      )
+
+      class Worker number: count = Upper new (
+        | public number ::= count. |
+      ) (
+        public reply: value to: subject = (
+          | last |
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          subject change.
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          ^last + number
+        )
+
+        public value: value = (
+          | last |
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          ^last + number
+        )
+      )
+
+      class Other = Worker number: 50 (
+        | pad = 7. |
+      ) (
+        public reply: value to: subject = (
+          ^value + number + 5000
+        )
+      )
+
+      builder = (
+        ^(ClassMirror reflecting: Worker) mixin declaration asBuilder
+      )
+
+      public change = (
+        | edit |
+        sent:: sent + 1.
+        sent = 4 ifFalse: [^0].
+        how = 1 ifTrue: [
+          edit:: self builder.
+          edit instanceSide methods addFromSource: 'public reply: value to: subject = (^(self weigh: value) + 300)'.
+          edit install].
+        how = 2 ifTrue: [
+          edit:: self builder.
+          edit instanceSide methods removeMirrorNamed: #reply:to:.
+          edit install].
+        how = 3 ifTrue: [
+          mirror
+            elementsOf: {worker}
+            forwardIdentityToElementsOf: {Other new}
+            ifFail: [sent:: 0 - 100000]].
+        how = 4 ifTrue: [(Array new: 400000) size].
+        ^0
+      )
+
+      makeBlock = (
+        ^[:value | | last |
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+          last]
+      )
+
+      public take: handed = (
+        mirror:: handed.
+        ^0
+      )
+
+      public workerClass = (
+        ^Worker
+      )
+
+      public changes: way = (
+        | index ::= 0. sum ::= 0. |
+        how:: way.
+        sent:: 0.
+        worker:: Worker number: 3.
+        [index < 8] whileTrue: [
+          sum:: sum + (worker reply: 5 to: self).
+          index:: index + 1.
+        ].
+        ^sum * 100 + sent
+      )
+
+      at: index = (
+        ^[numbers at: index] on: Error do: [:error | error return: 40]
+      )
+
+      public fails: count = (
+        | index ::= 0. sum ::= 0. |
+        [index < count] whileTrue: [
+          sum:: sum + (self at: index \\\\ 5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      public values: count = (
+        | index ::= 0. sum ::= 0. all = {self makeBlock. Worker number: 3}. |
+        [index < count] whileTrue: [
+          sum:: sum + ((all at: index \\\\ 2 + 1) value: 5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// What a cell names is its callee as long as the send would still decide
+    /// it, whatever the callee did before the next call of the same site: it got
+    /// another body, was removed, or its receiver became an instance of another
+    /// class, and a full collection ran. A primitive method's check that fails
+    /// and a receiver of `value:` that is no block are found at the call.
+    // spec: vm.machine.interpreted-callee
+    // spec: vm.dispatch.key-covers-every-dependency
+    // spec: runtime.forward-identity
+    fn a_call_reaches_the_callee_its_send_would(lowering) {
+        let calls = [
+            ("changes:", 0, 6_408),
+            ("changes:", 1, 125_204),
+            ("changes:", 2, 405_204),
+            ("changes:", 3, 2_029_904),
+            ("changes:", 4, 6_408),
+            ("fails:", 10, 172),
+            ("values:", 10, 65),
+        ];
+        for optimizes in [false, true] {
+            for interprets_all in [false, true] {
+                // The mode exists in a debug build alone.
+                if interprets_all && !cfg!(debug_assertions) {
+                    continue;
+                }
+                for (selector, argument, expected) in calls {
+                    let context = format!("{selector} {argument}, {optimizes}, {interprets_all}");
+                    let mut subject = Subject::new(CHANGED_BETWEEN, lowering, optimizes);
+                    let mirror = subject.interpreter.enter(|mutator| {
+                        let mirror = mutator.vm_mirror();
+                        mutator.stash(mirror)
+                    });
+                    let take = Symbol::intern("take:");
+                    expect_ok(subject.interpreter.send(&subject.instance, take, &[mirror]), "take:");
+                    refuse_what_is_called(&mut subject);
+                    match selector {
+                        "changes:" => subject.warm(selector, 0, 6_408),
+                        _ => subject.warm(selector, argument, expected),
+                    }
+                    if interprets_all {
+                        let interpreter = &mut subject.interpreter;
+                        interpreter.set_stress(StressMode::InterpretCallees, true);
+                    }
+                    let ran = subject.send(selector, argument);
+                    assert_eq!(ran.answer, expected, "{context}");
+                    subject.interpreter.verify_cells().expect("the cells");
+                    if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                        continue;
+                    }
+                    let named = ran.after.callees_from_cells - ran.before.callees_from_cells;
+                    // The stub of a mirror row that declines refuses its call for
+                    // the interpreter to send, which runs the method's body.
+                    let hands_over = selector != "fails:";
+                    assert!(!hands_over || named > 0, "{context}: {named}");
+                }
+            }
+        }
+    }
+}
+
+/// Keeps every body `CHANGED_BETWEEN` calls through a cell from machine code.
+fn refuse_what_is_called(subject: &mut Subject) {
+    let block = block_of(subject, "makeBlock");
+    let class = (subject.interpreter).send(&subject.instance, Symbol::intern("workerClass"), &[]);
+    let class = expect_ok(class, "workerClass");
+    let called = subject.interpreter.enter(|mutator| {
+        let array = mutator.builtin_class(crate::BuiltinClass::Array);
+        let array = mutator.heap.class_application(array).expect("a class");
+        let indexed = array
+            .mixin
+            .compiled_method(Symbol::intern("at:"))
+            .expect("the kernel's");
+        let mut called = vec![block, Rc::clone(&indexed.code)];
+        for selector in ["reply:to:", "value:"] {
+            let selector = Symbol::intern(selector);
+            let code = method_code(mutator, &class, MethodSide::Instance, selector);
+            called.push(code.expect("the method"));
+        }
+        called
+    });
+    for code in called {
+        code.jit.refuse();
     }
 }

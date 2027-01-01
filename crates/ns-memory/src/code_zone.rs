@@ -35,7 +35,7 @@ pub type Leaf<C> = fn(&mut C, [u64; 3]) -> u64;
 /// the number of leaves; `CodeZone::enter` writes these four on every
 /// entry. The others belong to the caller (`jit::stubs` defines them), the
 /// last 64 of them a place for every register of the machine.
-pub const ENTRY_BLOCK_WORDS: usize = 102;
+pub const ENTRY_BLOCK_WORDS: usize = 103;
 
 /// The words `CodeZone::enter` writes and the shim dereferences -- the
 /// context, the shim, the leaf table and its length -- below this index:

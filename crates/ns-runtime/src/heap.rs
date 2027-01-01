@@ -936,7 +936,7 @@ struct ReturnedFrame {
 }
 
 /// The stack's top and innermost frame as `Heap::stack_extent` read them,
-/// for `Heap::restore_stack_extent` to put back and nobody else to read.
+/// for `Heap::restore_stack_above` to put back and nobody else to read.
 #[cfg(ns_jit)]
 pub(crate) struct StackExtent {
     top: usize,
@@ -2671,14 +2671,23 @@ impl ActivationStack {
     /// The words of the frame at `offset` its pop needs once machine code has
     /// returned from it.
     #[cfg(ns_jit)]
+    #[inline]
     fn as_returned(&self, offset: u32) -> ReturnedFrame {
-        let flags = self.walked_flags_at(offset);
+        let [flags, caller, continuation] = self.walked_header_words(
+            offset,
+            [
+                frame_header::FLAGS,
+                frame_header::CALLER,
+                frame_header::CONTINUATION,
+            ],
+        );
+        let flags = FrameFlags::of_word(flags);
         ReturnedFrame {
             offset,
             argument_count: flags.argument_count,
             counted: flags.counted,
-            caller: self.walked_header_word(offset, frame_header::CALLER),
-            continuation: self.walked_header_word(offset, frame_header::CONTINUATION),
+            caller,
+            continuation,
         }
     }
 
@@ -3004,8 +3013,16 @@ impl crate::trace::Trace for Suspensions<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct ContinuationRow(u32);
 
+impl ContinuationRow {
+    /// Stands for `Continuation::IntoStanding`, which holds nothing: no row of
+    /// the table, so that a call from machine code into the interpreter and the
+    /// return from it, which each name it, write none.
+    const INTO_STANDING: ContinuationRow = ContinuationRow(u32::MAX);
+}
+
 /// The heap's side table of the continuations of running activations other than
-/// `Continuation::Deliver`, a row per activation, minted smallest free row
+/// `Continuation::Deliver` and `Continuation::IntoStanding`
+/// (`ContinuationRow::INTO_STANDING`), a row per activation, minted smallest free row
 /// first as `Suspensions` mints its rows. A continuation is kept here rather
 /// than in its stack frame so that the frame names it by a number, which a
 /// frame of words holds as one word (`docs/design/execution.md`,
@@ -3031,6 +3048,7 @@ impl<'gc> Continuations<'gc> {
                 std::mem::forget(deliver);
                 None
             }
+            Continuation::IntoStanding => Some(ContinuationRow::INTO_STANDING),
             continuation => Some(self.insert(continuation)),
         }
     }
@@ -3070,9 +3088,9 @@ impl<'gc> Continuations<'gc> {
 
     #[inline(always)]
     fn row_of(index: usize) -> ContinuationRow {
-        ContinuationRow(
-            u32::try_from(index).expect("more than u32::MAX continuations live at once"),
-        )
+        let row = u32::try_from(index).map(ContinuationRow).ok();
+        row.filter(|row| *row != ContinuationRow::INTO_STANDING)
+            .expect("more than u32::MAX continuations live at once")
     }
 
     /// Takes the continuation out of `row` and frees the row. The last row
@@ -3081,6 +3099,9 @@ impl<'gc> Continuations<'gc> {
     /// below it, or a hole the pop uncovers, takes the free list's way.
     #[inline]
     fn take(&mut self, row: ContinuationRow) -> Continuation<'gc> {
+        if row == ContinuationRow::INTO_STANDING {
+            return Continuation::IntoStanding;
+        }
         let index = row.0 as usize;
         if index + 1 != self.rows.len() {
             return self.take_below_the_last(row);
@@ -3131,11 +3152,21 @@ impl<'gc> Continuations<'gc> {
     /// The continuation a frame naming `row` applies: `Deliver` for none.
     fn get(&self, row: Option<ContinuationRow>) -> &Continuation<'gc> {
         match row {
+            Some(ContinuationRow::INTO_STANDING) => &Continuation::IntoStanding,
             Some(row) => self.rows[row.0 as usize]
                 .as_ref()
                 .expect("internal: a stack frame names a live continuation row"),
             None => &Continuation::Deliver,
         }
+    }
+
+    /// The continuation in `row`, to change in place; `None` for
+    /// `IntoStanding`, which lies in none.
+    fn get_mut(&mut self, row: ContinuationRow) -> Option<&mut Continuation<'gc>> {
+        if row == ContinuationRow::INTO_STANDING {
+            return None;
+        }
+        self.rows[row.0 as usize].as_mut()
     }
 
     /// How many rows hold a continuation.
@@ -10573,14 +10604,12 @@ impl<'gc> Heap<'gc> {
     /// which is named only once the push has succeeded, so that a refused
     /// push takes no row: computed before the frame is pushed, since the
     /// push is the last thing that can refuse, so a refused push has
-    /// changed nothing. `start` is the stack word of the frame's first
-    /// argument, from which its caller word measures the top
-    /// (`caller_word`).
+    /// changed nothing. `caller` is its caller word (`caller_word`).
     #[inline(always)]
     fn header_words(
         &mut self,
         header: &ActivationHeader<'gc>,
-        start: usize,
+        caller: Word,
         argument_count: u16,
         temporary_count: usize,
     ) -> FrameHeaderWords {
@@ -10653,7 +10682,7 @@ impl<'gc> Heap<'gc> {
             code: frames::number_word(code.index() as u64),
             program_counter: frames::number_word(0),
             feedback_base: frames::number_word(u64::from(header.feedback_base.raw())),
-            caller: self.caller_word(start),
+            caller,
             continuation: Word::NIL,
             guard: frames::number_word(u64::from(recorded_guard.bits())),
             entered_level: frames::number_word(entered_level.index() as u64),
@@ -10718,7 +10747,8 @@ impl<'gc> Heap<'gc> {
         }
         // Pushed at the top: its first argument is the top's word.
         let top = self.stack.frames.top();
-        let mut header_words = self.header_words(header, top, argument_count, temporary_count);
+        let caller = self.caller_word(top);
+        let mut header_words = self.header_words(header, caller, argument_count, temporary_count);
         let Heap {
             stack,
             continuations,
@@ -10874,7 +10904,8 @@ impl<'gc> Heap<'gc> {
             offset <= self.stack.own(self.stack.innermost).window_end(),
             "internal: a send's slots end inside its sender's window"
         );
-        let mut header_words = self.header_words(header, start, argument_count, temporary_count);
+        let caller = self.caller_word(start);
+        let mut header_words = self.header_words(header, caller, argument_count, temporary_count);
         let Heap {
             stack,
             continuations,
@@ -10892,6 +10923,55 @@ impl<'gc> Heap<'gc> {
         }
         header_words.write(fixed);
         fill_temporaries(temporaries, header.code.local_count, argument_count);
+        Ok(self.pushed_at(frames::stack_offset(offset), header.counted))
+    }
+
+    /// Pushes the callee of a compiled frame that stands above those the stack
+    /// knows, its register 0 at `registers`, where that frame's call placed its
+    /// arguments; `values` are written there first where the callee takes
+    /// others. Its pop gives the stack back as it is now: its caller word names
+    /// the innermost frame and the top, which is past both from here on, and its
+    /// continuation says that it returns into the compiled one. Refuses as `push_activation_from` does, the stack as it was.
+    #[cfg(ns_jit)]
+    #[inline]
+    pub(crate) fn push_above_standing(
+        &mut self,
+        header: &ActivationHeader<'gc>,
+        registers: StackPosition,
+        values: Option<&[Value<'gc>]>,
+        temporary_count: usize,
+    ) -> Result<ActivationReference, PushRefused> {
+        let argument_count = header.code.argument_count;
+        debug_assert!(
+            values.is_none_or(|values| values.len() == usize::from(argument_count)),
+            "internal: a callee above a standing frame is handed what it takes"
+        );
+        debug_assert!(
+            matches!(header.then, Continuation::Deliver),
+            "internal: a call machine code makes delivers its value"
+        );
+        let start = registers.words();
+        let offset = start + usize::from(argument_count);
+        let (innermost, top) = (self.stack.innermost, self.stack.frames.top());
+        let caller = frames::far_caller_link_word(innermost, start, top);
+        let mut header_words = self.header_words(header, caller, argument_count, temporary_count);
+        let frames = &mut self.stack.frames;
+        frames.set_top(top.max(offset));
+        let (fixed, temporaries) = match frames.push_from(offset, temporary_count) {
+            Ok(frame) => frame,
+            Err(frames::ReservationExhausted) => {
+                frames.set_top(top);
+                return Err(PushRefused);
+            }
+        };
+        let into_standing = u64::from(ContinuationRow::INTO_STANDING.0);
+        header_words.continuation = frames::number_word(into_standing);
+        header_words.write(fixed);
+        fill_temporaries(temporaries, header.code.local_count, argument_count);
+        for (place, value) in (start..).zip(values.into_iter().flatten()) {
+            let word = self.store(*value);
+            self.stack.frames.set_word(place, word.bits());
+        }
         Ok(self.pushed_at(frames::stack_offset(offset), header.counted))
     }
 
@@ -11206,6 +11286,7 @@ impl<'gc> Heap<'gc> {
     /// Takes what the pop of `activation`'s frame needs of its header, before
     /// the run loop enters machine code on it (`ReturnedFrame`).
     #[cfg(ns_jit)]
+    #[inline]
     pub(crate) fn note_entered_frame(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
         // Another frame's words still here are a pop or an exit that never
@@ -11306,7 +11387,7 @@ impl<'gc> Heap<'gc> {
         let Some(row) = self.stack.walked_continuation(offset) else {
             unreachable!("internal: a frame above standing ones returns into them");
         };
-        match self.continuations.rows[row.0 as usize].as_mut() {
+        match self.continuations.get_mut(row) {
             Some(Continuation::ArmingWithheld(withheld)) => withheld.then = Continuation::Deliver,
             _ => {
                 self.continuations.take(row);
@@ -11340,28 +11421,6 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn is_within_the_reserve_of_the_limit_at(&self, position: StackPosition) -> bool {
         self.stack.frames.within_the_reserve_at(position.words())
-    }
-
-    /// Has the pop of `activation`, just pushed where a compiled frame above
-    /// those the interpreter knows placed its call's arguments
-    /// (`view_frames_below`), give back the stack as `extent` says it was: the
-    /// innermost of those frames and its top. The top is past both from here
-    /// on.
-    #[cfg(ns_jit)]
-    pub(crate) fn lay_above_standing(
-        &mut self,
-        activation: ActivationReference,
-        extent: StackExtent,
-    ) {
-        self.check_activation(activation);
-        let offset = activation.offset;
-        let start = self.stack.own(offset).frame_start();
-        let link = frames::far_caller_link_word(extent.innermost, start, extent.top);
-        self.stack
-            .own_mut(offset)
-            .set_header_word(frame_header::CALLER, link);
-        let frames = &mut self.stack.frames;
-        frames.set_top(frames.top().max(extent.top));
     }
 
     /// Lets the frames from `innermost` down, whose top stood at `top`, read
@@ -12264,7 +12323,8 @@ impl<'gc> Heap<'gc> {
     }
 
     /// How many running activations hold a continuation other than
-    /// `Continuation::Deliver`; zero outside a run.
+    /// `Continuation::Deliver` and `Continuation::IntoStanding`; zero outside a
+    /// run.
     pub fn continuation_count(&self) -> usize {
         self.continuations.count()
     }
@@ -12867,13 +12927,16 @@ impl<'gc> Heap<'gc> {
         self.check_activation(activation);
         let offset = activation.offset;
         match self.stack.own(offset).continuation() {
-            Some(row) => match self.continuations.rows[row.0 as usize].as_mut() {
+            Some(row) => match self.continuations.get_mut(row) {
                 Some(Continuation::ReturnToSuspended(suspended)) => suspended.then = then,
-                _ if matches!(then, Continuation::Deliver) => {
-                    self.continuations.take(row);
-                    self.stack.own_mut(offset).set_continuation(None);
+                Some(_) if !matches!(then, Continuation::Deliver | Continuation::IntoStanding) => {
+                    self.continuations.replace(row, then);
                 }
-                _ => self.continuations.replace(row, then),
+                _ => {
+                    self.continuations.take(row);
+                    let row = self.continuations.store(then);
+                    self.stack.own_mut(offset).set_continuation(row);
+                }
             },
             None => {
                 let row = self.continuations.store(then);
@@ -14724,14 +14787,6 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Puts back the stack's top and innermost frame `stack_extent`
-    /// answered.
-    #[cfg(ns_jit)]
-    pub(crate) fn restore_stack_extent(&mut self, extent: StackExtent) {
-        self.stack.frames.set_top(extent.top);
-        self.stack.innermost = extent.innermost;
-    }
-
     /// Hands machine code the receiver of the send the miss leaf decided
     /// to a target that is no method with code, for the stub that runs it
     /// (`jit::stub_entry`), which reads no current class: `nil` stands in
@@ -14901,6 +14956,15 @@ impl<'gc> Heap<'gc> {
         self.load(Word::from_bits(
             self.machine_words.get(MachineWord::CalleeReceiver),
         ))
+    }
+
+    /// The current class of the callee machine code handed over with
+    /// `machine_callee_receiver`, where it has one.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_callee_class(&self) -> Option<ClassReference<'gc>> {
+        Word::from_bits(self.machine_words.get(MachineWord::CalleeClass))
+            .object_offset()
+            .map(|class| self.object_handle(class))
     }
 
     /// The value of register `register` of the frame whose register 0 lies

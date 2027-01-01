@@ -135,6 +135,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         called_entries: after.called_entries - before.called_entries,
         exits: after.exits - before.exits,
         interpreted_calls: after.interpreted_calls - before.interpreted_calls,
+        callees_from_cells: after.callees_from_cells - before.callees_from_cells,
         pushes_refused: after.pushes_refused - before.pushes_refused,
         stack_growths: after.stack_growths - before.stack_growths,
         stack_growth_refusals: after.stack_growth_refusals - before.stack_growth_refusals,

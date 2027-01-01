@@ -142,6 +142,7 @@ fn profiled_through(
         exits: after.exits - before.exits,
         pushes_refused: after.pushes_refused - before.pushes_refused,
         interpreted_calls: after.interpreted_calls - before.interpreted_calls,
+        callees_from_cells: after.callees_from_cells - before.callees_from_cells,
         ..JitStatistics::default()
     };
     Profiled {

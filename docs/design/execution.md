@@ -17244,14 +17244,34 @@ the refusing stub, the miss stub or a closure stub, which refuse the call, or
 through the initializer leaf and the forcing leaf, which answer the refusing
 stub then. The refusal names the callee as its reason
 (`stubs::REFUSED_WITHOUT_MACHINE_CODE`), and the leaf that asks at the exit stub
-whether the frames stand makes the interpreter's decision of the send
-(`interpreted_step_at`) and its push where the call placed its arguments. The
-stretch stands whole, its topmost frame included, and the exit is one of
-`ExitKind::CallInterpreted`: the run loop, the one there is, goes on in the
-callee, whose return enters the caller's code again as that of a rebuilt frame
-does. Such a call costs one decision of a send, one push and one entry, however
-many frames stand, and counts neither as an exit
-(`JitStatistics::interpreted_calls`) nor against a budget.
+whether the frames stand makes the interpreter's push where the call placed its
+arguments. The stretch stands whole, its topmost frame included, and the exit is
+one of `ExitKind::CallInterpreted`: the run loop, the one there is, goes on in
+the callee, whose return enters the caller's code again as that of a rebuilt
+frame does. Such a call costs one push and one entry, however many frames stand,
+and counts neither as an exit (`JitStatistics::interpreted_calls`) nor against a
+budget.
+
+- **The callee is the one the call's cell names**, not decided again. The
+  refusing stub hands over the address of the cell the call went through
+  (`BlockWord::RefusedCell`), a site's own, a slot of its polymorphic block or a
+  row of the global cache, and the entry beside it is the decision
+  (`inline_cache::found_by_cell`). What no cache records is read afresh there,
+  as the run loop reads it on a hit: whether the receiver is a block, a
+  method's fast path, the arguments' count, the limit. A debug build decides
+  the send besides and holds the two to each other. A call no cell led to --
+  through the miss stub, an initializer's, a future's -- hands over 0 and is
+  decided (`interpreted_step_at`).
+- **The callee's frame is written complete at its push**, its continuation
+  `IntoStanding` included, which has no row in the continuation table, and the
+  arguments are read where the call placed them. The stretch's record is made in
+  its place in the list by the same leaf (`held::hold_below_a_call`): moved by
+  value, its narrow words would be read back wide, a load no store forwards,
+  which costs more than everything else the record does.
+- **Coming back reads the call's descriptions once**: the record knows where the
+  call placed its arguments (`HeldStretch::slots`), and the one lookup by return
+  address answers the rest. No list of what stands is made unless someone reads
+  the frames.
 
 - **The callee may gain machine code while it runs**, by its own backward jumps
   or by the entries of calls below it; its return is no other for that. Its next

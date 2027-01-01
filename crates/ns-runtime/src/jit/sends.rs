@@ -1419,6 +1419,10 @@ fn call_loaded(
     // After the last exit, as every template's store into its frame: the
     // leaf decided without reading it.
     store_program_counter(body);
+    // No send's cell named the callee: a stub that refuses it says so.
+    body.macro_assembler
+        .assembler()
+        .move_immediate(roles.send_cells, 0);
     call_on_slots(
         body,
         (argument_base, count),

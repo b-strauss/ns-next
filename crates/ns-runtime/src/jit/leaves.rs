@@ -937,6 +937,8 @@ fn decide_miss<const COUNTING: bool>(
 ) -> (MissAnswer, Option<DispatchId>) {
     let [callee_address, return_address, _] = arguments;
     mutator.jit.statistics.miss_leaf_calls += 1;
+    // Where the call is refused, by this answer, no cell named its callee.
+    mutator.jit.block.set(BlockWord::RefusedCell.index(), 0);
     let facts = sending(mutator, callee_address, return_address);
     inline_cache::decide_at::<COUNTING>(mutator, &facts)
 }
@@ -1083,7 +1085,7 @@ const FEW_ARGUMENTS: usize = 4;
 /// hold. The leaf keeps the room for them and they are read into it
 /// (`read`), never answered by value: moved, each word just stored would be
 /// loaded back in pairs, which no store forwards.
-struct PlacedArguments<'gc> {
+pub(super) struct PlacedArguments<'gc> {
     few: [Value<'gc>; FEW_ARGUMENTS],
     /// All of them, where they are more than `few` holds. Released by
     /// `release`, not by a drop: one would give every leaf a frame that
@@ -1094,7 +1096,7 @@ struct PlacedArguments<'gc> {
 }
 
 impl<'gc> PlacedArguments<'gc> {
-    fn room() -> PlacedArguments<'gc> {
+    pub(super) fn room() -> PlacedArguments<'gc> {
         PlacedArguments {
             few: [Value::nil(); FEW_ARGUMENTS],
             many: ManuallyDrop::new(Vec::new()),
@@ -1105,7 +1107,12 @@ impl<'gc> PlacedArguments<'gc> {
     /// the word below, or `None` where
     /// they do not lie in the activation stack.
     #[inline(always)]
-    fn read(&mut self, heap: &Heap<'gc>, address: u64, count: u16) -> Option<&[Value<'gc>]> {
+    pub(super) fn read(
+        &mut self,
+        heap: &Heap<'gc>,
+        address: u64,
+        count: u16,
+    ) -> Option<&[Value<'gc>]> {
         let Some(few) = self.few.get_mut(..usize::from(count)) else {
             self.many = ManuallyDrop::new(many_arguments(heap, address, count)?);
             return Some(&self.many);
@@ -1118,7 +1125,7 @@ impl<'gc> PlacedArguments<'gc> {
 
     /// Releases what `read` collected, once the target has run.
     #[inline(always)]
-    fn release(self) {
+    pub(super) fn release(self) {
         if self.many.capacity() > 0 {
             release_many(self.many);
         }

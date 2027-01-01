@@ -1074,15 +1074,18 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     let rows = crate::heap::Heap::machine_entry_layout();
     let (closure, counted) = (roles.callee_closure(), roles.callee_counted());
     let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
+    // The cell the send went through, which a refusal hands over: free once
+    // nothing is refused any more.
+    let word = roles.send_cells;
     // The scratch registers none of the roles the block's prologue is
     // handed are in.
     let free: Vec<Register> = roles
         .scratch
         .iter()
         .copied()
-        .filter(|register| ![receiver, class, closure, counted].contains(register))
+        .filter(|register| ![receiver, class, closure, counted, word].contains(register))
         .collect();
-    let (address, row, entry, word) = (free[0], free[1], free[2], free[3]);
+    let (address, row, entry) = (free[0], free[1], free[2]);
     let field = |base: Register, displacement: i32| Memory { base, displacement };
     let entries = macro_assembler.block_word(BlockWord::MachineEntries);
     let counted_word = i32::try_from(crate::heap::Heap::machine_counted_word())
@@ -1095,11 +1098,11 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.add(address, roles.object_space);
     assembler.load(
         Width::Word64,
-        word,
+        row,
         field(address, layout.header_displacement),
     );
-    assembler.and_immediate(word, layout.instance_format_bits);
-    assembler.compare_immediate(word, layout.closure_format);
+    assembler.and_immediate(row, layout.instance_format_bits);
+    assembler.compare_immediate(row, layout.closure_format);
     assembler.jump_if(Condition::NotEqual, uncompiled);
     // The code id's row, within the rows committed.
     assembler.load(
@@ -1116,21 +1119,25 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     );
     assembler.jump_if(Condition::AboveOrEqual, uncompiled);
     assembler.shift_left(row, rows.row_shift);
-    assembler.load(Width::Word64, word, entries);
-    assembler.add(row, word);
+    assembler.load(Width::Word64, entry, entries);
+    assembler.add(row, entry);
     assembler.load(Width::Word64, entry, field(row, rows.entry_displacement));
     assembler.compare_immediate(entry, 0);
     assembler.jump_if(Condition::Equal, uncompiled);
     assembler.load(
         Width::Word64,
-        word,
+        roles.idiom_scratch,
         field(address, layout.closure_feedback_base_displacement),
     );
-    assembler.compare_memory(word, field(row, rows.feedback_base_displacement));
+    assembler.compare_memory(
+        roles.idiom_scratch,
+        field(row, rows.feedback_base_displacement),
+    );
     assembler.jump_if(Condition::NotEqual, uncompiled);
+    let count = row;
     assembler.load(
         Width::Word64,
-        word,
+        count,
         field(row, rows.parameters_displacement),
     );
     // A block that takes the send's slots takes as many as there are, with no
@@ -1138,28 +1145,31 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     let (demanded, placed) = (assembler.label(), assembler.label());
     assembler.compare_immediate(counted, demand_word(TAKES_NONE));
     assembler.jump_if(Condition::AboveOrEqual, demanded);
-    assembler.compare(word, counted);
+    assembler.compare(count, counted);
     assembler.jump_if(Condition::NotEqual, uncompiled);
     assembler.bind(placed);
     // The receiver and the current class of the frame the closure
     // captured, as `Heap::closure_activation` reads them.
+    let frame = roles.idiom_scratch;
     assembler.load(
         Width::Word64,
-        row,
+        frame,
         field(address, layout.closure_captured_frame_displacement),
     );
-    macro_assembler.jump_unless_object(row, uncompiled);
+    macro_assembler.jump_unless_object(frame, uncompiled);
+    // Nothing is refused past here.
     let assembler = macro_assembler.assembler();
-    assembler.add(row, roles.object_space);
+    assembler.move_register(word, count);
+    assembler.add(frame, roles.object_space);
     assembler.load(
         Width::Word64,
         receiver,
-        field(row, layout.frame_receiver_displacement),
+        field(frame, layout.frame_receiver_displacement),
     );
     assembler.load(
         Width::Word64,
         class,
-        field(row, layout.frame_current_class_displacement),
+        field(frame, layout.frame_current_class_displacement),
     );
     // The frame register past the send's slots, which the flags word
     // records beside `counted`, so that the block writes none of them
@@ -1213,17 +1223,18 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.jump_register(entry);
     assembler.bind(demanded);
     let culled = assembler.label();
-    assembler.compare_immediate(word, 0);
+    assembler.compare_immediate(count, 0);
     assembler.jump_if(Condition::NotEqual, culled);
     assembler.and_immediate(counted, SLOTS_MASK);
     assembler.jump(placed);
     assembler.bind(culled);
     emit_culled_argument(
         macro_assembler,
-        [address, row, word],
+        [address, count, word],
         (placed, uncompiled, decline),
     );
-    // The receiver is the send's still wherever this is jumped to.
+    // The receiver, its class and the cell are the send's still wherever this
+    // is jumped to.
     macro_assembler.assembler().bind(uncompiled);
     super::stubs::emit_refusal_without_machine_code(macro_assembler);
 }
@@ -1237,11 +1248,12 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
 /// decline. Then goes on at `placed` with no argument left to copy, or at
 /// `uncompiled` for a block the interpreter activates, before anything moved,
 /// or at `decline` where the stack holds no room, as for the copies.
-/// `address` holds the closure's address, as `placed` finds it again; `word`
-/// the block's parameter count, 0 at `placed`.
+/// `address` holds the closure's address, as `placed` finds it again; `count`
+/// the block's parameter count, 0 at `placed`; `word` is written only where the
+/// call is not refused any more.
 fn emit_culled_argument(
     macro_assembler: &mut MacroAssembler,
-    [address, row, word]: [Register; 3],
+    [address, count, word]: [Register; 3],
     (placed, uncompiled, decline): (Label, Label, Label),
 ) {
     let roles = macro_assembler.roles();
@@ -1250,43 +1262,44 @@ fn emit_culled_argument(
     let assembler = macro_assembler.assembler();
     assembler.compare_immediate(counted, demand_word(TAKES_THE_RECEIVER));
     assembler.jump_if(Condition::Below, uncompiled);
-    assembler.compare_immediate(word, 1);
+    assembler.compare_immediate(count, 1);
     assembler.jump_if(Condition::NotEqual, uncompiled);
     // `placed` refuses a closure without a captured frame, which it may only
     // do before the return address moved.
     assembler.load(
         Width::Word64,
-        row,
+        roles.idiom_scratch,
         Memory {
             base: address,
             displacement: layout.closure_captured_frame_displacement,
         },
     );
-    macro_assembler.jump_unless_object(row, uncompiled);
+    macro_assembler.jump_unless_object(roles.idiom_scratch, uncompiled);
+    let place = count;
     let assembler = macro_assembler.assembler();
     assembler.and_immediate(counted, SLOTS_MASK);
     assembler.move_register(word, counted);
     assembler.shift_left(word, WORD_SHIFT);
-    assembler.move_register(row, roles.frame);
-    assembler.subtract(row, word);
-    assembler.add_immediate(row, register_displacement(1));
-    macro_assembler.move_return_address(row, roles.idiom_scratch);
+    assembler.move_register(place, roles.frame);
+    assembler.subtract(place, word);
+    assembler.add_immediate(place, register_displacement(1));
+    macro_assembler.move_return_address(place, roles.idiom_scratch);
     macro_assembler.load_machine_words(roles.idiom_scratch);
     let assembler = macro_assembler.assembler();
     assembler.compare_memory(
-        row,
+        place,
         MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::OrdinaryStackEnd),
     );
     assembler.jump_if(Condition::Below, decline);
     assembler.store(
         Width::Word64,
         Memory {
-            base: row,
+            base: place,
             displacement: -register_displacement(1),
         },
         roles.callee_receiver(),
     );
-    assembler.move_immediate(word, 0);
+    assembler.move_immediate(count, 0);
     assembler.jump(placed);
 }
 

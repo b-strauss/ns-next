@@ -467,9 +467,19 @@ impl ReadFrames {
 
     /// Forgets what was read of the stretch numbered `index`, and keeps its list
     /// for the next, unless the one that is kept has more room.
+    #[inline]
     pub(crate) fn forget(&mut self, index: usize) {
-        let Some(mut forgotten) = self.stretches.get_mut(index).and_then(Option::take) else {
-            return;
+        if let Some(Some(_)) = self.stretches.get(index) {
+            self.forget_read(index);
+        }
+    }
+
+    /// `forget` for a stretch something was read of.
+    #[cold]
+    #[inline(never)]
+    fn forget_read(&mut self, index: usize) {
+        let Some(mut forgotten) = self.stretches[index].take() else {
+            unreachable!("internal: the caller found it read");
         };
         #[cfg(test)]
         self.follow_room();

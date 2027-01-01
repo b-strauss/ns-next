@@ -735,6 +735,9 @@ pub struct JitStatistics {
     /// Calls machine code made of a callee the interpreter ran above it, the
     /// caller standing (`interpreted_calls`): none of `exits`.
     pub interpreted_calls: u64,
+    /// Those of them whose callee the cell named that the call went through,
+    /// so that the send was not decided again.
+    pub callees_from_cells: u64,
     /// Entries into such a frame again, its callee having returned from the
     /// interpreter.
     pub returns_into_standing: u64,
@@ -1871,6 +1874,8 @@ pub(crate) struct ReturnCall {
     /// description is decoded for it.
     pub(crate) inlined_depth: u16,
     pub(crate) own_program_counter: u32,
+    /// The send's selector.
+    pub(crate) selector: crate::Symbol,
 }
 
 /// What an unwind that popped a frame above compiled ones that stand does with
@@ -2402,7 +2407,7 @@ pub(crate) struct JitState {
     /// The mark in the stretch of frames that runs, or that stopped, if it has
     /// one: the held ones have their own.
     #[cfg(ns_jit)]
-    pub(crate) mark: Option<held::Mark>,
+    pub(crate) mark: Option<Box<held::Mark>>,
     /// What the exit being taken leaves standing, from its walk until the run
     /// loop's side has it (`held::hold`).
     #[cfg(ns_jit)]
@@ -3259,6 +3264,7 @@ impl JitState {
             from_a_block: body.is_block,
             inlined_depth: site.inlined_depth,
             own_program_counter: site.own_program_counter,
+            selector: site.selector,
         })
     }
 
@@ -3487,6 +3493,20 @@ impl JitState {
             argument_count: site.argument_count,
             selector: site.selector,
         })
+    }
+
+    /// How often a return address was looked up, and how many steps down held
+    /// stretches were taken, for `count_lookups` to put back after a check that
+    /// only a debug build makes.
+    #[cfg(all(test, ns_jit))]
+    fn counted_lookups(&self) -> (u64, u64) {
+        (self.return_lookups.get(), self.stood_in.steps.get())
+    }
+
+    #[cfg(all(test, ns_jit))]
+    fn count_lookups(&self, (lookups, steps): (u64, u64)) {
+        self.return_lookups.set(lookups);
+        self.stood_in.steps.set(steps);
     }
 
     /// What `returns` records of the call that returns to

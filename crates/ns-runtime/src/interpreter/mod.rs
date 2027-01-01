@@ -370,6 +370,43 @@ pub enum Arguments<'values, 'gc> {
     Values(&'values &'values [Value<'gc>]),
 }
 
+/// Where a push lays its activation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Above every live frame's whole window.
+    AboveTheWindow,
+    /// On the argument slots of the run loop's send whose callee it is and whose
+    /// own arguments it takes, from this register of the sender's window.
+    OnSlots(u16),
+    /// Above a compiled frame that stands, whose call it is of
+    /// (`jit::interpreted_calls`), its register 0 here; `placed` where the call
+    /// laid the arguments it takes there.
+    #[cfg(ns_jit)]
+    AboveStanding {
+        registers: crate::heap::walk::StackPosition,
+        placed: bool,
+    },
+}
+
+impl Place {
+    /// The place, for a send given this one, of an activation that takes
+    /// `arguments`: one that takes others than the send's is not the send's own
+    /// callee, and lands above the sender's window.
+    #[inline(always)]
+    fn of_arguments(self, arguments: &StepArguments<'_>) -> Place {
+        let own = matches!(arguments, StepArguments::Send);
+        match self {
+            Place::OnSlots(_) if !own => Place::AboveTheWindow,
+            #[cfg(ns_jit)]
+            Place::AboveStanding { registers, .. } => Place::AboveStanding {
+                registers,
+                placed: own,
+            },
+            place => place,
+        }
+    }
+}
+
 /// Why a push refused before it pushed anything, for its cold path
 /// (`Mutator::push_refused`), with the arguments that path pushes from.
 enum Refusal<'values, 'gc> {
@@ -2101,14 +2138,12 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
         temporaries: usize,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_placed(header, arguments, None, temporaries)
+        self.push_placed(header, arguments, Place::AboveTheWindow, temporaries)
     }
 
-    /// `push`, or for a send's own callee `push_on_slots`: `slots` is the
-    /// first of the send's argument slots in its sender's window when the
-    /// activation takes the run loop's send's own arguments, `arguments`
-    /// then its window, and `None` for every other push, which lands above
-    /// the sender's whole window.
+    /// `push`, or for a send's own callee `push_on_slots`, or for a callee of
+    /// a compiled frame that stands `Heap::push_above_standing`, as `place`
+    /// says.
     ///
     /// The header is lent to the push, never moved, and handed on whole
     /// only to a refusal's cold path (`push_refused`): moved through the
@@ -2120,16 +2155,29 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         mut header: ActivationHeader<'gc>,
         arguments: Arguments<'_, 'gc>,
-        slots: Option<u16>,
+        place: Place,
         temporaries: usize,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        let pushed = match (arguments, slots) {
-            (Arguments::Slots(window), Some(argument_base)) => {
+        let pushed = match (arguments, place) {
+            (Arguments::Slots(window), Place::OnSlots(argument_base)) => {
                 self.push_on_slots(&mut header, window, argument_base, temporaries)
+            }
+            #[cfg(ns_jit)]
+            (_, Place::AboveStanding { registers, placed }) => {
+                let values = match arguments {
+                    Arguments::Values(values) if !placed => Some(*values),
+                    _ => None,
+                };
+                let pushed =
+                    (self.heap).push_above_standing(&header, registers, values, temporaries);
+                // The caller made sure of the depth and the room, and no cold
+                // path may push elsewhere: it would write over the frames that
+                // stand.
+                return pushed.map_err(|PushRefused| recursion_too_deep(&header));
             }
             _ => {
                 debug_assert!(
-                    slots.is_none(),
+                    place == Place::AboveTheWindow,
                     "internal: a send's own callee is handed the send's window"
                 );
                 self.push_above(&mut header, arguments, temporaries)
@@ -2605,7 +2653,13 @@ impl<'gc> Mutator<'gc> {
         sender: Option<ActivationReference>,
         inlinable: bool,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_step_placed(step, send_arguments, sender, inlinable, None)
+        self.push_step_placed(
+            step,
+            send_arguments,
+            sender,
+            inlinable,
+            Place::AboveTheWindow,
+        )
     }
 
     /// The activation of the superclass clause body `code` on `enclosing`,
@@ -2640,9 +2694,9 @@ impl<'gc> Mutator<'gc> {
         )
     }
 
-    /// `push_step`, an activation that takes the send's own arguments laid
-    /// on the send's slots from register `slots` of the sender's window
-    /// when it is given (`push_placed`): the run loop's sends give it.
+    /// `push_step`, the activation laid where `place` says
+    /// (`Place::of_arguments`): the run loop's sends give the slots of their
+    /// arguments.
     #[inline(always)]
     pub(crate) fn push_step_placed(
         &mut self,
@@ -2650,14 +2704,8 @@ impl<'gc> Mutator<'gc> {
         send_arguments: Arguments<'_, 'gc>,
         sender: Option<ActivationReference>,
         inlinable: bool,
-        slots: Option<u16>,
+        place: Place,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        // Only an activation that takes the send's own arguments is the
-        // send's own callee; any other lands above the sender's window.
-        let on_slots = |arguments: &StepArguments<'gc>| match arguments {
-            StepArguments::Send => slots,
-            StepArguments::ControlFlow | StepArguments::Owned(_) => None,
-        };
         match step {
             Step::Value(_) => unreachable!("internal: a value needs no activation"),
             Step::Method {
@@ -2667,7 +2715,7 @@ impl<'gc> Mutator<'gc> {
                 arguments,
                 feedback_base,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 check_method_arity(&method, receiver, arguments.len())?;
@@ -2694,7 +2742,7 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )
             }
@@ -2714,7 +2762,7 @@ impl<'gc> Mutator<'gc> {
                     StepArguments::Send => inlinable,
                     StepArguments::Owned(_) => false,
                 };
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 let (code, captured_frame, closure_feedback_base) = self
@@ -2779,7 +2827,7 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )?;
                 // The copied values sit between the block's parameters and
@@ -2798,7 +2846,7 @@ impl<'gc> Mutator<'gc> {
                 code,
                 arguments,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 // The entry's arity is its selector's, which the send
@@ -2828,7 +2876,7 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )
             }
@@ -2839,13 +2887,13 @@ impl<'gc> Mutator<'gc> {
                 body,
                 code,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 self.push_initializer_placed(
                     receiver,
                     level,
                     arguments.window(send_arguments, &owned),
-                    slots,
+                    place,
                     body,
                     code,
                 )
@@ -2965,7 +3013,8 @@ impl<'gc> Mutator<'gc> {
             } => instantiate::factory_registers(code).map(|registers| (*class, registers)),
             _ => None,
         };
-        let pushed = self.push_step_placed(step, send_arguments, sender, inlinable, slots)?;
+        let place = slots.map_or(Place::AboveTheWindow, Place::OnSlots);
+        let pushed = self.push_step_placed(step, send_arguments, sender, inlinable, place)?;
         match factory {
             Some((class, registers)) => {
                 // The factory's own arguments, where its initializer reads
@@ -3235,17 +3284,23 @@ impl<'gc> Mutator<'gc> {
         body: instantiate::InitializerBody,
         code: Rc<crate::bytecode::CompiledCode>,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_initializer_placed(receiver, level, arguments, None, body, code)
+        self.push_initializer_placed(
+            receiver,
+            level,
+            arguments,
+            Place::AboveTheWindow,
+            body,
+            code,
+        )
     }
 
-    /// `push_initializer`, laid on the send's slots from register `slots`
-    /// when it is given (`push_placed`).
+    /// `push_initializer`, laid where `place` says (`push_placed`).
     fn push_initializer_placed(
         &mut self,
         receiver: Value<'gc>,
         level: ClassReference<'gc>,
         arguments: Arguments<'_, 'gc>,
-        slots: Option<u16>,
+        place: Place,
         body: instantiate::InitializerBody,
         code: Rc<crate::bytecode::CompiledCode>,
     ) -> Result<ActivationReference, Signal<'gc>> {
@@ -3270,7 +3325,7 @@ impl<'gc> Mutator<'gc> {
                 feedback_base,
             },
             arguments,
-            slots,
+            place,
             temporaries,
         )
     }

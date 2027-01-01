@@ -92,6 +92,30 @@ impl ActivationStack {
         Word::from_bits(bits)
     }
 
+    /// `walked_header_word` for each of `fields`, the frame looked for once.
+    #[inline]
+    pub(super) fn walked_header_words<const COUNT: usize>(
+        &self,
+        offset: u32,
+        fields: [usize; COUNT],
+    ) -> [Word; COUNT] {
+        let own = |field: usize| self.frames.committed_word(offset as usize + field);
+        let bits = match self.taken_over_at(offset) {
+            None => fields.map(own),
+            Some(index) => {
+                let taken = &self.taken_over[index];
+                fields.map(|field| {
+                    if taken.kept.hold(field) {
+                        own(field)
+                    } else {
+                        taken.header[field]
+                    }
+                })
+            }
+        };
+        bits.map(Word::from_bits)
+    }
+
     /// Writes the word `walked_header_word` reads.
     pub(super) fn set_walked_header_word(&mut self, offset: u32, field: usize, word: Word) {
         match self.waiting_word(offset, field) {

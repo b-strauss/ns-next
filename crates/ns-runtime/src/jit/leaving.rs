@@ -81,52 +81,72 @@ impl LeavingFrame {
 /// The records of the frames of a stretch that are to leave their code, by
 /// where each frame's register 0 lies: found, added and taken out in the
 /// logarithm of their number, wherever in the stretch the frame stands.
+///
+/// Most stretches have none, which is `None`: one word to hand on, and nothing
+/// to drop.
 #[derive(Default)]
-pub(crate) struct LeavingRecords(BTreeMap<FromOutermost, LeavingFrame>);
+#[expect(
+    clippy::box_collection,
+    reason = "a stretch's record holds it, which every call that leaves one writes"
+)]
+pub(crate) struct LeavingRecords(Option<Box<BTreeMap<FromOutermost, LeavingFrame>>>);
 
 impl LeavingRecords {
+    #[inline]
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     pub(super) fn insert(&mut self, record: LeavingFrame) {
-        self.0.insert(record.registers.into(), record);
+        (self.0.get_or_insert_default()).insert(record.registers.into(), record);
     }
 
     pub(super) fn remove(&mut self, registers: StackPosition) -> Option<LeavingFrame> {
-        self.0.remove(&registers.into())
+        let record = self.0.as_mut()?.remove(&registers.into());
+        self.forget_if_empty();
+        record
+    }
+
+    fn forget_if_empty(&mut self) {
+        if self.0.as_ref().is_some_and(|records| records.is_empty()) {
+            self.0 = None;
+        }
     }
 
     pub(super) fn get(&self, registers: StackPosition) -> Option<&LeavingFrame> {
-        self.0.get(&registers.into())
+        self.0.as_ref()?.get(&registers.into())
     }
 
     pub(super) fn get_mut(&mut self, registers: StackPosition) -> Option<&mut LeavingFrame> {
-        self.0.get_mut(&registers.into())
+        self.0.as_mut()?.get_mut(&registers.into())
     }
 
     /// The record of the innermost frame there is one of that begins no
     /// further from the outermost end than `frame`'s header.
     pub(super) fn at_or_below(&self, frame: PhysicalFrame) -> Option<&LeavingFrame> {
-        let mut below = self.0.range(..=FromOutermost::from(frame));
+        let mut below = self.0.as_ref()?.range(..=FromOutermost::from(frame));
         below.next_back().map(|(_, record)| record)
     }
 
     /// The records, the outermost frame's first.
     pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &LeavingFrame> {
-        self.0.values()
+        self.0.iter().flat_map(|records| records.values())
     }
 
     /// The records from the frame's at `registers` inwards.
     pub(super) fn from(&self, registers: StackPosition) -> impl Iterator<Item = &LeavingFrame> {
-        self.0
-            .range(FromOutermost::from(registers)..)
+        let first = FromOutermost::from(registers);
+        (self.0.iter())
+            .flat_map(move |records| records.range(first..))
             .map(|(_, record)| record)
     }
 
     /// Drops the records from the frame's at `registers` inwards.
     pub(super) fn drop_from(&mut self, registers: StackPosition) {
-        self.0.split_off(&registers.into());
+        if let Some(records) = &mut self.0 {
+            records.split_off(&registers.into());
+            self.forget_if_empty();
+        }
     }
 }
 
@@ -168,8 +188,8 @@ impl LeavingFrames<'_> {
             Some(met) => Bound::Excluded(FromOutermost::from(met)),
             None => Bound::Unbounded,
         };
-        (self.records.0)
-            .range((Bound::Unbounded, end))
+        (self.records.0.iter())
+            .flat_map(move |records| records.range((Bound::Unbounded, end)))
             .map(|(_, record)| record)
     }
 

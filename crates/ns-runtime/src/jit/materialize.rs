@@ -437,6 +437,7 @@ pub(super) fn walk_down<W: WalkCompiled>(
 /// words every entry stub loaded the frame register from and the exit
 /// stub's test compares it with (`MacroAssembler::branch_on_stretch_entry`):
 /// one answer for the stub and the walk.
+#[inline]
 pub(super) fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
     let block = &mutator.jit.block;
     let address = block.get(BlockWord::StackOrigin.index())

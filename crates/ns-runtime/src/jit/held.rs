@@ -90,7 +90,13 @@ pub(crate) struct HeldStretch {
     /// The stack's top as the interpreter left it below the stretch, which
     /// the frame above gives back when it is popped.
     top: StackPosition,
-    entered: EnteredBy,
+    /// Where the call that returns into the topmost placed its arguments, which
+    /// its return takes the frame register back to: known where that call was
+    /// refused (`interpreted_calls`), and read off the code otherwise.
+    slots: Option<StackPosition>,
+    /// How the run loop came into it: `None` only while the exit that left it is
+    /// under way (`hold_below_a_call`).
+    entered: Option<EnteredBy>,
     entered_words: [u64; ENTERED_WORDS.len()],
     /// The records of those of its frames that are to leave their code.
     leaving: LeavingRecords,
@@ -164,14 +170,15 @@ impl Mark {
     }
 }
 
-/// What is known of the bodies the frames of a held stretch stand in.
+/// What is known of the bodies the frames of a held stretch stand in: nothing
+/// but where code was given up, so that a stretch's record stays small.
 enum Known {
     /// Nothing: no code was given up since a frame of it ran.
     Nothing,
     /// Those from the mark on down.
-    Below(Mark),
+    Below(Box<Mark>),
     /// All of them.
-    Everything(Stood),
+    Everything(Box<Stood>),
 }
 
 /// How many frames of a stretch known run on past the return into it before
@@ -211,17 +218,26 @@ impl HeldStretch {
     }
 
     pub(super) fn entered(&self) -> EnteredBy {
-        self.entered
+        let Some(entered) = self.entered else {
+            unreachable!("internal: no exit that leaves a stretch standing is under way");
+        };
+        entered
     }
 
     pub(super) fn leaving(&self) -> &LeavingRecords {
         &self.leaving
     }
 
+    /// Its topmost frame is gone, which was `callee`, whose own caller is now.
+    fn now_below(&mut self, callee: AboveStanding) {
+        self.callee = callee;
+        self.slots = None;
+    }
+
     /// The frame below the stretch that the interpreter knows, or that it
     /// pushed and entered the stretch by.
     fn below(&self) -> ActivationReference {
-        match self.entered {
+        match self.entered() {
             EnteredBy::APush(activation)
             | EnteredBy::ACall {
                 sender: activation, ..
@@ -242,7 +258,7 @@ impl HeldStretch {
     /// its push, and below the rebuilt frame.
     fn holds(&self, frame: PhysicalFrame) -> bool {
         let below = Heap::physical_frame_of(self.below());
-        let first = match self.entered {
+        let first = match self.entered() {
             EnteredBy::APush(_) => frame == below,
             EnteredBy::ACall { .. } => false,
         };
@@ -254,7 +270,7 @@ impl HeldStretch {
         let below = FromOutermost::from(Heap::physical_frame_of(self.below()));
         StretchPlace {
             above: self.callee.header,
-            first: match self.entered {
+            first: match self.entered() {
                 EnteredBy::APush(_) => below,
                 EnteredBy::ACall { .. } => below.next(),
             },
@@ -284,11 +300,6 @@ pub(super) fn stand_below(mutator: &mut Mutator<'_>, entry: StackPosition, calle
     });
 }
 
-/// Forgets what `stand_below` noted: the callee was not written after all.
-pub(super) fn stand_below_none(mutator: &mut Mutator<'_>) {
-    mutator.jit.to_hold = None;
-}
-
 /// Holds the frames the exit just taken left standing, if it did, and says
 /// whether: `entered` is how the run loop came into the stretch. The frame
 /// above them returns into them from here on.
@@ -297,35 +308,104 @@ pub(super) fn hold(mutator: &mut Mutator<'_>, entered: EnteredBy) -> bool {
         forget_mark(mutator);
         return false;
     };
+    let above = mutator.heap.machine_activation_at(callee.header);
+    mutator.heap.return_into_standing(above);
+    hold_below(mutator, (entry, top), callee, None, Some(entered));
+    left_by_the_run_loop(mutator, entered);
+    true
+}
+
+/// Holds the frames below `callee`, which a leaf pushed for a call it refused
+/// and whose push says what it returns into, that call's arguments placed at
+/// `slots`: the outermost's register 0 lies at `entry`, and the stack's top below
+/// was at `top`. Who entered the stretch the run loop alone knows
+/// (`entered_by`), once the leaf has answered and machine code has left. A
+/// function of its own: inlined into the leaf, the record is made aside and
+/// copied into the list, which costs a sixth of a call in stalled loads.
+#[inline(never)]
+pub(super) fn hold_below_a_call(
+    mutator: &mut Mutator<'_>,
+    bounds: (StackPosition, StackPosition),
+    callee: AboveStanding,
+    slots: StackPosition,
+) {
+    hold_below(mutator, bounds, callee, Some(slots), None);
+}
+
+/// Says how the run loop came into the stretch `hold_below_a_call` held.
+pub(super) fn entered_by(mutator: &mut Mutator<'_>, entered: EnteredBy) {
+    let Some(held) = mutator.jit.held.last_mut() else {
+        unreachable!("internal: an interpreted call's caller stands below it");
+    };
+    debug_assert!(
+        held.entered.is_none(),
+        "internal: the stretch a call left is the innermost"
+    );
+    held.entered = Some(entered);
+    left_by_the_run_loop(mutator, entered);
+}
+
+/// The frame the run loop pushed stands, if it entered by one: nothing pops it
+/// by what was taken of its header.
+#[inline(always)]
+fn left_by_the_run_loop(mutator: &mut Mutator<'_>, entered: EnteredBy) {
     if let EnteredBy::APush(_) = entered {
         mutator.heap.forget_entered_frame();
     }
-    let above = mutator.heap.machine_activation_at(callee.header);
-    mutator.heap.return_into_standing(above);
+}
+
+/// Adds the record of a stretch, with what is kept of the frames that ran.
+#[inline(always)]
+fn hold_below(
+    mutator: &mut Mutator<'_>,
+    (entry, top): (StackPosition, StackPosition),
+    callee: AboveStanding,
+    slots: Option<StackPosition>,
+    entered: Option<EnteredBy>,
+) {
     let entered_words = ENTERED_WORDS.map(|word| mutator.jit.block.get(word.index()));
     let leaving = std::mem::take(&mut mutator.jit.leaving);
     let known = match mutator.jit.mark.take() {
         None => Known::Nothing,
-        // The callee of the mark's frame returned, and it is the one written.
-        Some(mark) if mark.registers == callee.registers => {
-            let mut stood = mark.stood;
-            stood.take(mark.body);
-            mutator.jit.stood_in.all.take(mark.body);
-            Known::Everything(stood)
-        }
-        Some(mark) => Known::Below(mark),
+        Some(mark) => known_from_the_mark(mutator, mark, &callee),
     };
-    mutator.jit.held.push(HeldStretch {
+    // The list has room before the record is made, so that it is made in its
+    // place: made aside, over the call that grows the list, it would be copied,
+    // its narrow words read back wide, a load no store forwards.
+    let held = &mut mutator.jit.held;
+    if held.len() == held.capacity() {
+        held.reserve(1);
+    }
+    assert!(held.len() < held.capacity(), "internal: reserved above");
+    held.push(HeldStretch {
         callee,
         entry,
         top,
+        slots,
         entered,
         entered_words,
         leaving,
         known,
     });
     mutator.jit.statistics.stretches_held += 1;
-    true
+}
+
+/// What is known of the stretch below `callee` whose mark was `mark`.
+#[cold]
+#[inline(never)]
+fn known_from_the_mark(
+    mutator: &mut Mutator<'_>,
+    mark: Box<Mark>,
+    callee: &AboveStanding,
+) -> Known {
+    // The callee of the mark's frame returned, and it is the one written.
+    if mark.registers != callee.registers {
+        return Known::Below(mark);
+    }
+    let mut stood = mark.stood;
+    stood.take(mark.body);
+    mutator.jit.stood_in.all.take(mark.body);
+    Known::Everything(Box::new(stood))
 }
 
 /// Whether no frame is held, and none counted: what a test asks between runs.
@@ -428,7 +508,7 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
     let is_entry = step.frame.registers == held.entry;
-    let (entered, below) = (held.entered, held.below());
+    let (entered, below) = (held.entered(), held.below());
     let below_place = Heap::physical_frame_of(below);
     let extent = mutator.heap.stack_extent();
     let exited_physical = mutator.jit.exited_physical.take();
@@ -465,7 +545,7 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     }
     let outermost = mutator.heap.machine_activation_at(step.next.header);
     mutator.heap.return_into_standing(outermost);
-    mutator.jit.held[index].callee = step.next;
+    mutator.jit.held[index].now_below(step.next);
     was_optimized
 }
 
@@ -475,7 +555,7 @@ fn stands_no_more(mutator: &mut Mutator<'_>, index: usize, frame: &WalkedFrame) 
     let body = frame.call.body;
     let mut stood = match std::mem::replace(&mut held.known, Known::Nothing) {
         Known::Everything(stood) => stood,
-        Known::Below(mark) if mark.registers == frame.registers => mark.stood,
+        Known::Below(mark) if mark.registers == frame.registers => Box::new(mark.stood),
         other => {
             held.known = other;
             return;
@@ -1047,7 +1127,7 @@ fn read_step(
     let walked = step.frame;
     let is_entry = walked.registers == held.entry;
     let (place, sender) = (held.place(), Heap::physical_frame_of(held.below()));
-    let pushed = match held.entered {
+    let pushed = match held.entered() {
         EnteredBy::APush(activation) if is_entry => Some(activation),
         _ => None,
     };
@@ -1251,7 +1331,7 @@ pub(crate) fn called_by<'gc>(
             }
             let held = &mutator.jit.held[index];
             above = ScopeCursor::standing(held.below());
-            pushed = matches!(held.entered, EnteredBy::APush(_)).then_some(index);
+            pushed = matches!(held.entered(), EnteredBy::APush(_)).then_some(index);
             if pushed.is_none() && above.is_at(waiting) {
                 return Some(keep_outermost(mutator, index));
             }
@@ -1656,7 +1736,7 @@ pub(crate) fn scope_above<'gc>(
     // The next held stretch's outermost frame lies directly above, where it was
     // called from here or its entry was pushed here, whose own header optimized
     // code may have taken over.
-    let next = held.get(index).is_some_and(|held| match held.entered {
+    let next = held.get(index).is_some_and(|held| match held.entered() {
         EnteredBy::ACall { .. } => below(held) == physical,
         EnteredBy::APush(_) => mutator.heap.frame_above(physical) == Some(below(held)),
     });
@@ -1711,7 +1791,7 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
         let is_entry = frame.registers == held.entry;
         let code = &said.installed.code;
         let stops = target.is_some_and(|target| !header.is_above(target))
-            || is_entry && matches!(held.entered, EnteredBy::APush(_))
+            || is_entry && matches!(held.entered(), EnteredBy::APush(_))
             || (code.unwind_marker).is_some_and(stops_an_unwind);
         if stops || !end_objects(mutator, index, &step, said) {
             return true;
@@ -1736,7 +1816,7 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
         }
         let held = &mut mutator.jit.held[index];
         callee = step.next;
-        held.callee = callee;
+        held.now_below(callee);
         if step.leaves {
             held.leaving.remove(frame.registers);
         }
@@ -1982,8 +2062,8 @@ pub(crate) fn bodies(mutator: &mut Mutator<'_>) -> Vec<BodyIndex> {
         let above = stood_in(mutator, &mutator.jit.held[index], until);
         let held = &mut mutator.jit.held[index];
         let mut stood = match std::mem::replace(&mut held.known, Known::Nothing) {
-            Known::Below(mark) => mark.stood,
-            _ => Stood::default(),
+            Known::Below(mark) => Box::new(mark.stood),
+            _ => Box::default(),
         };
         for (body, frames) in above.bodies {
             for _ in 0..frames {
@@ -2007,7 +2087,7 @@ fn place_mark(
     callee: &mut AboveStanding,
     leaving: &mut LeavingRecords,
     mut stood: Stood,
-) -> Option<Mark> {
+) -> Option<Box<Mark>> {
     let marks = stood.frames > 2 * FRAMES_ABOVE_A_MARK;
     let mut mark = None;
     let mut above = *callee;
@@ -2039,11 +2119,13 @@ fn place_mark(
         above = step.next;
     }
     tell_to_leave(mutator, callee, leaving, told);
-    mark.map(|(registers, header, body)| Mark {
-        registers,
-        header,
-        body,
-        stood,
+    mark.map(|(registers, header, body)| {
+        Box::new(Mark {
+            registers,
+            header,
+            body,
+            stood,
+        })
     })
 }
 
@@ -2270,7 +2352,7 @@ fn verify_known(mutator: &Mutator<'_>) {
                 );
                 (&mark.stood, stood_in(mutator, held, Some(mark.registers)))
             }
-            Known::Everything(stood) => (stood, Stood::default()),
+            Known::Everything(stood) => (&**stood, Stood::default()),
         };
         count(known);
         let mut stood = stood_in(mutator, held, None);
@@ -2295,6 +2377,44 @@ fn verify_known(mutator: &Mutator<'_>) {
         mutator.jit.stood_in.all.bodies, all,
         "internal: all counted"
     );
+}
+
+/// Takes what is known of the stretch at `index`, which is about to run, and
+/// places its mark.
+#[cold]
+#[inline(never)]
+fn mark_as_it_runs(mutator: &mut Mutator<'_>, index: usize) {
+    let held = &mut mutator.jit.held[index];
+    mutator.jit.mark = match std::mem::replace(&mut held.known, Known::Nothing) {
+        Known::Nothing => None,
+        Known::Below(mark) => Some(mark),
+        Known::Everything(stood) => {
+            let mut callee = held.callee;
+            let mut leaving = std::mem::take(&mut held.leaving);
+            let mark = place_mark(mutator, &mut callee, &mut leaving, *stood);
+            let held = &mut mutator.jit.held[index];
+            held.callee = callee;
+            held.leaving = leaving;
+            mark
+        }
+    };
+}
+
+/// Where the call that returns into the topmost frame of `held` placed its
+/// arguments, read off that frame's code: a step down the stretch.
+#[cold]
+#[inline(never)]
+fn slots_of_the_call_into(mutator: &Mutator<'_>, held: &HeldStretch) -> StackPosition {
+    #[cfg(test)]
+    let counted = mutator.jit.counted_lookups();
+    let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
+    let step = step_below(mutator, &held.callee, &mut leaving);
+    #[cfg(test)]
+    if held.slots.is_some() {
+        // A check of a debug build's.
+        mutator.jit.count_lookups(counted);
+    }
+    (step.frame.registers).register(step.frame.call.callee_register)
 }
 
 /// The rebuilt frame above the innermost held stretch returned `value`'s word
@@ -2352,28 +2472,30 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         return Resumption::ReturnedToSend { sender, value };
     }
     forget_read(mutator, index);
-    let Some(mut held) = mutator.jit.held.pop() else {
-        unreachable!("internal: found above");
-    };
     debug_assert!(
         mutator.jit.mark.is_none(),
         "internal: no stretch above the one returned into is left"
     );
-    mutator.jit.mark = match held.known {
-        Known::Nothing => None,
-        Known::Below(mark) => Some(mark),
-        Known::Everything(stood) => place_mark(mutator, &mut held.callee, &mut held.leaving, stood),
-    };
+    if !matches!(mutator.jit.held[index].known, Known::Nothing) {
+        mark_as_it_runs(mutator, index);
+    }
     // A return takes the frame register back to the slots its call placed
     // its arguments on, which a block a closure stub shifted lies past.
-    let slots = {
-        let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
-        let step = step_below(mutator, &held.callee, &mut leaving);
-        (step.frame.registers).register(step.frame.call.callee_register)
+    let held = &mutator.jit.held[index];
+    let slots = match held.slots {
+        Some(slots) => {
+            debug_assert!(
+                slots == slots_of_the_call_into(mutator, held),
+                "internal: the slots of a refused call are those its code names"
+            );
+            slots
+        }
+        None => slots_of_the_call_into(mutator, held),
     };
     let block = mutator.jit.block.clone();
     super::refresh_lasting_words(mutator, &block);
     super::reset_counting_words(mutator, &block);
+    let held = &mut mutator.jit.held[index];
     for (word, bits) in ENTERED_WORDS.into_iter().zip(held.entered_words) {
         block.set(word.index(), bits);
     }
@@ -2395,18 +2517,24 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
         );
     }
     block.set(BlockWord::MachineEntry.index(), held.callee.return_address);
+    let (entered, entry) = (held.entered(), held.entry);
     debug_assert!(
         mutator.jit.leaving.is_empty(),
         "internal: no stretch above the one returned into is left"
     );
-    mutator.jit.leaving = held.leaving;
-    match held.entered {
+    if !held.leaving.is_empty() {
+        mutator.jit.leaving = std::mem::take(&mut held.leaving);
+    }
+    // It owns nothing any more, what it knew and its records taken, so that
+    // forgetting it is dropping it, without the calls its drop glue makes.
+    std::mem::forget(mutator.jit.held.pop());
+    match entered {
         EnteredBy::APush(activation) => {
             mutator.heap.note_entered_frame(activation);
         }
         EnteredBy::ACall { sender, .. } => {
             let sender = Heap::physical_frame_of(sender);
-            mutator.jit.walk.seed_call(sender, held.entry);
+            mutator.jit.walk.seed_call(sender, entry);
         }
     }
     mutator.jit.statistics.returns_into_standing += 1;
@@ -2417,5 +2545,5 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     let code = std::rc::Rc::clone(zone.writer.zone());
     let resume_stub = zone.resume_stub;
     let kind = super::enter_block(mutator, &code, resume_stub, &block);
-    super::standing::left_again(mutator, held.entered, &block, kind)
+    super::standing::left_again(mutator, entered, &block, kind)
 }

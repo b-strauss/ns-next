@@ -61,6 +61,7 @@ struct FrameRegisters {
 
 impl FrameRegisters {
     /// The state of `activation`, to run from `program_counter`.
+    #[inline]
     fn of_activation(
         mutator: &Mutator<'_>,
         activation: ActivationReference,
@@ -196,6 +197,16 @@ impl Handoff {
         self.program_counter = program_counter;
         self.feedback_base = mutator.heap.activation_feedback_base(activation);
         Transfer::Switched
+    }
+
+    /// The frame `running` describes, by `transfer`.
+    #[inline(always)]
+    fn go_on(&mut self, running: FrameRegisters, transfer: Transfer) -> Transfer {
+        self.activation = running.activation;
+        self.code = Some(running.code);
+        self.program_counter = running.program_counter;
+        self.feedback_base = running.feedback_base;
+        transfer
     }
 
     fn exit(&mut self, result: HostResult) -> Transfer {
@@ -3215,6 +3226,20 @@ fn deliver<'gc, Mode: RunMode>(
 #[inline(never)]
 fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff) -> Transfer {
     let (activation, program_counter, transfer) = match resumption {
+        // A callee the exit pushed, whose header is its own.
+        Resumption::Pushed {
+            activation,
+            counts_entry,
+        } => {
+            // A push, whose switch counts the entry of the body.
+            let transfer = if counts_entry {
+                Transfer::Switched
+            } else {
+                Transfer::StoppedAtPush
+            };
+            let running = FrameRegisters::of_activation(mutator, activation, 0);
+            return handoff.go_on(running, transfer);
+        }
         Resumption::Interpreted {
             activation,
             program_counter,
@@ -3223,25 +3248,12 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             activation,
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
-        // A push, whose switch counts the entry of the body.
-        Resumption::Pushed {
-            activation,
-            counts_entry: true,
-        } => (activation, 0, Transfer::Switched),
-        Resumption::Pushed {
-            activation,
-            counts_entry: false,
-        } => (activation, 0, Transfer::StoppedAtPush),
         Resumption::Returned { .. } | Resumption::ReturnedToSend { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
     };
     let running = FrameRegisters::of_standing(mutator, activation, program_counter as usize);
-    handoff.activation = running.activation;
-    handoff.code = Some(running.code);
-    handoff.program_counter = running.program_counter;
-    handoff.feedback_base = running.feedback_base;
-    transfer
+    handoff.go_on(running, transfer)
 }
 
 /// `activation` has returned `value`: pop it and do what its continuation says.
@@ -3315,7 +3327,9 @@ fn apply_continuation<'gc>(
         }
         // A frame an exit rebuilt returned to a compiled one that stands: out
         // of line, as the way back into machine code is.
-        Continuation::IntoStanding => {
+        standing @ Continuation::IntoStanding => {
+            // Owns nothing, as `deliver` does.
+            std::mem::forget(standing);
             return into_standing(mutator, value, floor, handoff);
         }
         then => match mutator.resume(then, value) {

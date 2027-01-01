@@ -3381,7 +3381,10 @@ future's computation without machine code leaves the caller's frame, and every
 compiled frame below it, standing as they are
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)). The callee is
 the one the interpreter's own send would push, with the arguments the call
-placed, and lies where a compiled one would: on the call's slots, or just past
+placed: a call that went through a cell may take it from the entry beside that
+cell, and then reads afresh what the entry's key does not cover
+([`vm.dispatch.key-covers-every-dependency`](#r-vm.dispatch.key-covers-every-dependency)).
+It lies where a compiled one would: on the call's slots, or just past
 them if it takes other arguments than the call placed, as a block does and the
 handler of a message not understood. The one run loop runs it, after the code
 has returned to it, so that no native frame is held for it and callers and

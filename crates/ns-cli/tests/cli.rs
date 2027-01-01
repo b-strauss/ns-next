@@ -2040,12 +2040,12 @@ const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} bas
     +0x00ea  mov ecx,1
     +0x00ef  mov r11,[r14+60h]
     +0x00f3  jmp r11  ; exit push-refused @1
-    +0x00f6  mov [r14+188h],r11
-    +0x00fd  mov [r14+138h],rcx
-    +0x0104  mov [r14+160h],rsi
-    +0x010b  mov [r14+168h],rdi
-    +0x0112  mov [r14+178h],r9
-    +0x0119  mov [r14+180h],r10
+    +0x00f6  mov [r14+190h],r11
+    +0x00fd  mov [r14+140h],rcx
+    +0x0104  mov [r14+168h],rsi
+    +0x010b  mov [r14+170h],rdi
+    +0x0112  mov [r14+180h],r9
+    +0x0119  mov [r14+188h],r10
     +0x0120  mov [r14+70h],rsp
     +0x0124  mov rsp,[r14+0D0h]
     +0x012b  mov [rsp],rax
@@ -2059,12 +2059,12 @@ const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} bas
     +0x0151  mov rsp,[r14+70h]
     +0x0155  mov rdx,2F56AF56Eh
     +0x015f  mov r8,2F56AF56Eh
-    +0x0169  mov r11,[r14+188h]
-    +0x0170  mov rcx,[r14+138h]
-    +0x0177  mov rsi,[r14+160h]
-    +0x017e  mov rdi,[r14+168h]
-    +0x0185  mov r9,[r14+178h]
-    +0x018c  mov r10,[r14+180h]
+    +0x0169  mov r11,[r14+190h]
+    +0x0170  mov rcx,[r14+140h]
+    +0x0177  mov rsi,[r14+168h]
+    +0x017e  mov rdi,[r14+170h]
+    +0x0185  mov r9,[r14+180h]
+    +0x018c  mov r10,[r14+188h]
     +0x0193  cmp rax,0
     +0x0197  je +0x0020
     +0x019d  lea rdx,[+0x01a4]
@@ -2143,12 +2143,12 @@ const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x6
     +0x0082  mov ecx,1
     +0x0087  mov r11,[r14+60h]
     +0x008b  jmp r11  ; exit push-refused @1
-    +0x008e  mov [r14+188h],r11
-    +0x0095  mov [r14+138h],rcx
-    +0x009c  mov [r14+160h],rsi
-    +0x00a3  mov [r14+168h],rdi
-    +0x00aa  mov [r14+178h],r9
-    +0x00b1  mov [r14+180h],r10
+    +0x008e  mov [r14+190h],r11
+    +0x0095  mov [r14+140h],rcx
+    +0x009c  mov [r14+168h],rsi
+    +0x00a3  mov [r14+170h],rdi
+    +0x00aa  mov [r14+180h],r9
+    +0x00b1  mov [r14+188h],r10
     +0x00b8  mov [r14+70h],rsp
     +0x00bc  mov rsp,[r14+0D0h]
     +0x00c3  mov [rsp],rax
@@ -2160,12 +2160,12 @@ const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x6
     +0x00e2  mov r11,[r14+8]
     +0x00e6  call r11  ; leaf grow-stack
     +0x00e9  mov rsp,[r14+70h]
-    +0x00ed  mov r11,[r14+188h]
-    +0x00f4  mov rcx,[r14+138h]
-    +0x00fb  mov rsi,[r14+160h]
-    +0x0102  mov rdi,[r14+168h]
-    +0x0109  mov r9,[r14+178h]
-    +0x0110  mov r10,[r14+180h]
+    +0x00ed  mov r11,[r14+190h]
+    +0x00f4  mov rcx,[r14+140h]
+    +0x00fb  mov rsi,[r14+168h]
+    +0x0102  mov rdi,[r14+170h]
+    +0x0109  mov r9,[r14+180h]
+    +0x0110  mov r10,[r14+188h]
     +0x0117  cmp rax,0
     +0x011b  je +0x0020
     +0x0121  lea rdx,[+0x0128]

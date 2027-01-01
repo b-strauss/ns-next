@@ -981,6 +981,18 @@ impl InlineCaches {
         }
     }
 
+    /// The target of the entry whose cell or global row machine code left
+    /// `cell_address` for (`Cells::entry_of_cell`).
+    #[cfg(ns_jit)]
+    fn target_of_cell(&self, cell_address: u64) -> Option<&Target> {
+        use cells::CellOf;
+        match self.cells.entry_of_cell(cell_address)? {
+            CellOf::Site(site) => Some(&self.sites.get(site)?.target),
+            CellOf::Block { block, slot } => Some(&self.pool.get(block)?.get(slot)?.target),
+            CellOf::Row(row) => Some(&self.global.entries.get(row)?.target),
+        }
+    }
+
     /// The address of polymorphic block 0's cells, which the polymorphic
     /// stub finds a site's block from (`jit::stubs::BlockWord::PolymorphicBlocks`).
     pub(crate) fn block_cells_address(&self) -> usize {
@@ -3532,51 +3544,182 @@ pub(crate) fn interpreted_step_at<'gc>(
     mutator: &mut Mutator<'gc>,
     facts: &SendFacts<'gc>,
     arguments: Arguments<'_, 'gc>,
-    near_the_limit: bool,
+    near_the_limit: impl FnOnce(&Mutator<'gc>) -> bool,
 ) -> Option<Step<'gc>> {
-    let decision = decision_at(mutator, facts)?;
-    if !pushes_alone(mutator, &decision, arguments, near_the_limit) {
+    let Decision {
+        resolved,
+        base,
+        receiver,
+        selector,
+        ..
+    } = decision_at(mutator, facts)?;
+    let found = Found { resolved, base };
+    if !found.pushes_alone(mutator, receiver, arguments, near_the_limit) {
         return None;
     }
-    let step = mutator.act_with_base::<crate::vm::Plain>(
-        decision.resolved,
-        decision.base,
-        decision.receiver,
-        decision.selector,
-        arguments,
-    );
-    match step {
-        Ok(Step::Value(_)) | Err(_) => None,
-        Ok(step) => Some(step),
+    let step = found.act(mutator, (receiver, selector), arguments).ok()?;
+    (!matches!(step, Step::Value(_))).then_some(step)
+}
+
+/// What a send resolved to, and the base a method's activation takes.
+#[cfg(ns_jit)]
+pub(crate) struct Found<'gc> {
+    resolved: Resolved<'gc>,
+    base: FeedbackBase,
+}
+
+/// What the cell or global row at `cell_address` names for the send of
+/// `receiver` that went through it and that it gave `class` as the callee's
+/// current class: what `materialize` makes of the entry, without the key,
+/// which the cell's guard was held to, and without the walk to the class, which
+/// machine code made. `None` for a target whose activation is not pushed, and
+/// for an address that is no cell's: the send is decided then.
+#[cfg(ns_jit)]
+#[inline]
+pub(crate) fn found_by_cell<'gc>(
+    mutator: &Mutator<'gc>,
+    cell_address: u64,
+    receiver: Value<'gc>,
+    class: impl FnOnce(&Heap<'gc>) -> Option<ClassReference<'gc>>,
+) -> Option<Found<'gc>> {
+    match mutator.caches.target_of_cell(cell_address)? {
+        Target::Method {
+            method,
+            feedback_base,
+            chain,
+            level: _,
+        } => Some(Found {
+            resolved: Resolved::Method {
+                method: Rc::clone(method),
+                defining_class: class(&mutator.heap)?,
+                chain: *chain,
+            },
+            base: *feedback_base,
+        }),
+        Target::Factory { code, chain } => Some(Found {
+            resolved: Resolved::Factory {
+                level: receiver.as_object()?,
+                code: Rc::clone(code),
+                chain: *chain,
+            },
+            base: FeedbackBase::NOT_ASSIGNED,
+        }),
+        _ => None,
     }
 }
 
-/// Whether `act` answers `decision` by an activation to push and changes
+/// Holds what a cell named for the send of `facts` to what the send is decided
+/// to, by the same lookup the interpreter makes.
+#[cfg(all(ns_jit, debug_assertions))]
+pub(crate) fn verify_found_by_cell<'gc>(
+    mutator: &mut Mutator<'gc>,
+    found: &Found<'gc>,
+    facts: &SendFacts<'gc>,
+    selector: Symbol,
+) {
+    let decided = decision_at(mutator, facts).expect("internal: a send with a cell is cached");
+    assert_eq!(
+        selector, decided.selector,
+        "internal: a call names its send's selector"
+    );
+    let same = match (&found.resolved, &decided.resolved) {
+        (
+            Resolved::Method {
+                method,
+                defining_class,
+                chain,
+            },
+            Resolved::Method {
+                method: decided_method,
+                defining_class: decided_class,
+                chain: decided_chain,
+            },
+        ) => {
+            Rc::ptr_eq(method, decided_method)
+                && defining_class.same(*decided_class)
+                && chain == decided_chain
+                && found.base == decided.base
+        }
+        (
+            Resolved::Factory { level, code, .. },
+            Resolved::Factory {
+                level: decided_level,
+                code: decided_code,
+                ..
+            },
+        ) => Rc::ptr_eq(code, decided_code) && level.same(*decided_level),
+        _ => false,
+    };
+    assert!(
+        same,
+        "internal: the cell a send went through names what it is decided to"
+    );
+}
+
+#[cfg(ns_jit)]
+impl<'gc> Found<'gc> {
+    /// Whether a send of `receiver` on `arguments` that resolved to this pushes
+    /// an activation and does nothing else (`pushes_alone`).
+    #[inline(always)]
+    pub(crate) fn pushes_alone(
+        &self,
+        mutator: &Mutator<'gc>,
+        receiver: Value<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        near_the_limit: impl FnOnce(&Mutator<'gc>) -> bool,
+    ) -> bool {
+        pushes_alone(mutator, &self.resolved, receiver, arguments, near_the_limit)
+    }
+
+    /// `act` on it for a send of `sent`, its receiver and selector, on
+    /// `arguments`, which reads afresh what no cache records. Its answer is
+    /// handed on as `act` wrote it: taken out of its `Result` it would be
+    /// copied, its narrow words read back wide, a load no store forwards.
+    #[inline(always)]
+    pub(crate) fn act(
+        self,
+        mutator: &mut Mutator<'gc>,
+        sent: (Value<'gc>, Symbol),
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        let (receiver, selector) = sent;
+        mutator.act_with_base::<crate::vm::Plain>(
+            self.resolved,
+            self.base,
+            receiver,
+            selector,
+            arguments,
+        )
+    }
+}
+
+/// Whether `act` answers `resolved` by an activation to push and changes
 /// nothing else: a method's, that of a quick method that sends `value`
 /// included, a factory's, a block's by the rows that run one, and a
 /// `doesNotUnderstand:`'s.
 #[cfg(ns_jit)]
 fn pushes_alone<'gc>(
     mutator: &Mutator<'gc>,
-    decision: &Decision<'gc>,
+    resolved: &Resolved<'gc>,
+    receiver: Value<'gc>,
     arguments: Arguments<'_, 'gc>,
-    near_the_limit: bool,
+    near_the_limit: impl FnOnce(&Mutator<'gc>) -> bool,
 ) -> bool {
     use crate::builtins::primitive::{BlockPrimitive, mirror_entry};
     use crate::mixin::MethodFastPath;
 
-    match &decision.resolved {
+    match resolved {
         Resolved::Method {
             chain: Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand,
             ..
-        } => !near_the_limit,
+        } => !near_the_limit(mutator),
         Resolved::Method { method, .. } => match method.fast_path() {
             None | Some(MethodFastPath::ValueOfParameter(_) | MethodFastPath::CullParameter(_)) => {
                 true
             }
             Some(MethodFastPath::Mirror(row)) => {
                 let is_closure = |receiver| mutator.heap.is_closure(receiver);
-                let runs_a_block = decision.receiver.as_object().is_some_and(is_closure);
+                let runs_a_block = receiver.as_object().is_some_and(is_closure);
                 match mirror_entry(row).primitive {
                     Primitive::Block(BlockPrimitive::Value) => runs_a_block,
                     Primitive::Block(BlockPrimitive::ValueWithArguments) => {

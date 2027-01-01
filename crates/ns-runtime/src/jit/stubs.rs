@@ -160,6 +160,11 @@ pub(crate) enum BlockWord {
     /// (`MacroAssembler::begin_called_stub`); and, while the cut runs, where
     /// in the template it was asked from it goes back to when it declines.
     StubReturnAddress = 37,
+    /// The cell, or the global row, a send refused for a callee without machine
+    /// code went through, as `Roles::send_cells` names it: 0 where it was no
+    /// cell's hit (`emit_refusal_without_machine_code`). The interpreter takes
+    /// the callee from its entry (`interpreted_calls`).
+    RefusedCell = 38,
 }
 
 impl BlockWord {
@@ -212,6 +217,7 @@ impl BlockWord {
             BlockWord::EnteredReturnAddress => "entered-return-address",
             BlockWord::RefusedReturnAddress => "refused-return-address",
             BlockWord::StubReturnAddress => "stub-return-address",
+            BlockWord::RefusedCell => "refused-cell",
         }
     }
 }
@@ -230,7 +236,7 @@ pub(crate) struct SavedRegisters;
 /// The most registers of a kind an architecture the JIT has numbers.
 const REGISTER_NUMBERS: usize = 32;
 
-const SAVED_REGISTERS: usize = BlockWord::StubReturnAddress as usize + 1;
+const SAVED_REGISTERS: usize = BlockWord::RefusedCell as usize + 1;
 const SAVED_FLOAT_REGISTERS: usize = SAVED_REGISTERS + REGISTER_NUMBERS;
 const _: () = assert!(SAVED_FLOAT_REGISTERS + REGISTER_NUMBERS == ENTRY_BLOCK_WORDS);
 
@@ -960,16 +966,21 @@ pub(crate) fn assemble_refusing_stub(abi: Abi) -> Assembled {
     finish_stub(macro_assembler)
 }
 
-/// Refuses the call a stub was called with, its receiver still in the role
-/// `callee_receiver`, for a callee without machine code
-/// (`REFUSED_WITHOUT_MACHINE_CODE`).
+/// Refuses the call a stub was called with, its receiver, its callee's current
+/// class and the cell it went through still in the roles `callee_receiver`,
+/// `callee_class` and `send_cells`, for a callee without machine code
+/// (`REFUSED_WITHOUT_MACHINE_CODE`): what the send was decided to is handed
+/// over with it.
 pub(super) fn emit_refusal_without_machine_code(macro_assembler: &mut MacroAssembler) {
     let roles = macro_assembler.roles();
     macro_assembler.load_machine_words(roles.idiom_scratch);
     let receiver = MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::CalleeReceiver);
-    macro_assembler
-        .assembler()
-        .store(Width::Word64, receiver, roles.callee_receiver());
+    let class = MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::CalleeClass);
+    let cell = macro_assembler.block_word(BlockWord::RefusedCell);
+    let assembler = macro_assembler.assembler();
+    assembler.store(Width::Word64, receiver, roles.callee_receiver());
+    assembler.store(Width::Word64, class, roles.callee_class());
+    assembler.store(Width::Word64, cell, roles.send_cells);
     macro_assembler.exit(ExitKind::PushRefused, REFUSED_WITHOUT_MACHINE_CODE);
 }
 
