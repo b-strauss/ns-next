@@ -427,9 +427,11 @@ impl Callee<'_> {
     /// push would raise. A block's code is kept in `block`, since its step names
     /// the closure alone.
     ///
-    /// The push counts the arguments again, for the interpreter's sends, and its
-    /// refusal is no answer here: one of a block abandons what the block was to
-    /// return into, and the send has yet to run from its start.
+    /// The push counts the arguments again, for the interpreter's sends. Here the
+    /// count says first whether missing machine code is what refused the call: a
+    /// call of a wrong count is refused whatever the callee has, and its exit
+    /// counts against the caller, as one for an uncompiled callee does not
+    /// (`JitState::refused_for_an_uncompiled_callee`).
     #[inline(always)]
     fn pushed_by<'step, 'gc>(
         mutator: &Mutator<'gc>,

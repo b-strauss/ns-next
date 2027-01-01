@@ -1539,7 +1539,18 @@ A push refuses a method, an initializer or an applied level's own part
 whose argument count is not what its send or factory passes, checked at
 every level including decoded ones, because an activation addresses its
 arguments and temporaries as one run of registers and a mismatch would
-shift every temporary.
+shift every temporary. A call machine code makes through a cell checks
+no count, whether it enters the callee's machine code or has the callee
+pushed straight from the cell's entry for the interpreter
+([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee));
+only a debug build checks that push. What stands in for the check is
+decided before a cell leads to either. The call passes what its selector
+takes ([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity)),
+and so does a method take it, decoded ones included. A factory of an
+image may take another count: the miss leaf refuses its send before it
+counts an entry of the factory's body, so that the body is never compiled
+nor given up and its cell names neither its machine code nor the refusing
+stub, and the interpreter's push refuses it.
 
 Protects:
 [`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout),

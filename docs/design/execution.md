@@ -17264,10 +17264,15 @@ budget.
 - **A method's or a factory's frame is pushed straight from that entry**
   (`inline_cache::push_what_a_cell_names`), everything the frame's words are
   made of lent from it (`LentHeader`). No step is built, and nothing of the call
-  is looked up: the frame lies on the slots, the cell is that of a send, and the
-  arguments are as many as the body takes, since machine code placed what the
-  selector counts, as for a compiled callee, whose entry counts none either. The
-  push alone asks for room, refused with nothing written. Every other callee --
+  is looked up: the frame lies on the slots and the cell is that of a send. Nor
+  are the arguments counted, as a compiled callee's entry counts none
+  (`r[vm.activation.push-checks-arity]`). Machine code placed what the selector
+  counts, and a method takes that many, which the decoder holds an image's to.
+  It does not hold a factory to it. A factory that takes another count never
+  comes here: the miss leaf refuses it before it counts an entry
+  (`inline_cache::decided_at`), so that its body is never compiled nor given up
+  and its cell names the miss stub, never the refusing one. The push alone asks
+  for room, refused with nothing written. Every other callee --
   a block, a method with a fast path, a handler -- goes by a step
   (`found_by_cell`), for which the call's selector and arguments are read.
 - **The callee's frame is written complete at its push**, its continuation
