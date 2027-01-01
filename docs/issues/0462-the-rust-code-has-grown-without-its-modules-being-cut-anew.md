@@ -49,6 +49,31 @@ How each condition is held:
   logic in `vm.rs`, no architecture's registers outside the macro assembler,
   `unsafe` in `ns-memory` alone.
 
+**Questions the design has to answer on crates** (the user, 2027-01-01):
+
+- **Should `ns-runtime` become several crates**, the JIT apart from the rest
+  for example? A crate is what Cargo builds as one unit: a change to the
+  optimizer has the whole of `ns-runtime` looked at again, then every crate
+  above it, and its 55 integration test files are linked anew, each a program
+  of its own. Not known is how much of a build that is. So measure first, with
+  `cargo build --timings` after a change to one line of the optimizer: the
+  compiler's share, the linker's, and what a split would leave of each. Fewer
+  test programs may save more than more crates.
+- **Which way could the dependencies go?** Counted at bdbc158c9, by files that
+  name the other module: of the JIT, 40 name the heap, 33 the interpreter and 9
+  the debugger; the other way, 11 files of the interpreter and 3 of the heap
+  name the JIT. Crates cannot depend on each other in a circle, so this one has
+  to be cut first. The compiler and the image format name no JIT.
+- **Does anything else belong in a crate of its own**, or in another one than
+  today: the compiler with the bytecode, the image format, the debugger, the
+  trace, the arithmetic of large integers, and in `ns-cli` the debug adapter and
+  the MCP server?
+- **What does a boundary cost?** The conditions above hold for it. Speed should
+  not suffer, since the release build's link-time optimization inlines between
+  crates; that is to be measured. What was `pub(crate)` has to become `pub`,
+  which loses the compiler's check that nothing outside uses it: object access
+  through the heap's accessors and the handles' private index rest on that.
+
 It touches nearly every file, so it runs while no other large branch is open.
 [Issue 378](0378-road-step-5a-reviews-left-assertions-duplicate-texts.md),
 [issue 379](0379-bytearray-sub-project-reviews-left-duplicated-checks-and.md)
