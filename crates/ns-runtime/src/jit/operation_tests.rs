@@ -809,7 +809,8 @@ crate::for_each_lowering! {
     /// What a search for a handler found is kept until the next begins, in
     /// whatever way the signal ends: twice as many signals hold no more, twice
     /// as many handlers twice as much, clearing it costs what it holds, and no
-    /// room for a great many stays.
+    /// room for a great many stays. Where nothing is counted, a few signals
+    /// compare the answers as well as thousands.
     fn what_a_search_found_is_held_for_one_search(lowering) {
         let mut interpreted = Subject::new(ENDINGS, lowering, false);
         interpreted.interpreter.set_jit_enabled(false);
@@ -826,13 +827,16 @@ crate::for_each_lowering! {
                 let room = (subject.interpreter).enter(|mutator| mutator.jit.handlers_found.room());
                 (COUNTS.take(), room)
             };
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                for (selector, count) in [("signals:", 10), ("quiet:", 10), ("depth:", 5)] {
+                    held(selector, count);
+                }
+                continue;
+            }
             let (few, many) = (held("signals:", 1000), held("signals:", 2000));
             let (silent, quiet) = (held("quiet:", 1000), held("quiet:", 2000));
             let (low, high) = (held("depth:", 200), held("depth:", 400));
             let after = held("signals:", 1000);
-            if a_stress_mode_is_on() || lowering == Lowering::Reference {
-                continue;
-            }
             let most = |(counts, _): &(Counts, usize)| counts.most_handlers;
             assert_eq!((most(&silent), most(&quiet)), (2, 2), "{optimizes}");
             assert!(most(&few) > 0 && most(&few) <= 6, "{few:?}");

@@ -289,7 +289,7 @@ pub(crate) struct Counts {
     pub(crate) from_optimized: u64,
     /// Rows the stress mode `INTERPRET_CALLEES` had the interpreter run.
     pub(crate) kept: u64,
-    /// Exits the stress mode `FORCE_DEOPTS` forced in a scope that calls a row.
+    /// Exits the stress mode `FORCE_DEOPTS` forced before the call of a row.
     pub(crate) forced_exits: u64,
     /// Polls the stress mode `EXIT_LOOPS` left at in a scope that calls a row.
     pub(crate) polls_left: u64,
@@ -312,24 +312,40 @@ thread_local! {
         }) };
 }
 
-/// Counts a turn of a stress mode, `count` its count, where `activation`, in
-/// which it acted, runs code that calls a row.
+/// Whether the instruction of `code` at `index` calls a row.
 #[cfg(all(test, debug_assertions))]
-pub(super) fn count_beside_a_row(
+fn calls_a_row(code: &crate::bytecode::CompiledCode, index: usize) -> bool {
+    matches!(
+        code.instruction(index),
+        crate::bytecode::Instruction::SendMirror { primitive, .. }
+            if mirror_entry(primitive).machine_call.lies_on_the_slots()
+    )
+}
+
+/// Counts an exit `FORCE_DEOPTS` forced, if `activation` stands at the call of
+/// a row: one anywhere else in the same code says nothing of that call's own
+/// countdown.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn count_forced_at_a_row(
     mutator: &Mutator<'_>,
     activation: crate::heap::ActivationReference,
-    count: impl FnOnce(&mut Counts) -> &mut u64,
 ) {
     let code = mutator.heap.activation_code(activation);
-    let calls_a_row = (0..code.instruction_count()).any(|index| {
-        matches!(
-            code.instruction(index),
-            crate::bytecode::Instruction::SendMirror { primitive, .. }
-                if mirror_entry(primitive).machine_call.lies_on_the_slots()
-        )
-    });
-    if calls_a_row {
-        COUNTS.with_borrow_mut(|counts| *count(counts) += 1);
+    if calls_a_row(&code, mutator.heap.activation_program_counter(activation)) {
+        COUNTS.with_borrow_mut(|counts| counts.forced_exits += 1);
+    }
+}
+
+/// Counts a poll `EXIT_LOOPS` left at, if `activation` runs code that calls a
+/// row, since no poll is at one.
+#[cfg(all(test, debug_assertions))]
+pub(super) fn count_poll_beside_a_row(
+    mutator: &Mutator<'_>,
+    activation: crate::heap::ActivationReference,
+) {
+    let code = mutator.heap.activation_code(activation);
+    if (0..code.instruction_count()).any(|index| calls_a_row(&code, index)) {
+        COUNTS.with_borrow_mut(|counts| counts.polls_left += 1);
     }
 }
 
