@@ -2382,8 +2382,10 @@ pub(crate) struct JitState {
     /// What the code says of the frames that wait for a call to return to an
     /// address or left the code there, by it: of each met since the last
     /// collection, so that a walk, an unwind, an exit, a rebuilding and whoever
-    /// comes there again read a description once. No more than the zone holds
-    /// calls, those of its exits among them.
+    /// comes there again read a description once. At most one for each place in
+    /// the code the zone holds that a call returns to or that hands its own
+    /// address over, as an exit does: how often code runs adds none, and a body
+    /// reclaimed takes them all.
     #[cfg(ns_jit)]
     described: IdentityMap<u64, Rc<materialize::Described>>,
     /// How many descriptions were read for it, which a test holds a walk's

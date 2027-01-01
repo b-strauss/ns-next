@@ -148,7 +148,15 @@ crate::for_each_lowering! {
             subject.warm(selector, TURNS, TURNS);
             let counts = [10, 20, 40].map(|depth| {
                 let (_, decoded) = past(&mut subject, selector, depth - 1, depth);
-                let kept = (subject.interpreter).enter(|mutator| mutator.jit.described.len());
+                let kept = (subject.interpreter).enter(|mutator| {
+                    let addresses = mutator.jit.described.keys();
+                    addresses
+                        .inspect(|address| {
+                            let body = mutator.jit.body_of(usize::try_from(**address).unwrap());
+                            assert!(body.is_some(), "{selector}: code the zone holds");
+                        })
+                        .count()
+                });
                 (decoded, kept)
             });
             if a_stress_mode_is_on() || lowering == Lowering::Reference {

@@ -21,13 +21,15 @@
 //! collection follows, and the frame then leaves its code at its return, as one
 //! the interpreter ends (`reified`).
 //!
-//! A frame is made the interpreter's once it is on top (`uncover`,
-//! `returned_into`), and under others where a switch into optimized code takes
+//! A frame is made the interpreter's once it is on top, where an unwind stops at
+//! it (`uncover`) or a return may not go on in its code (`returned_into`), and
+//! under others where a switch into optimized code takes
 //! it in (`make_all_interpreted_down_to`), one of baseline code: one physical
 //! frame at a time from the topmost down (`peel`), which then is the frame the
 //! others stand below, a step whose cost is that frame's own. The stress mode
 //! `SUSPEND_FRAMES` takes each into its object once it is on top (`suspend`). A
-//! debugger's stop leaves them standing.
+//! debugger's stop leaves them standing. One that an unwind only passes is never
+//! made the interpreter's, and is popped where it lies (`stops_above`).
 //!
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
@@ -1672,7 +1674,7 @@ pub(crate) fn scope_above<'gc>(
 /// What an unwind does once it popped the frame above the innermost held
 /// stretch: takes off the stack each frame that it only passes, as its return
 /// would have, and makes the next the interpreter's, if there is one
-/// (`passes_down_to`).
+/// (`stops_above`).
 #[cold]
 #[inline(never)]
 pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {

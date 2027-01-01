@@ -17350,8 +17350,10 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   there: who steps to a frame or reads it, the exit and the unwind that rebuild
   one, and the decision of a send in an inlined scope that asks for the scope's
   class. So where the same code is left again nothing is decoded
-  (`a_description_is_decoded_once_an_address`), and no more is kept than the zone
-  holds calls. It holds the bodies it names, and so goes at every collection, and
+  (`a_description_is_decoded_once_an_address`). At most one is kept for each
+  place in the code the zone holds that a call returns to, a refused send's among
+  them, or that hands its own address over, as an exit does: how often code runs
+  adds none. It holds the bodies it names, and so goes at every collection, and
   where code is reclaimed or moved. The classes of a frame's inlined scopes,
   which need each scope's receiver, are found when one is asked for. So a signal
   that goes through ten thousand frames searches as often as one that goes
