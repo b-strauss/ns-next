@@ -142,10 +142,15 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             }
             answered
         }
-        // It goes on at the failure block, which the return stub knows
-        // nothing of: the send runs again, as a row that declined may.
-        StandingRowAnswer::Failed if leaves => Word::NO_VALUE_BITS,
-        StandingRowAnswer::Failed => Word::ROW_DECLINED_BITS,
+        StandingRowAnswer::Failed => {
+            // It goes on at the failure block, which the return stub knows
+            // nothing of.
+            assert!(
+                !leaves,
+                "internal: a row declines before it has its caller leave its code"
+            );
+            Word::ROW_DECLINED_BITS
+        }
         StandingRowAnswer::Returns(..) => {
             unreachable!("internal: an unwind leaves the stretch held, above")
         }
