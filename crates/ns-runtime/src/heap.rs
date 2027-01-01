@@ -36,6 +36,8 @@ mod application_ids;
 mod compaction;
 mod frames;
 pub(crate) mod layout;
+#[cfg(all(test, ns_jit))]
+pub(crate) use frames::with_longest_distance;
 #[cfg(test)]
 pub(crate) use frames::with_stack_reservation;
 mod header;

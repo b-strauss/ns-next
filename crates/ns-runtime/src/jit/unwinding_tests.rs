@@ -12,10 +12,10 @@ use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
 
 use crate::debugger::Command;
-use crate::heap::walk::ScopeCursor;
-use crate::interpreter::Mutator;
+use crate::heap::walk::{ScopeCursor, StackPosition};
+use crate::interpreter::{Mutator, method_code};
 use crate::types::ActivationKind;
-use crate::{Lowering, Root, StressMode};
+use crate::{BuiltinClass, Lowering, MethodSide, Root, StressMode, Symbol};
 
 /// `run:`, `signals:` and `handlers:` each raise a signal or return from far
 /// above, past `above` frames that an `ensure:` block lies below and `below`
@@ -548,6 +548,75 @@ crate::for_each_lowering! {
             if !a_stress_mode_is_on() && lowering == Lowering::Optimized && mode.is_none() {
                 let passed = after.frames_passed - before.frames_passed;
                 assert!(passed > 60, "{optimizes}, {attaches}: {passed} {after:?}");
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// Where the stack's top stood at each search for a handler.
+    static TOPS: RefCell<Vec<StackPosition>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs each way out of `KEPT_BY_BLOCKS` that unwinds, its `ensure:` blocks
+/// signalling too, and answers what each answered and where the stack's top stood
+/// at each search, those within an `ensure:` block among them, and how many
+/// frames were passed. `ensure:` is interpreted, so that a whole stretch lies on
+/// it and its block is the next pushed at the top, on no slots.
+fn tops_at_searches(
+    lowering: Lowering,
+    optimizes: bool,
+    mode: Option<StressMode>,
+) -> (Vec<i64>, Vec<StackPosition>, u64) {
+    let signals = "self collect. [Error new signal] on: Error do: [:error | error return: 1].";
+    let source = KEPT_BY_BLOCKS.replace("self collect.", signals);
+    let mut subject = Subject::new(&source, lowering, optimizes);
+    subject.interpreter.enter(|mutator| {
+        let class = mutator.builtin_class(BuiltinClass::Closure);
+        let class = mutator.stash(crate::Value::object(class));
+        let ensure = Symbol::intern("ensure:");
+        let code = method_code(mutator, &class, MethodSide::Instance, ensure);
+        code.expect("the method").jit.refuse();
+    });
+    let warm = subject.send("run:", 1).answer;
+    subject.warm("run:", 1, warm);
+    if let Some(mode) = mode {
+        subject.interpreter.set_stress(mode, true);
+    }
+    TOPS.take();
+    let before = subject.interpreter.jit_statistics().frames_passed;
+    subject.interpreter.enter(|mutator| {
+        mutator.jit.before_search = Some(|mutator| {
+            let top = mutator.heap.activation_stack_top();
+            TOPS.with_borrow_mut(|all| all.push(top));
+        });
+    });
+    let answers = [2, 3, 4, 5].map(|how| subject.send("run:", how).answer);
+    subject
+        .interpreter
+        .enter(|mutator| mutator.jit.before_search = None);
+    let passed = subject.interpreter.jit_statistics().frames_passed - before;
+    (answers.to_vec(), TOPS.take(), passed)
+}
+
+crate::for_each_lowering! {
+    /// An unwind past a whole stretch leaves the stack's top where it stood when
+    /// the stretch was entered, though the caller word of the frame above it
+    /// cannot say how far down that lies.
+    // spec: vm.activation.top-at-window-end
+    // spec: vm.machine.standing-frames
+    fn a_stretch_passed_whole_gives_its_stack_back_however_far_it_reaches(lowering) {
+        for mode in [None, Some(StressMode::InterpretCallees), Some(StressMode::LeaveCallers)] {
+            for optimizes in [false, true] {
+                let run = || tops_at_searches(lowering, optimizes, mode);
+                let (answers, tops, _) = run();
+                let (near, nearer, passed) = crate::heap::with_longest_distance(50, run);
+                assert_eq!(near, answers, "{mode:?}, {optimizes}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                assert!(passed > 20 && tops.len() > 20, "{mode:?}, {optimizes}: {passed}");
+                assert_eq!(nearer, tops, "{mode:?}, {optimizes}");
             }
         }
     }

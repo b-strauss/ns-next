@@ -227,6 +227,14 @@ impl HeldStretch {
         }
     }
 
+    /// Has the stack end below the stretch, with the top it was entered at: what
+    /// whoever pops the frame above it does, since that one's caller word cannot
+    /// say how far down the stretch reaches where that is too far
+    /// (`frames::far_caller_link_word`), and whoever writes a frame of it first.
+    fn view_below(&self, heap: &mut Heap<'_>) {
+        heap.view_frames_below(Heap::physical_frame_of(self.below()), self.top);
+    }
+
     /// Whether `frame` is one of the stretch's: each lies above the frame
     /// below, which is one itself where the run loop entered the stretch by
     /// its push, and below the rebuilt frame.
@@ -418,11 +426,11 @@ fn peel(mutator: &mut Mutator<'_>, index: usize, returned: bool) -> bool {
     let mut leaving = mutator.jit.leaving_frames_of(&held.leaving, None);
     let step = step_below(mutator, &held.callee, &mut leaving);
     let is_entry = step.frame.registers == held.entry;
-    let (entered, below, top) = (held.entered, held.below(), held.top);
+    let (entered, below) = (held.entered, held.below());
     let below_place = Heap::physical_frame_of(below);
     let extent = mutator.heap.stack_extent();
     let exited_physical = mutator.jit.exited_physical.take();
-    mutator.heap.view_frames_below(below_place, top);
+    held.view_below(&mut mutator.heap);
     let callee = match (entered, is_entry) {
         (EnteredBy::APush(_), true) => None,
         _ => Some(Callee {
@@ -1718,10 +1726,10 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
             let held = mutator.jit.held.remove(index);
             mutator.heap.forget_popped_return_address(header);
             debug_assert!(
-                mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below()))
-                    && mutator.heap.activation_stack_top() == held.top,
+                mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below())),
                 "internal: the pop of the frame above a stretch leaves the one below it on top"
             );
+            held.view_below(&mut mutator.heap);
             return false;
         }
         let held = &mut mutator.jit.held[index];
@@ -2305,16 +2313,12 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     let Some(index) = mutator.jit.held.len().checked_sub(1) else {
         unreachable!("internal: a frame returns into a stretch that is held");
     };
-    // The pop gave back what the frame's caller word says, which cannot say how
-    // far down the stretch reaches where that is too far
-    // (`frames::far_caller_link_word`).
     let held = &mutator.jit.held[index];
-    let (below, top) = (Heap::physical_frame_of(held.below()), held.top);
     debug_assert!(
-        mutator.heap.innermost_frame() == Some(below),
+        mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below())),
         "internal: the frame above the innermost held stretch is the one popped"
     );
-    mutator.heap.view_frames_below(below, top);
+    held.view_below(&mut mutator.heap);
     #[cfg(test)]
     if let Some(hook) = mutator.jit.before_resumption {
         hook(mutator);
@@ -2322,10 +2326,12 @@ pub(crate) fn returned_into(mutator: &mut Mutator<'_>, value: u64) -> Resumption
     #[cfg(test)]
     if let Some(hook) = mutator.jit.rebuild_at_return {
         // The frames of the stretch lie past what the stack reaches to here.
-        let end = mutator.jit.held[index].callee.header.header().register(256);
+        let held = &mutator.jit.held[index];
+        let end = held.callee.header.header().register(256);
+        let below = Heap::physical_frame_of(held.below());
         mutator.heap.view_frames_below(below, end);
         let rebuilds = hook(mutator, AtReturn::Stands);
-        mutator.heap.view_frames_below(below, top);
+        mutator.jit.held[index].view_below(&mut mutator.heap);
         if rebuilds {
             peel(mutator, index, true);
             hook(mutator, AtReturn::Rebuilt);

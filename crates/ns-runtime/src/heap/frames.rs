@@ -64,6 +64,35 @@ pub(crate) fn with_stack_reservation<T>(bytes: usize, body: impl FnOnce() -> T) 
     body()
 }
 
+#[cfg(all(test, ns_jit))]
+thread_local! {
+    /// The distance `far_caller_link_word` says at most on this thread, where a
+    /// test lowers it (`with_longest_distance`).
+    static LONGEST_DISTANCE_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `body` with the caller word of every frame above a stretch of machine
+/// code's frames saying at most `words`: how a test has a stretch reach further
+/// down than the word can say, which takes gibibytes of stack otherwise. Ends
+/// with `body`, as `with_stack_reservation` does.
+#[cfg(all(test, ns_jit))]
+pub(crate) fn with_longest_distance<T>(words: usize, body: impl FnOnce() -> T) -> T {
+    LONGEST_DISTANCE_OVERRIDE.set(Some(words));
+    let _reset = core::mem::DropGuard::new((), |()| LONGEST_DISTANCE_OVERRIDE.set(None));
+    body()
+}
+
+/// How far below a frame's start `far_caller_link_word` says the top at most.
+#[cfg(any(test, ns_jit))]
+fn longest_distance() -> usize {
+    #[cfg(all(test, ns_jit))]
+    if let Some(words) = LONGEST_DISTANCE_OVERRIDE.get() {
+        return words;
+    }
+    LONGEST_DISTANCE
+}
+
 /// The reservation a new stack takes.
 pub(super) fn stack_reservation() -> usize {
     #[cfg(test)]
@@ -429,7 +458,7 @@ pub(super) fn caller_link_word(caller: u32, start: usize, top: usize) -> Word {
 /// whose caller is the frame right below, has no use for the compare.
 #[cfg(any(test, ns_jit))]
 pub(super) fn far_caller_link_word(caller: u32, start: usize, top: usize) -> Word {
-    let nearest = start.saturating_sub(LONGEST_DISTANCE);
+    let nearest = start.saturating_sub(longest_distance());
     caller_link_word(caller, start, top.max(nearest))
 }
 

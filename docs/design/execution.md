@@ -17408,8 +17408,10 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   wrote beside an object of the code's own: a reader came to it for that, so
   that an unwind's work grows with the frames it passes by a step each
   (`an_unwind_rebuilds_no_frame_it_passes`). A stretch passed whole is gone, and
-  the unwind goes on in the interpreter's frame below it. The depth count goes
-  down by the scopes each stood for.
+  the unwind goes on in the interpreter's frame below it, with the stack's top
+  from what was kept of the stretch, as at a return into one: the caller word of
+  the frame above may not reach so far (`HeldStretch::view_below`). The depth
+  count goes down by the scopes each stood for.
 - **An install and a bulk forward change what a scope's class is found from.** The
   code finds an inlined scope's current class from its receiver
   (`materialize::scope_class`), where the interpreter's scope runs on in the class
