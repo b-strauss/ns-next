@@ -434,6 +434,58 @@ impl MethodEntry {
             }
         }
     }
+
+    /// A count of arguments the entry takes that is not `arity`, its
+    /// selector's; `None` when everything a send of it runs takes that many.
+    /// A method may run its body or the leaf its fast path names, so both are
+    /// asked; the other fast paths read no argument past the method's count.
+    fn count_unlike(&self, arity: usize) -> Option<usize> {
+        use crate::builtins::primitive::{Primitive, mirror_entry};
+
+        // A body saturates a count past what a `u16` holds.
+        let of_body = |code: &CompiledCode| {
+            if code.argument_count == crate::compiler::saturated_count(arity) {
+                arity
+            } else {
+                usize::from(code.argument_count)
+            }
+        };
+        let (taken, also_taken) = match self {
+            MethodEntry::Compiled(method) => {
+                if let Some(MethodFastPath::Mirror(row)) = method.recognized_fast_path {
+                    let leaf = mirror_entry(row).leaf_arity();
+                    if leaf != arity {
+                        return Some(leaf);
+                    }
+                }
+                (method.argument_count, of_body(&method.code))
+            }
+            MethodEntry::Factory(factory) => (factory.argument_count, of_body(&factory.code)),
+            MethodEntry::SlotAccessor(accessor) => {
+                let taken = match accessor.kind {
+                    AccessorKind::Getter => 0,
+                    AccessorKind::Setter => 1,
+                };
+                (taken, taken)
+            }
+            MethodEntry::Primitive(method) => {
+                // No other primitive says how many arguments it reads, and
+                // none stands in a method table.
+                let Primitive::Mirror(row) = method.primitive else {
+                    panic!(
+                        "a primitive entry names a row of the VM mirror, not {:?}",
+                        method.primitive
+                    );
+                };
+                // The subject and the failure block besides the leaf's.
+                let taken = mirror_entry(row).leaf_arity() + 2;
+                (taken, taken)
+            }
+        };
+        [taken, also_taken]
+            .into_iter()
+            .find(|count| *count != arity)
+    }
 }
 
 /// The one entry a metaclass mixin holds beyond the class side's own
@@ -1229,25 +1281,25 @@ impl Mixin {
         self.enclosing.get().and_then(Weak::upgrade)
     }
 
-    /// Holds the mixin to its factories taking as many arguments as their
-    /// selectors, as its heap first names it (`Heap::mixin_id`): machine code
-    /// enters a factory's body, or has it pushed, without counting what the
-    /// send passed (`r[vm.activation.push-checks-arity]`). A factory from
-    /// source takes what its pattern names and the image decoder refuses any
-    /// other, so that only a host that builds a mixin by hand fails here.
-    pub(crate) fn assert_factories_take_their_selectors(&self) {
+    /// Holds the mixin to every entry of its method table taking as many
+    /// arguments as the selector it is filed under, as its heap first names
+    /// it (`Heap::mixin_id`): machine code enters an entry's body, has it
+    /// pushed or runs its leaf without counting what the send passed
+    /// (`r[vm.activation.push-checks-arity]`). An entry from source takes
+    /// what its pattern names and the image decoder refuses any other, so
+    /// that only a host that builds a mixin by hand fails here.
+    ///
+    /// A nested class's accessor is no entry of the table: it takes no
+    /// argument and reads none.
+    pub(crate) fn assert_entries_take_their_selectors(&self) {
         for (selector, entry) in &self.methods {
-            let MethodEntry::Factory(factory) = entry else {
-                continue;
-            };
-            // A body saturates a count past what a `u16` holds
-            // (`compiler::factory_body`).
-            let taken = u16::try_from(selector.arity()).unwrap_or(u16::MAX);
-            assert!(
-                factory.code.argument_count == taken,
-                "the factory `{selector}` takes as many arguments as its selector, {taken}, not {}",
-                factory.code.argument_count
-            );
+            let arity = selector.arity();
+            if let Some(taken) = entry.count_unlike(arity) {
+                panic!(
+                    "`{selector}` of the mixin {} takes {taken} argument(s), but its selector takes {arity}",
+                    self.reflected_name()
+                );
+            }
         }
     }
 

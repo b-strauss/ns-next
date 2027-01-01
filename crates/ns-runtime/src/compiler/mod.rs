@@ -73,7 +73,7 @@ fn collecting(
 /// when it does not fit -- which only a body past the register ceiling
 /// meets, and that body is `body_too_large`'s, whose arity is never read
 /// for a register.
-fn saturated_count(count: usize) -> u16 {
+pub(crate) fn saturated_count(count: usize) -> u16 {
     u16::try_from(count).unwrap_or(u16::MAX)
 }
 

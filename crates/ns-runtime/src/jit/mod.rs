@@ -5038,7 +5038,7 @@ fn decided_entry(
         // instantiates, as its receiver and its current class
         // (`baseline::BodyRole::Factory`). It has no sends, so its machine
         // code is compiled against the one base a body without sends has.
-        // Nothing past a cell counts the arguments: a factory takes what
+        // Nothing past a cell counts the arguments: every entry takes what
         // its selector counts, an image's and a hand-built one's too
         // (`r[vm.activation.push-checks-arity]`).
         Target::Factory { code, .. } => {

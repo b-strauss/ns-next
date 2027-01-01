@@ -38,8 +38,8 @@ the chapters' `spec-table` blocks); the rules the decoder
 checks on an image, numbered; the bounds of a load; and the operations
 *LoadImage* and *WriteImage*, every refusal of the writer stated with its
 text -- all normative (below, "The fourth batch's decisions"), and the
-decoder refusing a send and a method record whose argument count is not
-their selector's. The fifth: the VM invariants
+decoder refusing a send, a method record and a factory whose argument count
+is not their selector's. The fifth: the VM invariants
 (`docs/spec/vm-invariants.md`) -- 227 `vm.*` rules in eight sections, the
 heap and the collector, handles and the brand, activations and frames,
 the compiler, dispatch and the caches, machine code, the VM mirror and

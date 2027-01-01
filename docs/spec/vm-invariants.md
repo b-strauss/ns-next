@@ -1549,8 +1549,8 @@ the call passes what its selector takes
 and that a method and a factory take that many: one from source takes
 what its pattern names, the decoder refuses an image's of another count
 ([`image.verify.mixin-rows`](image-format.md#r-image.verify.mixin-rows)),
-and a heap refuses a mixin a host built with a factory of another count
-when it first names it.
+and a heap refuses a mixin a host built with an entry of another count,
+a slot's accessor and a primitive included, when it first names it.
 
 Protects:
 [`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout),

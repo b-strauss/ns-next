@@ -11258,7 +11258,9 @@ fn a_method_body_taking_the_wrong_number_of_arguments_is_refused_on_load() {
     // A method frame's `arguments` come from the send, so their count is the
     // selector's arity; the frame's temporaries are sized from the *body's*
     // `argument_count`. A body claiming a different arity leaves `read_local`
-    // indexing `temporaries` past its end.
+    // indexing `temporaries` past its end. The decoded mixin is given such a
+    // body, since a heap refuses to name one that an image could be written
+    // from.
     let source = indoc! {"
         class X = Object new (
         ) (
@@ -11270,9 +11272,11 @@ fn a_method_body_taking_the_wrong_number_of_arguments_is_refused_on_load() {
         let class = class_reference(mutator, &class);
         let mut body = (*method_code(mutator.heap(), class, "foo:")).clone();
         body.argument_count = 2;
-        let doctored = with_method_code(mixin_of(mutator.heap(), class), "foo:", Rc::new(body));
-        install_mixin(mutator, class, doctored);
-        let (_table, decoded_mixins, _ids) = round_trip_code_table(mutator.heap(), class);
+        let (_table, mut decoded_mixins, _ids) = round_trip_code_table(mutator.heap(), class);
+        let row = (decoded_mixins.mixins.iter_mut())
+            .find(|mixin| mixin.compiled_method(Symbol::intern("foo:")).is_some())
+            .expect("the row that declares the method");
+        *row = Rc::new(with_method_code((**row).clone(), "foo:", Rc::new(body)));
         let error = decode::verify_mixins(&decoded_mixins).expect_err("arity mismatch");
         assert_eq!(
             error,

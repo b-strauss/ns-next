@@ -17274,8 +17274,8 @@ budget.
   are the arguments counted, as a compiled callee's entry counts none
   (`r[vm.activation.push-checks-arity]`). Machine code placed what the selector
   counts, and a method and a factory take that many: the decoder holds an
-  image's to it, and the heap a factory of a mixin a host built by hand
-  (`Mixin::assert_factories_take_their_selectors`). The push alone asks for
+  image's to it, and the heap every entry of a mixin a host built by hand
+  (`Mixin::assert_entries_take_their_selectors`). The push alone asks for
   room, refused with nothing written. Every other callee --
   a block, a method with a fast path, a handler -- goes by a step
   (`found_by_cell`), for which the call's selector and arguments are read.

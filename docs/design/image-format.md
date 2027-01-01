@@ -30,8 +30,8 @@
 > the encoder writes, the rules the decoder checks, numbered, the bounds
 > of a load, and the operations *LoadImage* and *WriteImage*; this
 > document keeps the mechanism, the reasoning and the history. The
-> decoder refuses a send, and a method record, whose argument count is
-> not its selector's ("Verification").
+> decoder refuses a send, a method record and a row's factory whose
+> argument count is not its selector's ("Verification").
 > An image cannot suspend a running program and resume it ("Suspend and
 > resume" names the issue).
 > **Code:** `crates/ns-runtime/src/image/` — `mod.rs` (`package`, `snapshot`,
@@ -78,9 +78,10 @@ one than source can: that number is bounded by how deeply blocks nest, which
 the decoder caps at the parser's own ceiling ("Verification" below); see
 [execution.md](execution.md), "The depth limit". Nor does a leaf meet
 an argument it was not given: the decoder refuses a send whose argument
-count is not its selector's, and a method record whose argument count is
-not its selector's ("A send passes as many arguments as its selector
-takes" in "Verification" below; decided with the user on 2026-11-26,
+count is not its selector's, and a method record or a row's factory whose
+argument count is not its selector's ("A send passes as many arguments as
+its selector takes" in "Verification" below; decided with the user on
+2026-11-26,
 [specification.md](specification.md), "The fourth batch's decisions").
 Without it a crafted `==` with no argument would reach `Object`'s
 identity leaf, which reads its argument through an access that panics,

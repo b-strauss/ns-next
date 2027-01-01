@@ -7260,10 +7260,10 @@ impl<'gc> Heap<'gc> {
     }
 
     /// One row for `mixin`, declared in `enclosing`'s, with no nested ids
-    /// yet: the smallest free row, else a new one. Panics for a factory of
-    /// another count than its selector's.
+    /// yet: the smallest free row, else a new one. Panics for an entry of
+    /// the mixin that takes another count of arguments than its selector.
     fn push_mixin_row(&mut self, mixin: &Rc<Mixin>, enclosing: Option<MixinId>) -> MixinId {
-        mixin.assert_factories_take_their_selectors();
+        mixin.assert_entries_take_their_selectors();
         let row = match self.tables.free_mixins.take_smallest() {
             Some(free) => free as usize,
             None => {
@@ -7557,7 +7557,7 @@ impl<'gc> Heap<'gc> {
             self.known_mixin_id(&replacement).is_none(),
             "internal: a replacement mixin is registered under no id yet"
         );
-        replacement.assert_factories_take_their_selectors();
+        replacement.assert_entries_take_their_selectors();
         let current = &self.mixin_row_mut(id).current;
         assert!(
             !current.shipped,

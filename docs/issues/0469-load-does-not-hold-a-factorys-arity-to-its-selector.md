@@ -50,13 +50,17 @@ and `r[vm.activation.push-checks-arity]` says that this is what lets machine
 code enter a factory's body without counting its arguments.
 
 A host that builds a mixin by hand, through the crate's public types, could
-still bring such a factory without an image. A heap refuses it with a panic when
-it first names the mixin (`Mixin::assert_factories_take_their_selectors`).
+still bring such a factory without an image, and a method filed under a selector
+of another count crashed in the same way. A heap refuses both with a panic when
+it first names the mixin, and with them a slot's accessor and a primitive of
+another count (`Mixin::assert_entries_take_their_selectors`).
 
 Tests: `a_factory_whose_argument_count_is_not_its_selectors_is_refused` over
-each kind of selector, as a declaration's row and as a class side's, and
-`a_hand_built_factory_of_another_count_than_its_selectors_is_refused`, which
-ended in an access violation without the check. Built on the branch
+each kind of selector, as a declaration's row and as a class side's;
+`a_hand_built_factory_of_another_count_than_its_selectors_is_refused` and
+`a_hand_built_method_under_a_selector_of_another_count_is_refused`, which ended
+in an access violation without the check; and
+`every_kind_of_entry_takes_what_its_selector_does`. Built on the branch
 `feature/standing-frames`; described in
 [image-format.md](../design/image-format.md), "Verification". Nothing is left
 open.
@@ -72,6 +76,9 @@ open.
 - **In the decoder**, over a check where a cell's entry is chosen: an image is
   untrusted input, a method's count is already refused there, and no call then
   pays for a check at run time.
+- **Every kind of entry, not the factory alone**: nothing past a cell counts a
+  method's arguments either, and an accessor's stub or a row's leaf reads what
+  its selector should have brought.
 - **A panic for a hand-built mixin**, since it is the host's own mistake and the
   mixin is named before any program code can send to its class. The check runs
   once a mixin.
