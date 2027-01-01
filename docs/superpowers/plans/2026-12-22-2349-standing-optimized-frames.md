@@ -570,6 +570,10 @@ The late block's test runs with a fallback block too, whose variable the loop as
 
 # Part D: Calls, blocks and handlers
 
+### Task 26g: An unwind that ends with a value rebuilds no frame
+
+Decided by the user on 2027-01-01, after Task 26e: the value of `return:`, of a handler that ends, of `resume:` and of a `^` the unwinder carries goes where the target's own return would take it. Where the target is a frame's own body, built here, it is popped as the frames above it are, and the frame below takes the value as a callee's answer. Where it is inlined in a larger frame, built by Tasks 32 and 34, optimized code goes on behind it. `retry`, a debugger's restart, forced return and step, and a target the run loop pushed keep the rebuild. It changes `r[vm.machine.standing-frames]`.
+
 ### Task 27: The callee knows its class
 
 **Files:** Modify `jit/{sends,targets,stubs,mod}.rs`, `macro_assembler.rs` (`Roles`); `r[vm.machine.call-writes-receiver-and-class]`.
@@ -638,6 +642,13 @@ A block made in an inlined fallback block names two scopes, its maker's and its 
 
 Between Task 24a and this one a fallback block of an inlined scope exits as it does on `master`; Part C is measured with it.
 
+**For exceptions** (decided by the user on 2027-01-01):
+
+- An unwind that ends with a value and whose target is an inlined scope goes on at `Descriptions::continuation`, as a `^` into that scope does; the frame is not rebuilt (Task 26g has the other half).
+- A copy makes the object `currentActivation:` asks for itself, as it does for its blocks, for the frame's own body and for an inlined scope, in the scope's object slot. The refusal to optimize a body with that row goes, and with it that sentence of `r[vm.machine.reify-only-in-twin]`.
+
+**Step 1**, add: `a_signal_runs_in_optimized_code_and_resumes_there`; `an_unwind_to_an_inlined_scope_makes_no_exit`, by `return:` and by `resume:`.
+
 - [ ] **Step 1: Write the failing tests:** `two_blocks_of_an_inlined_activation_share_one_home`; `a_recursion_inlined_into_itself_keeps_two_homes_apart`; `a_block_returns_into_its_inlined_home`, directly and through three frames, the copy going on without an exit; `a_block_of_an_ended_scope_cannot_return`. The plan's rule still keeps such callees out, so the tests force them in through a test seam of `Planner`. **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; every stress mode. **Commit:** `feat(jit): a block of an inlined method names its scope`.
 
 ### Task 33: Methods whose blocks escape are inlined
@@ -655,7 +666,7 @@ One commit: search, unwinder and plan must agree on scopes.
 **Files:** Modify `jit/optimizing/{plan,build,description,emit}.rs` (`is_observed`), `interpreter/unwind.rs` (`unwind_from`, `block_to_run`, `arrive`), `builtins/activation.rs`; `r[vm.machine.observed-never-inlined]`, `r[vm.activation.unwind-marker-from-code]`.
 
 **Interfaces:**
-- Produces: `ProtectedScope { scope: u16, marker: UnwindMarker, registers: Vec<(u16, StackPosition)> }` in each `ScopeDescription`. The marker's registers and the receiver and arguments of `on:do:` lie in tagged slots as long as the scope runs, and no load of them is folded across a call. A body with an `Activation` mirror row stays out.
+- Produces: `ProtectedScope { scope: u16, marker: UnwindMarker, registers: Vec<(u16, StackPosition)> }` in each `ScopeDescription`. The marker's registers and the receiver and arguments of `on:do:` lie in tagged slots as long as the scope runs, and no load of them is folded across a call. A body with an `Activation` mirror row stays out. Changed on 2027-01-01: one whose only such row is `currentActivation:` is inlined, so that `Exception>>signal` is. A frame whose `ensure:` or `ifCurtailed:` block the unwinder runs stays standing under the block too, marked as run in place, where it is rebuilt today (3,370 of 39,206 instructions of a signal whose handler sends `return:`).
 
 - [ ] **Step 1: Write the failing tests**, each with the protected method inlined, and two of them nested in one frame:
   1. `return_goes_on_in_optimized_code_behind_the_handler`.
