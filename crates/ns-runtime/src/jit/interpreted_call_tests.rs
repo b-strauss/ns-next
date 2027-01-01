@@ -18,7 +18,7 @@ use crate::debugger::{Command, Evaluation, Event, LineBreakpoint, ModuleName};
 use crate::heap::read_scopes::FollowedRoom;
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
-use crate::mixin::{Factory, MethodEntry, Mixin};
+use crate::mixin::MethodEntry;
 use crate::{Lowering, StressMode, Symbol};
 
 /// One caller for each kind of callee: a method, a block, a factory and the
@@ -1691,25 +1691,12 @@ fn a_call_from_the_second_row_of_a_group_pushes_its_own_body() {
     assert!(named >= 50, "{named}");
 }
 
-/// `makes:` sends `make:` to the class `made` holds, and `values:` two arguments
-/// to a block that takes one, each answering how many of its sends raised.
-const WRONG_COUNTS: &str = indoc! {"
+/// `values:` sends two arguments to a block that takes one and answers how many
+/// of its sends raised.
+const WRONG_COUNT: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
-      | public made ::= nil. block = [:value | value]. |
+      | block = [:value | value]. |
     ) (
-      make: number = (
-        ^made make: number
-      )
-
-      public makes: count = (
-        | raised ::= 0. |
-        1 to: count do: [:index |
-          [self make: index] on: Error do: [:error |
-            raised:: raised + 1.
-            error return: nil]].
-        ^raised
-      )
-
       value: number = (
         ^block value: number value: number
       )
@@ -1726,52 +1713,12 @@ const WRONG_COUNTS: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// A factory that takes another count than its selector passes, which only an
-    /// image can bring, is refused by the miss leaf before it counts an entry: its
-    /// body is never compiled nor given up, so that no cell names its machine code
-    /// or the refusing stub, either of which would run it on the wrong arguments,
-    /// and every send raises.
-    // spec: vm.activation.push-checks-arity
-    fn a_factory_of_another_count_than_its_selector_s_is_never_pushed(lowering) {
-        let mut subject = Subject::new(WRONG_COUNTS, lowering, false);
-        let (class, factory) = subject.interpreter.enter(|mutator| {
-            let mixin = Rc::new(Mixin {
-                factory: Some(Factory {
-                    selector: Symbol::intern("make:"),
-                    argument_count: 0,
-                }),
-                ..Mixin::empty(Symbol::intern("Made"))
-            });
-            let object = mutator.builtin_class(crate::BuiltinClass::Object);
-            let above = mutator.heap.class_application(object);
-            let application = mutator.apply_mixin(&mixin, above.as_ref());
-            let class = mutator.new_class_object(application, None, None, Some(object));
-            let class_side = mutator.metaclass_mixin(&mixin);
-            let factory = class_side.methods.values().find_map(|entry| match entry {
-                MethodEntry::Factory(factory) => Some(Rc::clone(&factory.code)),
-                _ => None,
-            });
-            let class = mutator.stash(crate::Value::object(class));
-            (class, factory.expect("a factory"))
-        });
-        let setter = Symbol::intern("made:");
-        let set = subject.interpreter.send(&subject.instance, setter, &[class]);
-        expect_ok(set, "made:");
-        subject.warm("makes:", 20, 20);
-        assert!(!factory.jit.is_compiled());
-        assert!(!factory.jit.is_abandoned());
-        let ran = subject.send("makes:", 400);
-        assert_eq!(ran.answer, 400);
-    }
-}
-
-crate::for_each_lowering! {
     /// A call the push would refuse for its arguments is none that missing machine
     /// code refused: its exit counts against the caller, whose code cannot make
     /// it, and the caller is given up.
     // spec: vm.activation.push-checks-arity
     fn a_call_of_a_block_with_a_wrong_count_counts_against_its_caller(lowering) {
-        let mut subject = Subject::new(WRONG_COUNTS, lowering, false);
+        let mut subject = Subject::new(WRONG_COUNT, lowering, false);
         // Under it no exit counts.
         (subject.interpreter).set_stress(StressMode::CompileEarly, false);
         let calls = i64::from(crate::jit::EXIT_BUDGET) + 10;

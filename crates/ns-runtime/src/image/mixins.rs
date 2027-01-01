@@ -640,6 +640,17 @@ fn read_row(
         let selector = read_symbol(reader, symbols)?;
         let argument_count = reader.read_u16()? as usize;
         check_argument_count("factory", argument_count)?;
+        // A send of the selector passes as many arguments as it takes
+        // (`bytecode.verify.send-arity`), and machine code enters the
+        // factory's body, synthesized for this count, without counting
+        // them.
+        if argument_count != selector.arity() {
+            return Err(DecodeError::FactoryArityMismatch {
+                selector: selector.as_str().to_string(),
+                argument_count,
+                arity: selector.arity(),
+            });
+        }
         Some(Factory {
             selector,
             argument_count,

@@ -327,6 +327,102 @@ fn a_factory_arity_mismatch_is_a_newspeak_error_not_a_panic() {
     }
 }
 
+/// A class whose mixin a host builds by hand, with a factory `make:` that takes
+/// `argument_count` arguments.
+fn hand_built_class(interpreter: &mut Interpreter, argument_count: usize) -> Root {
+    use ns_runtime::mixin::{Factory, Mixin, factory_entry};
+    use ns_runtime::{BuiltinClass, NewClass};
+    use std::rc::Rc;
+
+    let factory = Some(Factory {
+        selector: Symbol::intern("make:"),
+        argument_count,
+    });
+    let class_side = Rc::new(Mixin {
+        methods: std::iter::once(factory_entry(factory)).collect(),
+        ..Mixin::empty(Symbol::CLASS_SIDE)
+    });
+    let mixin = Rc::new(Mixin {
+        factory,
+        class_side: Some(Rc::clone(&class_side)),
+        ..Mixin::empty(Symbol::intern("Made"))
+    });
+    interpreter.enter(|mutator| {
+        let metaclass_class = mutator.builtin_class(BuiltinClass::Metaclass);
+        let mut applied = |mixin: &Rc<Mixin>, header, superclass| {
+            let superclass = mutator.builtin_class(superclass);
+            let above = mutator.heap().class_application(superclass);
+            let application = mutator.apply_mixin(mixin, above.as_ref());
+            mutator.heap_mut().allocate_class(
+                header,
+                NewClass {
+                    application,
+                    enclosing: None,
+                    declaring_class: None,
+                    superclass: Some(superclass),
+                    builtin: None,
+                },
+            )
+        };
+        let metaclass = applied(&class_side, metaclass_class, BuiltinClass::Class);
+        let class = applied(&mixin, metaclass, BuiltinClass::Object);
+        mutator.stash(Value::object(class))
+    })
+}
+
+/// A program sends `make:` to a class a host built by hand, which the host
+/// itself instantiates first, so that the factory's body is compiled before
+/// the program's send meets it.
+fn makes_of_a_hand_built_class(argument_count: usize) {
+    let source = indoc! {"
+        class Maker = Object new () (
+          make: number of: made = (
+            ^made make: number
+          )
+
+          public makes: made = (
+            | raised ::= 0. |
+            1 to: 100 do: [:index |
+              [self make: index of: made] on: Error do: [:error |
+                raised:: raised + 1.
+                error return: nil]].
+            ^raised
+          )
+        ) : ()
+    "};
+    let (mut interpreter, maker) = load(source);
+    let maker = expect_ok(interpreter.instantiate(&maker, &[]), "instantiate");
+    let made = hand_built_class(&mut interpreter, argument_count);
+    let number = interpreter.stash(Value::small_integer(1));
+    for _ in 0..3 {
+        let arguments = vec![number.clone(); argument_count];
+        expect_ok(interpreter.instantiate(&made, &arguments), "instantiate");
+    }
+    let makes = Symbol::intern("makes:");
+    let answer = expect_ok(interpreter.send(&maker, makes, &[made]), "makes:");
+    interpreter.enter(|mutator| {
+        assert_eq!(mutator.fetch(&answer).as_small_integer(), Some(0));
+    });
+}
+
+/// A factory takes as many arguments as its selector, and a send of it runs
+/// its body, whoever built the class.
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_class_runs_its_factory() {
+    makes_of_a_hand_built_class(1);
+}
+
+/// A factory of another count is refused as the heap first names its mixin:
+/// its body, compiled by the host's own instantiations, would be entered by
+/// the program's sends on the wrong arguments.
+#[should_panic(expected = "the factory `make:` takes as many arguments as its selector")]
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_factory_of_another_count_than_its_selectors_is_refused() {
+    makes_of_a_hand_built_class(0);
+}
+
 #[test]
 fn sending_an_undefined_selector_is_a_newspeak_error_not_a_panic() {
     let source = indoc! {"

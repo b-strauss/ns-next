@@ -3,8 +3,10 @@ title: "Load does not hold a factory's argument count to its selector"
 kind: bug
 areas: [image]
 priority: P2
-status: open
+status: closed
 opened: 2027-01-01
+closed: 2027-01-01
+resolution: "The decoder refuses such a factory, and a heap refuses a hand-built one"
 origin: "Re-review of the way from machine code into an interpreted callee, 2027-01-01, branch feature/standing-frames; older than the branch, filed on the user's word"
 related: [295]
 ---
@@ -36,3 +38,40 @@ of the factory too, with a test.
 - `crates/ns-runtime/src/image/mixins.rs`, where a row's factory is read
 - `crates/ns-runtime/src/image/decode.rs`, `MethodArityMismatch`
 - [image-format.md](../design/image-format.md), "Verification"
+
+### Resolution
+
+A row's factory is held to its selector where it is read
+(`mixins::read_row`): one of another count is refused with
+`DecodeError::FactoryArityMismatch`, which names the selector, its arity and the
+count. Every row is read there, a class side's and an obsolete tree's included.
+`r[image.verify.mixin-rows]` asks it of the factory as of each method record,
+and `r[vm.activation.push-checks-arity]` says that this is what lets machine
+code enter a factory's body without counting its arguments.
+
+A host that builds a mixin by hand, through the crate's public types, could
+still bring such a factory without an image. A heap refuses it with a panic when
+it first names the mixin (`Mixin::assert_factories_take_their_selectors`).
+
+Tests: `a_factory_whose_argument_count_is_not_its_selectors_is_refused` over
+each kind of selector, as a declaration's row and as a class side's, and
+`a_hand_built_factory_of_another_count_than_its_selectors_is_refused`, which
+ended in an access violation without the check. Built on the branch
+`feature/standing-frames`; described in
+[image-format.md](../design/image-format.md), "Verification". Nothing is left
+open.
+
+### Rationale
+
+- **Fixed on this branch.** The issue was filed the same day as harmless: a
+  program's sends all raised, since the miss leaf refuses a wrong count. The
+  re-review then found a way past it. A host's `instantiate` passes the count
+  the factory declares, so its body is compiled without the miss leaf, and the
+  program's next sends enter it on the wrong arguments and crash. The newer way
+  that pushes an interpreted callee straight from a cell has the same cause.
+- **In the decoder**, over a check where a cell's entry is chosen: an image is
+  untrusted input, a method's count is already refused there, and no call then
+  pays for a check at run time.
+- **A panic for a hand-built mixin**, since it is the host's own mistake and the
+  mixin is named before any program code can send to its class. The check runs
+  once a mixin.

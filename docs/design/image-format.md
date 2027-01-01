@@ -1500,7 +1500,13 @@ read (`mixins::read_row`, `MethodArityMismatch`), since every send of
 the selector passes its arity and the body is held to the record's
 count (`a_send_whose_argument_count_is_not_its_selectors_is_refused`,
 `a_method_record_whose_argument_count_is_not_its_selectors_is_refused`;
-`r[bytecode.verify.send-arity]`, `r[bytecode.verify.attachment]`). `inspect`
+`r[bytecode.verify.send-arity]`, `r[bytecode.verify.attachment]`). So is a
+row's factory (`FactoryArityMismatch`, `r[image.verify.mixin-rows]`), whose
+body the decoder synthesizes for the row's count: machine code enters that
+body without counting, and a host's `instantiate`, which passes what the
+factory takes and not what its selector does, can have it compiled before a
+program sends the selector
+(`a_factory_whose_argument_count_is_not_its_selectors_is_refused`). `inspect`
 runs no `verify_code_table`, so it shows such a send.
 
 **A program class's instances hold to its layout**
@@ -2122,9 +2128,7 @@ its applying row;
 [issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
 an `own_index` bound is unchecked at load;
 [issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
-the decoder's refusal of a wrongly sized class placeholder has no test;
-[issue 469](../issues/0469-load-does-not-hold-a-factorys-arity-to-its-selector.md),
-load does not hold a factory's argument count to its selector.
+the decoder's refusal of a wrongly sized class placeholder has no test.
 
 ## Reading an artifact
 

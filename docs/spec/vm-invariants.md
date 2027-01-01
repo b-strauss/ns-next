@@ -1543,20 +1543,21 @@ shift every temporary. A call machine code makes through a cell checks
 no count, whether it enters the callee's machine code or has the callee
 pushed straight from the cell's entry for the interpreter
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee));
-only a debug build checks that push. What stands in for the check is
-decided before a cell leads to either. The call passes what its selector
-takes ([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity)),
-and so does a method take it, decoded ones included. A factory of an
-image may take another count: the miss leaf refuses its send before it
-counts an entry of the factory's body, so that the body is never compiled
-nor given up and its cell names neither its machine code nor the refusing
-stub, and the interpreter's push refuses it.
+only a debug build checks that push. What stands in for the check is that
+the call passes what its selector takes
+([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity))
+and that a method and a factory take that many: one from source takes
+what its pattern names, the decoder refuses an image's of another count
+([`image.verify.mixin-rows`](image-format.md#r-image.verify.mixin-rows)),
+and a heap refuses a mixin a host built with a factory of another count
+when it first names it.
 
 Protects:
 [`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout),
 [`bytecode.register.argument-window`](bytecode.md#r-bytecode.register.argument-window),
 [`runtime.invoke`](runtime.md#r-runtime.invoke),
-[`runtime.instantiate`](runtime.md#r-runtime.instantiate)
+[`runtime.instantiate`](runtime.md#r-runtime.instantiate),
+[`image.untrusted`](image-format.md#r-image.untrusted)
 
 r[vm.activation.reexecuted-instruction-wrote-nothing]
 An instruction that runs again -- after a future it met was forced,

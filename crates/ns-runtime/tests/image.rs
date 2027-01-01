@@ -15298,6 +15298,66 @@ fn a_factory_of_256_parameters_is_refused() {
     );
 }
 
+/// A row's factory takes as many arguments as its selector, as a method
+/// does: a send passes the selector's count, and machine code enters the
+/// factory's body on them without counting. A row of another count, fewer or
+/// more, is refused where it is read, one that is another's class side
+/// included, and a factory of the right count decodes.
+// spec: image.verify.mixin-rows
+#[test]
+fn a_factory_whose_argument_count_is_not_its_selectors_is_refused() {
+    const NAMES: [&str; 5] = ["X", "make:", "make", "+", "make:with:"];
+    // The factory's presence lies after the name, the access, the source
+    // range and the count of slots, none.
+    const PRESENCE: usize = 4 + 1 + 4 + 4 + 4;
+    let with_factory = |mut row: Vec<u8>, selector: u32, argument_count: u16| {
+        assert_eq!(row[PRESENCE], 0, "the helper's row has no factory");
+        row[PRESENCE] = 1;
+        let mut factory = selector.to_le_bytes().to_vec();
+        factory.extend(argument_count.to_le_bytes());
+        row.splice(PRESENCE + 1..PRESENCE + 1, factory);
+        row
+    };
+    let plain = || {
+        let mut writer = encode::Writer::new();
+        write_mixin_row(&mut writer, 0, &[], &[]);
+        writer.into_bytes()
+    };
+    let decoded = |rows: &[Vec<u8>]| {
+        let mut writer = encode::Writer::new();
+        writer.write_u32(rows.len() as u32);
+        for row in rows {
+            writer.write_raw(row);
+        }
+        writer.write_u32(0); // no obsolete tree
+        let bytes = writer.into_bytes();
+        mixins::decode(&mut decode::Reader::new(&bytes), &table_with(&NAMES), &[]).err()
+    };
+    for (selector, arity) in [(1, 1), (2, 0), (3, 1), (4, 2)] {
+        for argument_count in 0..4 {
+            let expected =
+                (argument_count != arity).then(|| decode::DecodeError::FactoryArityMismatch {
+                    selector: NAMES[selector].to_string(),
+                    argument_count: usize::from(argument_count),
+                    arity: usize::from(arity),
+                });
+            let row = || with_factory(plain(), selector as u32, argument_count);
+            assert_eq!(decoded(&[row()]), expected, "{selector} {argument_count}");
+            let class_side = [mixin_row_with_class_side(0, &[], 1), row()];
+            assert_eq!(
+                decoded(&class_side),
+                expected,
+                "a class side's, {selector} {argument_count}"
+            );
+        }
+    }
+    let error = decoded(&[with_factory(plain(), 1, 0)]).expect("a refusal");
+    assert_eq!(
+        error.to_string(),
+        "factory `make:` of a mixin-table row takes 0 argument(s), but its selector takes 1"
+    );
+}
+
 /// `symbols::Table::get`'s own bounds check, isolated from everything else
 /// decoding touches: an empty table has no id 0, and `get` must say so
 /// rather than index-panic.

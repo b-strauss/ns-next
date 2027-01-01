@@ -5038,11 +5038,8 @@ fn decided_entry(
         // instantiates, as its receiver and its current class
         // (`baseline::BodyRole::Factory`). It has no sends, so its machine
         // code is compiled against the one base a body without sends has.
-        // A body that takes another count than the send places, which an
-        // image can bring, has neither machine code nor been given up, so
-        // that its cell names the miss stub: the miss refuses such a send
-        // before it counts an entry (`inline_cache::decided_at`). Nothing
-        // past a cell counts the arguments
+        // Nothing past a cell counts the arguments: a factory takes what
+        // its selector counts, an image's and a hand-built one's too
         // (`r[vm.activation.push-checks-arity]`).
         Target::Factory { code, .. } => {
             return match state.entered_body(code, None) {

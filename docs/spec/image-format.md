@@ -527,8 +527,10 @@ r[image.verify.mixin-rows]
    does not end before it starts; its factory and each of its methods
    take at most 255 parameters
    ([`bytecode.limit.arguments`](bytecode.md#r-bytecode.limit.arguments)),
-   each method record's argument count being its selector's arity
-   ([`bytecode.verify.attachment`](bytecode.md#r-bytecode.verify.attachment));
+   the argument count of the factory and of each method record being its
+   selector's arity, since every send passes that many
+   ([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity),
+   [`bytecode.verify.attachment`](bytecode.md#r-bytecode.verify.attachment));
    no two of its members share a name -- its methods, its eager slots'
    getters, its mutable slots' setters, its nested declarations and, on a
    row that is a declaration's class side, that declaration's factory, two

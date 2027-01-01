@@ -1229,6 +1229,28 @@ impl Mixin {
         self.enclosing.get().and_then(Weak::upgrade)
     }
 
+    /// Holds the mixin to its factories taking as many arguments as their
+    /// selectors, as its heap first names it (`Heap::mixin_id`): machine code
+    /// enters a factory's body, or has it pushed, without counting what the
+    /// send passed (`r[vm.activation.push-checks-arity]`). A factory from
+    /// source takes what its pattern names and the image decoder refuses any
+    /// other, so that only a host that builds a mixin by hand fails here.
+    pub(crate) fn assert_factories_take_their_selectors(&self) {
+        for (selector, entry) in &self.methods {
+            let MethodEntry::Factory(factory) = entry else {
+                continue;
+            };
+            // A body saturates a count past what a `u16` holds
+            // (`compiler::factory_body`).
+            let taken = u16::try_from(selector.arity()).unwrap_or(u16::MAX);
+            assert!(
+                factory.code.argument_count == taken,
+                "the factory `{selector}` takes as many arguments as its selector, {taken}, not {}",
+                factory.code.argument_count
+            );
+        }
+    }
+
     /// Whether this mixin is a class side, declared or synthesized: every
     /// class side, and nothing else, carries `Symbol::CLASS_SIDE` as its
     /// name, which no declaration can spell.

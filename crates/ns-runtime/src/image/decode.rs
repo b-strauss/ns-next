@@ -581,6 +581,15 @@ pub enum DecodeError {
         argument_count: usize,
         arity: usize,
     },
+    /// A mixin-table row's factory whose argument count is not its
+    /// selector's arity: a send of the selector passes the arity, and
+    /// machine code enters the factory's body without counting, its
+    /// registers laid out for the record's count.
+    FactoryArityMismatch {
+        selector: String,
+        argument_count: usize,
+        arity: usize,
+    },
     /// A `local_count` past its body's register file.
     LocalCountOutOfRange {
         local_count: u16,
@@ -1270,6 +1279,14 @@ impl std::fmt::Display for DecodeError {
             } => write!(
                 f,
                 "method `{selector}` of a mixin-table row takes {argument_count} argument(s), but its selector takes {arity}"
+            ),
+            DecodeError::FactoryArityMismatch {
+                selector,
+                argument_count,
+                arity,
+            } => write!(
+                f,
+                "factory `{selector}` of a mixin-table row takes {argument_count} argument(s), but its selector takes {arity}"
             ),
             DecodeError::SendArityMismatch {
                 body,

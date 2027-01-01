@@ -3427,15 +3427,14 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
     } = decided;
     // A factory's body runs on the class object the send instantiates, as
     // its receiver and its current class: compiled and entered as a
-    // method's body is, below. One may take another count than the send
-    // places: an image's, whose factory the decoder does not hold to its
-    // selector, or one that stands for too many arguments. It is refused
-    // here, before its entry is counted, and that is the one check of its
-    // count on the way through a cell: once counted, its body would be
-    // compiled, or given up, and its cells would name its machine code or
-    // the refusing stub, whose callee `push_what_a_cell_names` pushes, and
-    // neither counts the arguments (`r[vm.activation.push-checks-arity]`).
-    // Every other miss counts the entry: the interpreter's push of a
+    // method's body is, below. Every factory takes what its selector
+    // counts, and so what the send places, before any send meets it
+    // (`r[vm.activation.push-checks-arity]`), so that the count asked here
+    // refuses none, and nothing rests on it: a hit does not ask it, and a
+    // host's instantiation has the body compiled without coming here. One
+    // whose count a `u16` cannot hold, which its body saturates, is sent by
+    // no body either, since a send passes at most `ARGUMENT_LIMIT`.
+    // Every miss counts the entry: the interpreter's push of a
     // factory runs its first two instructions itself
     // (`Mutator::enter_factory_body`) and never enters its body at its
     // start, where a push counts, so a count left to it would never
@@ -3680,11 +3679,9 @@ pub(crate) fn found_by_cell<'gc>(
 ///
 /// The arguments are not counted, as they are not where machine code enters a
 /// compiled body (`r[vm.activation.push-checks-arity]`): it placed what the
-/// selector counts, and a method takes that many, an image's too. A factory of
-/// an image may take another count. None such comes here, since the miss leaf
-/// refuses it before it counts an entry (`decided_at`), so that its cell never
-/// names the refusing stub. Everything is lent from the entry, so that a call
-/// costs the frame's words and no count of an owner.
+/// selector counts, and a method and a factory take that many, an image's too,
+/// which the decoder holds to it. Everything is lent from the entry, so that a
+/// call costs the frame's words and no count of an owner.
 #[cfg(ns_jit)]
 #[inline(always)]
 pub(crate) fn push_what_a_cell_names<'gc>(
