@@ -1905,11 +1905,14 @@ pub const MIRROR: &[MirrorEntry] = &[
         "restart",
         Primitive::Activation(ActivationPrimitive::Restart),
     ),
-    mirror(
+    // Leaf: walks the subject's class chain and compares mixins, and answers a
+    // Boolean, or declines for an argument that is no class and for a future,
+    // writing nothing and reading no activation (`builtins::activation`).
+    leaf(mirror(
         "object:inheritsMixinOf:ifFail:",
         "inheritsMixinOf:",
         Primitive::Activation(ActivationPrimitive::InheritsMixinOf),
-    ),
+    )),
     mirror(
         "terminate:selector:receiver:description:ifFail:",
         // Named with its three arguments, since a row's arity is counted

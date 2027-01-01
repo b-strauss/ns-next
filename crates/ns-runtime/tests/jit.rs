@@ -9172,6 +9172,10 @@ const AUDITED_LEAF_ROWS: &[(&str, &[&str])] = &[
         &["objectIsFuture:ifFail:"],
     ),
     (
+        "walks a class chain and compares mixins, answers a Boolean or declines, and writes and allocates nothing",
+        &["object:inheritsMixinOf:ifFail:"],
+    ),
+    (
         "reads or writes only its future's two fields, through the write barrier, allocates nothing and pushes nothing, or declines having written nothing",
         &[
             "futureState:ifFail:",
