@@ -364,7 +364,8 @@ object, so it agrees with `Symbol>>=` by construction. It is never the
 interner's number: a symbol a program makes has none until its text is
 interned, and its hash must not change when the canonical table adopts it
 ([memory.md](memory.md), "Weak references"). The interner computes it
-once per text it interns and stores it beside the text, so an interned
+once per text it interns and stores it beside the text, with the count of
+arguments a selector of that text takes (`Symbol::arity`), so an interned
 symbol's `hash` is one probe of the canonical table and one read, as a
 `Map` keyed by symbols needs it;
 only a program-made symbol whose text nothing has interned hashes its

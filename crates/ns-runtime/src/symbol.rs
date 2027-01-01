@@ -90,12 +90,34 @@ pub(crate) fn hash_of_symbol_text(content_hash: i64) -> i64 {
     content_hash ^ SYMBOL_HASH_SALT
 }
 
+/// What is asked of a symbol's text again and again, so that a symbol's
+/// `hash` and `arity` read it rather than walking the text on every call: an
+/// image may refer to one long name as often as it has room for.
+#[derive(Clone, Copy)]
+struct TextFacts {
+    /// `hash_of_symbol_text`, which fits: it is non-negative and has no bit
+    /// past 32.
+    hash: u32,
+    /// `selector_arity`, at most the text's length, which a source's spans
+    /// and an image's strings count in a `u32`.
+    arity: u32,
+}
+
+impl TextFacts {
+    fn from_text(text: &str) -> TextFacts {
+        let hash = hash_of_symbol_text(crate::hash::content_hash(text));
+        TextFacts {
+            hash: u32::try_from(hash).expect("internal: a symbol's hash has 32 bits"),
+            arity: u32::try_from(counted_arity(text))
+                .expect("a selector's colons are counted in a u32"),
+        }
+    }
+}
+
 struct Interner {
     strings: Vec<&'static str>,
-    /// Each interned text's `hash_of_symbol_text`, computed once at the
-    /// interning, so that a canonical symbol's `hash` reads it rather than
-    /// walking its text on every call.
-    hashes: Vec<i64>,
+    /// What each interned text computes, once at the interning.
+    facts: Vec<TextFacts>,
     lookup: HashMap<&'static str, Symbol>,
 }
 
@@ -105,7 +127,7 @@ impl Interner {
     fn new() -> Self {
         let mut interner = Interner {
             strings: Vec::new(),
-            hashes: Vec::new(),
+            facts: Vec::new(),
             lookup: HashMap::new(),
         };
         for text in WELL_KNOWN {
@@ -125,8 +147,7 @@ impl Interner {
                 "the symbol table is exhausted: a thread numbers its symbols up to u32::MAX",
             ));
         self.strings.push(text);
-        self.hashes
-            .push(hash_of_symbol_text(crate::hash::content_hash(text)));
+        self.facts.push(TextFacts::from_text(text));
         self.lookup.insert(text, symbol);
         symbol
     }
@@ -177,18 +198,25 @@ impl Symbol {
     /// The hash a Symbol object of this symbol answers (`Symbol>>hash`),
     /// stored at the interning (`hash_of_symbol_text`).
     pub(crate) fn text_hash(self) -> i64 {
-        INTERNER.with_borrow(|interner| interner.hashes[self.0 as usize])
+        INTERNER.with_borrow(|interner| i64::from(interner.facts[self.0 as usize].hash))
     }
 
-    /// How many arguments a message of this selector takes
-    /// (`selector_arity`).
+    /// How many arguments a message of this selector takes, counted at the
+    /// interning (`selector_arity`).
     pub(crate) fn arity(self) -> usize {
-        selector_arity(self.as_str())
+        INTERNER.with_borrow(|interner| interner.facts[self.0 as usize].arity as usize)
     }
 
     pub fn as_str(self) -> &'static str {
         INTERNER.with_borrow(|interner| interner.strings[self.0 as usize])
     }
+}
+
+/// `selector_arity` of a symbol's text, its length counted in a test.
+fn counted_arity(text: &str) -> usize {
+    #[cfg(test)]
+    tests::ARITY_BYTES_READ.with(|read| read.set(read.get() + text.len()));
+    selector_arity(text)
 }
 
 /// How many arguments a message of `selector` takes: none for a unary
@@ -230,6 +258,100 @@ impl fmt::Debug for Symbol {
 #[cfg(test)]
 mod tests {
     use crate::Symbol;
+    use crate::image::{decode, encode, mixins, symbols};
+
+    thread_local! {
+        /// The bytes of text this thread has read to count symbols' arities.
+        pub(super) static ARITY_BYTES_READ: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    /// The bytes read to count arities while an image's mixin table of `rows`
+    /// rows is read, built and its entries checked, each row with a slot and
+    /// a factory and all of them named by the same three names, of `length`
+    /// characters and a little more.
+    fn arity_bytes_read_by_a_load(rows: u32, length: usize) -> usize {
+        // The well-known symbols are counted as a thread's first is interned.
+        Symbol::intern("");
+        let before = ARITY_BYTES_READ.get();
+        let long = "a".repeat(length);
+        let mut names = symbols::Builder::new();
+        let name = names.intern(&format!("{long}Row"));
+        let slot = names.intern(&format!("{long}Slot"));
+        let selector = names.intern(&format!("{long}:"));
+        let mut writer = encode::Writer::new();
+        writer.write_u32(rows);
+        for _ in 0..rows {
+            writer.write_u32(name);
+            writer.write_u8(mixins::access_tag(ns_syntax::ast::AccessModifier::Public));
+            writer.write_u32(0); // span.start
+            writer.write_u32(0); // span.end
+            writer.write_u32(1); // one slot
+            writer.write_u32(slot);
+            writer.write_u8(mixins::slot_kind_tag(false, false));
+            writer.write_u8(mixins::access_tag(ns_syntax::ast::AccessModifier::Public));
+            writer.write_boolean(true); // a factory
+            writer.write_u32(selector);
+            writer.write_u16(1);
+            writer.write_boolean(false); // no initExprs
+            writer.write_boolean(false); // no superclass clause
+            writer.write_u32(0); // no mixin applications
+            writer.write_boolean(true); // a body
+            writer.write_u32(0); // no methods
+            writer.write_u32(0); // no nested declarations
+            writer.write_boolean(false); // no class side
+            writer.write_boolean(false); // no full initializer
+            writer.write_boolean(false); // no own part
+            writer.write_boolean(false); // no standalone initializer
+            writer.write_u32(0); // no clause bodies
+        }
+        writer.write_u32(0); // no obsolete tree
+        let bytes = writer.into_bytes();
+        let mut reader = decode::Reader::new(&bytes);
+        let decoded = mixins::decode(&mut reader, &names.build(), &[]).expect("a mixin table");
+        assert_eq!(decoded.mixins.len(), rows as usize);
+        for mixin in &decoded.mixins {
+            assert_eq!(mixin.entry_defect(), None);
+        }
+        ARITY_BYTES_READ.get() - before
+    }
+
+    /// A symbol's arity is counted once, where its text is interned, so that
+    /// an image that refers many times to one long name does not cost the
+    /// name's length each time: twice the references and twice the length
+    /// read twice the bytes, where a count at each reference reads four times
+    /// as many.
+    #[test]
+    fn a_load_reads_a_name_once_for_its_arity_however_often_it_is_named() {
+        let single = arity_bytes_read_by_a_load(200, 5_000);
+        let double = arity_bytes_read_by_a_load(400, 10_000);
+        assert!(single >= 3 * 5_000, "three names were counted: {single}");
+        assert!(double * 2 <= single * 5, "{single} bytes, then {double}");
+    }
+
+    /// The arity kept is the one the text computes, for every kind of text,
+    /// however the symbol came to be.
+    #[test]
+    fn the_stored_arity_is_the_one_the_text_computes() {
+        for (text, arity) in [
+            ("", 0),
+            ("unary", 0),
+            ("_", 0),
+            ("keyword:", 1),
+            ("at:put:", 2),
+            ("+", 1),
+            (":", 1),
+            ("\u{20ac}uro", 1),
+            ("class side", 0),
+        ] {
+            assert_eq!(Symbol::intern(text).arity(), arity, "{text:?}");
+            assert_eq!(super::selector_arity(text), arity, "{text:?}");
+        }
+        for text in super::WELL_KNOWN {
+            let symbol = Symbol::intern(text);
+            assert_eq!(symbol.arity(), super::selector_arity(text), "{text}");
+        }
+    }
 
     #[test]
     fn interning_the_same_string_twice_gives_the_same_symbol() {

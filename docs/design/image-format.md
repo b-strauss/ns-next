@@ -1531,6 +1531,11 @@ most of it sooner. A rule for entries therefore goes into that function, or a
 crafted image meets the panic (`the_decoder_refuses_every_mixin_a_heap_refuses`,
 `no_overwritten_name_of_an_image_panics`).
 
+A name's count of arguments is read, not computed, at each of these checks: the
+interner counts it once for each text (`Symbol::arity`), since an image may
+refer to one long name as often as it has room for
+(`a_load_reads_a_name_once_for_its_arity_however_often_it_is_named`).
+
 `inspect` runs no `verify_code_table`, so it shows a send of another count.
 
 **A program class's instances hold to its layout**
