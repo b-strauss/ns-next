@@ -552,7 +552,7 @@ pub(crate) struct ScopePlan {
     /// (`docs/design/execution.md`, "Closures, frames and non-local return
     /// in inlined scopes"). No register the leftover analysis leaves to the
     /// frame holds an eliminated block on one way and anything else on
-    /// another: such a block is created (`Planner::escapes`), so that where
+    /// another: such a block is created (`Planner::uses`), so that where
     /// a block is is a fact of the instruction, not of the way taken.
     pub(crate) eliminated_before: EliminatedBefore,
 }
@@ -1675,6 +1675,8 @@ struct Planner<'tree> {
     holdings_left: Option<u64>,
     /// The scopes inlined for the `value` sends of each block.
     running: HashMap<BlockKey, Vec<ScopeId>>,
+    /// What `may_be_returned_from` found of each body it was asked about.
+    returned_from: HashMap<CodeId, bool>,
     /// How many instructions, holdings, uses and scopes `decide_blocks` looked
     /// at.
     #[cfg(test)]
@@ -1705,6 +1707,7 @@ impl<'tree> Planner<'tree> {
             mixtures: Vec::new(),
             holdings_left: Some(limits.holdings),
             running: HashMap::new(),
+            returned_from: HashMap::new(),
             #[cfg(test)]
             looked_at: 0,
             #[cfg(test)]
@@ -1889,11 +1892,25 @@ impl<'tree> Planner<'tree> {
 
     /// Whether a block `snapshot`'s body makes, at whatever depth, holds a `^`,
     /// which returns from its activation. Each block below is read once, and
-    /// only for a body no return of which is built.
-    fn may_be_returned_from(&self, snapshot: &Snapshot) -> bool {
+    /// only for a body no return of which is built, once in a plan, however many
+    /// of its sends the plan stops at and however often it is inlined.
+    fn may_be_returned_from(&mut self, snapshot: &Snapshot) -> bool {
+        if let Some(known) = self.returned_from.get(&snapshot.code_id) {
+            return *known;
+        }
+        let found = self.holds_a_return(snapshot);
+        self.returned_from.insert(snapshot.code_id, found);
+        found
+    }
+
+    fn holds_a_return(&mut self, snapshot: &Snapshot) -> bool {
         let mut seen: HashSet<CodeId> = HashSet::new();
         let mut work = vec![snapshot];
         while let Some(body) = work.pop() {
+            #[cfg(test)]
+            {
+                self.walked += body.instructions.len() as u64;
+            }
             for instruction in &body.instructions {
                 let SnapshotInstruction::MakeClosure { block, .. } = instruction else {
                     continue;
@@ -2017,7 +2034,8 @@ impl<'tree> Planner<'tree> {
 
     fn find_whether_it_comes_back(&mut self, scope: ScopeId) {
         let owner = &self.scopes[scope.index()];
-        let comes_back = owner.returns_built > 0 || self.may_be_returned_from(owner.snapshot);
+        let (built, snapshot) = (owner.returns_built, owner.snapshot);
+        let comes_back = built > 0 || self.may_be_returned_from(snapshot);
         self.scopes[scope.index()].comes_back = comes_back;
     }
 
@@ -2043,6 +2061,10 @@ impl<'tree> Planner<'tree> {
                 };
                 for (_, _, arm) in arms.into_iter().flatten() {
                     if let ArmPlan::Inline { callee } = arm {
+                        // Said only if the send is taken in again (`finish`).
+                        let reason = InlineDecline::PastACalleeSentAfterAll;
+                        let code = self.scopes[callee.index()].plan.code_id;
+                        self.decline(scope, program_counter, Some(code), reason);
                         self.drop_with_callees(callee, &mut Vec::new());
                     }
                 }
@@ -2289,7 +2311,7 @@ impl<'tree> Planner<'tree> {
     fn take(&mut self, candidate: &Candidate) {
         let tree = self.tree;
         let sender = &self.scopes[candidate.scope.index()];
-        if !sender.alive || sender.ways[candidate.program_counter as usize] != CompiledWay::Runs {
+        if !sender.alive {
             return;
         }
         let sender_snapshot: &'tree Snapshot = sender.snapshot;
@@ -2381,6 +2403,16 @@ impl<'tree> Planner<'tree> {
                 )
             }
         };
+        // The plan stops before it (`stop_past`).
+        if self.scopes[candidate.scope.index()].ways[index] != CompiledWay::Runs {
+            self.decline(
+                candidate.scope,
+                candidate.program_counter,
+                Some(snapshot.code_id),
+                InlineDecline::PastACalleeSentAfterAll,
+            );
+            return;
+        }
         let callee_weight = weight_in(tree, snapshot);
         let offset = sender_offset
             .checked_add(send.argument_base)
@@ -4294,12 +4326,71 @@ mod tests {
             let stops = planner.scopes[ScopeId::ROOT.index()].stops_at.len();
             assert_eq!(stops, count, "every callee is inlined and stops the plan");
             planner.decide_blocks();
-            planner.looked_at
+            (planner.looked_at, planner.walked)
         };
         for refusing in ["super zork.", "self pass: [2]. super zork."] {
             let (once, twice) = (looked_at(20, refusing), looked_at(40, refusing));
-            assert!(once > 20 && twice <= 2 * once, "{refusing} {once}, {twice}");
+            assert!(
+                once.0 > 20 && twice.0 <= 2 * once.0,
+                "{refusing} {once:?}, {twice:?}"
+            );
+            // The body is read for blocks that return, and each block it makes
+            // once for what it reaches and once for a `^`.
+            assert!(twice.1 <= 2 * once.1, "{refusing} {once:?}, {twice:?}");
         }
+    }
+
+    /// A body no return of which is built, which each stop asks for a block that
+    /// returns from it, has its blocks read for one once: twice the sends and
+    /// blocks read no more than twice as much.
+    #[test]
+    fn the_blocks_of_a_body_are_read_once_for_a_return_however_many_stops_ask() {
+        let walked = |count: usize| {
+            let ways: String = (0..count)
+                .map(|number| {
+                    format!(
+                        "        count = {number} ifTrue: [self pass: [{number}]. self refused].\n"
+                    )
+                })
+                .collect();
+            let source = PAST_A_CALLEE_THAT_TRAPS
+                .replace(
+                    "    public more:",
+                    &format!(
+                        "    public pass: aBlock = (\n      ^aBlock\n    )\n    \
+                         public many: count leaving: leave = (\n      [true] whileTrue: [\n\
+                         {ways}        leave value\n      ].\n      self pass: 1\n    )\n    \
+                         public leaves: count = (\n      self many: count leaving: [^1]\n    )\n    \
+                         public more:"
+                    ),
+                )
+                .replace(
+                    "counter go: 3.",
+                    &(0..=count)
+                        .map(|number| format!("counter leaves: {number}. "))
+                        .collect::<String>(),
+                );
+            let (mut interpreter, class) = run(&source);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let counter = expect_ok(
+                interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+                "Counter",
+            );
+            let tree = tree_of(
+                &mut interpreter,
+                &counter,
+                "many:leaving:",
+                &Limits::STANDARD,
+            );
+            let mut planner = super::Planner::new(&tree, Limits::STANDARD, Speculation::Traps);
+            planner.take_candidates();
+            let root = &planner.scopes[ScopeId::ROOT.index()];
+            assert_eq!(root.stops_at.len(), count, "every callee stops the plan");
+            assert_eq!(root.returns_built, 0, "no return is built");
+            planner.walked
+        };
+        let (once, twice) = (walked(10), walked(20));
+        assert!(once > 10 && twice <= 2 * once, "{once}, {twice}");
     }
 
     /// A body whose locals each hold a block over as many sends: the registers
@@ -5061,6 +5152,11 @@ mod tests {
             keeping,
             InlineDecline::CreatesABlock
         ));
+        // Nothing was planned past it, which the trace says of each send there.
+        let pass = code_id_of(&mut interpreter, &counter, "pass:");
+        let past = (tree.root.code_id, send_of(&tree.root, "pass:"));
+        let reason = InlineDecline::PastACalleeSentAfterAll;
+        assert!(declines(&planned, past, pass, reason), "{planned:#?}");
         crate::jit::optimizing::build::build_inlined(&tree, &planned, Speculation::Traps);
     }
 

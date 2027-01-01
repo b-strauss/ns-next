@@ -884,6 +884,10 @@ pub enum InlineDecline {
     OverRecursionLimit,
     /// The callee's frame would lie past the register ceiling.
     OutOfRegisters,
+    /// The send lies past another whose callee was inlined and never comes
+    /// back, so that nothing was planned there, and that callee is sent after
+    /// all.
+    PastACalleeSentAfterAll,
 }
 
 impl InlineDecline {
@@ -902,6 +906,7 @@ impl InlineDecline {
             InlineDecline::OverCompileLimit => "over-compile-limit",
             InlineDecline::OverRecursionLimit => "over-recursion-limit",
             InlineDecline::OutOfRegisters => "out-of-registers",
+            InlineDecline::PastACalleeSentAfterAll => "past-a-callee-sent-after-all",
         }
     }
 

@@ -15054,14 +15054,14 @@ named is the rule of the collector's pre-pass
 tagged word of the frame, a word of its raw area, a constant, a machine
 register, a float register, or a block the compile eliminated, which the point
 lists with its body, its home and, for each value it copied, the home's register
-it was copied from and the place of the value it captured (`VirtualObject`). A register's place is where
-its value lies ("The allocation and the slots"): its slot, for an argument the
-word the caller left it in, a constant, for a register blocks share its own
-word, and where the frame's instruction runs again also a machine register. The
-numbers of the machine registers are the processor's own, and one function says
-where the exit stub saved each (`stubs::SavedRegisters::word_of`,
-`word_of_float`). The current class is no place: it follows from the receiver
-and the scope.
+it was copied from and the place of the value it captured (`VirtualObject`). A
+register's place is where its value lies ("The allocation and the slots"): its
+slot, for an argument the word the caller left it in, a constant, for a register
+blocks share its own word, and where the frame's instruction runs again also a
+machine register. The numbers of the machine registers are the processor's own,
+and one function says where the exit stub saved each
+(`stubs::SavedRegisters::word_of`, `word_of_float`). The current class is no
+place: it follows from the receiver and the scope.
 
 **What a block names stands apart.** On the way past the making of a block that
 names registers of the body's own scope, a point lists those of them the frame

@@ -1576,8 +1576,8 @@ impl<'snapshot> Flat<'snapshot> {
             let captured = copied
                 .iter()
                 .map(|source| {
-                    let block = held.iter().find(|(register, _)| register == source);
-                    let block = block.map(|(_, block)| *block);
+                    let block = held.binary_search_by_key(source, |(register, _)| *register);
+                    let block = block.ok().map(|index| held[index].1);
                     let source = physical(graph_scopes[home].offset, *source);
                     let known = shared.get(&(source, block));
                     if let Some(register) = known.filter(|_| !apart.contains(&source)) {
@@ -2328,8 +2328,8 @@ impl Laying<'_, '_> {
             && let Some(BlockPlan::Eliminated(block)) =
                 self.plan.blocks.get(&(scope, program_counter))
         {
-            let made = (owner.makes.iter())
-                .find(|made| made.block == *block)
+            let made = owner
+                .made(*block)
                 .expect("internal: a scope knows the blocks it makes");
             return Pending::Eliminated {
                 destination: physical(owner.offset, destination),
@@ -2530,8 +2530,8 @@ impl Laying<'_, '_> {
         let block = planned
             .block
             .expect("internal: a block's scope runs an eliminated block");
-        let made = (home_scope.makes.iter())
-            .find(|made| made.block == block)
+        let made = home_scope
+            .made(block)
             .expect("internal: an eliminated block is made in its home");
         let copied_start = physical(callee.argument_count, crate::bytecode::HEADER_REGISTERS);
         let mut arguments: Vec<(u16, u16)> = (0_u16..)

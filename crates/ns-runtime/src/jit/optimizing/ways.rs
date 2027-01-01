@@ -249,8 +249,10 @@ impl<'graph> FrameAt<'graph> {
                 }
             }
             let mut captured: Vec<u16> = Vec::new();
-            for made in chain.iter().flat_map(|each| &each.owner.makes) {
-                if live.contains(&made.block) {
+            let mut next = 0;
+            while let Some(block) = live.get(next).copied() {
+                next += 1;
+                for made in chain.iter().filter_map(|each| each.owner.made(block)) {
                     captured.extend(made.captured.iter().map(|captured| captured.register));
                     for block in made.captured.iter().filter_map(|captured| captured.block) {
                         if !live.contains(&block) {
@@ -354,10 +356,8 @@ fn chain_registers_at(chain: &[StandsIn<'_>], live: &[EliminatedId]) -> ChainReg
             Standing::Before => tables.dead.before(program_counter),
             Standing::InSend => tables.dead.in_send(program_counter),
         });
-        let made = || owner.makes.iter().filter(|made| live.contains(&made.block));
-        let named: Vec<Range<u16>> = (made().flat_map(|made| made.named.iter()))
-            .cloned()
-            .collect();
+        let made = live.iter().filter_map(|block| owner.made(*block));
+        let named: Vec<Range<u16>> = (made.flat_map(|made| made.named.iter())).cloned().collect();
         if !named.is_empty() {
             let named = SortedRanges::from_ranges(named);
             own = Cow::Owned(leftovers::ranges_beside(&own, named.iter().cloned()));

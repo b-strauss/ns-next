@@ -303,7 +303,8 @@ pub(crate) struct GraphScope {
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
-    /// The eliminated blocks the scope itself makes, whose home it is.
+    /// The eliminated blocks the scope itself makes, whose home it is, by
+    /// ascending number (`made`).
     pub(crate) makes: Vec<MadeBlock>,
     /// What the body's own code says of its frames, by which the replay
     /// checks a compile's descriptions (`Snapshot::evidence`).
@@ -446,6 +447,13 @@ impl GraphScope {
         let receiver = self.header_register(HeaderBinding::Receiver);
         let end = header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND);
         [header..receiver, receiver + 1..end]
+    }
+
+    /// The block `block` as the scope makes it, if it does: `makes` is in the
+    /// order of the blocks' numbers.
+    pub(crate) fn made(&self, block: EliminatedId) -> Option<&MadeBlock> {
+        let found = (self.makes).binary_search_by_key(&block, |made| made.block);
+        found.ok().map(|index| &self.makes[index])
     }
 
     /// One past the highest physical register the scope's body names.

@@ -341,8 +341,7 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
             .scopes
             .iter()
             .find_map(|stopped| {
-                let makes = &graph.scope(stopped.scope).makes;
-                let made_block = makes.iter().find(|made| made.block == block)?;
+                let made_block = graph.scope(stopped.scope).made(block)?;
                 Some((stopped.scope, made_block))
             })
             .expect("internal: a live eliminated block's home stands at the point");
@@ -2127,8 +2126,8 @@ impl<'point> Needs<'point> {
         let here = &self.described.scopes[depth];
         let owner = self.graph.scope(here.scope);
         let evidence = self.evidence[depth];
-        let for_a_block = (owner.makes.iter())
-            .filter(|made| self.live.contains(&made.block))
+        let for_a_block = (self.live.iter())
+            .filter_map(|block| owner.made(*block))
             .any(|made| {
                 made.named.iter().any(|named| named.contains(&register))
                     && !evidence.has_ended(here.program_counter, register)
@@ -2412,9 +2411,8 @@ fn is_block(graph: &Graph, object: &VirtualObject, block: EliminatedId) -> bool 
     let VirtualObject::Block { code_id, home, .. } = object;
     graph
         .scope(ScopeId(u32::from(*home)))
-        .makes
-        .iter()
-        .any(|made| made.block == block && made.code_id == *code_id)
+        .made(block)
+        .is_some_and(|made| made.code_id == *code_id)
 }
 
 /// The frame word a place reads as a tagged one.
