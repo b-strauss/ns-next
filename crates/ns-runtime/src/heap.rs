@@ -10931,9 +10931,10 @@ impl<'gc> Heap<'gc> {
     /// arguments; `values` are written there first where the callee takes
     /// others. Its pop gives the stack back as it is now: its caller word names
     /// the innermost frame and the top, which is past both from here on, and its
-    /// continuation says that it returns into the compiled one. Refuses as `push_activation_from` does, the stack as it was.
+    /// continuation says that it returns into the compiled one. Refuses as
+    /// `push_activation_from` does, the stack as it was.
     #[cfg(ns_jit)]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn push_above_standing(
         &mut self,
         header: &ActivationHeader<'gc>,

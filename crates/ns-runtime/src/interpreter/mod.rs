@@ -2168,12 +2168,7 @@ impl<'gc> Mutator<'gc> {
                     Arguments::Values(values) if !placed => Some(*values),
                     _ => None,
                 };
-                let pushed =
-                    (self.heap).push_above_standing(&header, registers, values, temporaries);
-                // The caller made sure of the depth and the room, and no cold
-                // path may push elsewhere: it would write over the frames that
-                // stand.
-                return pushed.map_err(|PushRefused| recursion_too_deep(&header));
+                return self.push_above_standing(&header, registers, values, temporaries);
             }
             _ => {
                 debug_assert!(
@@ -2694,6 +2689,24 @@ impl<'gc> Mutator<'gc> {
         )
     }
 
+    /// `push_placed` above a compiled frame that stands. Out of line, so that
+    /// no push of the run loop's carries it.
+    #[cfg(ns_jit)]
+    #[inline(never)]
+    fn push_above_standing(
+        &mut self,
+        header: &ActivationHeader<'gc>,
+        registers: crate::heap::walk::StackPosition,
+        values: Option<&[Value<'gc>]>,
+        temporaries: usize,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        // The caller made sure of the depth and the room, and no cold path may
+        // push elsewhere: it would write over the frames that stand.
+        (self.heap)
+            .push_above_standing(header, registers, values, temporaries)
+            .map_err(|PushRefused| recursion_too_deep(header))
+    }
+
     /// `push_step`, the activation laid where `place` says
     /// (`Place::of_arguments`): the run loop's sends give the slots of their
     /// arguments.
@@ -2889,14 +2902,20 @@ impl<'gc> Mutator<'gc> {
             } => {
                 let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
-                self.push_initializer_placed(
-                    receiver,
-                    level,
-                    arguments.window(send_arguments, &owned),
-                    place,
-                    body,
-                    code,
-                )
+                let arguments = arguments.window(send_arguments, &owned);
+                match place {
+                    Place::AboveTheWindow => {
+                        self.push_initializer(receiver, level, arguments, body, code)
+                    }
+                    Place::OnSlots(slots) => {
+                        let slots = Some(slots);
+                        self.push_initializer_placed(receiver, level, arguments, slots, body, code)
+                    }
+                    #[cfg(ns_jit)]
+                    Place::AboveStanding { .. } => self.push_initializer_above_standing(
+                        receiver, level, arguments, place, body, code,
+                    ),
+                }
             }
             Step::SuperclassClause(creation) => {
                 let code = nested::clause_code(&creation.nested, creation.clause);
@@ -3284,18 +3303,43 @@ impl<'gc> Mutator<'gc> {
         body: instantiate::InitializerBody,
         code: Rc<crate::bytecode::CompiledCode>,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_initializer_placed(
-            receiver,
-            level,
-            arguments,
-            Place::AboveTheWindow,
-            body,
-            code,
-        )
+        self.push_initializer_placed(receiver, level, arguments, None, body, code)
+    }
+
+    /// `push_initializer`, laid on the send's slots from register `slots` when it
+    /// is given (`push_placed`).
+    fn push_initializer_placed(
+        &mut self,
+        receiver: Value<'gc>,
+        level: ClassReference<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        slots: Option<u16>,
+        body: instantiate::InitializerBody,
+        code: Rc<crate::bytecode::CompiledCode>,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        let place = slots.map_or(Place::AboveTheWindow, Place::OnSlots);
+        self.push_initializer_at(receiver, level, arguments, place, body, code)
+    }
+
+    /// `push_initializer` above a compiled frame that stands, apart from the
+    /// run loop's, which carries nothing of it.
+    #[cfg(ns_jit)]
+    #[inline(never)]
+    fn push_initializer_above_standing(
+        &mut self,
+        receiver: Value<'gc>,
+        level: ClassReference<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        place: Place,
+        body: instantiate::InitializerBody,
+        code: Rc<crate::bytecode::CompiledCode>,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        self.push_initializer_at(receiver, level, arguments, place, body, code)
     }
 
     /// `push_initializer`, laid where `place` says (`push_placed`).
-    fn push_initializer_placed(
+    #[inline(always)]
+    fn push_initializer_at(
         &mut self,
         receiver: Value<'gc>,
         level: ClassReference<'gc>,

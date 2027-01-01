@@ -407,7 +407,6 @@ crate::for_each_lowering! {
 /// `turns:` has `down:` and `up:` call each other down to the depth `levels:`
 /// was given, `up:` interpreted, and there calls the interpreted `callee:` as
 /// often as it was asked to.
-#[cfg(debug_assertions)]
 const TURNS: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | lowest ::= 0. asked ::= 0. |
@@ -456,7 +455,6 @@ const TURNS: &str = indoc! {"
     ) : ()
 "};
 
-#[cfg(debug_assertions)]
 crate::for_each_lowering! {
     /// A call of an interpreted callee and its return find the code they left
     /// once, and take no step down a stretch, whether few frames and few
@@ -1533,10 +1531,6 @@ crate::for_each_lowering! {
         ];
         for optimizes in [false, true] {
             for interprets_all in [false, true] {
-                // The mode exists in a debug build alone.
-                if interprets_all && !cfg!(debug_assertions) {
-                    continue;
-                }
                 for (selector, argument, expected) in calls {
                     let context = format!("{selector} {argument}, {optimizes}, {interprets_all}");
                     let mut subject = Subject::new(CHANGED_BETWEEN, lowering, optimizes);
