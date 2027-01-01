@@ -231,6 +231,8 @@ pub(crate) mod materialize;
 mod opening_tests;
 #[cfg(all(test, ns_jit))]
 mod operand_tests;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod operation_tests;
 pub(crate) mod optimizing;
 #[cfg(all(test, ns_jit, debug_assertions))]
 mod request_tests;
@@ -11243,6 +11245,7 @@ fn resumption_after_exit(
         refused_for_an_uncompiled_callee: std::mem::take(
             &mut mutator.jit.refused_for_an_uncompiled_callee,
         ),
+        at_a_builtin_operation: is_at_a_builtin_operation(mutator, exit, innermost),
         installed_whatever_it_exits_at: mutator.jit.install_bodies_exiting_at_once,
     };
     if exit_counts(exit, circumstances) {
@@ -11579,8 +11582,9 @@ fn declined_stub(
 /// breakpoint patched, or a non-local return the cut declined for a
 /// method breakpoint's exit -- whether a real safepoint request stands, whether
 /// the stress mode `FORCE_DEOPTS` forced it, whether the call was refused for a
-/// callee without machine code, and whether the stress mode `COMPILE_EARLY`
-/// installs every body whatever it exits at.
+/// callee without machine code, whether the exit calls a builtin operation,
+/// and whether the stress mode `COMPILE_EARLY` installs every body whatever it
+/// exits at.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, Default)]
 struct ExitCircumstances {
@@ -11588,6 +11592,7 @@ struct ExitCircumstances {
     real_request: bool,
     forced: bool,
     refused_for_an_uncompiled_callee: bool,
+    at_a_builtin_operation: bool,
     installed_whatever_it_exits_at: bool,
 }
 
@@ -11638,6 +11643,18 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
                 for_its_inlining: false,
             }
         );
+    // A builtin operation is the VM's, whatever machine code has to leave for
+    // it: given up for its calls of one, a body would run interpreted for work
+    // the interpreter does no faster, and every send of it with it. Left at the
+    // depth limit, a call is refused for the limit, not for its callee.
+    let at_a_builtin_operation = circumstances.at_a_builtin_operation
+        && !matches!(
+            exit,
+            MachineExit::PushRefused {
+                at_the_bound: true,
+                ..
+            }
+        );
     // The stress mode enters every body at every push, however often it
     // leaves. An exit at a breakpoint's patch, or at a non-local return the
     // cut declined for a method breakpoint, is the debugger's, not the
@@ -11652,6 +11669,42 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
         && !refused_for_a_request
         && !refused_for_its_inlining
         && !refused_for_an_uncompiled_callee
+        && !at_a_builtin_operation
+}
+
+/// Whether `exit`, which left `activation`, calls a builtin operation there, a
+/// row of the VM mirror: by a mirror send of the body's own, or by a send whose
+/// callee is a method that only makes one (`inline_cache::calls_a_row_at`).
+#[cfg(ns_jit)]
+fn is_at_a_builtin_operation(
+    mutator: &Mutator<'_>,
+    exit: stubs::MachineExit,
+    activation: ActivationReference,
+) -> bool {
+    use stubs::MachineExit;
+
+    let program_counter = match exit {
+        MachineExit::Reexecute { program_counter } => program_counter,
+        MachineExit::PushRefused { .. } => {
+            let Ok(program_counter) =
+                u32::try_from(mutator.heap.activation_program_counter(activation))
+            else {
+                unreachable!("internal: a program counter fits 32 bits");
+            };
+            program_counter
+        }
+        _ => return false,
+    };
+    let code = mutator.heap.activation_code(activation);
+    match code.cached_send(program_counter as usize) {
+        Some(_) => {
+            crate::interpreter::inline_cache::calls_a_row_at(mutator, activation, program_counter)
+        }
+        None => matches!(
+            code.instruction(program_counter as usize),
+            crate::bytecode::Instruction::SendMirror { .. }
+        ),
+    }
 }
 
 /// The words of the entry block that name what lasts from one entry to
@@ -13827,9 +13880,9 @@ mod tests {
         /// safepoint request at the depth limit word -- the request lowered
         /// it, whatever the depth -- nor one refused for the inlined scopes
         /// of optimized code, nor a call refused for an uncompiled callee,
-        /// nor a forced exit, nor an exit the debugger made, nor any
-        /// exit under the stress mode `COMPILE_EARLY`; and never a poll, a trap
-        /// or a budget's run-out.
+        /// nor a call of a builtin operation, nor a forced exit, nor an exit
+        /// the debugger made, nor any exit under the stress mode
+        /// `COMPILE_EARLY`; and never a poll, a trap or a budget's run-out.
         #[test]
         fn only_exits_that_say_something_of_the_code_count() {
             use crate::jit::stubs::MachineExit;
@@ -13867,6 +13920,16 @@ mod tests {
             };
             assert!(!exit_counts(refused, uncompiled));
             assert!(exit_counts(at_the_bound, uncompiled));
+            let operation = ExitCircumstances {
+                at_a_builtin_operation: true,
+                ..plain
+            };
+            assert!(!exit_counts(refused, operation));
+            assert!(!exit_counts(reexecute, operation));
+            assert!(
+                exit_counts(at_the_bound, operation),
+                "the limit, not the operation"
+            );
             let forced = ExitCircumstances {
                 forced: true,
                 ..plain

@@ -14065,7 +14065,12 @@ follows the frames it would pop (`JitState::cut_declined_for_the_debugger`) --
 which say nothing of the code and, counted, would abandon a body stopped at often; a call whose callee has no
 machine code, whatever keeps it from it, since the caller's code is no worse for
 its callee (`JitState::refused_for_an_uncompiled_callee`, for the few such calls
-that are exits: "The interpreter runs above standing frames"); and a push a
+that are exits: "The interpreter runs above standing frames"); a call of a
+builtin operation, a row of the VM mirror, whether the body sends to the mirror
+itself or its send's callee is a method that only does
+(`jit::is_at_a_builtin_operation`), since the operation is the VM's, and a body
+given up for it, with every send it makes, would run interpreted for work the
+interpreter does no faster; and a push a
 callee's prologue refused at the depth limit word while a real safepoint request
 stands -- the request lowered the word to 0, and it is often the optimization
 request of a callee whose budget just ran out, so that, counted, it would

@@ -13234,34 +13234,18 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `hot:`, which loops and then, when its argument is 0, compares two `Pair`s
-/// it holds, whose slots answer `=` themselves, so that the leaf of `=`
-/// declines and `hot:` leaves machine code there. The methods of the kernel
-/// that then compare the slots leave at their mirror sends in turn. None of
-/// it allocates, so `hot: 0` exits and `hot: 1` does not, and neither
-/// allocates.
+/// `hot:`, which loops and then, when its argument is 0, sends itself a message
+/// the setter of the class's slot `doesNotUnderstand` answers, which machine
+/// code leaves for the interpreter: an exit that counts, as a call of a builtin
+/// operation's does not. The message
+/// is all `hot: 0` allocates, so that eden holds those of a whole run, and
+/// `hot: 1` neither exits nor allocates.
 /// `run:exitEvery:` sends `hot:` `count` times from a loop, its argument 0
 /// at every `period`th turn.
-const ALLOCATION_FREE: &str = indoc! {"
-    class Subject = Value new (
-      |
-        first = Pair with: Different new.
-        second = Pair with: Different new.
-      |
+const COLLECTION_FREE: &str = indoc! {"
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
     ) (
-      class Different = Value new () (
-        public = other = (
-          ^false
-        )
-        public hash = (
-          ^0
-        )
-      )
-      class Pair with: anObject = Value new (
-        |
-          public held = anObject.
-        |
-      ) ()
       public hot: value = (
         |
           index ::= 0.
@@ -13270,7 +13254,7 @@ const ALLOCATION_FREE: &str = indoc! {"
           index:: index + 1.
         ].
         ^value = 0
-          ifTrue: [first = second ifTrue: [0] ifFalse: [2]]
+          ifTrue: [self missing == self ifTrue: [2] ifFalse: [0]]
           ifFalse: [index]
       )
       public run: count exitEvery: period = (
@@ -13296,7 +13280,7 @@ const ALLOCATION_FREE: &str = indoc! {"
 
 /// Sends `run: count exitEvery: period` to `subject`, answering what the
 /// JIT did meanwhile and whether a scavenge or a full collection ran.
-fn run_allocation_free(
+fn run_collection_free(
     interpreter: &mut Interpreter,
     subject: &Root,
     count: i64,
@@ -13327,7 +13311,7 @@ fn run_allocation_free(
 }
 
 ns_runtime::for_each_lowering! {
-    /// A run that allocates nothing never scavenges, so its exit counts
+    /// A run whose messages fit eden never scavenges, so its exit counts
     /// never decay; a hot body that leaves machine code once in a thousand
     /// calls is abandoned at its sixty-fourth exit all the same, and
     /// revived once it has been entered interpreted often enough, so that
@@ -13335,8 +13319,8 @@ ns_runtime::for_each_lowering! {
     /// once and compiled by on-stack replacement, stays in its code while the
     /// interpreter runs the callee above it, and then calls the callee's
     /// again.
-    fn a_rare_exit_without_allocation_does_not_end_a_long_run_interpreted(lowering) {
-        let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
+    fn a_rare_exit_without_a_collection_does_not_end_a_long_run_interpreted(lowering) {
+        let (mut interpreter, class) = load_with(COLLECTION_FREE, lowering);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
@@ -13344,10 +13328,10 @@ ns_runtime::for_each_lowering! {
         // interpreted calls later; its next abandonment comes 64,000 calls
         // after that, and its revival 8,192 calls later still.
         let count = if measured { 150_000 } else { 10_000 };
-        let (long_run, collected) = run_allocation_free(&mut interpreter, &subject, count, 1_000);
-        let (last, _) = run_allocation_free(&mut interpreter, &subject, 1_000, 2_000);
+        let (long_run, collected) = run_collection_free(&mut interpreter, &subject, count, 1_000);
+        let (last, _) = run_collection_free(&mut interpreter, &subject, 1_000, 2_000);
         if measured {
-            assert!(!collected, "the run allocates nothing");
+            assert!(!collected, "eden holds the run's messages");
             assert!(
                 long_run.abandoned_bodies >= 2,
                 "`hot:` spent its budget twice: {long_run:?}"
@@ -13366,28 +13350,31 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Bodies that exit at every call, in a run that allocates nothing, are
-    /// revived by their entries after a wait that doubles at each
-    /// abandonment up to 65,536 entries, so that each is compiled at a rate
-    /// that falls geometrically and then stays at once per 65,536 entries.
+    /// A body that exits at every call, in a run whose messages fit eden, is
+    /// revived by its entries after a wait that doubles at each abandonment up
+    /// to sixteen times the first, so that it is compiled at a rate that falls
+    /// geometrically and then stays at once per such a wait.
     fn an_always_exiting_body_recompiles_at_a_backed_off_rate(lowering) {
-        let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
+        let (mut interpreter, class) = load_with(COLLECTION_FREE, lowering);
+        // A quarter of the wait a body really begins with, so that the run
+        // reaches the longest before its messages fill eden.
+        const FIRST_WAIT: u32 = 1_024;
+        interpreter.set_jit_revival_entries(FIRST_WAIT);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
-        let count = if measured { 300_000 } else { 10_000 };
-        let (done, collected) = run_allocation_free(&mut interpreter, &subject, count, 1);
+        let count = if measured { 75_000 } else { 10_000 };
+        let (done, collected) = run_collection_free(&mut interpreter, &subject, count, 1);
         if measured {
-            assert!(!collected, "the run allocates nothing");
-            // The waits are 4,096, 8,192, 16,384, 32,768 and then 65,536
-            // entries each, for `hot:` and for each of the kernel's methods
-            // that compare the pairs, one of them entered twice a comparison.
+            assert!(!collected, "eden holds the run's messages");
+            // The waits are 1,024, 2,048, 4,096, 8,192 and then 16,384 entries
+            // each.
             let mut most = 0u64;
             let mut waited = 0u64;
-            let mut wait = 4096u64;
+            let mut wait = u64::from(FIRST_WAIT);
             while waited + wait <= count.unsigned_abs() {
                 waited += wait;
                 most += 1;
-                wait = (wait * 2).min(65_536);
+                wait = (wait * 2).min(16 * u64::from(FIRST_WAIT));
             }
             assert!(
                 (3..=6 * most).contains(&done.revived_bodies),

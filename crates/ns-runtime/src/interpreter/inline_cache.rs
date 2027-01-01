@@ -985,8 +985,15 @@ impl InlineCaches {
     /// `cell_address` for (`Cells::entry_of_cell`).
     #[cfg(ns_jit)]
     fn target_of_cell(&self, cell_address: u64) -> Option<&Target> {
+        self.target_of(self.cells.entry_of_cell(cell_address)?)
+    }
+
+    /// The target of the entry `cell` is the cell or global row of.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    fn target_of(&self, cell: cells::CellOf) -> Option<&Target> {
         use cells::CellOf;
-        match self.cells.entry_of_cell(cell_address)? {
+        match cell {
             CellOf::Site(site) => Some(&self.sites.get(site)?.target),
             CellOf::Block { block, slot } => Some(&self.pool.get(block)?.get(slot)?.target),
             CellOf::Row(row) => Some(&self.global.entries.get(row)?.target),
@@ -3013,11 +3020,61 @@ impl MissAnswer {
 /// where nothing holds it, and for a send without a cell. Read for the
 /// profile at a refused push (`jit::declined_stub`), it changes nothing:
 /// no entry promoted, no cell written.
+#[cfg(ns_jit)]
 pub(crate) fn entry_called_at<'gc>(
     mutator: &Mutator<'gc>,
     activation: ActivationReference,
     program_counter: u32,
 ) -> (Option<u64>, Option<DispatchId>) {
+    let (named, receiver) = named_at(mutator, activation, program_counter);
+    (named.map(|(_, entry)| entry), receiver)
+}
+
+/// Whether the send at `program_counter` of `activation` calls a builtin
+/// operation: a method that forwards to a row of the VM mirror, or a primitive
+/// that is one. Asks the entry the send's cells name, as `entry_called_at`
+/// does, which the call that machine code just left went through or the miss
+/// leaf wrote, so that nothing is decided again. A row that runs its receiver,
+/// a block, is a call of that block, no operation of the VM's.
+#[cfg(ns_jit)]
+#[cold]
+pub(crate) fn calls_a_row_at(
+    mutator: &Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: u32,
+) -> bool {
+    use crate::builtins::primitive::{BlockPrimitive, mirror_entry};
+    use crate::mixin::MethodFastPath;
+
+    let (named, _) = named_at(mutator, activation, program_counter);
+    let primitive = match named.and_then(|(cell, _)| mutator.caches.target_of(cell)) {
+        Some(Target::Method { method, chain, .. })
+            if !matches!(
+                chain,
+                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
+            ) =>
+        {
+            match method.fast_path() {
+                Some(MethodFastPath::Mirror(row)) => mirror_entry(row).primitive,
+                _ => return false,
+            }
+        }
+        Some(Target::Primitive { primitive, .. }) => *primitive,
+        _ => return false,
+    };
+    primitive != Primitive::Block(BlockPrimitive::Value)
+}
+
+/// The cell the send at `program_counter` of `activation` calls through and the
+/// address it holds, and the receiver's dispatch id, as `entry_called_at` says.
+#[cfg(ns_jit)]
+fn named_at<'gc>(
+    mutator: &Mutator<'gc>,
+    activation: ActivationReference,
+    program_counter: u32,
+) -> (Option<(cells::CellOf, u64)>, Option<DispatchId>) {
+    use cells::CellOf;
+
     let heap = &mutator.heap;
     let code = heap.activation_code(activation);
     let feedback_base = heap.activation_feedback_base(activation);
@@ -3041,15 +3098,11 @@ pub(crate) fn entry_called_at<'gc>(
     let keyed = match kind {
         CachedSendKind::Public {
             receiver: receiver_register,
-        } => site_index(feedback_base, family_size, call_site).map(|index| {
-            let receiver =
-                heap.register(heap.activation_register_base(activation), receiver_register);
+        } => site_index(feedback_base, family_size, call_site).and_then(|index| {
+            let receiver = heap.activation_held(activation, receiver_register)?;
             let guard = heap.dispatch_id(receiver);
-            (
-                index,
-                Some((guard, CacheRule::Public, u64::from(guard.bits()))),
-                receiver,
-            )
+            let key = (guard, CacheRule::Public, u64::from(guard.bits()));
+            Some((index, Some(key), receiver))
         }),
         CachedSendKind::Lexical { depth } => lexical_site(
             &mutator.caches,
@@ -3112,9 +3165,12 @@ pub(crate) fn entry_called_at<'gc>(
     let entry = match (caches.sites.get(index).map(|site| &site.target), key) {
         (Some(Target::Polymorphic { block, .. }), Some((_, _, guard_word))) => (0
             ..POLYMORPHIC_WIDTH)
-            .map(|slot| caches.cells.block_cell(*block, slot))
-            .find(|cell| cell.guard == guard_word)
-            .map(|cell| cell.entry),
+            .map(|slot| (slot, caches.cells.block_cell(*block, slot)))
+            .find(|(_, cell)| cell.guard == guard_word)
+            .map(|(slot, cell)| {
+                let block = *block as usize;
+                (CellOf::Block { block, slot }, cell.entry)
+            }),
         (Some(Target::Megamorphic { .. }), Some((guard, rule, _))) => {
             let first = caches.global.group(guard, selector, rule);
             (first..first + 2)
@@ -3125,10 +3181,10 @@ pub(crate) fn entry_called_at<'gc>(
                         .get(*slot)
                         .is_some_and(|entry| entry.holds(guard, selector, rule))
                 })
-                .map(|slot| caches.cells.global_row(slot).entry)
+                .map(|slot| (CellOf::Row(slot), caches.cells.global_row(slot).entry))
         }
         (Some(Target::Polymorphic { .. } | Target::Megamorphic { .. }), None) | (None, _) => None,
-        (Some(_), _) => Some(caches.cells.site(index).entry),
+        (Some(_), _) => Some((CellOf::Site(index), caches.cells.site(index).entry)),
     };
     (entry, receiver)
 }
