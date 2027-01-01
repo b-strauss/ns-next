@@ -8684,8 +8684,8 @@ struct Met {
 /// called it lays a callee by its own bytecode -- on the slots, or its
 /// arguments at the end of a frame of optimized code, a block machine code
 /// called past the arguments placed there --, which the walk did not ask; and
-/// the walk asked the return addresses' table once for each frame it stepped
-/// to. Answers what the walks met.
+/// the walk asked the return addresses' table no more than once for each frame it
+/// stepped to. Answers what the walks met.
 fn check_walks(recorder: &Recorder) -> Met {
     let place = |position| {
         let place = StackPosition::OUTERMOST.register_at(position);
@@ -8694,10 +8694,11 @@ fn check_walks(recorder: &Recorder) -> Met {
     let mut met = Met::default();
     let mut shifted = Vec::new();
     for walk in &recorder.walks {
-        assert_eq!(
+        assert!(
+            walk.lookups < walk.registers.len() as u64,
+            "no more than one lookup for each frame stepped to: {} for {}",
             walk.lookups,
-            walk.registers.len() as u64 - 1,
-            "one lookup for each frame stepped to"
+            walk.registers.len() - 1
         );
         if walk.entered_by_call {
             met.entered_by_call += 1;
@@ -8936,17 +8937,17 @@ const TO_A_DEPTH: &str = indoc! {"
     )
 "};
 
-/// An exit's walk and the cut each ask the return addresses' table once a
-/// frame, however deep the stretch: at ten times the depth the longest
-/// walk is about ten times as long and asks about ten times as often.
+/// The cut asks the return addresses' table once a frame and the walk down the
+/// frames an exit leaves no more than that, however deep the stretch: at ten
+/// times the depth the longest walk is about ten times as long, and the longest
+/// cut asks about ten times as often.
 // spec: vm.machine.cut-pops-as-returns-pop
 #[test]
-fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
+fn a_walk_asks_the_return_table_at_most_once_a_frame_at_every_depth() {
     let _leaving = UncompiledCalleesLeave::at_each_call();
     let longest = |depth: i64| {
         let source = TO_A_DEPTH.replace("depth ::= 0", &format!("depth ::= {depth}"));
-        // In baseline code throughout: a scope inlined on the way would
-        // leave the cut to the unwinder.
+        // In baseline code throughout, where each depth is a frame of its own.
         let (mut interpreter, _, instance) = subject_of(&source, true);
         interpreter.set_stress(StressMode::ForceDeopts, false);
         interpreter.set_stress(StressMode::OptimizeEarly, false);
@@ -8967,7 +8968,8 @@ fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
         for cut in &recorder.cuts {
             assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
         }
-        let walk = recorder.walks.iter().map(|walk| walk.lookups).max();
+        let steps = |walk: &RecordedWalk| walk.registers.len() as u64 - 1;
+        let walk = recorder.walks.iter().map(steps).max();
         let cut = recorder.cuts.iter().map(|cut| cut.lookups).max();
         (walk.unwrap_or(0), cut.unwrap_or(0))
     };

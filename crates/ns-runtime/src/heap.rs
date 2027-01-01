@@ -28,8 +28,6 @@ use crate::interpreter::instantiate::InitializerBody;
 use crate::interpreter::{Arguments, FeedbackBase};
 use crate::mixin::{DispatchId, DispatchIds, Mixin, MixinApplication, MixinMethod};
 use crate::types::*;
-#[cfg(ns_jit)]
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
@@ -901,11 +899,10 @@ struct ActivationStack {
     /// (`Heap::stand_below`); 0 where none stood.
     #[cfg(ns_jit)]
     furthest_rebuilt: usize,
-    /// The stretches of compiled frames below a frame of the interpreter some
-    /// of which are read, so that a cursor crosses them
-    /// (`jit::held::make_readable`), by the interpreter's frame above.
+    /// The compiled frames that stand below frames of the interpreter and are
+    /// read (`jit::held::make_readable`).
     #[cfg(ns_jit)]
-    read_stretches: BTreeMap<walk::FromOutermost, read_scopes::ReadStretch>,
+    pub(crate) read_frames: read_scopes::ReadFrames,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -2564,7 +2561,7 @@ impl ActivationStack {
             #[cfg(ns_jit)]
             furthest_rebuilt: 0,
             #[cfg(ns_jit)]
-            read_stretches: BTreeMap::new(),
+            read_frames: read_scopes::ReadFrames::default(),
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -5951,6 +5948,27 @@ impl<'gc> Heap<'gc> {
     #[inline]
     pub fn object_class(&self, object: ObjectReference<'gc>) -> ClassReference<'gc> {
         self.block_class(self.block(object))
+    }
+
+    /// The class of `value`, for who has no step state at hand
+    /// (`Mutator::class_of`).
+    #[cfg(ns_jit)]
+    pub(crate) fn class_of(&self, value: Value<'gc>) -> ClassReference<'gc> {
+        match value.as_object() {
+            Some(object) => self.object_class(object),
+            None => self.builtin_class(BuiltinClass::of_immediate(value)),
+        }
+    }
+
+    /// The builtin class of that kind, off the word machine code reads it from
+    /// (`set_builtin_classes`).
+    #[cfg(ns_jit)]
+    pub(crate) fn builtin_class(&self, kind: BuiltinClass) -> ClassReference<'gc> {
+        let word = self.machine_words.get(MachineWord::BuiltinClassWord(kind));
+        let Some(class) = self.load(Word::from_bits(word)).as_object() else {
+            unreachable!("internal: a builtin class is an object");
+        };
+        class
     }
 
     /// Which kind of payload `object` carries. The encoder and the graph

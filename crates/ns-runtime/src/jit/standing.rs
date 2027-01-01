@@ -930,12 +930,13 @@ fn entered_frames(
 /// stretches share, so that many short ones cost what one long one does.
 /// `forget_held` ends it.
 pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
+    // What was read of the frames names objects no map lists, and what the code
+    // says of them keeps bodies alive, whether a frame stands or not.
+    super::held::forget_what_was_read(mutator);
     if mutator.jit.held.is_empty() {
         mutator.heap.stand_below(Vec::new());
         return;
     }
-    // What was read of the frames names objects no map lists.
-    super::held::forget_what_was_read(mutator);
     let held = std::mem::take(&mut mutator.jit.held);
     let mut description = std::mem::take(&mut mutator.jit.last_held);
     description.forget();

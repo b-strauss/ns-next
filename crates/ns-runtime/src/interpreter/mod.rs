@@ -3489,15 +3489,7 @@ impl<'gc> Mutator<'gc> {
     }
 
     fn builtin_class_for_primitive(&self, value: Value<'gc>) -> ClassReference<'gc> {
-        let kind = match value.kind() {
-            ValueKind::Nil => BuiltinClass::UndefinedObject,
-            ValueKind::Boolean(true) => BuiltinClass::True,
-            ValueKind::Boolean(false) => BuiltinClass::False,
-            ValueKind::SmallInteger(_) => BuiltinClass::Integer,
-            ValueKind::SmallFloat(_) => BuiltinClass::Float,
-            ValueKind::Object(_) => unreachable!("an object carries its own class"),
-        };
-        self.builtin_class(kind)
+        self.builtin_class(BuiltinClass::of_immediate(value))
     }
 
     pub fn new_array(&mut self, elements: Vec<Value<'gc>>) -> ObjectReference<'gc> {

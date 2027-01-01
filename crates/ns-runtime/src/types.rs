@@ -189,6 +189,18 @@ pub enum BuiltinClass {
 }
 
 impl BuiltinClass {
+    /// The kind of `value`'s class, one that carries none itself.
+    pub(crate) fn of_immediate(value: Value<'_>) -> BuiltinClass {
+        match value.kind() {
+            ValueKind::Nil => BuiltinClass::UndefinedObject,
+            ValueKind::Boolean(true) => BuiltinClass::True,
+            ValueKind::Boolean(false) => BuiltinClass::False,
+            ValueKind::SmallInteger(_) => BuiltinClass::Integer,
+            ValueKind::SmallFloat(_) => BuiltinClass::Float,
+            ValueKind::Object(_) => unreachable!("an object carries its own class"),
+        }
+    }
+
     /// Every builtin class, in declaration order. `Mutator::builtin_class`
     /// indexes by discriminant, so the bootstrap builds them in this order.
     /// A class added later is appended rather than slotted in beside its

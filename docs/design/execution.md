@@ -17262,7 +17262,8 @@ many frames stand, and counts neither as an exit
   of the thread's, since the run loop returns from the code before it runs the
   callee. A stretch is held for each alternation, and each walk over the
   stretches -- a collection's, a compaction's, a handler search's, an unwind's --
-  takes a step a frame, or finds its stretch by a binary search
+  takes a step a frame, or finds its stretch beside the last one found or by a
+  binary search
   (`machine_code_and_interpreter_alternate_to_the_depth_limit`,
   `what_goes_through_the_stretches_takes_a_step_a_frame`).
 - **Full exits stay**, the interpreter running the send from its start: a call at
@@ -17317,6 +17318,24 @@ returns by has it forgotten first (`held::forget_what_was_read`).
 | the unwinder (`held::uncover`) | code, marker and record of each frame it passes |
 | an install, a bulk forward (`held::keep_classes`) | every scope, for the classes of the inlined ones |
 
+- **A walk knows where it stands.** What is read lies in one store, the heap's
+  (`heap::read_scopes`, `ReadFrames`), a list of frames for each stretch in the
+  order they were read, each naming the one it returns to by its number
+  (`ReturnsTo`). Whoever walks asks several things of each frame, and names it by
+  where it lies; the store keeps the frame it found last, so that a question about
+  that one, or about the one it returns to, takes no search. HotSpot's `frame`
+  carries its code blob from step to step to the same end (`prior-art/jdk`,
+  `runtime/frame.hpp`). A search is made only where a walk begins or comes to
+  another stretch, in the logarithm of what is read. What the code says at a
+  return address is found once for every frame that waits there
+  (`JitState::described`, `materialize::Described`), as V8 keeps the safepoint
+  entry of an address (`InnerPointerToCodeCache`, `prior-art/v8`,
+  `src/execution/frames.cc`), and a recursion's frames hand it on from one to the
+  next. It holds the bodies it names, and so goes at every collection, and where
+  code is reclaimed or moved. The classes of a frame's inlined scopes, which need
+  each scope's receiver, are found when one is asked for. So a signal that goes
+  through ten thousand frames searches as often as one that goes through five
+  thousand (`a_walk_searches_for_no_frame_it_steps_to`).
 - **What is shown once keeps its identity.** A scope's frame object is made at
   the first question and kept in the frame's record by the scope's number
   (`held::reified`, `KeptOfScopes`), so that every collection follows it and
@@ -17444,9 +17463,11 @@ after every collection and compaction (`held::verify_known`).
 (`returns_into_standing`), the frames read (`frames_read`), those an unwind took
 off unread (`frames_passed`) and those rebuilt (`frames_peeled`).
 
-Rejected: a word per frame that notes which frames of a stretch have been told,
-which every return would have to keep; and telling every frame of a stretch as
-its copy is given up, one walk of the whole stretch for each body.
+Rejected: an ordered map of the frames read, by where each lies, in which a walk
+searches some twenty times a frame for the questions it asks of it; a word per
+frame that notes which frames of a stretch have been told, which every return
+would have to keep; and telling every frame of a stretch as its copy is given up,
+one walk of the whole stretch for each body.
 
 ### A stop leaves the frames standing
 

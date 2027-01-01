@@ -3052,7 +3052,8 @@ crate::for_each_lowering! {
 
 /// `many:` recurses as deep as its argument says and signals there a hundred
 /// times what a handler up there resumes, `far:` once what one at its foot
-/// does, and `past:` the same past a handler at every depth that takes none.
+/// does, `again:` that a hundred times, and `past:` once past a handler at every
+/// depth that takes none.
 pub(super) const SEARCHES_AT_THE_TOP: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | signalled ::= 0. |
@@ -3091,8 +3092,67 @@ pub(super) const SEARCHES_AT_THE_TOP: &str = indoc! {"
       public far: depth = (
         ^[self down: depth near: false] on: Exception do: [:exception | exception resume: 100]
       )
+
+      hundred = (
+        | index ::= 0. sum ::= 0. |
+        [index < 100] whileTrue: [
+          sum:: sum + self signal.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      above: depth = (
+        depth = 0 ifTrue: [^self hundred].
+        ^(self above: depth - 1) + 1
+      )
+
+      public again: depth = (
+        ^[self above: depth] on: Exception do: [:exception | exception resume: 1]
+      )
     ) : ()
 "};
+
+crate::for_each_lowering! {
+    /// A walk goes from a frame it read to the one that returns to without a
+    /// search, and reads what the code says of frames waiting at one address
+    /// once: a signal that goes to a recursion's foot searches and reads
+    /// descriptions as often at ten thousand frames as at five thousand, and so
+    /// do a hundred one after another over the same frames.
+    // spec: vm.machine.standing-frames
+    fn a_walk_searches_for_no_frame_it_steps_to(lowering) {
+        let mut subject = Subject::new(SEARCHES_AT_THE_TOP, lowering, true);
+        subject.warm("far:", 50, 150);
+        subject.warm("again:", 50, 150);
+        let counted = |interpreter: &mut crate::Interpreter| {
+            interpreter.enter(|mutator| {
+                (
+                    mutator.heap.read_frames().searches.get(),
+                    mutator.jit.descriptions_read.get(),
+                )
+            })
+        };
+        for (selector, signals) in [("far:", 1), ("again:", 100)] {
+            let mut counts = |depth: i64| {
+                let before = counted(&mut subject.interpreter);
+                let ran = subject.send(selector, depth);
+                assert_eq!(ran.answer, depth + 100);
+                let after = counted(&mut subject.interpreter);
+                let frames = ran.after.frames_read - ran.before.frames_read;
+                (after.0 - before.0, after.1 - before.1, frames)
+            };
+            let (few, many) = (counts(5_000), counts(10_000));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert!(few.2 >= 1_000, "{selector} {few:?}");
+            assert!(many.2 <= 2 * few.2 + 100 * signals, "{selector} {few:?} {many:?}");
+            assert!(many.0.abs_diff(few.0) <= 10 * signals, "{selector} {few:?} {many:?}");
+            assert!(few.0 <= 100 * signals, "{selector} {few:?}");
+            assert!(many.1 <= few.1 + 10 && few.1 <= 100, "{selector} {few:?} {many:?}");
+        }
+    }
+}
 
 crate::for_each_lowering! {
     /// A search reads the frames it looks at and none below: a hundred whose

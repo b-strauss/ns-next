@@ -1102,6 +1102,8 @@ impl Kept {
 
 /// What the code a frame waits in says of it at its return address.
 pub(crate) struct Described {
+    /// The call that returns there, by which the walk steps to the frame.
+    pub(super) call: ReturnCall,
     pub(crate) installed: Installed,
     /// The copy's metadata and what it says of the address, of optimized code;
     /// `None` for baseline code, whose frame is the interpreter's but for its
@@ -1110,18 +1112,29 @@ pub(crate) struct Described {
 }
 
 impl Described {
-    pub(super) fn frame_of(mutator: &Mutator<'_>, walked: &WalkedFrame) -> Described {
-        let Some(installed) = mutator.jit.returned_into(&walked.call) else {
+    /// Of the frames that wait for a call to return to `address`.
+    pub(super) fn of_frames_at(mutator: &Mutator<'_>, address: u64) -> Described {
+        #[cfg(test)]
+        (mutator.jit.descriptions_read).set(mutator.jit.descriptions_read.get() + 1);
+        let address = return_address_of(address);
+        let found = (mutator.jit.return_call(address))
+            .and_then(|call| Some((call, mutator.jit.returned_into(&call)?)));
+        let Some((call, installed)) = found else {
             unreachable!("internal: a compiled frame's return address lies in an installed body");
         };
-        let address = return_address_of(walked.return_address);
         let optimized = installed
             .optimized
             .then(|| description_at(mutator, &installed, address, false));
         Described {
+            call,
             installed,
             optimized,
         }
+    }
+
+    /// Whether the frame runs optimized code.
+    pub(crate) fn is_optimized(&self) -> bool {
+        self.optimized.is_some()
     }
 
     /// How many activations the frame stands for.
@@ -1158,37 +1171,35 @@ impl Described {
     }
 
     /// The current classes of the scopes of a frame of optimized code whose
-    /// register 0 lies at `registers`, by their numbers: each as `kept` has it,
-    /// or else its own body's as `own_class` finds it and an inlined scope's as
-    /// the code does.
-    pub(super) fn classes(
+    /// register 0 lies at `registers`, by their numbers, the outermost first:
+    /// each as `kept` has it, or else its own body's as `own_class` finds it and
+    /// an inlined scope's as the code does.
+    pub(crate) fn classes<'gc>(
         &self,
-        mutator: &Mutator<'_>,
+        heap: &Heap<'gc>,
         registers: StackPosition,
         kept: &[(u16, u64)],
-    ) -> Vec<(u16, u64)> {
+    ) -> Vec<(u16, ClassReference<'gc>)> {
         let frame = registers.header(self.installed.code.argument_count);
         let scopes: Vec<ScopeAt<'_>> = self.scopes().collect();
         let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(scopes.len());
         for scope in scopes.iter().rev() {
-            let kept = kept_class(mutator, scope.number(), kept);
+            let kept = kept_class(heap, scope.number(), kept);
             let class = match scope.inlined {
-                None => kept.or_else(|| own_class(mutator, self.installed.layout, frame)),
+                None => kept.or_else(|| own_class(heap, self.installed.layout, frame)),
                 Some(inlined) => Some(kept.unwrap_or_else(|| {
-                    let receiver = classed_receiver(mutator, registers, scope.said.receiver);
-                    scope_class(mutator, receiver, inlined.class, &classes)
+                    let receiver = classed_receiver(heap, registers, scope.said.receiver);
+                    scope_class(heap, receiver, inlined.class, &classes)
                 })),
             };
             classes.extend(class.map(|class| (scope.number(), class)));
         }
-        let word = |class| mutator.heap.machine_word_of(Value::object(class));
-        (classes.into_iter())
-            .map(|(scope, class)| (scope, word(class)))
-            .collect()
+        classes
     }
 
     /// Has each body the scopes run named by an id (`code_id`).
     pub(super) fn name_codes(&self, heap: &mut Heap<'_>) {
+        code_id(heap, &self.installed.code, self.installed.method.as_ref());
         for scope in self.scopes() {
             code_id(heap, scope.code(), scope.method());
         }
@@ -1302,12 +1313,12 @@ fn write_headers(
             // Before the header is written, where the frame may hold neither
             // this word nor the next.
             let layout = left.installed.layout;
-            let class = kept_class(mutator, RunningScope::OWN, &kept.classes);
+            let class = kept_class(&mutator.heap, RunningScope::OWN, &kept.classes);
             mutator.heap.give_header_back(frame);
             if let Some(runs) = scope.runs {
                 mutator.heap.set_walked_word(operand, word_of(runs));
             }
-            if let Some(class) = class.or_else(|| own_class(mutator, layout, frame)) {
+            if let Some(class) = class.or_else(|| own_class(&mutator.heap, layout, frame)) {
                 mutator.heap.set_walked_current_class(frame, class);
                 classes.push((scope.number, class));
             }
@@ -1338,8 +1349,8 @@ fn write_headers(
             Found::Word(bits) => ClassedReceiver::Word(bits),
             Found::Block(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
         };
-        let class = kept_class(mutator, scope.number, &kept.classes)
-            .unwrap_or_else(|| scope_class(mutator, classed, inlined.class, &classes));
+        let class = kept_class(&mutator.heap, scope.number, &kept.classes)
+            .unwrap_or_else(|| scope_class(&mutator.heap, classed, inlined.class, &classes));
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
         let header = scope_frame(
@@ -1822,7 +1833,7 @@ pub(crate) fn current_class_at<'gc>(
 ) -> Option<ClassReference<'gc>> {
     if running.inlined.is_none() {
         let header = register_base.header(running.code.argument_count);
-        return own_class(mutator, installed.layout, header);
+        return own_class(&mutator.heap, installed.layout, header);
     }
     let (copy, point) = description_at(mutator, installed, return_address, false);
     let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
@@ -1830,11 +1841,16 @@ pub(crate) fn current_class_at<'gc>(
         let class = match copy.inlined_scope(scope.scope) {
             None => {
                 let header = register_base.header(installed.code.argument_count);
-                own_class(mutator, installed.layout, header)
+                own_class(&mutator.heap, installed.layout, header)
             }
             Some(inlined) => {
-                let receiver = classed_receiver(mutator, register_base, scope.receiver);
-                Some(scope_class(mutator, receiver, inlined.class, &classes))
+                let receiver = classed_receiver(&mutator.heap, register_base, scope.receiver);
+                Some(scope_class(
+                    &mutator.heap,
+                    receiver,
+                    inlined.class,
+                    &classes,
+                ))
             }
         };
         if let Some(class) = class {
@@ -1852,14 +1868,14 @@ pub(crate) fn current_class_at<'gc>(
 /// start at `register_base`, as its scope's class is found from it: a
 /// `Float64` is a `Float` whatever holds it, so that none is boxed.
 fn classed_receiver(
-    mutator: &Mutator<'_>,
+    heap: &Heap<'_>,
     register_base: StackPosition,
     place: DescribedPlace,
 ) -> ClassedReceiver {
     match place {
         DescribedPlace::Tagged(slot) => {
             let slot = register_base.register(u32::from(slot.0));
-            ClassedReceiver::Word(mutator.heap.walked_word(slot))
+            ClassedReceiver::Word(heap.walked_word(slot))
         }
         DescribedPlace::Constant(bits) => ClassedReceiver::Word(bits),
         DescribedPlace::Virtual(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
@@ -1874,13 +1890,11 @@ fn classed_receiver(
 
 /// The class `kept` has of the inlined scope `scope`, if it has one.
 fn kept_class<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     scope: u16,
     kept: &[(u16, u64)],
 ) -> Option<ClassReference<'gc>> {
-    let class = mutator
-        .heap
-        .machine_value(KeptOfScopes::found_for(kept, scope)?);
+    let class = heap.machine_value(KeptOfScopes::found_for(kept, scope)?);
     debug_assert!(class.as_object().is_some(), "internal: a kept class is one");
     class.as_object()
 }
@@ -1889,17 +1903,16 @@ fn kept_class<'gc>(
 /// `layout` says: the one its call wrote, or, where the frame holds none, the
 /// one that follows from what it runs on.
 fn own_class<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     layout: FrameLayout,
     frame: PhysicalFrame,
 ) -> Option<ClassReference<'gc>> {
-    let heap = &mutator.heap;
     match layout.own_class {
         OwnClass::Held => heap.walked_current_class(frame),
         OwnClass::Receiver => heap.walked_receiver(frame).as_object(),
         OwnClass::Above(levels) => {
-            let class = mutator.class_of(heap.walked_receiver(frame));
-            Some(superclass_after(mutator, class, levels))
+            let class = heap.class_of(heap.walked_receiver(frame));
+            Some(superclass_after(heap, class, levels))
         }
         OwnClass::OfClosure => heap.walked_captured_class(frame),
     }
@@ -1910,19 +1923,19 @@ fn own_class<'gc>(
 /// frame nodes -- from its receiver or from the current class of a scope
 /// further out, which `classes` holds by its number, found already.
 fn scope_class<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     receiver: ClassedReceiver,
     recipe: ClassRecipe,
     classes: &[(u16, ClassReference<'gc>)],
 ) -> ClassReference<'gc> {
     let start = match (recipe.from, receiver) {
-        (None, ClassedReceiver::Word(bits)) => mutator.heap.machine_value(bits),
+        (None, ClassedReceiver::Word(bits)) => heap.machine_value(bits),
         (None, ClassedReceiver::Instance(class)) => {
             debug_assert!(
                 recipe.start == ClassStart::ClassOf,
                 "internal: a block and a float are no class"
             );
-            return superclass_after(mutator, mutator.builtin_class(class), recipe.steps);
+            return superclass_after(heap, heap.builtin_class(class), recipe.steps);
         }
         (Some(source), _) => {
             let found = classes
@@ -1935,23 +1948,22 @@ fn scope_class<'gc>(
         }
     };
     let class = match recipe.start {
-        ClassStart::ClassOf => mutator.class_of(start),
+        ClassStart::ClassOf => heap.class_of(start),
         ClassStart::Class => start
             .as_object()
             .expect("internal: a class start is a class"),
     };
-    superclass_after(mutator, class, recipe.steps)
+    superclass_after(heap, class, recipe.steps)
 }
 
 /// The class `steps` superclasses above `class`.
 fn superclass_after<'gc>(
-    mutator: &Mutator<'gc>,
+    heap: &Heap<'gc>,
     mut class: ClassReference<'gc>,
     steps: u16,
 ) -> ClassReference<'gc> {
     for _ in 0..steps {
-        class = mutator
-            .heap
+        class = heap
             .class_superclass(class)
             .expect("internal: the steps a send's lookup took lie within the chain");
     }

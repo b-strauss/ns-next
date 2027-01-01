@@ -3712,7 +3712,9 @@ r[vm.machine.zone-keeps-no-body-alive]
 The code zone holds its bodies weakly -- but for one unlinked and not yet
 reclaimed, in which a frame may stand -- and records no code id of a body's own,
 asking the heap for a body's id afresh, since a full collection may free an id
-and mint it again for another body; an optimized copy's facts at a loop's head
+and mint it again for another body; what the code of a frame that stands was read
+to say of it holds the bodies it names until the next collection, scavenge or
+reclaim, which drops it; an optimized copy's facts at a loop's head
 name the bodies it inlined by their ids, which stay theirs, and its own by none,
 so that a copy still takes a frame of its body that has another id since; a body
 with a compiled frame is one that runs, and a cache entry holds its method and

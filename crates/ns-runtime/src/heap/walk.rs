@@ -125,8 +125,20 @@ impl StackPosition {
 /// A position as a key: a map of what is known of frames has them in the
 /// stack's order, the outermost first.
 #[cfg(ns_jit)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct FromOutermost(u32);
+
+#[cfg(ns_jit)]
+impl FromOutermost {
+    /// The outermost end, and past the innermost.
+    pub(crate) const OUTERMOST: FromOutermost = FromOutermost(0);
+    pub(crate) const INNERMOST: FromOutermost = FromOutermost(u32::MAX);
+
+    /// The next further in.
+    pub(crate) fn next(self) -> FromOutermost {
+        FromOutermost(self.0 + 1)
+    }
+}
 
 #[cfg(ns_jit)]
 impl From<StackPosition> for FromOutermost {
@@ -459,6 +471,17 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
+    /// A cursor at `scope`, which machine code sent from: nothing but a send's
+    /// value comes back to that.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    fn awaiting(scope: Scope<'gc>) -> ScopeCursor<'gc> {
+        ScopeCursor {
+            scope,
+            callee_delivers: true,
+        }
+    }
+
     /// Where what the scope runs is read.
     #[inline(always)]
     fn found_at<'heap>(self, heap: &'heap Heap<'gc>) -> Where<'heap, 'gc> {
@@ -502,26 +525,29 @@ impl<'gc> ScopeCursor<'gc> {
     /// search (`builtins::activation`'s `next_active_handler`).
     #[inline(always)]
     pub(crate) fn sender(self, heap: &Heap<'gc>) -> Option<ScopeCursor<'gc>> {
-        match self.scope {
-            Scope::Standing(activation) => match heap.activation_suspended_sender(activation) {
-                Some(sender) => Some(ScopeCursor {
-                    scope: Scope::Suspended(sender),
-                    callee_delivers: heap.delivers_to_suspended(activation),
-                }),
-                None => self.below(heap),
-            },
+        let activation = match self.scope {
+            Scope::Standing(activation) => activation,
             #[cfg(ns_jit)]
-            Scope::Compiled(running) => match heap.pushed_scope(running) {
-                Some(pushed) => ScopeCursor::standing(pushed).sender(heap),
-                None => self.below(heap),
+            Scope::Compiled(running) => match heap.scope_below(running) {
+                Ok(scope) => return Some(ScopeCursor::awaiting(scope)),
+                Err(pushed) => pushed,
             },
-            Scope::Suspended(frame) => heap.frame_sender(frame).map(|sender| ScopeCursor {
+            Scope::Suspended(frame) => {
+                return heap.frame_sender(frame).map(|sender| ScopeCursor {
+                    scope: Scope::Suspended(sender),
+                    callee_delivers: matches!(
+                        heap.frame_suspended_continuation(frame),
+                        Some(Continuation::Deliver)
+                    ),
+                });
+            }
+        };
+        match heap.activation_suspended_sender(activation) {
+            Some(sender) => Some(ScopeCursor {
                 scope: Scope::Suspended(sender),
-                callee_delivers: matches!(
-                    heap.frame_suspended_continuation(frame),
-                    Some(Continuation::Deliver)
-                ),
+                callee_delivers: heap.delivers_to_suspended(activation),
             }),
+            None => ScopeCursor::standing(activation).below(heap),
         }
     }
 
@@ -538,25 +564,18 @@ impl<'gc> ScopeCursor<'gc> {
         let activation = match self.scope {
             Scope::Standing(activation) => activation,
             #[cfg(ns_jit)]
-            Scope::Compiled(running) => match heap.pushed_scope(running) {
-                Some(pushed) => pushed,
-                None => {
-                    return Some(ScopeCursor {
-                        scope: heap.scope_below(running),
-                        callee_delivers: true,
-                    });
-                }
+            Scope::Compiled(running) => match heap.scope_below(running) {
+                Ok(scope) => return Some(ScopeCursor::awaiting(scope)),
+                Err(pushed) => pushed,
             },
             Scope::Suspended(_) => return None,
         };
         heap.check_activation(activation);
         #[cfg(ns_jit)]
         if heap.returns_into_standing(activation) {
-            return Some(ScopeCursor {
-                scope: heap.innermost_standing_below(activation),
-                // Nothing but a send's value comes back to compiled code.
-                callee_delivers: true,
-            });
+            return Some(ScopeCursor::awaiting(
+                heap.innermost_standing_below(activation),
+            ));
         }
         #[cfg(ns_jit)]
         heap.check_frame_below_is_read(Heap::physical_frame_of(activation));

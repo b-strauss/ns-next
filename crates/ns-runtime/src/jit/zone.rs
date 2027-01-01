@@ -461,6 +461,8 @@ impl JitState {
             "internal: a body is unlinked before it is reclaimed, and reclaimed once"
         );
         body.state = BodyState::Reclaimed;
+        #[cfg(ns_jit)]
+        self.described.clear();
         for call in &body.map.returns {
             self.returns.remove(&(body.start + call.machine_offset));
         }
@@ -700,6 +702,8 @@ impl JitState {
             self.entries_in_progress, 0,
             "internal: machine code is rewritten only between entries"
         );
+        // What the code says of a frame names the bases.
+        self.described.clear();
         let Some(zone) = self.zone.as_mut() else {
             return;
         };
@@ -1482,6 +1486,8 @@ impl JitState {
             }
         }
         self.returns = returns;
+        #[cfg(ns_jit)]
+        self.described.clear();
         // The pairs renumbered: a twin survives exactly when its lean body
         // does, since the two are reclaimed together. An unlinked copy may
         // outlast its baseline body, then naming none.

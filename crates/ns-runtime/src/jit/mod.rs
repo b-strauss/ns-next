@@ -2374,6 +2374,19 @@ pub(crate) struct JitState {
     /// interpreter runs, the innermost last (`held`).
     #[cfg(ns_jit)]
     pub(crate) held: Vec<held::HeldStretch>,
+    /// Which of them was found last (`held::first_from`).
+    #[cfg(ns_jit)]
+    held_found: Cell<usize>,
+    /// What the code says of the frames that wait for a call to return to an
+    /// address, by it: of each met since the last collection, so that a walk, an
+    /// unwind and whoever walks again read a description once. No more than the
+    /// zone holds calls.
+    #[cfg(ns_jit)]
+    described: IdentityMap<u64, Rc<materialize::Described>>,
+    /// How many descriptions were read for it, which a test holds a walk's
+    /// growth to.
+    #[cfg(all(test, ns_jit))]
+    descriptions_read: Cell<u64>,
     /// The bodies those frames stand in.
     #[cfg(ns_jit)]
     pub(crate) stood_in: held::StoodIn,
@@ -2729,6 +2742,12 @@ impl JitState {
             #[cfg(ns_jit)]
             held: Vec::new(),
             #[cfg(ns_jit)]
+            held_found: Cell::new(0),
+            #[cfg(ns_jit)]
+            described: IdentityMap::default(),
+            #[cfg(all(test, ns_jit))]
+            descriptions_read: Cell::new(0),
+            #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
             #[cfg(ns_jit)]
             mark: None,
@@ -2967,6 +2986,8 @@ impl JitState {
             table.clear_all();
         }
         self.returns.clear();
+        #[cfg(ns_jit)]
+        self.described.clear();
         self.budget_words_to_point.clear();
         self.compaction_requested = false;
         self.zone_exhausted = false;
@@ -3937,6 +3958,12 @@ impl JitState {
             leaving: leaving::LeavingRecords::default(),
             #[cfg(ns_jit)]
             held: Vec::new(),
+            #[cfg(ns_jit)]
+            held_found: Cell::new(0),
+            #[cfg(ns_jit)]
+            described: IdentityMap::default(),
+            #[cfg(all(test, ns_jit))]
+            descriptions_read: Cell::new(0),
             #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
             #[cfg(ns_jit)]
