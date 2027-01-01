@@ -6162,6 +6162,101 @@ fn a_copy_takes_its_frames_back_after_its_body_s_code_id_changed() {
     }
 }
 
+/// Each method loops past callees that trap on every way of their own in
+/// optimized code, as the setter of the slot `doesNotUnderstand` answers what
+/// they send `super`: one callee, one that only sends another, several one
+/// after another, and one on a way beside which another comes back.
+const LOOPS_PAST_CALLEES_THAT_TRAP: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | looping = Looping new. |
+    ) (
+      class Base = (
+        | doesNotUnderstand ::= nil. |
+      ) ()
+      class Looping = Base () (
+        helper = (
+          super zork.
+          ^1
+        )
+        through = (
+          ^self helper
+        )
+        plain = (
+          ^1
+        )
+        public one: count = (
+          | index ::= 0. |
+          self helper.
+          [index < count] whileTrue: [index:: index + 1].
+          ^index
+        )
+        public deep: count = (
+          | index ::= 0. |
+          self through.
+          [index < count] whileTrue: [index:: index + 1].
+          ^index
+        )
+        public several: count = (
+          | index ::= 0. |
+          self helper.
+          self through.
+          self helper.
+          [index < count] whileTrue: [index:: index + 1].
+          ^index
+        )
+        public beside: count = (
+          | index ::= 0. |
+          index = 0 ifTrue: [self helper] ifFalse: [self plain].
+          [index < count] whileTrue: [
+            index:: index + 1.
+            index = 1000 ifTrue: [self plain].
+          ].
+          ^index
+        )
+      )
+      public one = (
+        looping one: 3.
+        ^looping one: 20000
+      )
+      public deep = (
+        looping deep: 3.
+        ^looping deep: 20000
+      )
+      public several = (
+        looping several: 3.
+        ^looping several: 20000
+      )
+      public beside = (
+        looping beside: 3.
+        ^looping beside: 20000
+      )
+    ) : ()
+"};
+
+/// A frame that stands at a loop ran what comes before it, a callee that traps
+/// on every way of its own in optimized code among it: the copy made after the
+/// refusal sends that callee and has the loop, which the frame enters.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_loop_past_callees_that_trap_is_entered() {
+    for selector in ["one", "deep", "several", "beside"] {
+        let (mut interpreter, _, instance) = subject_of(LOOPS_PAST_CALLEES_THAT_TRAP, true);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_optimization_budget(500);
+        let answer = send_for_integer(&mut interpreter, &instance, selector);
+        assert_eq!(answer, 20_000, "{selector}");
+        if a_stress_mode_is_on() {
+            continue;
+        }
+        let statistics = interpreter.jit_statistics();
+        assert!(
+            statistics.optimized_switches > 0,
+            "{selector}: {statistics:?}"
+        );
+    }
+}
+
 /// The search for a frame's copy asserts that the copy is one of the frame's
 /// own body, since nothing after it compares the two: `looping` and `keeping`
 /// have one key on one receiver, and `looping`'s row is made to name the copy

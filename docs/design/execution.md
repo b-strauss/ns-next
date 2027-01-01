@@ -15848,7 +15848,12 @@ it stands at the loop says that the sites before it ran.
 back to a reached head, and from which such a jump can be reached, for a site
 that has trapped, one such front after another until every reached head has its
 way round. No other site is touched, and none where the graph reaches the heads
-as it is.
+as it is. A callee the plan would inline may trap on every way of its own, and
+the plan stops there as the graph would. It keeps one way to each reached loop
+(`plan::way_to_reached_loops`), the one past the fewest sends, which goes round
+a send that only a failing way makes, and a callee on it that never comes back
+is sent (`before-a-reached-loop`). One pass over the body finds the ways, and a
+stop beside them leaves each as it is, so that no stop looks for another.
 
 **The new copy takes the old one's place at one safepoint** (`replace_copy`).
 Every way into the old copy -- the cells, the machine entry and dispatching

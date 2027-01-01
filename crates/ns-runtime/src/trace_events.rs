@@ -888,6 +888,9 @@ pub enum InlineDecline {
     /// back, so that nothing was planned there, and that callee is sent after
     /// all.
     PastACalleeSentAfterAll,
+    /// The callee never comes back to the copy it is inlined into, and a frame
+    /// came past it to a loop the copy is made for.
+    BeforeAReachedLoop,
 }
 
 impl InlineDecline {
@@ -907,6 +910,7 @@ impl InlineDecline {
             InlineDecline::OverRecursionLimit => "over-recursion-limit",
             InlineDecline::OutOfRegisters => "out-of-registers",
             InlineDecline::PastACalleeSentAfterAll => "past-a-callee-sent-after-all",
+            InlineDecline::BeforeAReachedLoop => "before-a-reached-loop",
         }
     }
 

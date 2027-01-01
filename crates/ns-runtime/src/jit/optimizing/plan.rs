@@ -681,6 +681,59 @@ enum Held {
 /// anything a send answered.
 type Holdings = Vec<(u16, Held)>;
 
+/// The instructions of `root`, a copy's own body, on one way to a jump back to
+/// each loop's head a refused frame stood at (`LoopArrivals::reached`), the one
+/// past the fewest sends, so that it goes round a send on a way that fails.
+/// Every way on leads forward, so one pass over the body finds them all. None
+/// for a head no way leads to as the sites say (`build::run_to_reached_loops`).
+fn way_to_reached_loops(root: &Snapshot, speculation: Speculation) -> HashSet<u32> {
+    let heads: HashSet<u32> = (root.arrivals.iter())
+        .filter(|arrivals| arrivals.reached)
+        .map(|arrivals| arrivals.head)
+        .collect();
+    let mut found = HashSet::new();
+    if heads.is_empty() {
+        return found;
+    }
+    // How many sends the best way to each instruction passes, and where it
+    // comes from.
+    let mut best: Vec<Option<(u32, usize)>> = vec![None; root.instructions.len()];
+    if let Some(first) = best.first_mut() {
+        *first = Some((0, 0));
+    }
+    let mut jumps_back: HashMap<u32, usize> = HashMap::new();
+    for (index, instruction) in root.instructions.iter().enumerate() {
+        let Some((sends, _)) = best[index] else {
+            continue;
+        };
+        let (way, next) = way_at(root, (index, false), speculation);
+        if way != CompiledWay::Runs {
+            continue;
+        }
+        let sends = sends + u32::from(send_of(instruction).is_some());
+        for next in next {
+            if next <= index {
+                let head = program_counter_u32(next);
+                if heads.contains(&head) {
+                    jumps_back.entry(head).or_insert(index);
+                }
+            } else if let Some(known) = best.get_mut(next)
+                && known.is_none_or(|(fewest, _)| sends < fewest)
+            {
+                *known = Some((sends, index));
+            }
+        }
+    }
+    for index in jumps_back.into_values() {
+        let mut next = index;
+        while found.insert(program_counter_u32(next)) {
+            let (_, before) = best[next].expect("internal: a way leads to each it comes from");
+            next = before;
+        }
+    }
+    found
+}
+
 /// What `register` may hold as `held` says.
 fn held_in(held: &Holdings, register: u16) -> Option<Held> {
     held.binary_search_by_key(&register, |(holder, _)| *holder)
@@ -1677,6 +1730,9 @@ struct Planner<'tree> {
     running: HashMap<BlockKey, Vec<ScopeId>>,
     /// What `may_be_returned_from` found of each body it was asked about.
     returned_from: HashMap<CodeId, bool>,
+    /// The copy's own instructions on one way to each loop a refused frame
+    /// stood in (`way_to_reached_loops`), where the plan does not stop.
+    to_reached_loops: HashSet<u32>,
     /// How many instructions, holdings, uses and scopes `decide_blocks` looked
     /// at.
     #[cfg(test)]
@@ -1708,6 +1764,7 @@ impl<'tree> Planner<'tree> {
             holdings_left: Some(limits.holdings),
             running: HashMap::new(),
             returned_from: HashMap::new(),
+            to_reached_loops: way_to_reached_loops(root, speculation),
             #[cfg(test)]
             looked_at: 0,
             #[cfg(test)]
@@ -2044,10 +2101,30 @@ impl<'tree> Planner<'tree> {
     /// stands in, where that never does now, and so on outward: what was decided
     /// there is no decision, and what was inlined there is dropped, its room
     /// given back.
+    ///
+    /// Where that would leave out a loop a refused frame stood in, the callee
+    /// is sent instead: the frame came past it, so that it came back.
     fn stop_past(&mut self, site: (ScopeId, u32)) {
         let mut next = Some(site);
         while let Some(site) = next.filter(|site| self.never_left(*site)) {
             let (scope, stop) = site;
+            if scope == ScopeId::ROOT && self.to_reached_loops.contains(&stop) {
+                let arms: &[_] = match self.decisions.get(&site) {
+                    Some(SiteDecision::Unguarded(arm)) => std::slice::from_ref(arm),
+                    Some(SiteDecision::TypeCase { arms, .. }) => arms,
+                    None => &[],
+                };
+                let callees: Vec<ScopeId> = (arms.iter().flatten())
+                    .filter_map(|(_, _, arm)| match arm {
+                        ArmPlan::Inline { callee } => Some(*callee),
+                        ArmPlan::Always(_) => None,
+                    })
+                    .collect();
+                for callee in callees {
+                    self.drop_scope(callee, InlineDecline::BeforeAReachedLoop, &mut Vec::new());
+                }
+                break;
+            }
             // Stopped at already, before another candidate of the site or of
             // the callee was taken.
             if !self.scopes[scope.index()].stops_at.insert(stop) {
@@ -4391,6 +4468,62 @@ mod tests {
         };
         let (once, twice) = (walked(10), walked(20));
         assert!(once > 10 && twice <= 2 * once, "{once}, {twice}");
+    }
+
+    /// The plan stops on no way to a loop a refused frame stood in: each callee
+    /// there that never comes back is sent, and one on a way the kept one goes
+    /// round stops it as ever. Twice the sends cost no more than twice as much.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_way_to_a_reached_loop_is_kept() {
+        let planned = |count: usize| {
+            let source = PAST_A_CALLEE_THAT_TRAPS
+                .replace(
+                    "    public more:",
+                    &format!(
+                        "    public round: count = (\n      | index ::= 0. |\n{}      \
+                         count = 7 ifTrue: [self through].\n      \
+                         [index < count] whileTrue: [index:: index + 1].\n      \
+                         ^index\n    )\n    public more:",
+                        "      self refused.\n".repeat(count)
+                    ),
+                )
+                .replace("counter go: 3.", "counter round: 3. counter round: 7.");
+            let (mut interpreter, class) = run(&source);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let counter = expect_ok(
+                interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+                "Counter",
+            );
+            let mut tree = tree_of(&mut interpreter, &counter, "round:", &Limits::STANDARD);
+            let head = (tree.root.instructions.iter().enumerate())
+                .find_map(|(index, each)| each.jump_target().filter(|head| *head as usize <= index))
+                .expect("the loop's head");
+            let stops = |tree: &SnapshotTree| {
+                let mut planner = super::Planner::new(tree, Limits::STANDARD, Speculation::Traps);
+                planner.take_candidates();
+                planner.decide_blocks();
+                let sent = (planner.declined.iter())
+                    .filter(|(_, decline)| decline.reason == InlineDecline::BeforeAReachedLoop)
+                    .count();
+                let root = &planner.scopes[ScopeId::ROOT.index()];
+                let in_the_loop = root.ways[head as usize] == super::CompiledWay::Runs;
+                (root.stops_at.len(), sent, in_the_loop, planner.looked_at)
+            };
+            let (stopped, sent, in_the_loop, _) = stops(&tree);
+            assert!(stopped > 0 && sent == 0 && !in_the_loop);
+            tree.root.arrivals = vec![crate::jit::arrivals::LoopArrivals {
+                head,
+                reached: true,
+                registers: Vec::new(),
+                sharing: crate::jit::optimizing::graph::SharingState::Free,
+            }];
+            let (stopped, sent, in_the_loop, looked_at) = stops(&tree);
+            assert_eq!((stopped, sent, in_the_loop), (1, count, true));
+            looked_at
+        };
+        let (once, twice) = (planned(10), planned(20));
+        assert!(twice <= 2 * once, "{once}, {twice}");
     }
 
     /// A body whose locals each hold a block over as many sends: the registers
