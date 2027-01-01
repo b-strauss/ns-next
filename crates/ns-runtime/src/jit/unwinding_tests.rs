@@ -10,6 +10,7 @@ use indoc::indoc;
 use super::interpreted_call_tests::{AtStop, alternated, alternating, stopped_at};
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
+
 use crate::debugger::Command;
 use crate::heap::walk::ScopeCursor;
 use crate::interpreter::Mutator;
@@ -388,8 +389,9 @@ fn holds_nothing(subject: &mut Subject) -> bool {
     (subject.interpreter).enter(|mutator| super::held::holds_nothing(mutator))
 }
 
-/// What is asked once of each frame object made while the run stood.
-type Shown = Vec<(String, Root)>;
+/// Each frame object made while the run stood, by what it runs and where that
+/// stood then.
+type Shown = Vec<(String, usize, Root)>;
 
 thread_local! {
     /// The frame objects `show_every_method` had made, by what they run.
@@ -428,24 +430,51 @@ fn show_every_method(mutator: &mut Mutator<'_>) {
             }
             let object = mutator.new_activation_object(frame);
             let kept = mutator.stash(crate::Value::object(object));
-            SHOWN.with_borrow_mut(|all| all.push((selector.to_string(), kept)));
+            let stands_at = usize::try_from(scope.program_counter(&mutator.heap)).unwrap();
+            SHOWN.with_borrow_mut(|all| all.push((selector.to_string(), stands_at, kept)));
         }
         next = scope.below(&mutator.heap);
     }
 }
 
+/// What the object of an activation that is over says.
+#[derive(Debug)]
+struct Over {
+    /// What it ran, whether it keeps its registers, and its integers among those.
+    says: String,
+    /// The program counter it stored last.
+    stood_at: usize,
+    /// Whether that is another than at the search it was shown at: one that the
+    /// unwind after the search passed stands where it stood.
+    went_on: bool,
+}
+
+/// Holds what the objects of a run say to what the interpreter's say. Where one
+/// stood that went on and returned by itself is not compared: machine code stores
+/// its place at fewer instructions than the interpreter.
+fn assert_over_alike(said: &[Over], interpreted: &[Over], context: &str) {
+    assert_eq!(said.len(), interpreted.len(), "{context}");
+    for (index, (said, expected)) in said.iter().zip(interpreted).enumerate() {
+        assert_eq!(said.says, expected.says, "{context}, {index}");
+        if !expected.went_on {
+            assert_eq!(
+                said.stood_at, expected.stood_at,
+                "{context}, {index}: {said:?}"
+            );
+        }
+    }
+}
+
 /// Runs `run:` of `subject` in the way `how`, every method shown at each search,
-/// and answers what it answered and what the objects say once all have
-/// returned: what each ran, where it stood last, whether it keeps its
-/// registers, and its integers among those.
-fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<String>) {
+/// and answers what it answered and what the objects say once all are over.
+fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<Over>) {
     SHOWN.take();
     RETAINS.set(retains);
     (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(show_every_method));
     let answer = subject.send("run:", how).answer;
     subject.interpreter.enter(|mutator| {
         mutator.jit.before_search = None;
-        let says = |(selector, object): (String, Root)| {
+        let says = |(selector, stood_then, object): (String, usize, Root)| {
             let object = mutator.fetch(&object).as_object().expect("an activation");
             let heap = &mutator.heap;
             let frame = heap.object_frame(object).expect("a frame object");
@@ -458,7 +487,11 @@ fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<String>
                 .map(|register| heap.frame_held(frame, register)?.as_small_integer())
                 .collect();
             let stood_at = heap.frame_stored_program_counter(frame);
-            format!("{selector} at {stood_at} keeps {keeps} {integers:?}")
+            Over {
+                says: format!("{selector} keeps {keeps} {integers:?}"),
+                stood_at,
+                went_on: stood_at != stood_then,
+            }
         };
         (answer, SHOWN.take().into_iter().map(says).collect())
     })
@@ -522,8 +555,8 @@ crate::for_each_lowering! {
 crate::for_each_lowering! {
     /// What a reader had an object made of while it stood, each scope its code
     /// inlined among them, says after the unwind what the interpreter's says:
-    /// that it is over, where it stood last, and what it holds where it was to
-    /// keep its registers.
+    /// that it is over, where it stood when the unwind passed it, and what it
+    /// holds where it was to keep its registers.
     // spec: vm.activation.divorce-on-pop
     // spec: vm.machine.leaving-frames
     fn a_passed_scope_that_was_shown_ends_as_the_interpreters_does(lowering) {
@@ -543,8 +576,12 @@ crate::for_each_lowering! {
                 for how in [2, 3, 5, 1] {
                     let expected = shown_by(&mut interpreted, how, retains);
                     assert!(expected.1.len() > 30, "{expected:?}");
+                    let passed = expected.1.iter().filter(|over| !over.went_on).count();
+                    assert!(how == 1 || passed > 30, "{how}: {passed} of {}", expected.1.len());
                     let said = shown_by(&mut subject, how, retains);
-                    assert_eq!(said, expected, "{retains}, {optimizes}, {how}");
+                    let context = format!("{retains}, {optimizes}, {how}");
+                    assert_eq!(said.0, expected.0, "{context}");
+                    assert_over_alike(&said.1, &expected.1, &context);
                 }
                 if optimizes && lowering == Lowering::Optimized && !a_stress_mode_is_on() {
                     assert!(INLINED.get() > 20, "{retains}: {}", INLINED.get());
