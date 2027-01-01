@@ -17405,7 +17405,8 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   (`materialize::divorce_machine_frame`), and those a reader had made of its
   scopes, each at the place its scope stood at. Rebuilt for its object is only a
   frame whose registers a reader has kept past the return or set apart, or
-  wrote beside an object of the code's own: a reader came to it for that, so
+  wrote beside an object of the code's own, or that was shown while its code
+  held a block it never made which names them: a reader came to it for that, so
   that an unwind's work grows with the frames it passes by a step each
   (`an_unwind_rebuilds_no_frame_it_passes`). A stretch passed whole is gone, and
   the unwind goes on in the interpreter's frame below it, with the stack's top

@@ -1756,8 +1756,9 @@ fn stops_an_unwind(marker: UnwindMarker) -> bool {
 /// header, which its code made, and those its record keeps, which readers had
 /// made of it and of the scopes it inlined. Answers `false`, having changed
 /// nothing, for a frame that is to be rebuilt for it: one whose registers a
-/// reader had kept past its pop, or wrote, where its words do not hold what is
-/// to be kept. That reader paid for the frame, as the unwind does then.
+/// reader had kept past its pop, or wrote, or one shown while its code holds a
+/// block that it never made and that names them, where its words do not hold
+/// what is to be kept. That reader paid for the frame, as the unwind does then.
 fn end_objects(
     mutator: &mut Mutator<'_>,
     index: usize,

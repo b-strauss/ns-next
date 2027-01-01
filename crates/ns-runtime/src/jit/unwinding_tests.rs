@@ -7,11 +7,14 @@ use std::cell::RefCell;
 
 use indoc::indoc;
 
+use super::held::{reified, set_register};
 use super::interpreted_call_tests::{AtStop, alternated, alternating, stopped_at};
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
 
+use crate::bytecode::CodeKind;
 use crate::debugger::Command;
+use crate::heap::Heap;
 use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::interpreter::{Mutator, method_code};
 use crate::types::ActivationKind;
@@ -288,7 +291,9 @@ crate::for_each_lowering! {
 /// `run:` recurses fifteen deep through `through:how:over:`, which copies of its
 /// sender inline, and `between:how:over:`, every activation of
 /// `down:how:over:` keeping two blocks in the module past its return: one that
-/// counts a variable of it up, and so keeps its registers, and one with a `^` of
+/// counts a variable of it up, which the optimized lowering has in a vector the
+/// block holds and only the reference lowering in a register kept for it
+/// (`KEPT_BY_REFERENCE` has such in both), and one with a `^` of
 /// its. At the top it leaves, or does not, in the way the argument says, as in
 /// `EVERY_WAY_PAST` of `leaving_tests`. An `ensure:` block on the way counts the
 /// variable of the activation above up, which the unwind passed just before, and
@@ -391,7 +396,8 @@ fn holds_nothing(subject: &mut Subject) -> bool {
 
 /// Each frame object made while the run stood, by what it runs, and whether that
 /// is `leaving:` or stood above it: every unwind but a `resume:`'s goes past
-/// those, and to a handler below.
+/// those, and to a handler below. None does of what `run:` calls once `leaving:`
+/// is over, whose `on:do:` is the handler's own.
 type Shown = Vec<(String, bool, Root)>;
 
 thread_local! {
@@ -401,6 +407,13 @@ thread_local! {
     static RETAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many of those were of a scope its frame's code inlined.
     static INLINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `scope` runs the method `selector`. A block's is not asked what it runs
+/// on, which its code may not have made.
+fn runs_method<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>, selector: &str) -> bool {
+    scope.code(heap).kind == CodeKind::Method
+        && matches!(scope.kind(heap), ActivationKind::Method(each) if each.to_string() == selector)
 }
 
 /// Has the frame object made of each activation on the stack of `down:how:over:`
@@ -418,12 +431,14 @@ fn show_every_method(mutator: &mut Mutator<'_>) {
     super::held::read_all(mutator);
     let mut next = ScopeCursor::innermost(&mutator.heap);
     let mut number = 0;
-    let mut above_handlers = true;
+    let heap = &mutator.heap;
+    let mut above_handlers = std::iter::successors(next, |scope| scope.below(heap))
+        .any(|scope| runs_method(heap, scope, "leaving:"));
     while let Some(scope) = next {
         if let ActivationKind::Method(selector) = scope.kind(&mutator.heap)
             && shown.contains(&selector.to_string().as_str())
         {
-            let frame = super::held::reified(mutator, scope);
+            let frame = reified(mutator, scope);
             number += 1;
             let inlined = scope.name().is_some_and(|name| !name.is_own());
             INLINED.set(INLINED.get() + usize::from(inlined));
@@ -549,6 +564,226 @@ crate::for_each_lowering! {
                 let passed = after.frames_passed - before.frames_passed;
                 assert!(passed > 60, "{optimizes}, {attaches}: {passed} {after:?}");
             }
+        }
+    }
+}
+
+/// `keeping:for:` and `taking:for:` call each other down to `depth` 0, each with
+/// a variable that a fallback block counts up, and so names by reference: the
+/// block is the argument of an `ifTrue:` whose receiver is no Boolean. The
+/// first's keeps the block in the module, past the activation's return; the
+/// second's runs it, and it is the block that goes on down, so that the copy that
+/// inlines both makes none. At the top `run:` is returned to by a `^`, 1, or by
+/// an error's handler, 2, past all of them and two `ensure:` blocks, each of
+/// which runs the block kept last. Afterwards `run:` runs each of those twice.
+const KEPT_BY_REFERENCE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | keeper = Keeper new. taker = Taker new. kept = Array new: 20. filled ::= 0. log ::= 0. |
+    ) (
+      class Keeper = Object new () (
+        public ifTrue: block = (
+          keep: block.
+          ^self
+        )
+      )
+
+      class Taker = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+
+      keep: block = (
+        filled:: filled + 1.
+        kept at: filled put: block.
+        ^block
+      )
+
+      public keptAt: index = (
+        ^kept at: index
+      )
+
+      note: value = (
+        log:: (log * 31 + value) \\\\ 1000003.
+        ^value
+      )
+
+      top: way for: leave = (
+        way = 1 ifTrue: [leave value: 7].
+        way = 2 ifTrue: [Error new signal].
+        ^0
+      )
+
+      past: depth way: way for: leave = (
+        depth \\\\ 4 = 0 ifTrue: [
+          ^[taking: depth way: way for: leave] ensure: [note: (kept at: filled) value]
+        ].
+        ^taking: depth way: way for: leave
+      )
+
+      keeping: depth way: way for: leave = (
+        | count ::= depth. answer |
+        keeper ifTrue: [count:: count + 1. count].
+        answer:: depth = 0
+          ifTrue: [top: way for: leave]
+          ifFalse: [past: depth way: way for: leave].
+        ^answer + count
+      )
+
+      taking: depth way: way for: leave = (
+        | count ::= depth. |
+        ^taker ifTrue: [
+          count:: count + 1.
+          (keeping: depth - 1 way: way for: leave) + count
+        ]
+      )
+
+      leaving: way = (
+        ^keeping: 10 way: way for: [:value | ^value]
+      )
+
+      public run: way = (
+        | answer |
+        filled:: 0.
+        log:: 0.
+        answer:: [leaving: way] on: Error do: [:error | error return: 3].
+        1 to: filled do: [:index |
+          note: (kept at: index) value.
+          note: (kept at: index) value
+        ].
+        ^log * 1000 + answer
+      )
+    ) : ()
+"};
+
+/// The first variable of a body of `KEPT_BY_REFERENCE`, its `count`.
+fn count_of(code: &crate::bytecode::CompiledCode) -> u16 {
+    code.argument_count + crate::bytecode::HEADER_REGISTERS
+}
+
+/// Each scope on the stack that runs the method `selector`.
+fn scopes_of<'gc>(mutator: &mut Mutator<'gc>, selector: &str) -> Vec<ScopeCursor<'gc>> {
+    super::held::read_all(mutator);
+    let heap = &mutator.heap;
+    std::iter::successors(ScopeCursor::innermost(heap), |scope| scope.below(heap))
+        .filter(|scope| runs_method(heap, *scope, selector))
+        .collect()
+}
+
+/// A subject of `KEPT_BY_REFERENCE` that only interprets, and one warm in the
+/// tier given.
+fn by_reference(lowering: Lowering, optimizes: bool) -> [Subject; 2] {
+    let mut interpreted = Subject::new(KEPT_BY_REFERENCE, lowering, false);
+    interpreted.interpreter.set_jit_enabled(false);
+    let mut subject = Subject::new(KEPT_BY_REFERENCE, lowering, optimizes);
+    let warm = interpreted.send("run:", 0).answer;
+    subject.warm("run:", 0, warm);
+    [interpreted, subject]
+}
+
+crate::for_each_lowering! {
+    /// An activation that an unwind passed keeps the registers a block names by
+    /// reference, for an `ensure:` block of the same unwind that runs the block
+    /// and for whoever runs it later, each finding what the one before left.
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.activation.outer-reach
+    // spec: semantics.block.closure
+    fn a_passed_frame_keeps_the_registers_a_block_names(lowering) {
+        for optimizes in [false, true] {
+            for way in [1, 2] {
+                let [mut interpreted, mut subject] = by_reference(lowering, optimizes);
+                let expected = interpreted.send("run:", way).answer;
+                for _ in 0..3 {
+                    let ran = subject.send("run:", way);
+                    assert_eq!(ran.answer, expected, "{way}, {optimizes}");
+                    if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                        let passed = ran.after.frames_passed - ran.before.frames_passed;
+                        assert!(passed > 10, "{way}, {optimizes}: {passed}");
+                    }
+                }
+                let index = subject.interpreter.stash(crate::Value::small_integer(5));
+                let block = subject
+                    .interpreter
+                    .send(&subject.instance, Symbol::intern("keptAt:"), &[index])
+                    .unwrap_or_else(|_| panic!("`keptAt:` answers"));
+                subject.interpreter.enter(|mutator| {
+                    let block = mutator.fetch(&block).as_object().expect("a block");
+                    let home = mutator.heap.closure_captured_frame(block).expect("its home");
+                    assert!(mutator.heap.frame_registers_kept(home), "{way}, {optimizes}");
+                });
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// What was written from above into a register of an activation is what a
+    /// block naming it finds after an unwind passed the activation, whose code
+    /// had an object of its own made already.
+    // spec: vm.activation.registers-apart
+    // spec: vm.activation.divorce-on-pop
+    fn a_register_written_in_a_passed_frame_is_what_its_block_finds(lowering) {
+        for optimizes in [false, true] {
+            let [interpreted, subject] = by_reference(lowering, optimizes);
+            let [(unwritten, expected), (_, said)] = [interpreted, subject].map(|mut subject| {
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                let unwritten = subject.send("run:", 2).answer;
+                subject.interpreter.enter(|mutator| {
+                    mutator.jit.before_search = Some(|mutator| {
+                        for scope in scopes_of(mutator, "keeping:way:for:") {
+                            let count = count_of(&scope.code(&mutator.heap));
+                            let written = crate::Value::small_integer(700);
+                            set_register(mutator, scope, count, written);
+                        }
+                    });
+                });
+                let answer = subject.send("run:", 2).answer;
+                subject.interpreter.enter(|mutator| mutator.jit.before_search = None);
+                (unwritten, answer)
+            });
+            assert_ne!(unwritten, expected);
+            assert_eq!(said, expected, "{optimizes}");
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// An activation shown while its code holds a block it never made, which
+    /// names a register of it, keeps that register past the unwind that passes
+    /// it, as the interpreter's, which made the block.
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.machine.leaving-frames
+    fn a_shown_home_of_an_unmade_block_keeps_what_the_block_names(lowering) {
+        for optimizes in [false, true] {
+            let [expected, said] = by_reference(lowering, optimizes).map(|mut subject| {
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                SHOWN.take();
+                subject.interpreter.enter(|mutator| {
+                    mutator.jit.before_search = Some(|mutator| {
+                        for scope in scopes_of(mutator, "taking:way:for:") {
+                            let frame = reified(mutator, scope);
+                            let object = mutator.new_activation_object(frame);
+                            let object = mutator.stash(crate::Value::object(object));
+                            SHOWN.with_borrow_mut(|all| all.push((String::new(), true, object)));
+                        }
+                    });
+                });
+                subject.send("run:", 2);
+                subject.interpreter.enter(|mutator| {
+                    mutator.jit.before_search = None;
+                    let count = |(_, _, object): (String, bool, Root)| {
+                        let object = mutator.fetch(&object).as_object().expect("an activation");
+                        let frame = mutator.heap.object_frame(object).expect("a frame object");
+                        let code = mutator.heap.frame_code(frame).expect("its code");
+                        assert!(mutator.heap.frame_registers_kept(frame), "{optimizes}");
+                        mutator.heap.frame_held(frame, count_of(&code))?.as_small_integer()
+                    };
+                    SHOWN.take().into_iter().map(count).collect::<Vec<_>>()
+                })
+            });
+            // Each is shown at both searches of the one signal.
+            assert!(expected.len() >= 10, "{expected:?}");
+            assert_eq!(said, expected, "{optimizes}");
         }
     }
 }
