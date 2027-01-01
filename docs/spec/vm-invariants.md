@@ -3845,12 +3845,18 @@ move and compaction reads each as it does the one that stopped, but that all
 their frames wait for a callee, the interpreter's frame above lying on the slots
 of the topmost. An unwind takes a frame of one off the stack as its return would
 have, every object of its scopes divorced
-([`vm.activation.divorce-on-pop`](#r-vm.activation.divorce-on-pop)), unless it
-is the unwind's target, marks an `ensure:` or an `ifCurtailed:`, is the one the
-run loop pushed, or has registers to keep that its words do not hold or its code
-does not know are kept. A frame of one is made the interpreter's only as the
-topmost of its stretch. It counts in the depth as before, its inlined scopes
-too, and what an exit costs does not grow with the frames it leaves standing.
+([`vm.activation.divorce-on-pop`](#r-vm.activation.divorce-on-pop)), the frame
+whose own body the unwind ends in with a value among them: that value goes to
+what called it, as the value of its own return. Made the interpreter's instead
+is a frame on the way that marks an `ensure:` or an `ifCurtailed:`, the one the
+run loop pushed, one with registers to keep that its words do not hold or its
+code does not know are kept, and every one while a debugger's step, method
+breakpoint or evaluation follows the unwind; and of the frames an unwind ends
+in, one it runs again or has return for a debugger, one whose code inlined the
+scope it ends in, one whose body catches no return, and one a debugger opened to
+write it. A frame of one is made the interpreter's only as the topmost of its
+stretch. It counts in the depth as before, its inlined scopes too, and what an
+exit costs does not grow with the frames it leaves standing.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),

@@ -67,6 +67,12 @@ impl LeavingFrame {
         (self.kept.as_ref()).is_some_and(|kept| kept.borrow().is_apart)
     }
 
+    /// Whether a debugger was to write a scope of it or to make a block over one
+    /// (`held::opened`).
+    pub(super) fn was_opened(&self) -> bool {
+        (self.kept.as_ref()).is_some_and(|kept| !kept.borrow().interpreted.is_empty())
+    }
+
     /// Whether whoever pops it must know what is kept here: an object given to a
     /// scope of it, which its code neither knows nor ends at its return, or that
     /// a scope keeps its registers past it, which its header does not say.

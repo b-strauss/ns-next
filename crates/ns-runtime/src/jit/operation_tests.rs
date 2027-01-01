@@ -669,7 +669,7 @@ crate::for_each_lowering! {
     /// that asks for it, and as many frames rebuilt for a deep signal as for
     /// one at the handler.
     // spec: vm.machine.standing-frames
-    fn a_handlers_return_rebuilds_the_handlers_frame_alone(lowering) {
+    fn a_handlers_return_rebuilds_as_little_from_far_as_from_near(lowering) {
         for optimizes in [false, true] {
             let mut subject = Subject::new(SIGNALS, lowering, optimizes);
             let mut rebuilt = |selector: &str| {

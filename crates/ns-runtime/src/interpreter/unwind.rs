@@ -19,7 +19,7 @@ use crate::Symbol;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS, Instruction, UnwindMarker};
 use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationHeader, ActivationReference, Heap};
-use crate::jit::Passes;
+use crate::jit::ArrivedAbove;
 use crate::types::*;
 
 use super::{DEPTH_RESERVE, EvaluationResult, Mutator, Signal, Step, StepArguments};
@@ -30,6 +30,12 @@ pub(crate) enum UnwindOutcome<'gc> {
     /// returns `value` through the ordinary return path.
     Returned {
         target: ActivationReference,
+        value: Value<'gc>,
+    },
+    /// Popped the target too, a compiled frame that stood: `value` goes to what
+    /// called it, as its own return would have taken it there.
+    Arrived {
+        above: ArrivedAbove,
         value: Value<'gc>,
     },
     /// Popped down to the target, an `on:do:` activation `retry` asked to
@@ -123,7 +129,9 @@ pub(crate) fn unwind_signal<'gc>(
 /// restart of a frame or its forced return, any frame
 /// (`arrives_at_any_frame`) -- ends the unwind: everything
 /// above it is popped, and it returns the value through the ordinary return
-/// path, or runs again from its start for a restart. Any other target -- a home that has
+/// path, or runs again from its start for a restart. One that returns a value
+/// and is a compiled frame's own body, standing below what was popped, is popped
+/// with them (`Mutator::passes_to`). Any other target -- a home that has
 /// returned meanwhile, or a running initializer, which catches none (the
 /// known gap in `docs/design/execution.md`, "Unwinding") -- and a
 /// termination, which has none, pop every activation of the run, `base`
@@ -245,9 +253,16 @@ fn unwind_from<'gc, const FOLLOWED: bool>(
                 Err(outcome) => return outcome,
             };
         } else {
-            let target =
-                (pending.target).and_then(|frame| mutator.heap.physical_frame_of_frame(frame));
-            mutator.pop_for_unwind_as::<false>(top, Passes::DownTo(target));
+            let value = match pending.action {
+                UnwindAction::Return(value) => Some(value),
+                _ => None,
+            };
+            let passes = mutator.passes_to(pending.target, value.is_some());
+            if let Some(above) = mutator.pop_for_unwind_as::<false>(top, passes)
+                && let Some(value) = value
+            {
+                return UnwindOutcome::Arrived { above, value };
+            }
         }
     }
 }

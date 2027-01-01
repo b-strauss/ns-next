@@ -42,7 +42,7 @@ pub(crate) mod inlining_tests;
 /// Without a JIT every frame is the interpreter's.
 #[cfg(not(ns_jit))]
 pub(crate) mod held {
-    use super::Passes;
+    use super::{ArrivedAbove, Passes};
     use crate::heap::walk::{MadeIn, PhysicalFrame, RunningScope, ScopeCursor, StackPosition};
     use crate::heap::{FrameReference, ObjectReference, Value};
     use crate::interpreter::Mutator;
@@ -92,7 +92,9 @@ pub(crate) mod held {
 
     pub(crate) fn read_all(_mutator: &mut Mutator<'_>) {}
 
-    pub(crate) fn uncover(_mutator: &mut Mutator<'_>, _passes: Passes) {}
+    pub(crate) fn uncover(_mutator: &mut Mutator<'_>, _passes: Passes) -> Option<ArrivedAbove> {
+        None
+    }
 
     pub(crate) fn scope_above<'gc>(
         mutator: &mut Mutator<'gc>,
@@ -755,7 +757,8 @@ pub struct JitStatistics {
     /// stood, for whoever walks the frames (`held::make_readable`), each as
     /// often as it was read again after what was read was forgotten.
     pub frames_read: u64,
-    /// Those an unwind took off the stack unread (`held::uncover`).
+    /// Those an unwind took off the stack unread, the one it ended in included
+    /// (`held::uncover`).
     pub frames_passed: u64,
     /// Mirror rows run with the compiled frames standing (`jit::operations`).
     pub operations_called: u64,
@@ -1905,6 +1908,24 @@ pub(crate) enum Passes {
     None,
     /// It pops them down to this one, or to the end of the run.
     DownTo(Option<crate::heap::walk::PhysicalFrame>),
+    /// It pops them down to this one, whose own body it ends in with a value,
+    /// and this one as well: the value goes where the frame's return would
+    /// take it.
+    Through(crate::heap::walk::PhysicalFrame),
+}
+
+/// What takes the value of an unwind that popped the frame it ends in where
+/// that one stood (`Passes::Through`).
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(ns_jit),
+    expect(dead_code, reason = "no compiled frame stands without a JIT")
+)]
+pub(crate) enum ArrivedAbove {
+    /// The compiled frame that called it, which stands on top of the stack.
+    Standing,
+    /// The interpreter's frame on top of the stack, which called it.
+    Interpreted,
 }
 
 /// What a call's return address says of its send (`JitState::returns`).
@@ -9379,10 +9400,12 @@ pub(crate) fn returned_into_standing(mutator: &mut Mutator<'_>, value: u64) -> R
     held::returned_into(mutator, value)
 }
 
-/// The signal of a stretch that `Resumption::Unwinds` left, its frames above
-/// what it has to go through yet popped or made the interpreter's.
+/// The unwind a stretch that `Resumption::Unwinds` left is for: the frame it
+/// ends in, and the value that one returns.
 #[cfg(ns_jit)]
-pub(crate) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> crate::interpreter::Signal<'gc> {
+pub(crate) fn take_unwind<'gc>(
+    mutator: &mut Mutator<'gc>,
+) -> (crate::heap::FrameReference<'gc>, crate::Value<'gc>) {
     operations::take_unwind(mutator)
 }
 

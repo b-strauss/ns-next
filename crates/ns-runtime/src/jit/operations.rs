@@ -26,8 +26,8 @@ use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
+use crate::interpreter::Mutator;
 use crate::interpreter::mirror::{StandingRowAnswer, run_standing};
-use crate::interpreter::{Mutator, Signal};
 
 use super::held::{self, AboveStanding};
 use super::leaves::{PlacedArguments, mirror_send};
@@ -193,11 +193,12 @@ pub(super) fn left_for_the_unwind(mutator: &mut Mutator<'_>, entered: EnteredBy)
     Resumption::Unwinds
 }
 
-/// The unwind `left_for_the_unwind` left, as the signal the interpreter's row
-/// raises. The frame that called the row is on top of the stack, as if what it
-/// called had just been popped, and the unwind takes off what it only passes
-/// (`Mutator::uncover_for_unwind`).
-pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> Signal<'gc> {
+/// The unwind `left_for_the_unwind` left: its target and its value. The frame
+/// that called the row is on top of the stack, as if what it called had just
+/// been popped, from which the unwind goes on (`Mutator::uncover_for_unwind`).
+pub(super) fn take_unwind<'gc>(
+    mutator: &mut Mutator<'gc>,
+) -> (crate::heap::FrameReference<'gc>, crate::Value<'gc>) {
     let Some(UnwindOfARow { target, value }) = mutator.jit.unwind.take() else {
         unreachable!("internal: a stretch left for an unwind says which");
     };
@@ -206,8 +207,7 @@ pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> Signal<'gc> {
     let Some(target) = target.and_then(|object| mutator.heap.object_frame(object)) else {
         unreachable!("internal: an unwind's target is a frame");
     };
-    mutator.uncover_for_unwind(target);
-    Signal::Return(target, value)
+    (target, value)
 }
 
 /// The `on:do:` activations that searches for a handler answered, each by the

@@ -266,7 +266,7 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
         let catches = if at_entry {
             mutator.catches_return(entry)
         } else {
-            caller.method.is_some() || caller.code.kind == CodeKind::SuperclassClause
+            super::held::catches_a_return(&caller)
         };
         if !catches {
             mutator.jit.cut.reset();

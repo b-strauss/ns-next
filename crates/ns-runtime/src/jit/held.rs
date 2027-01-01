@@ -21,15 +21,16 @@
 //! collection follows, and the frame then leaves its code at its return, as one
 //! the interpreter ends (`reified`).
 //!
-//! A frame is made the interpreter's once it is on top, where an unwind stops at
+//! A frame is made the interpreter's once it is on top, where an unwind goes on in
 //! it (`uncover`) or a return may not go on in its code (`returned_into`), and
 //! under others where a switch into optimized code takes
 //! it in (`make_all_interpreted_down_to`), one of baseline code: one physical
 //! frame at a time from the topmost down (`peel`), which then is the frame the
 //! others stand below, a step whose cost is that frame's own. The stress mode
 //! `SUSPEND_FRAMES` takes each into its object once it is on top (`suspend`). A
-//! debugger's stop leaves them standing. One that an unwind only passes is never
-//! made the interpreter's, and is popped where it lies (`stops_above`).
+//! debugger's stop leaves them standing. One that an unwind only passes, or
+//! whose own body it ends in with a value, is never made the interpreter's, and is
+//! popped where it lies (`pop_standing`).
 //!
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
@@ -52,7 +53,7 @@ use super::materialize::{
 };
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
-use super::{BodyIndex, Passes, Resumption, ReturnCall};
+use super::{ArrivedAbove, BodyIndex, Passes, Resumption, ReturnCall};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -1822,7 +1823,16 @@ pub(crate) fn scope_above<'gc>(
     let physical = mutator.heap.physical_frame_of_frame(frame)?;
     if let Some(index) = index_holding(mutator, physical) {
         read_all_down_to(mutator, index, Some(physical));
-        let above = mutator.jit.held[index].callee.header;
+        let held = &mutator.jit.held[index];
+        // Where the stretch is on top, what stood above it was just popped.
+        let is_on_top =
+            mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below()));
+        let above = if is_on_top {
+            let topmost = frame_read(mutator, index, 0).header();
+            (topmost != physical).then_some(topmost)?
+        } else {
+            held.callee.header
+        };
         let above = ScopeCursor::standing(mutator.heap.machine_activation_at(above));
         return std::iter::successors(Some(above), |scope| scope.below(&mutator.heap))
             .take_while(|scope| !scope.is_scope_of(&mutator.heap, frame))
@@ -1851,33 +1861,66 @@ pub(crate) fn scope_above<'gc>(
 
 /// What an unwind does once it popped the frame above the innermost held
 /// stretch: takes off the stack each frame that it only passes, as its return
-/// would have, and makes the next the interpreter's, if there is one
-/// (`stops_above`).
+/// would have, and the one whose own body it ends in with a value as well. Then
+/// it is over, and the answer says what takes the value. Otherwise it makes the
+/// next frame the interpreter's, if there is one, and answers `None`: the unwind
+/// goes on there.
 #[cold]
 #[inline(never)]
-pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {
+pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) -> Option<ArrivedAbove> {
     let Some(index) = mutator.jit.held.len().checked_sub(1) else {
         unreachable!("internal: a frame returns into a stretch that is held");
     };
     forget_read(mutator, index);
-    if let Passes::DownTo(target) = passes
-        && !stops_above(mutator, index, target)
-    {
-        return;
+    let (target, ends_in_it) = match passes {
+        Passes::None => {
+            peel(mutator, index, true);
+            return None;
+        }
+        Passes::DownTo(target) => (target, false),
+        Passes::Through(target) => (Some(target), true),
+    };
+    match pop_standing(mutator, index, target, ends_in_it) {
+        Popped::Stops => {
+            peel(mutator, index, true);
+            None
+        }
+        Popped::Stretch => None,
+        Popped::Target(above) => Some(above),
     }
-    peel(mutator, index, true);
+}
+
+/// How far `pop_standing` came.
+enum Popped {
+    /// To a frame the unwind goes on in, or ends in as the interpreter's.
+    Stops,
+    /// Past the whole stretch: the interpreter's frame below is the topmost.
+    Stretch,
+    /// Past the target.
+    Target(ArrivedAbove),
 }
 
 /// Takes the frames an unwind to `target` only passes off the stretch at
-/// `index`, the innermost, from the topmost down, and answers whether one is
-/// left, in which the unwind goes on: the target, one with a block to run
-/// (`stops_an_unwind`), the one the run loop pushed, whose header
-/// and continuation are the interpreter's, or one that `end_objects` leaves to
-/// the interpreter's pop.
-/// Every other costs a step, whatever it can make or had made of it: an object
-/// is ended where the frame lies. Past the last the stretch is gone, and the
-/// interpreter's frame below is the topmost again.
-fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalFrame>) -> bool {
+/// `index`, the innermost, from the topmost down, until one is left in which it
+/// goes on: the target, one with a block to run (`stops_an_unwind`), the one the
+/// run loop pushed, whose header and continuation are the interpreter's, or one
+/// that `end_objects` leaves to the interpreter's pop.
+///
+/// A target whose own body the unwind `ends_in_it` with a value is popped as
+/// those are, since nothing asks it anything any more, but where the
+/// interpreter would not end there either (`catches_a_return`), and where a
+/// debugger opened it, which goes on as the interpreter's whatever becomes of
+/// it. Its own blocks are not run: an unwind does not leave the frame it ends
+/// in.
+///
+/// Every one costs a step, whatever it can make or had made of it: an object
+/// is ended where the frame lies.
+fn pop_standing(
+    mutator: &mut Mutator<'_>,
+    index: usize,
+    target: Option<PhysicalFrame>,
+    ends_in_it: bool,
+) -> Popped {
     let mut said: Option<(u64, Rc<Described>)> = None;
     let mut callee = mutator.jit.held[index].callee;
     loop {
@@ -1887,12 +1930,17 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
         let held = &mutator.jit.held[index];
         let header = step.next.header;
         let is_entry = frame.registers == held.entry;
-        let code = &said.installed.code;
-        let stops = target.is_some_and(|target| !header.is_above(target))
-            || is_entry && matches!(held.entered(), EnteredBy::APush(_))
-            || (code.unwind_marker).is_some_and(stops_an_unwind);
-        if stops || !end_objects(mutator, index, &step, said) {
-            return true;
+        let is_target = ends_in_it && target == Some(header);
+        let stops = if is_target {
+            !catches_a_return(&said.installed)
+                || (held.leaving.get(frame.registers)).is_some_and(LeavingFrame::was_opened)
+        } else {
+            target.is_some_and(|target| !header.is_above(target))
+                || (said.installed.code.unwind_marker).is_some_and(stops_an_unwind)
+        };
+        let was_pushed = is_entry && matches!(held.entered(), EnteredBy::APush(_));
+        if stops || was_pushed || !end_objects(mutator, index, &step, said) {
+            return Popped::Stops;
         }
         let counted = match said.installed.code.kind {
             CodeKind::Block => mutator.heap.walked_counts(header),
@@ -1910,7 +1958,11 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
                 "internal: the pop of the frame above a stretch leaves the one below it on top"
             );
             held.view_below(&mut mutator.heap);
-            return false;
+            return if is_target {
+                Popped::Target(ArrivedAbove::Interpreted)
+            } else {
+                Popped::Stretch
+            };
         }
         let held = &mut mutator.jit.held[index];
         callee = step.next;
@@ -1918,7 +1970,16 @@ fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalF
         if step.leaves {
             held.leaving.remove(frame.registers);
         }
+        if is_target {
+            return Popped::Target(ArrivedAbove::Standing);
+        }
     }
+}
+
+/// `Mutator::catches_return` of a frame that runs `installed`, whose header it
+/// has not written: the code says it, as it says it to the cut.
+pub(super) fn catches_a_return(installed: &super::Installed) -> bool {
+    installed.method.is_some() || installed.code.kind == CodeKind::SuperclassClause
 }
 
 /// Whether an unwind may have a block to run in a frame whose code `marker`

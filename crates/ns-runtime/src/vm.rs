@@ -43,7 +43,7 @@ use crate::interpreter::unwind::{UnwindOutcome, non_boolean_condition};
 use crate::interpreter::{
     EvaluationResult, FeedbackBase, HostResult, Interpreter, Mutator, Sent, Signal, Step,
 };
-use crate::jit::Resumption;
+use crate::jit::{ArrivedAbove, Resumption};
 use crate::trace_events::SendOutcome;
 use crate::types::*;
 
@@ -4287,6 +4287,9 @@ fn unwind<'gc>(
             UnwindOutcome::Returned { target, value } => {
                 return finish(mutator, target, value, floor, handoff);
             }
+            UnwindOutcome::Arrived { above, value } => {
+                return arrived(mutator, above, value, floor, handoff);
+            }
             // Where the target starts again is the unwinder's to decide, and
             // it stored it; the loop resumes the target there. A frame an
             // evaluation's error left stopped is resumed where it stopped,
@@ -4312,6 +4315,29 @@ fn unwind<'gc>(
     }
 }
 
+/// An unwind popped the frame it ends in where that one stood: `value` goes to
+/// the frame `above` names, now on top, as `finish` hands on a popped frame's.
+#[cold]
+#[inline(never)]
+fn arrived<'gc>(
+    mutator: &mut Mutator<'gc>,
+    above: ArrivedAbove,
+    value: Value<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    match above {
+        ArrivedAbove::Standing => into_standing(mutator, value, floor, handoff),
+        ArrivedAbove::Interpreted => {
+            let caller = mutator
+                .heap
+                .top_activation()
+                .expect("internal: a compiled frame that stood was called by another");
+            resume_caller(mutator, caller, value, handoff)
+        }
+    }
+}
+
 /// The unwind a row ended in that machine code called, its frames standing
 /// (`jit::operations`): carried on as the interpreter's row's.
 #[cfg(ns_jit)]
@@ -4322,8 +4348,11 @@ fn unwind_of_a_row(
     floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
-    let signal = crate::jit::take_unwind(mutator);
-    unwind(mutator, signal, floor, handoff)
+    let (target, value) = crate::jit::take_unwind(mutator);
+    match mutator.uncover_for_unwind(target) {
+        Some(above) => arrived(mutator, above, value, floor, handoff),
+        None => unwind(mutator, Signal::Return(target, value), floor, handoff),
+    }
 }
 
 /// Without a JIT no machine code calls a row.

@@ -13458,7 +13458,7 @@ impl<'gc> Heap<'gc> {
     /// Whether the activation of `frame`, which is on the stack, is a scope that
     /// a compiled frame inlined and that stands.
     #[inline]
-    fn is_inlined(&self, frame: FrameReference<'gc>) -> bool {
+    pub(crate) fn is_inlined(&self, frame: FrameReference<'gc>) -> bool {
         let married = match self.married(frame) {
             Married::Row(row) => match self.suspensions.row(row) {
                 StoredRegisters::Apart(apart) => Married::of_word(apart.married),

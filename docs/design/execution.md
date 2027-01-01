@@ -1123,7 +1123,10 @@ activation on top of the stack, which sits at or above the run's floor and
 catches a return (`Mutator::catches_return`: a method, a superclass clause or
 its message), ends the unwind: every activation above it has been popped, and
 the target returns the value through the ordinary return path, so a reified
-frame is divorced exactly as on any return. The unwinder decides that again
+frame is divorced exactly as on any return. A target that is a compiled frame's
+own body and stands below what the unwind popped is popped there with the frames
+above it, and its value goes on as that return's would ("The interpreter runs
+above standing frames"). The unwinder decides that again
 before every pop, from the target's frame (`Heap::frame_activation`): a
 suspended target has no stack frame yet and gets one only when the pops reach
 it, since every pop is `Mutator::pop_for_unwind`, which resumes the suspended
@@ -17442,18 +17445,36 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   (`a_search_reads_the_frames_it_looks_at_and_no_other`), and an evaluation in a
   block walks down to the block's home once, however far below that stands
   (`a_home_far_below_is_walked_to_once`).
-- **An unwind rebuilds what it stops at.** It takes off the stack each frame
-  that it only passes, at one step, whatever the frame's code can do
-  (`held::stops_above`), and makes the interpreter's the first that is its
-  target, marks an `ensure:` or an `ifCurtailed:`, or was pushed by the run
-  loop. An `on:do:` is passed like any other, since its marker is the handler
-  search's. An object of a passed frame is ended where the frame lies, as the
-  pop of the interpreter's would end it (`held::end_objects`): the one in its
-  header that code which makes blocks keeps there, as the cut does
+- **An unwind rebuilds only what it goes on in.** It takes off the stack each
+  frame that it only passes, at one step, whatever the frame's code can do
+  (`held::pop_standing`), and makes the interpreter's the first that marks an
+  `ensure:` or an `ifCurtailed:`, or was pushed by the run loop. An `on:do:` is
+  passed like any other, since its marker is the handler search's.
+- **The frame it ends in with a value is popped like those**, where its own body
+  is the target (`Passes::Through`, `an_unwind_rebuilds_no_frame_it_ends_in`),
+  for a `return:`, a handler that falls through, a `resume:` and a `^` alike.
+  Between the last block on the way and the pop nothing asks that frame
+  anything, so the value goes where its own return would take it
+  (`ArrivedAbove`): into the compiled frame that called it, by the way a
+  callee's value takes (`held::returned_into`), code given up included, or to
+  the interpreter's frame whose send called it. The kernel's `ensure:` around a
+  handler's run still has its frame rebuilt by a `return:` and a `resume:`,
+  which run its block. The target is rebuilt where the unwind runs it again or
+  has it return for a debugger, where the target is a scope the frame's code
+  inlined, whose value goes into the middle of that code, where its body catches
+  no return, where the run loop pushed it, whose continuation is the
+  interpreter's, and where a debugger opened it to write it
+  (`LeavingFrame::was_opened`). One place decides how an unwind ends
+  (`Mutator::passes_to`). While a step, a method breakpoint or an evaluation
+  follows the unwind, every frame is rebuilt and popped by the interpreter.
+- **An object of a frame popped so** is ended where the frame lies, as the pop
+  of the interpreter's would end it (`held::end_objects`): the one in its header
+  that code which makes blocks keeps there, as the cut does
   (`materialize::divorce_machine_frame`), and those a reader had made of its
-  scopes, each at the place its scope stood at. Rebuilt for its object is only a
-  frame whose registers a reader has kept past the return or set apart, or
-  wrote beside an object of the code's own, or that was shown while its code
+  scopes, each at the place its scope stood at. Registers a block shares are
+  handed over to the object then, the target's too. Rebuilt for its object is
+  only a frame whose registers a reader has kept past the return or set apart,
+  or wrote beside an object of the code's own, or that was shown while its code
   held a block it never made which names them: a reader came to it for that, so
   that an unwind's work grows with the frames it passes by a step each
   (`an_unwind_rebuilds_no_frame_it_passes`). A stretch passed whole is gone, and
@@ -17475,8 +17496,8 @@ returns by has it forgotten first (`held::forget_what_was_read`).
 **Rebuilt are** (`held::peel`, one physical frame, always the topmost of its
 stretch, the others standing below it):
 
-- the frame an unwind stops at, and the one a return comes to where no entry can
-  be made: it is on top by then;
+- the frame an unwind goes on in, and the one a return comes to where no entry
+  can be made: it is on top by then;
 - the frames a switch into optimized code takes in, which goes on in the
   interpreter's frames: baseline code's, each rebuilt where it stands, since its
   words are the interpreter's, so that those above it keep theirs;
@@ -17543,7 +17564,8 @@ after every collection and compaction (`held::verify_known`).
 
 `JitStatistics` counts the stretches (`stretches_held`), the entries into them
 (`returns_into_standing`), the frames read (`frames_read`), those an unwind took
-off unread (`frames_passed`) and those rebuilt (`frames_peeled`).
+off unread, the one it ended in included (`frames_passed`), and those rebuilt
+(`frames_peeled`).
 
 Rejected: an ordered map of the frames read, by where each lies, in which a walk
 searches some twenty times a frame for the questions it asks of it; a word per
@@ -17598,12 +17620,12 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   carries the unwind on from the frames as they stand
   (`operations::take_unwind`, `held::uncover`), as where the interpreter popped
   a frame above them. So each that it only passes is popped where it lies, the
-  one that called the row among them, and the one it ends at, or one with a
-  block to run, is made the interpreter's. It counts neither as an exit nor
-  against a budget, and the row is never run again
-  (`a_handlers_return_rebuilds_the_handlers_frame_alone`). One aimed at an
-  activation that has returned raises an error, which the interpreter's run of
-  the send does.
+  one that called the row among them, and the one whose own body it ends in as
+  well, and one with a block to run is made the interpreter's. It counts neither
+  as an exit nor against a budget, and the row is never run again
+  (`a_handlers_return_rebuilds_as_little_from_far_as_from_near`). One aimed at
+  an activation that has returned raises an error, which the interpreter's run
+  of the send does.
 - **What the interpreter still runs** (`operations::is_the_interpreters`): every
   such row while the debugger evaluates an expression, whose checked form asks
   each for its effect; and `exceptionCaught:at:` with a debugger attached, whose

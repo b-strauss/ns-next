@@ -42,7 +42,7 @@ use crate::heap::walk::ScopeCursor;
 use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
-use crate::jit::Passes;
+use crate::jit::{ArrivedAbove, Passes};
 use crate::shipped_code::ShippedCodePath;
 use crate::trace_events::SendOutcome;
 use crate::types::*;
@@ -3485,13 +3485,14 @@ impl<'gc> Mutator<'gc> {
     /// `FOLLOWED`: an unwind that began with no step in progress and no
     /// method breakpoint set, which nothing it pops can start, leaves the
     /// test out of every pop (`unwind::unwind`). Of compiled frames that stand
-    /// below `top` it takes off those `passes` says the unwind only passes, and
-    /// makes the next, in which it goes on, the interpreter's.
+    /// below `top` it takes off those `passes` says, and makes the next, in which
+    /// the unwind goes on, the interpreter's; answers what takes the unwind's
+    /// value where it popped the frame that one ends in too.
     pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(
         &mut self,
         top: ActivationReference,
         passes: Passes,
-    ) {
+    ) -> Option<ArrivedAbove> {
         let into_standing = self.heap.returns_into_standing(top);
         let stepping = FOLLOWED && self.stepping.is_some();
         if stepping {
@@ -3506,24 +3507,47 @@ impl<'gc> Mutator<'gc> {
             }
             then => self.abandon(then),
         }
-        if into_standing {
-            crate::jit::held::uncover(self, passes);
-        }
+        let arrived = if into_standing {
+            crate::jit::held::uncover(self, passes)
+        } else {
+            None
+        };
         self.release_depth_reserve_if_ended();
+        arrived
     }
 
-    /// Takes up an unwind to `target` that a row machine code called ended in,
-    /// whose compiled frames stand on top of the stack: as `pop_for_unwind_as`
-    /// leaves them that popped a frame above them.
+    /// Which of the compiled frames that stand an unwind to `target` pops where
+    /// they are: the one place that decides how it ends there. One that
+    /// `returns` a value pops the frame whose own body is the target with the
+    /// others. A target that frame's code inlined needs it rebuilt, since its
+    /// value goes into the middle of that code.
+    pub(crate) fn passes_to(&self, target: Option<FrameReference<'gc>>, returns: bool) -> Passes {
+        let Some(target) = target else {
+            return Passes::DownTo(None);
+        };
+        match self.heap.physical_frame_of_frame(target) {
+            Some(frame) if returns && !self.heap.is_inlined(target) => Passes::Through(frame),
+            frame => Passes::DownTo(frame),
+        }
+    }
+
+    /// Takes up an unwind to `target` that returns a value, which a row machine
+    /// code called ended in, whose compiled frames stand on top of the stack: as
+    /// `pop_for_unwind_as` leaves them that popped a frame above them, its answer
+    /// included.
     #[cfg(ns_jit)]
-    pub(crate) fn uncover_for_unwind(&mut self, target: FrameReference<'gc>) {
+    pub(crate) fn uncover_for_unwind(
+        &mut self,
+        target: FrameReference<'gc>,
+    ) -> Option<ArrivedAbove> {
         let passes = if breakpoint::follows_unwinds(self) {
             Passes::None
         } else {
-            Passes::DownTo(self.heap.physical_frame_of_frame(target))
+            self.passes_to(Some(target), true)
         };
-        crate::jit::held::uncover(self, passes);
+        let arrived = crate::jit::held::uncover(self, passes);
         self.release_depth_reserve_if_ended();
+        arrived
     }
 
     /// Pushes the activation a continuation decided (`resume`), in place of
