@@ -18298,9 +18298,9 @@ the baseline JIT's foundation moved" that of the first two.
   zone the system cannot back fails as a value rather than by `SIGBUS`, on
   every kernel with `memfd`. `CodeZone::enter` calls the entry or the call
   stub with the platform's C convention, handing it a block of
-  a hundred and two words, an `EntryBlock` kept from one entry to the next
-  -- 0 to 3 its own, written at every entry; 4 to 37 the caller's
-  (`jit::stubs::BlockWord`); and 38 to 101 a place for each machine and
+  a hundred and three words, an `EntryBlock` kept from one entry to the next
+  -- 0 to 3 its own, written at every entry; 4 to 38 the caller's
+  (`jit::stubs::BlockWord`); and 39 to 102 a place for each machine and
   each float register, which the exit stub saves there; `set` refuses 0 to
   3, so that no safe code makes the shim call or dereference a word `enter`
   did not establish --

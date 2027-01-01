@@ -362,9 +362,16 @@ pub(crate) struct Roles {
     /// stubs the block cell or the global row they read -- a row's
     /// address moved on its hit, so that its chain start word lies where a
     /// cell's does -- and 0 after the miss leaf. A private or `super` slot
-    /// accessor's stub reads the recorded guard there; the leaf stub hands
+    /// accessor's stub reads the recorded guard there, and the leaf stub hands
     /// it to its leaf, which runs a slot accessor straight from the site's
-    /// entry when it is a site's cell.
+    /// entry when it is a site's cell. The refusing stub and the closure
+    /// stubs, which refuse the call of a callee without machine code, hand it
+    /// over in `BlockWord::RefusedCell`, and the callee pushed is the one the
+    /// entry beside it names (`interpreted_calls::call`).
+    ///
+    /// So whatever jumps to one of these stubs leaves here the address of the
+    /// cell or the row whose entry decided this very send, or 0 where none did:
+    /// another address calls another callee.
     pub(crate) send_cells: Register,
     /// The guard a send compares with its cell's: the receiver's, or a
     /// class object's application word; kept into the stubs, which compare
