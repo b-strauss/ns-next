@@ -587,6 +587,31 @@ impl Heap<'_> {
         self.walked_flags(frame).retains_registers
     }
 
+    /// The word that names the object of `frame`, one of a compiled frame whose
+    /// code notes it there, if one was made.
+    pub(crate) fn walked_object_of(&self, frame: PhysicalFrame) -> Option<u64> {
+        let word = self.walked_word_of_header(frame, frame_header::REIFIED);
+        word.object_offset().map(|_| word.bits())
+    }
+
+    /// Ends the frame object `object` names, one a reader had made of a scope
+    /// that stood at `stood_at` and keeps no register past its return, as the
+    /// scope's pop would.
+    pub(crate) fn end_read_object(&mut self, object: u64, stood_at: u32) {
+        let Some(frame) = Word::from_bits(object).object_offset() else {
+            unreachable!("internal: what is kept of a scope that has an object is the object");
+        };
+        debug_assert!(
+            matches!(
+                self.married(self.frame_handle(frame)),
+                super::Married::Standing { .. }
+            ),
+            "internal: a scope whose registers lie apart is ended by the interpreter's pop"
+        );
+        let stood_at = frames::number_word(u64::from(stood_at)).bits();
+        self.end_frame_object(frame, Word::NIL, stood_at);
+    }
+
     /// Whether `frame`, one of a block machine code runs, counts against the
     /// depth limit, as its prologue noted.
     pub(crate) fn walked_counts(&self, frame: PhysicalFrame) -> bool {

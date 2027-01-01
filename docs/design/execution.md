@@ -17390,10 +17390,21 @@ returns by has it forgotten first (`held::forget_what_was_read`).
   block walks down to the block's home once, however far below that stands
   (`a_home_far_below_is_walked_to_once`).
 - **An unwind rebuilds what it stops at.** It takes off the stack each frame
-  that it only passes, at one step and with no word of the frame written, and
-  makes the interpreter's the first that is its target, carries a marker, has an
-  object or was pushed by the run loop. The depth count goes down by the scopes
-  each stood for.
+  that it only passes, at one step, whatever the frame's code can do
+  (`held::stops_above`), and makes the interpreter's the first that is its
+  target, marks an `ensure:` or an `ifCurtailed:`, or was pushed by the run
+  loop. An `on:do:` is passed like any other, since its marker is the handler
+  search's. An object of a passed frame is ended where the frame lies, as the
+  pop of the interpreter's would end it (`held::end_objects`): the one in its
+  header that code which makes blocks keeps there, as the cut does
+  (`materialize::divorce_machine_frame`), and those a reader had made of its
+  scopes, each at the place its scope stood at. Rebuilt for its object is only a
+  frame whose registers a reader has kept past the return or set apart, or
+  wrote beside an object of the code's own: a reader came to it for that, so
+  that an unwind's work grows with the frames it passes by a step each
+  (`an_unwind_rebuilds_no_frame_it_passes`). A stretch passed whole is gone, and
+  the unwind goes on in the interpreter's frame below it. The depth count goes
+  down by the scopes each stood for.
 - **An install and a bulk forward change what a scope's class is found from.** The
   code finds an inlined scope's current class from its receiver
   (`materialize::scope_class`), where the interpreter's scope runs on in the class

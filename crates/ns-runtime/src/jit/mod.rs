@@ -251,6 +251,8 @@ pub(crate) mod targets;
 #[cfg(all(test, ns_jit, debug_assertions))]
 #[path = "../../tests/support/unattended.rs"]
 mod unattended;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod unwinding_tests;
 pub(crate) mod zone;
 
 use std::cell::{Cell, RefCell};
@@ -2387,6 +2389,10 @@ pub(crate) struct JitState {
     /// growth to.
     #[cfg(all(test, ns_jit))]
     descriptions_read: Cell<u64>,
+    /// How many points of optimized code were decoded, for that or for anything
+    /// else.
+    #[cfg(all(test, ns_jit))]
+    points_decoded: Cell<u64>,
     /// The bodies those frames stand in.
     #[cfg(ns_jit)]
     pub(crate) stood_in: held::StoodIn,
@@ -2747,6 +2753,8 @@ impl JitState {
             described: IdentityMap::default(),
             #[cfg(all(test, ns_jit))]
             descriptions_read: Cell::new(0),
+            #[cfg(all(test, ns_jit))]
+            points_decoded: Cell::new(0),
             #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
             #[cfg(ns_jit)]
@@ -3964,6 +3972,8 @@ impl JitState {
             described: IdentityMap::default(),
             #[cfg(all(test, ns_jit))]
             descriptions_read: Cell::new(0),
+            #[cfg(all(test, ns_jit))]
+            points_decoded: Cell::new(0),
             #[cfg(ns_jit)]
             stood_in: held::StoodIn::default(),
             #[cfg(ns_jit)]

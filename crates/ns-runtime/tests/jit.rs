@@ -6582,9 +6582,9 @@ ns_runtime::for_each_lowering! {
 /// An interpreted `run:`'s send of `first:with:`, called in machine code
 /// once `first:with:` is compiled, whose own send of `second:with:`
 /// reaches, at the run's last round, the closure `second:with:` makes
-/// there and runs, which machine code does not run: the exit materializes
-/// `second:with:`'s frame and `first:with:`'s above the interpreted
-/// sender, and the unhandled error the closure raises records the stack.
+/// there and runs, which machine code does not run: `second:with:`'s frame and
+/// `first:with:`'s wait above the interpreted sender, and the unhandled error
+/// the closure raises records the stack.
 const CALLED_THEN_CLOSURE: &str = indoc! {"
     class Subject = Object new () (
       class Chain = () (
@@ -6645,7 +6645,8 @@ fn called_then_closure_stack(
 
 ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
-    fn an_exit_in_a_called_body_materializes_it_above_its_interpreted_sender(lowering) {
+    // spec: vm.machine.standing-frames
+    fn a_called_body_waits_above_its_interpreted_sender_to_the_end_of_the_run(lowering) {
         let (compiled, in_code, statistics) = called_then_closure_stack(lowering, true);
         let (interpreted, ..) = called_then_closure_stack(lowering, false);
         assert_eq!(compiled, interpreted);
@@ -6673,8 +6674,12 @@ ns_runtime::for_each_lowering! {
                 "`run:`'s send called `first:with:`'s machine code"
             );
             let in_code: Vec<&str> = methods_of(&in_code);
-            assert!(in_code.contains(&"first:with:"), "it waits in machine code: {in_code:?}");
-            assert!(statistics.materialized_frames >= 1, "`second:with:` left it: {statistics:?}");
+            for method in ["first:with:", "second:with:"] {
+                assert!(in_code.contains(&method), "it waits in machine code: {in_code:?}");
+            }
+            // The error's end of the run only passes both.
+            assert_eq!(statistics.materialized_frames, 0, "{statistics:?}");
+            assert!(statistics.frames_passed >= 2, "{statistics:?}");
         }
     }
 }

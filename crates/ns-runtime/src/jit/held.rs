@@ -32,6 +32,7 @@
 //! A held stretch keeps the records of its frames that are to leave their code
 //! (`jit::leaving`), so that a stretch above it has its own alone.
 
+use crate::bytecode::{CodeKind, UnwindMarker};
 use crate::heap::read_scopes::{ReadAt, ReadFrame, ReadRegister, ReturnsTo, StretchPlace};
 use crate::heap::standing::KeptOfScopes;
 use crate::heap::walk::{
@@ -44,8 +45,8 @@ use ns_memory::CodeOffset;
 use super::leaving::{LeavingFrame, LeavingRecords};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::{
-    Callee, Described, WalkedFrame, caller_of, complete_header, return_address_of,
-    return_address_place,
+    Callee, Described, WalkedFrame, caller_of, complete_header, divorce_machine_frame,
+    return_address_of, return_address_place,
 };
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, SavedRegisters};
@@ -1645,9 +1646,9 @@ pub(crate) fn scope_above<'gc>(
 }
 
 /// What an unwind does once it popped the frame above the innermost held
-/// stretch: takes off the stack each frame that it only passes -- one that has
-/// no object to end, carries no unwind marker and is not the one the run loop
-/// pushed --, as its return would have, and makes the next the interpreter's.
+/// stretch: takes off the stack each frame that it only passes, as its return
+/// would have, and makes the next the interpreter's, if there is one
+/// (`passes_down_to`).
 #[cold]
 #[inline(never)]
 pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {
@@ -1655,46 +1656,132 @@ pub(crate) fn uncover(mutator: &mut Mutator<'_>, passes: Passes) {
         unreachable!("internal: a frame returns into a stretch that is held");
     };
     forget_read(mutator, index);
+    if let Passes::DownTo(target) = passes
+        && !stops_above(mutator, index, target)
+    {
+        return;
+    }
+    peel(mutator, index, true);
+}
+
+/// Takes the frames an unwind to `target` only passes off the stretch at
+/// `index`, the innermost, from the topmost down, and answers whether one is
+/// left, in which the unwind goes on: the target, one with a block to run
+/// (`stops_an_unwind`), the one the run loop pushed, whose header
+/// and continuation are the interpreter's, or one that `end_objects` leaves to
+/// the interpreter's pop.
+/// Every other costs a step, whatever it can make or had made of it: an object
+/// is ended where the frame lies. Past the last the stretch is gone, and the
+/// interpreter's frame below is the topmost again.
+fn stops_above(mutator: &mut Mutator<'_>, index: usize, target: Option<PhysicalFrame>) -> bool {
     let mut said: Option<(u64, Rc<Described>)> = None;
     let mut callee = mutator.jit.held[index].callee;
-    while let Passes::DownTo(target) = passes {
+    loop {
         let (step, described) = step_described(mutator, index, &callee, None, said.take());
         let frame = step.frame;
         let (_, said) = said.insert((frame.return_address, described));
         let held = &mutator.jit.held[index];
-        let has_object = (held.leaving.get(frame.registers))
-            .and_then(|record| record.kept.as_ref())
-            .is_some_and(|kept| {
-                let kept = kept.borrow();
-                !(kept.objects.is_empty() && kept.written.is_empty())
-            });
         let header = step.next.header;
-        let is_target = target.is_some_and(|target| !header.is_above(target));
+        let is_entry = frame.registers == held.entry;
         let code = &said.installed.code;
-        if frame.registers == held.entry
-            || has_object
-            || is_target
-            || said.installed.reifies
-            || code.unwind_marker.is_some()
-        {
-            break;
+        let stops = target.is_some_and(|target| !header.is_above(target))
+            || is_entry && matches!(held.entered, EnteredBy::APush(_))
+            || (code.unwind_marker).is_some_and(stops_an_unwind);
+        if stops || !end_objects(mutator, index, &step, said) {
+            return true;
         }
-        let counted = match code.kind {
-            crate::bytecode::CodeKind::Block => mutator.heap.walked_counts(header),
+        let counted = match said.installed.code.kind {
+            CodeKind::Block => mutator.heap.walked_counts(header),
             _ => true,
         };
         let activations = said.activations() - i64::from(!counted);
         mutator.heap.adjust_counted_depth(-activations);
         stands_no_more(mutator, index, &frame);
+        mutator.jit.statistics.frames_passed += 1;
+        if is_entry {
+            let held = mutator.jit.held.remove(index);
+            mutator.heap.forget_popped_return_address(header);
+            debug_assert!(
+                mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below()))
+                    && mutator.heap.activation_stack_top() == held.top,
+                "internal: the pop of the frame above a stretch leaves the one below it on top"
+            );
+            return false;
+        }
         let held = &mut mutator.jit.held[index];
         callee = step.next;
         held.callee = callee;
         if step.leaves {
             held.leaving.remove(frame.registers);
         }
-        mutator.jit.statistics.frames_passed += 1;
     }
-    peel(mutator, index, true);
+}
+
+/// Whether an unwind may have a block to run in a frame whose code `marker`
+/// marks before it pops it. What an `on:do:` marks, the search for a handler
+/// alone asks for.
+fn stops_an_unwind(marker: UnwindMarker) -> bool {
+    match marker {
+        UnwindMarker::Ensure { .. } | UnwindMarker::IfCurtailed { .. } => true,
+        UnwindMarker::Handler { .. } => false,
+    }
+}
+
+/// Ends the objects of the frame `step` came to, one of the stretch at `index`
+/// that `described` describes, as the pops of its scopes would: that in its
+/// header, which its code made, and those its record keeps, which readers had
+/// made of it and of the scopes it inlined. Answers `false`, having changed
+/// nothing, for a frame that is to be rebuilt for it: one whose registers a
+/// reader had kept past its pop, or wrote, where its words do not hold what is
+/// to be kept. That reader paid for the frame, as the unwind does then.
+fn end_objects(
+    mutator: &mut Mutator<'_>,
+    index: usize,
+    step: &Step,
+    described: &Described,
+) -> bool {
+    let installed = &described.installed;
+    let header = step.next.header;
+    let record = (step.leaves)
+        .then(|| mutator.jit.held[index].leaving.get(step.frame.registers))
+        .flatten();
+    let kept = record.and_then(|record| record.kept.clone());
+    let kept = kept.as_ref().map(|kept| kept.borrow());
+    let in_header = (installed.reifies)
+        .then(|| mutator.heap.walked_object_of(header))
+        .flatten();
+    if let Some(kept) = &kept {
+        let retains = |number| {
+            let said = described.scopes().find(|scope| scope.number() == number);
+            said.is_some_and(|scope| scope.said.retains)
+        };
+        // What was written matters to a register that is read past the pop: the
+        // code's own object may keep some, and one a reader had made keeps none
+        // where its scope does not retain them.
+        if kept.is_apart
+            || !kept.retain.is_empty()
+            || !kept.written.is_empty() && in_header.is_some()
+            || (kept.objects.iter()).any(|(number, _)| retains(*number))
+        {
+            return false;
+        }
+    }
+    let own_program_counter = step.frame.call.own_program_counter;
+    if in_header.is_some() {
+        divorce_machine_frame(
+            &mut mutator.heap,
+            header,
+            installed,
+            Some(own_program_counter),
+        );
+    }
+    let objects = kept.iter().flat_map(|kept| &kept.objects);
+    for (number, object) in objects.filter(|(_, object)| in_header != Some(*object)) {
+        let scope = described.scopes().find(|scope| scope.number() == *number);
+        let stood_at = scope.map_or(own_program_counter, |scope| scope.said.program_counter);
+        mutator.heap.end_read_object(*object, stood_at);
+    }
+    true
 }
 
 /// Has the headers of the frames of baseline code that stand among the `count`

@@ -18,8 +18,10 @@
 //! as their frames stand in machine code: the cut drops those of the frames it
 //! pops (`jit::cut`), an exit that writes a frame takes that frame's out and
 //! hands it to whoever writes it (`JitState::take_record`), and what it leaves
-//! standing takes the rest along (`HeldStretch::leaving`). An unwind, an
-//! abandoned run and the host's end have a frame written before they pop it.
+//! standing takes the rest along (`HeldStretch::leaving`). An unwind drops those
+//! of the frames it passes, and ends the objects they keep
+//! (`held::end_objects`); one a debugger follows, an abandoned run and the
+//! host's end have a frame written before they pop it.
 
 use ns_memory::CodeOffset;
 

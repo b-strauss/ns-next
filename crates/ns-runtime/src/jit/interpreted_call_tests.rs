@@ -618,7 +618,7 @@ const ALTERNATING: &str = indoc! {"
 
 /// What `run:` answers for `way` at the depth `last` of `ALTERNATING`, an odd
 /// one.
-fn alternated(way: i64, last: i64) -> i64 {
+pub(super) fn alternated(way: i64, last: i64) -> i64 {
     let answer = match way {
         // `heavy:` answers 4 at the least.
         1 => 4 + last - 1,
@@ -645,7 +645,7 @@ fn on_a_small_stack(run: impl FnOnce() + Send + 'static) {
 }
 
 /// `ALTERNATING` in baseline or optimized code, warmed at the depth 21.
-fn alternating(lowering: Lowering, optimizes: bool) -> Subject {
+pub(super) fn alternating(lowering: Lowering, optimizes: bool) -> Subject {
     let mut subject = Subject::new(ALTERNATING, lowering, optimizes);
     body(&mut subject, "interpreted:way:end:").jit.refuse();
     subject.warm("last:", 21, 21);
@@ -950,7 +950,7 @@ const STOPPED_ABOVE: &str = indoc! {"
 
 /// What the debugger does at one stop.
 #[derive(Clone, Copy, Debug)]
-enum AtStop {
+pub(super) enum AtStop {
     GoesOn(fn() -> Command),
     /// Evaluates the expression in the frame, goes on to the next.
     Evaluates(usize, &'static str),
@@ -970,7 +970,7 @@ fn stopped_above(subject: Subject, script: &[AtStop]) -> (Vec<String>, i64, u64)
 /// What the debugger heard while `run:` of the subject ran under `script`,
 /// stopped at the statement given of the source given, each stop with the frames'
 /// names and places, and how it ran.
-fn stopped_at(
+pub(super) fn stopped_at(
     mut subject: Subject,
     (source, statement): (&str, &str),
     script: &[AtStop],

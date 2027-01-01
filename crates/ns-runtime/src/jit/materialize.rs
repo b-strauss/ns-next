@@ -459,6 +459,8 @@ fn description_at(
     address: usize,
     refused: bool,
 ) -> (Rc<OptimizedMetadata>, Point) {
+    #[cfg(test)]
+    (mutator.jit.points_decoded).set(mutator.jit.points_decoded.get() + 1);
     let Some((copy, offset)) = mutator.jit.copy_and_offset(installed.index, address) else {
         unreachable!("internal: optimized code keeps its metadata while it lives");
     };

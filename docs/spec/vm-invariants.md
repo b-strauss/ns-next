@@ -3806,8 +3806,11 @@ next poll or push. Such stretches lie above one another, and every collection,
 move and compaction reads each as it does the one that stopped, but that all
 their frames wait for a callee, the interpreter's frame above lying on the slots
 of the topmost. An unwind takes a frame of one off the stack as its return would
-have, unless it is the unwind's target, carries a marker, has an object, or is
-the one the run loop pushed. A frame of one is made the interpreter's only as
+have, every object of its scopes divorced
+([`vm.activation.divorce-on-pop`](#r-vm.activation.divorce-on-pop)), unless it
+is the unwind's target, marks an `ensure:` or an `ifCurtailed:`, is the one the
+run loop pushed, or has registers to keep that its words do not hold or its code
+does not know are kept. A frame of one is made the interpreter's only as
 the topmost of its stretch. It counts in the depth as before, its inlined scopes
 too, and what an exit costs does not grow with the frames it leaves standing.
 

@@ -1,0 +1,565 @@
+//! What an unwind does with the compiled frames that stand below the one it
+//! pops (`docs/design/execution.md`, "The interpreter runs above standing
+//! frames"): which it rebuilds, which it only passes, and that a passed one is
+//! left as the pop of an interpreted one leaves it.
+
+use std::cell::RefCell;
+
+use indoc::indoc;
+
+use super::interpreted_call_tests::{AtStop, alternated, alternating, stopped_at};
+use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
+use super::unattended::attach_unattended;
+use crate::debugger::Command;
+use crate::heap::walk::ScopeCursor;
+use crate::interpreter::Mutator;
+use crate::types::ActivationKind;
+use crate::{Lowering, Root, StressMode};
+
+/// `run:`, `signals:` and `handlers:` each raise a signal or return from far
+/// above, past `above` frames that an `ensure:` block lies below and `below`
+/// more: a `^` out of a block to its home, a `return:` to a handler past frames
+/// that hold none, and one past as many handlers of another class, each of which
+/// the search asked for. Each frame of `descend:do:` can have an object, since it
+/// makes a block where `depth` says so, and has none.
+const PAST_ENSURE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | ran ::= 0. above ::= 9. below ::= 10. |
+    ) (
+      descend: depth do: block = (
+        depth = 0 ifTrue: [^block value: 1].
+        depth = above ifTrue: [^[descend: depth - 1 do: block] ensure: [ran:: ran + 1]].
+        ^(descend: depth - 1 do: block) + 1
+      )
+
+      find = (
+        descend: above + below do: [:each | ^each].
+        ^0
+      )
+
+      public setAbove: count = (
+        above:: count.
+        ^0
+      )
+
+      public setBelow: count = (
+        below:: count.
+        ^0
+      )
+
+      public run: turns = (
+        | sum ::= 0. |
+        1 to: turns do: [:turn | sum:: sum + find].
+        ^sum
+      )
+
+      raising: depth = (
+        depth = 0 ifTrue: [^Error new signal].
+        ^(raising: depth - 1) + 1
+      )
+
+      public signals: turns = (
+        | sum ::= 0. |
+        1 to: turns do: [:turn |
+          sum:: sum + ([raising: above + below] on: Error do: [:error | error return: 1])
+        ].
+        ^sum
+      )
+
+      nested: depth = (
+        depth = 0 ifTrue: [^Exception new signal].
+        ^[(nested: depth - 1) + 1] on: Error do: [:error | error return: 0]
+      )
+
+      public handlers: turns = (
+        | sum ::= 0. |
+        1 to: turns do: [:turn |
+          sum:: sum + ([nested: above + below] on: Exception do: [:error | error return: 1])
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// How many turns each count below is of.
+const TURNS: i64 = 20;
+
+/// Runs `selector` past `above` and `below` frames, warm and with room in eden,
+/// and answers what it did in `TURNS` turns, and how many points of optimized
+/// code it decoded.
+fn past(subject: &mut Subject, selector: &str, above: i64, below: i64) -> (Ran, u64) {
+    subject.send("setAbove:", above);
+    subject.send("setBelow:", below);
+    assert_eq!(subject.send(selector, TURNS).answer, TURNS);
+    let decoded = |subject: &mut Subject| {
+        (subject.interpreter).enter(|mutator| mutator.jit.points_decoded.get())
+    };
+    let before = decoded(subject);
+    let ran = subject.send(selector, TURNS);
+    assert_eq!(ran.answer, TURNS);
+    let after = decoded(subject);
+    (ran, after - before)
+}
+
+crate::for_each_lowering! {
+    /// An unwind rebuilds the frames it stops at, and however many it passes
+    /// beside, it rebuilds none of those: neither one whose code can make an
+    /// object of its frame, nor one that has one, nor an `on:do:`.
+    // spec: vm.machine.standing-frames
+    // spec: runtime.unwind
+    fn an_unwind_rebuilds_no_frame_it_passes(lowering) {
+        for optimizes in [false, true] {
+            for selector in ["run:", "signals:", "handlers:"] {
+                let mut subject = Subject::new(PAST_ENSURE, lowering, optimizes);
+                subject.warm(selector, TURNS, TURNS);
+                let counts = [10, 20, 40].map(|depth| {
+                    let (ran, _) = past(&mut subject, selector, depth - 1, depth);
+                    let peeled = ran.after.frames_peeled - ran.before.frames_peeled;
+                    let passed = ran.after.frames_passed - ran.before.frames_passed;
+                    (peeled, passed)
+                });
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let [(rebuilt, few), (twice, more), (four, most)] = counts;
+                assert!(rebuilt > 0, "{selector}, {optimizes}: {counts:?}");
+                assert_eq!((rebuilt, rebuilt), (twice, four), "{selector}, {optimizes}: {counts:?}");
+                let turns = TURNS.unsigned_abs();
+                assert!(more - few >= 20 * turns, "{selector}, {optimizes}: {counts:?}");
+                assert_eq!(most - more, 2 * (more - few), "{selector}, {optimizes}: {counts:?}");
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// An unwind leaves a stretch it passes whole, which the interpreter entered
+    /// by a call, without a frame of it rebuilt, and goes on in the interpreter's
+    /// below, however many such stretches lie on the way.
+    // spec: vm.machine.standing-frames
+    // spec: runtime.unwind
+    fn an_unwind_rebuilds_no_frame_of_a_stretch_it_passes(lowering) {
+        for optimizes in [false, true] {
+            // An error's handler's `return:`, and a `^` out of a block.
+            for way in [3, 4] {
+                let mut subject = alternating(lowering, optimizes);
+                let peeled = [21, 41].map(|last| {
+                    subject.send("last:", last);
+                    for _ in 0..3 {
+                        assert_eq!(subject.send("run:", way).answer, alternated(way, last));
+                    }
+                    let ran = subject.send("run:", way);
+                    assert_eq!(ran.answer, alternated(way, last));
+                    let held = ran.after.stretches_held - ran.before.stretches_held;
+                    (ran.after.frames_peeled - ran.before.frames_peeled, held)
+                });
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let [(few, held), (more, twice)] = peeled;
+                assert_eq!(few, more, "{way}, {optimizes}: {peeled:?}");
+                assert!(twice >= held + 10, "{way}, {optimizes}: {peeled:?}");
+            }
+        }
+    }
+}
+
+/// `find:` returns out of a block called far above it, through as many methods of
+/// one name, each of another class, as its copy inlines and more.
+const CUT_TO_AN_INLINING_HOME: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      class K0 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K1 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K2 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K3 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K4 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K5 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K6 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      class K7 = Object new () (
+        public through: depth with: receivers do: block = (
+          depth = 0 ifTrue: [^block value: 1].
+          ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block
+        )
+      )
+
+      find: receivers = (
+        (receivers at: 1) through: 10 with: receivers do: [:each | ^each].
+        ^0
+      )
+
+      public run: turns = (
+        | sum ::= 0. receivers = {K0 new. K1 new. K2 new. K3 new. K4 new. K5 new. K6 new. K7 new}. |
+        1 to: turns do: [:turn | sum:: sum + (find: receivers)].
+        ^sum
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A frame whose own body is the home of a return out of a block is popped
+    /// whole, with every scope its code inlined, where machine code cuts to it:
+    /// none is rebuilt and the interpreter runs nothing.
+    // spec: vm.machine.cut-pops-as-returns-pop
+    fn a_home_that_inlined_its_callees_is_popped_whole(lowering) {
+        let mut subject = Subject::new(CUT_TO_AN_INLINING_HOME, lowering, true);
+        subject.warm("run:", TURNS, TURNS);
+        let ran = subject.send("run:", TURNS);
+        assert_eq!(ran.answer, TURNS);
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        let (before, after) = (ran.before, ran.after);
+        assert_eq!(after.cuts - before.cuts, TURNS.unsigned_abs());
+        assert_eq!(after.exits, before.exits);
+        assert_eq!(after.frames_peeled, before.frames_peeled);
+        assert_eq!(after.optimized_frames_materialized, before.optimized_frames_materialized);
+    }
+}
+
+/// `run:` recurses fifteen deep through `through:how:over:`, which copies of its
+/// sender inline, and `between:how:over:`, every activation of
+/// `down:how:over:` keeping two blocks in the module past its return: one that
+/// counts a variable of it up, and so keeps its registers, and one with a `^` of
+/// its. At the top it leaves, or does not, in the way the argument says, as in
+/// `EVERY_WAY_PAST` of `leaving_tests`. An `ensure:` block on the way counts the
+/// variable of the activation above up, which the unwind passed just before, and
+/// then has a collection run. Afterwards `run:` counts all of them up, and tries
+/// each `^`, whose home has returned. The answer sums all of it in order.
+const KEPT_BY_BLOCKS: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | counters = Array new: 20. leavers = Array new: 20. log ::= 0. tries ::= 0. |
+    ) (
+      class Resumable = Exception new () ()
+
+      note: value = (
+        log:: (log * 31 + value) \\\\ 1000003.
+        ^value
+      )
+
+      collect = (
+        | last |
+        last:: (Array new: 400000) size.
+        1 to: 20 do: [:index | last:: {index. index. index}].
+        ^last
+      )
+
+      top: how over: leave = (
+        how = 1 ifTrue: [^Resumable new signal + Resumable new signal].
+        how = 2 ifTrue: [Error new signal].
+        how = 3 ifTrue: [
+          tries:: tries + 1.
+          tries = 1 ifTrue: [Error new signal].
+          ^tries
+        ].
+        how = 4 ifTrue: [leave value: 41].
+        how = 5 ifTrue: [Error new signal].
+        ^5
+      )
+
+      between: depth how: how over: leave = (
+        depth \\\\ 5 = 2 ifTrue: [
+          ^[self down: depth - 1 how: how over: leave] on: Resumable do: [:signalled |
+            self note: depth.
+            signalled resume: depth
+          ]
+        ].
+        depth \\\\ 5 = 4 ifTrue: [
+          ^[self down: depth - 1 how: how over: leave] ensure: [
+            self note: (counters at: depth) value.
+            self collect.
+            self note: (counters at: depth) value
+          ]
+        ].
+        ^(self down: depth - 1 how: how over: leave) + 1
+      )
+
+      through: depth how: how over: leave = (
+        ^(self between: depth how: how over: leave) + 1
+      )
+
+      down: depth how: how over: leave = (
+        | count ::= depth. held = {depth}. answer |
+        counters at: depth + 1 put: [count:: count + (held at: 1) + 1. count].
+        leavers at: depth + 1 put: [:value | ^value].
+        answer:: depth = 0
+          ifTrue: [self top: how over: leave]
+          ifFalse: [self through: depth how: how over: leave].
+        count:: count + 1.
+        self note: count + (held at: 1).
+        ^answer
+      )
+
+      leaving: how = (
+        ^self down: 15 how: how over: [:value | ^value]
+      )
+
+      inner: how = (
+        ^[self leaving: how] on: Error do: [:error |
+          how = 5 ifTrue: [error pass].
+          how = 3 ifTrue: [error retry].
+          self note: 99.
+          error return: 17
+        ]
+      )
+
+      public run: how = (
+        | answer |
+        log:: how.
+        tries:: 0.
+        answer:: [self inner: how] on: Error do: [:error | self note: 55. 19].
+        1 to: 16 do: [:index |
+          self note: (counters at: index) value.
+          self note: ([(leavers at: index) value: 3. 1] on: Error do: [:error | error return: 2])
+        ].
+        ^log * 1000 + answer
+      )
+    ) : ()
+"};
+
+fn holds_nothing(subject: &mut Subject) -> bool {
+    (subject.interpreter).enter(|mutator| super::held::holds_nothing(mutator))
+}
+
+/// What is asked once of each frame object made while the run stood.
+type Shown = Vec<(String, Root)>;
+
+thread_local! {
+    /// The frame objects `show_every_method` had made, by what they run.
+    static SHOWN: RefCell<Shown> = const { RefCell::new(Vec::new()) };
+    /// Whether it has every other keep its registers past its return.
+    static RETAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many of those were of a scope its frame's code inlined.
+    static INLINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Has the frame object made of each activation on the stack of `down:how:over:`
+/// and of what it calls and is called by, inlined or not, as whoever asks for
+/// senders has.
+fn show_every_method(mutator: &mut Mutator<'_>) {
+    let shown = [
+        "down:how:over:",
+        "through:how:over:",
+        "between:how:over:",
+        "top:over:",
+        "leaving:",
+        "on:do:",
+    ];
+    super::held::read_all(mutator);
+    let mut next = ScopeCursor::innermost(&mutator.heap);
+    let mut number = 0;
+    while let Some(scope) = next {
+        if let ActivationKind::Method(selector) = scope.kind(&mutator.heap)
+            && shown.contains(&selector.to_string().as_str())
+        {
+            let frame = super::held::reified(mutator, scope);
+            number += 1;
+            let inlined = scope.name().is_some_and(|name| !name.is_own());
+            INLINED.set(INLINED.get() + usize::from(inlined));
+            if RETAINS.get() && number % 2 == 0 {
+                super::held::retain_registers(mutator, frame);
+            }
+            let object = mutator.new_activation_object(frame);
+            let kept = mutator.stash(crate::Value::object(object));
+            SHOWN.with_borrow_mut(|all| all.push((selector.to_string(), kept)));
+        }
+        next = scope.below(&mutator.heap);
+    }
+}
+
+/// Runs `run:` of `subject` in the way `how`, every method shown at each search,
+/// and answers what it answered and what the objects say once all have
+/// returned: what each ran, where it stood last, whether it keeps its
+/// registers, and its integers among those.
+fn shown_by(subject: &mut Subject, how: i64, retains: bool) -> (i64, Vec<String>) {
+    SHOWN.take();
+    RETAINS.set(retains);
+    (subject.interpreter).enter(|mutator| mutator.jit.before_search = Some(show_every_method));
+    let answer = subject.send("run:", how).answer;
+    subject.interpreter.enter(|mutator| {
+        mutator.jit.before_search = None;
+        let says = |(selector, object): (String, Root)| {
+            let object = mutator.fetch(&object).as_object().expect("an activation");
+            let heap = &mutator.heap;
+            let frame = heap.object_frame(object).expect("a frame object");
+            assert!(!heap.frame_is_running(frame), "{selector} is over");
+            assert!(heap.frame_is_uncontinuable(frame), "{selector} is over");
+            let keeps = heap.frame_registers_kept(frame);
+            let code = heap.frame_code(frame).expect("its code");
+            let integers: Vec<Option<i64>> = (0..code.argument_count)
+                .filter(|_| keeps)
+                .map(|register| heap.frame_held(frame, register)?.as_small_integer())
+                .collect();
+            let stood_at = heap.frame_stored_program_counter(frame);
+            format!("{selector} at {stood_at} keeps {keeps} {integers:?}")
+        };
+        (answer, SHOWN.take().into_iter().map(says).collect())
+    })
+}
+
+crate::for_each_lowering! {
+    /// The activations an unwind passed are over as the interpreter's pop leaves
+    /// them, whatever had an object made of them: a block the program keeps,
+    /// whose variables it goes on with, an `ensure:` block on the same unwind and
+    /// one past a collection among them, and whose `^` has no home any more; and
+    /// under each mode that moves, frees or suspends what they name.
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.machine.standing-frames
+    // spec: runtime.unwind
+    fn a_passed_frame_with_an_object_is_over_as_the_interpreters_is(lowering) {
+        let mut interpreted = Subject::new(KEPT_BY_BLOCKS, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected: Vec<i64> = (0..6).map(|how| interpreted.send("run:", how).answer).collect();
+        let modes = [
+            None,
+            Some(StressMode::CollectNursery),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::MoveObjects),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::InterpretCallees),
+            Some(StressMode::SuspendFrames),
+            Some(StressMode::ForceDeopts),
+        ];
+        // The reference lowering's sends all leave machine code, slowly.
+        let modes = match lowering {
+            Lowering::Optimized => &modes[..],
+            Lowering::Reference => &modes[..2],
+        };
+        for (mode, optimizes, attaches) in modes
+            .iter()
+            .copied()
+            .flat_map(|mode| [(mode, false, false), (mode, true, false), (mode, true, true)])
+        {
+            let mut subject = Subject::new(KEPT_BY_BLOCKS, lowering, optimizes);
+            let _debugger = attaches.then(|| attach_unattended(&mut subject.interpreter));
+            subject.warm("run:", 1, expected[1]);
+            if let Some(mode) = mode {
+                subject.interpreter.set_stress(mode, true);
+            }
+            let before = subject.interpreter.jit_statistics();
+            for how in [0, 1, 2, 3, 4, 5, 4, 3, 2] {
+                let answer = subject.send("run:", how).answer;
+                let expected = expected[usize::try_from(how).unwrap()];
+                assert_eq!(answer, expected, "{mode:?}, {optimizes}, {attaches}, {how}");
+            }
+            assert!(holds_nothing(&mut subject));
+            let after = subject.interpreter.jit_statistics();
+            if !a_stress_mode_is_on() && lowering == Lowering::Optimized && mode.is_none() {
+                let passed = after.frames_passed - before.frames_passed;
+                assert!(passed > 60, "{optimizes}, {attaches}: {passed} {after:?}");
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// What a reader had an object made of while it stood, each scope its code
+    /// inlined among them, says after the unwind what the interpreter's says:
+    /// that it is over, where it stood last, and what it holds where it was to
+    /// keep its registers.
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.machine.leaving-frames
+    fn a_passed_scope_that_was_shown_ends_as_the_interpreters_does(lowering) {
+        for retains in [false, true] {
+            for optimizes in [false, true] {
+                let mut interpreted = Subject::new(KEPT_BY_BLOCKS, lowering, false);
+                // Only under one are registers kept that no block names.
+                let _debuggers = retains.then(|| attach_unattended(&mut interpreted.interpreter));
+                interpreted.interpreter.set_stress(StressMode::SuspendFrames, false);
+                interpreted.interpreter.set_jit_enabled(false);
+                let mut subject = Subject::new(KEPT_BY_BLOCKS, lowering, optimizes);
+                let _debugger = retains.then(|| attach_unattended(&mut subject.interpreter));
+                subject.interpreter.set_stress(StressMode::SuspendFrames, false);
+                let warm = interpreted.send("run:", 1).answer;
+                subject.warm("run:", 1, warm);
+                INLINED.set(0);
+                for how in [2, 3, 5, 1] {
+                    let expected = shown_by(&mut interpreted, how, retains);
+                    assert!(expected.1.len() > 30, "{expected:?}");
+                    let said = shown_by(&mut subject, how, retains);
+                    assert_eq!(said, expected, "{retains}, {optimizes}, {how}");
+                }
+                if optimizes && lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+                    assert!(INLINED.get() > 20, "{retains}: {}", INLINED.get());
+                }
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// A step that an unwind takes past activations with an object and without
+    /// goes on where it does above the interpreter's: the debugger hears of each
+    /// popped, none passed in silence, and one only attached changes nothing.
+    // spec: vm.machine.standing-frames
+    // spec: runtime.unwind
+    fn a_step_follows_an_unwind_past_frames_with_objects(lowering) {
+        use AtStop::GoesOn;
+        let step_over = || Command::StepOver;
+        let step_out = || Command::StepOut;
+        let scripts: [&[AtStop]; 3] = [
+            &[],
+            &[GoesOn(step_over), GoesOn(step_over), GoesOn(step_over)],
+            &[GoesOn(step_out), GoesOn(step_out), GoesOn(step_over)],
+        ];
+        for leaves_by in ["Error new signal", "leave value: 41"] {
+            let raises = "how = 5 ifTrue: [Error new signal]";
+            let source = KEPT_BY_BLOCKS.replace(raises, &format!("how = 5 ifTrue: [{leaves_by}]"));
+            let stops_at = (source.as_str(), "how = 5 ifTrue: [");
+            for optimizes in [false, true] {
+                for script in scripts {
+                    let mut interpreted = Subject::new(&source, lowering, false);
+                    interpreted.interpreter.set_jit_enabled(false);
+                    let warm = interpreted.send("run:", 1).answer;
+                    let (expected, answered) = stopped_at(interpreted, stops_at, script);
+                    let mut subject = Subject::new(&source, lowering, optimizes);
+                    subject.warm("run:", 1, warm);
+                    let (heard, ran) = stopped_at(subject, stops_at, script);
+                    assert_eq!(heard, expected, "{leaves_by}, {script:?}, {optimizes}");
+                    assert_eq!(ran.answer, answered.answer, "{leaves_by}, {script:?}, {optimizes}");
+                }
+            }
+        }
+    }
+}
