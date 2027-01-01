@@ -988,6 +988,9 @@ struct Holding<'planner> {
     mixtures: &'planner mut Vec<Vec<Held>>,
     mixed: HashMap<(MixedAt, u16), usize>,
     listed: HashSet<(usize, Held)>,
+    /// How often what one register holds was passed on, and met another way's.
+    #[cfg(test)]
+    carried: u64,
 }
 
 impl Holding<'_> {
@@ -1006,44 +1009,36 @@ impl Holding<'_> {
         Held::Mixture(mixture)
     }
 
-    /// `into` with what `from` holds on another way to `place`; whether it holds
-    /// anything else for it. A register absent on one way holds something else
-    /// there, so that one that holds a block on one way and nothing of the
-    /// compile's on the other holds none for certain.
-    fn merge(&mut self, place: MixedAt, into: &mut Holdings, from: &Holdings) -> bool {
-        if into == from {
-            return false;
+    /// What `register` holds at `place`, where it holds `here` on one way and
+    /// `there` on another. `None` on one way is something else there, so that a
+    /// register that holds a block on one way and nothing of the compile's on
+    /// the other holds none for certain.
+    fn merged(
+        &mut self,
+        place: MixedAt,
+        register: u16,
+        here: Option<Held>,
+        there: Option<Held>,
+    ) -> Option<Held> {
+        match (here, there) {
+            _ if here == there => here,
+            // A mixture may hold something else already.
+            (Some(held @ Held::Mixture(_)), None) | (None, Some(held @ Held::Mixture(_))) => {
+                Some(held)
+            }
+            _ => Some(self.mixture(place, register, [here, there])),
         }
-        let mut merged = Vec::with_capacity(into.len().max(from.len()));
-        let mut changed = false;
-        let (mut left, mut right) = (into.iter().peekable(), from.iter().peekable());
-        loop {
-            let register = match (left.peek(), right.peek()) {
-                (Some((left, _)), Some((right, _))) => *left.min(right),
-                (Some((register, _)), None) | (None, Some((register, _))) => *register,
-                (None, None) => break,
-            };
-            let here = left.next_if(|(each, _)| *each == register);
-            let there = right.next_if(|(each, _)| *each == register);
-            let (here, there) = (here.map(|(_, held)| *held), there.map(|(_, held)| *held));
-            let held = match (here, there) {
-                (Some(here), Some(there)) if here == there => here,
-                // A mixture may hold something else already.
-                (Some(held @ Held::Mixture(_)), None) | (None, Some(held @ Held::Mixture(_))) => {
-                    held
-                }
-                _ => self.mixture(place, register, [here, there]),
-            };
-            changed |= here != Some(held);
-            merged.push((register, held));
-        }
-        *into = merged;
-        changed
     }
 
     /// The holdings before each instruction, from `entry`, what the registers
     /// hold on entry; `None` where they would come to more than `left`.
-    fn before_each(mut self, entry: Holdings, left: u64) -> Option<Vec<Holdings>> {
+    ///
+    /// An instruction is given all its registers hold once, and after that the
+    /// registers alone that came to hold something else. Each only climbs, from
+    /// what came first over a mixture made elsewhere to the one of its place, so
+    /// that the work is bounded by what is kept, however many loops lead the
+    /// registers' values round through one another.
+    fn before_each(&mut self, entry: Holdings, left: u64) -> Option<Vec<Holdings>> {
         let instructions = &self.snapshot.instructions;
         if instructions.is_empty() {
             return Some(Vec::new());
@@ -1058,142 +1053,294 @@ impl Holding<'_> {
             }
         }
         let mut kept = entry.len() as u64;
-        let mut states: Vec<Option<Holdings>> = vec![None; instructions.len()];
-        states[0] = Some(entry);
+        if kept > left {
+            return None;
+        }
+        let mut states: Vec<Option<Before>> = Vec::new();
+        states.resize_with(instructions.len(), || None);
+        states[0] = Some(Before::holding(entry));
         // The least program counter first, so that a merge past a branch has
         // met both its ways before what follows it is looked at: taken in the
         // order found, one way would run to the body's end and the other send
-        // all of it round again, at every branch.
+        // all that differs round again, at every branch.
         let mut work = BinaryHeap::from([Reverse(0_usize)]);
         while let Some(Reverse(program_counter)) = work.pop() {
-            if work.peek() == Some(&Reverse(program_counter)) {
-                continue;
-            }
-            let Some(before) = states[program_counter].clone() else {
+            let Some(before) = &mut states[program_counter] else {
                 continue;
             };
-            let (mut after, mut jumped) = self.transfer(program_counter, before);
+            let is_first = !std::mem::replace(&mut before.passed_on, true);
+            let changed = std::mem::take(&mut before.changed);
+            let mut registers = if is_first {
+                before.registers()
+            } else {
+                changed
+            };
+            registers.sort_unstable();
+            registers.dedup();
+            if registers.is_empty() && !is_first {
+                continue;
+            }
+            let after = self.transfer(program_counter, &states, registers, is_first);
             let target = instructions[program_counter]
                 .jump_target()
                 .map(|target| target as usize);
-            // A jump to the next instruction gets there both ways.
-            if target == Some(program_counter + 1)
-                && let Some(jumped) = jumped.take()
-            {
-                self.merge(MixedAt::Next(program_counter), &mut after, &jumped);
-            }
             for successor in successors(instructions, program_counter) {
-                let after = match &jumped {
-                    Some(jumped) if target == Some(successor) => jumped,
-                    _ => &after,
+                let is_jump = target == Some(successor) && successor != program_counter + 1;
+                let there = after.iter().map(|(register, after, jumped)| {
+                    (*register, if is_jump { *jumped } else { *after })
+                });
+                let Some(state) = &mut states[successor] else {
+                    let held: Holdings = there
+                        .filter_map(|(register, held)| Some((register, held?)))
+                        .collect();
+                    kept += held.len() as u64;
+                    if kept > left {
+                        return None;
+                    }
+                    states[successor] = Some(Before::holding(held));
+                    work.push(Reverse(successor));
+                    continue;
                 };
-                let known = states[successor].as_ref().map_or(0, Vec::len) as u64;
-                // Asked before anything is kept: a merge holds no more than
-                // both its ways.
-                if kept - known + after.len() as u64 > left {
-                    return None;
+                let mut there: OneWay = there.collect();
+                if is_first {
+                    // What the state holds and this way does not.
+                    let known = there.len();
+                    for register in state.registers() {
+                        let arrives =
+                            there[..known].binary_search_by_key(&register, |(each, _)| *each);
+                        if arrives.is_err() {
+                            there.push((register, None));
+                        }
+                    }
                 }
-                let changed = match &mut states[successor] {
-                    Some(state) if ways[successor] > 1 => {
-                        self.merge(MixedAt::Top(successor), state, after)
+                #[cfg(test)]
+                {
+                    self.carried += there.len() as u64;
+                }
+                let is_waiting = !state.changed.is_empty() || !state.passed_on;
+                for (register, there) in there {
+                    let here = state.held_in(register);
+                    let held = if ways[successor] > 1 {
+                        self.merged(MixedAt::Top(successor), register, here, there)
+                    } else {
+                        there
+                    };
+                    if held == here {
+                        continue;
                     }
-                    Some(state) if state == after => false,
-                    state => {
-                        *state = Some(after.clone());
-                        true
-                    }
-                };
-                kept = kept - known + states[successor].as_ref().map_or(0, Vec::len) as u64;
+                    let held = held.expect("internal: a register holds no less than it did");
+                    kept += u64::from(here.is_none());
+                    state.hold(register, held);
+                }
                 if kept > left {
                     return None;
                 }
-                if changed {
+                if !is_waiting && !state.changed.is_empty() {
                     work.push(Reverse(successor));
                 }
             }
         }
-        Some(states.into_iter().map(Option::unwrap_or_default).collect())
+        Some(
+            (states.into_iter())
+                .map(|before| before.map_or_else(Holdings::new, Before::into_holdings))
+                .collect(),
+        )
     }
 
-    /// What the registers hold after the instruction at `program_counter`, and
-    /// what they hold where it jumps, if that is something else: a fast path
-    /// that leaves for its fallback, and a mirror send for its failure block,
-    /// has not written its destination, whose block an exit there finds.
+    /// What each register that the instruction at `program_counter` leaves with
+    /// what one of `registers`, ascending, holds before it holds after it, and
+    /// where it jumps, ascending. Those and the block it makes are all there is
+    /// for an instruction that `is_first` looked at.
     fn transfer(
         &mut self,
         program_counter: usize,
-        mut state: Holdings,
-    ) -> (Holdings, Option<Holdings>) {
+        states: &[Option<Before>],
+        registers: Vec<u16>,
+        is_first: bool,
+    ) -> Vec<(u16, Option<Held>, Option<Held>)> {
         let snapshot = self.snapshot;
         let instruction = &snapshot.instructions[program_counter];
+        let before = (states[program_counter].as_ref())
+            .expect("internal: an instruction is looked at once a way reaches it");
+        let mut affected = registers;
+        let known = affected.len();
+        let has_changed =
+            |affected: &[u16], source: u16| affected[..known].binary_search(&source).is_ok();
         match instruction {
-            SnapshotInstruction::MakeClosure { destination, .. } => {
-                let key = (self.scope, program_counter_u32(program_counter));
-                hold(&mut state, *destination, Some(Held::Block(key)));
+            SnapshotInstruction::MakeClosure { destination, .. } if is_first => {
+                affected.push(*destination);
             }
             SnapshotInstruction::Move {
-                destination,
+                destination: slot,
                 source,
-            } => {
-                let held = held_in(&state, *source);
-                hold(&mut state, *destination, held);
             }
-            SnapshotInstruction::StoreLocal { source, slot } => {
-                let held = held_in(&state, *source);
-                hold(&mut state, *slot, held);
+            | SnapshotInstruction::StoreLocal { source, slot }
+                if has_changed(&affected, *source) =>
+            {
+                affected.push(*slot);
             }
-            // No register holds a block, so no slot takes one.
-            _ if state.is_empty() => {}
             _ => {
                 if let Some((base, sources)) = instruction.argument_slots() {
-                    // A slot keeps what it held or takes its source's value: a
-                    // push copies the source into it, and a callee answered
-                    // without one leaves it. No callee writes it after that,
-                    // so that an assignment through a setter reads its value
-                    // back from the slot (`leftovers`, "A send writes none of
-                    // its slots for certain"). The sources may be read one by
-                    // one as the slots before them change: none is another
-                    // slot of the same send (`place_arguments`), which the
-                    // decoder holds a body to as well
-                    // (`r[bytecode.register.argument-window]`).
-                    //
-                    // A slot nothing reads past the send holds nothing: kept,
-                    // a slot many sends use would gather every block any of
-                    // them was passed, at each instruction after them.
                     for (slot, source) in (base..).zip(sources) {
-                        let held = held_in(&state, slot);
-                        let passed = held_in(&state, *source);
-                        if held.is_none() && passed.is_none() {
-                            continue;
+                        if has_changed(&affected, *source) {
+                            affected.push(slot);
                         }
-                        let known = if dead_at(snapshot, program_counter + 1, slot) {
-                            None
-                        } else if held == passed {
-                            held
-                        } else {
-                            let place = MixedAt::Slot(program_counter);
-                            Some(self.mixture(place, slot, [held, passed]))
-                        };
-                        hold(&mut state, slot, known);
-                    }
-                }
-                // What the callee's frame covers is not the sender's any more.
-                if let Some(covered) = callee_covers_from(&snapshot.facts, instruction) {
-                    state.truncate(state.partition_point(|(register, _)| *register < covered));
-                }
-                if let Some(written) = instruction.register_written()
-                    && let Some(held) = held_in(&state, written)
-                {
-                    hold(&mut state, written, None);
-                    if instruction.jump_target().is_some() {
-                        let mut jumped = state.clone();
-                        hold(&mut jumped, written, Some(held));
-                        return (state, Some(jumped));
                     }
                 }
             }
         }
-        (state, None)
+        affected.sort_unstable();
+        affected.dedup();
+        #[cfg(test)]
+        {
+            self.carried += affected.len() as u64;
+        }
+        // What the callee's frame covers is not the sender's any more.
+        let covered = callee_covers_from(&snapshot.facts, instruction);
+        // A jump to the next instruction gets there both ways.
+        let is_next = instruction
+            .jump_target()
+            .is_some_and(|target| target as usize == program_counter + 1);
+        let mut left = Vec::with_capacity(affected.len());
+        for register in affected {
+            let (mut after, jumped) = self.left_in(program_counter, before, covered, register);
+            if is_next {
+                after = self.merged(MixedAt::Next(program_counter), register, after, jumped);
+            }
+            left.push((register, after, jumped));
+        }
+        left
+    }
+
+    /// What `register` holds after the instruction at `program_counter`, whose
+    /// callee covers the registers from `covered` on, and what where it jumps: a
+    /// fast path that leaves for its fallback, and a mirror send for its failure
+    /// block, has not written its destination, whose block an exit there finds.
+    fn left_in(
+        &mut self,
+        program_counter: usize,
+        before: &Before,
+        covered: Option<u16>,
+        register: u16,
+    ) -> (Option<Held>, Option<Held>) {
+        let snapshot = self.snapshot;
+        let instruction = &snapshot.instructions[program_counter];
+        let held = before.held_in(register);
+        match instruction {
+            SnapshotInstruction::MakeClosure { destination, .. } => {
+                let key = (self.scope, program_counter_u32(program_counter));
+                let held = if *destination == register {
+                    Some(Held::Block(key))
+                } else {
+                    held
+                };
+                (held, held)
+            }
+            SnapshotInstruction::Move {
+                destination: slot,
+                source,
+            }
+            | SnapshotInstruction::StoreLocal { source, slot } => {
+                let held = if *slot == register {
+                    before.held_in(*source)
+                } else {
+                    held
+                };
+                (held, held)
+            }
+            _ if covered.is_some_and(|covered| register >= covered) => (None, None),
+            _ => {
+                // A slot keeps what it held or takes its source's value: a
+                // push copies the source into it, and a callee answered
+                // without one leaves it. No callee writes it after that,
+                // so that an assignment through a setter reads its value
+                // back from the slot (`leftovers`, "A send writes none of
+                // its slots for certain"). No source is another slot of the
+                // same send (`place_arguments`), which the decoder holds a
+                // body to as well (`r[bytecode.register.argument-window]`).
+                //
+                // A slot nothing reads past the send holds nothing: kept,
+                // a slot many sends use would gather every block any of
+                // them was passed, at each instruction after them.
+                let source = instruction.argument_slots().and_then(|(base, sources)| {
+                    sources.get(usize::from(register.checked_sub(base)?))
+                });
+                let held = match source.map(|source| before.held_in(*source)) {
+                    None => held,
+                    Some(_) if dead_at(snapshot, program_counter + 1, register) => None,
+                    Some(passed) if passed == held => held,
+                    Some(passed) => {
+                        let place = MixedAt::Slot(program_counter);
+                        Some(self.mixture(place, register, [held, passed]))
+                    }
+                };
+                if instruction.register_written() == Some(register) {
+                    (None, held)
+                } else {
+                    (held, held)
+                }
+            }
+        }
+    }
+}
+
+/// What each of some registers holds on one way, `None` for no block.
+type OneWay = Vec<(u16, Option<Held>)>;
+
+/// What the registers hold before an instruction, while `Holding` finds it.
+struct Before {
+    /// What came first.
+    held: Holdings,
+    /// What registers absent from `held` came to hold later, apart from it, so
+    /// that none moves the rest along.
+    late: BTreeMap<u16, Held>,
+    /// The registers that came to hold something else since the instruction
+    /// passed on what they held.
+    changed: Vec<u16>,
+    /// Whether it passed on all they hold.
+    passed_on: bool,
+}
+
+impl Before {
+    fn holding(held: Holdings) -> Before {
+        Before {
+            held,
+            late: BTreeMap::new(),
+            changed: Vec::new(),
+            passed_on: false,
+        }
+    }
+
+    fn held_in(&self, register: u16) -> Option<Held> {
+        held_in(&self.held, register).or_else(|| self.late.get(&register).copied())
+    }
+
+    fn hold(&mut self, register: u16, held: Held) {
+        let place = (self.held).binary_search_by_key(&register, |(holder, _)| *holder);
+        match place {
+            Ok(index) => self.held[index].1 = held,
+            Err(_) => {
+                self.late.insert(register, held);
+            }
+        }
+        self.changed.push(register);
+    }
+
+    /// The registers that hold a block, in no order.
+    fn registers(&self) -> Vec<u16> {
+        (self.held.iter().map(|(register, _)| register))
+            .chain(self.late.keys())
+            .copied()
+            .collect()
+    }
+
+    fn into_holdings(self) -> Holdings {
+        let mut held = self.held;
+        if !self.late.is_empty() {
+            held.extend(self.late);
+            held.sort_unstable_by_key(|(register, _)| *register);
+        }
+        held
     }
 }
 
@@ -1536,6 +1683,9 @@ struct Planner<'tree> {
     /// scope's frame and whether one returns from it.
     #[cfg(test)]
     walked: u64,
+    /// `Holding::carried` of every scope.
+    #[cfg(test)]
+    carried: u64,
 }
 
 impl<'tree> Planner<'tree> {
@@ -1559,6 +1709,8 @@ impl<'tree> Planner<'tree> {
             looked_at: 0,
             #[cfg(test)]
             walked: 0,
+            #[cfg(test)]
+            carried: 0,
         };
         planner.add_scope(
             ScopePlan {
@@ -1605,16 +1757,22 @@ impl<'tree> Planner<'tree> {
         scope: ScopeId,
         entry: Holdings,
     ) -> Vec<Holdings> {
-        let holding = Holding {
+        let mut holding = Holding {
             snapshot,
             scope,
             mixtures: &mut self.mixtures,
             mixed: HashMap::new(),
             listed: HashSet::new(),
+            #[cfg(test)]
+            carried: 0,
         };
         let found = self
             .holdings_left
             .and_then(|left| holding.before_each(entry, left));
+        #[cfg(test)]
+        {
+            self.carried += holding.carried;
+        }
         let kept: u64 = found.iter().flatten().map(|held| held.len() as u64).sum();
         self.holdings_left = self
             .holdings_left
@@ -4182,6 +4340,38 @@ mod tests {
                 refused,
                 "{holdings} of {kept}"
             );
+        }
+    }
+
+    /// A loop that hands what each variable holds on to the next takes as many
+    /// turns as there are variables until nothing changes, one variable a turn.
+    /// Only what changed is passed on, so that the work stays within a small
+    /// multiple of what is kept.
+    #[test]
+    fn a_loop_that_hands_its_blocks_round_passes_on_what_changed_alone() {
+        for (first, count) in [("[1]", 60), ("[1]", 120), ("nil", 60), ("nil", 120)] {
+            let mut body = format!("    | index ::= 0. block0 ::= {first}. ");
+            for number in 1..count {
+                let first = if first == "nil" { "nil" } else { "block0" };
+                body.push_str(&format!("block{number} ::= {first}. "));
+            }
+            body.push_str("|\n    [index < 3] whileTrue: [");
+            for number in (1..count).rev() {
+                body.push_str(&format!("block{number}:: block{}. ", number - 1));
+            }
+            let next = if first == "nil" { "[2]" } else { "index" };
+            body.push_str(&format!("block0:: {next}. index:: index + 1].\n"));
+            decided(&looking(&body), |planner, _| {
+                let root = &planner.scopes[ScopeId::ROOT.index()];
+                let kept: usize = root.holdings.iter().map(Vec::len).sum();
+                assert!(kept > count * count, "{kept}");
+                let bound = 6 * (kept + root.snapshot.instructions.len()) as u64;
+                assert!(
+                    planner.carried <= bound,
+                    "{first} {count}: {} of {bound}",
+                    planner.carried
+                );
+            });
         }
     }
 

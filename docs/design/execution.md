@@ -13961,7 +13961,10 @@ registers that hold a block made in the compile (`plan::Holding`), up to as many
 over the whole compile as the limit (`plan::HOLDINGS_LIMIT`), 16 bytes each and
 eight more in the plan: a body with more is refused alike, before they are kept.
 A register that holds one of several blocks holds a mixture, which lists them
-where the ways to it meet and nowhere after.
+where the ways to it meet and nowhere after. An instruction is given all its
+registers hold once, and after that those registers alone that came to hold
+something else, so that the work is a small multiple of what is kept, whatever
+loops hand the blocks round.
 
 **An internal failure refuses the copy in a release build** (decided with the
 user on 2026-12-08). A check the optimizing pipeline makes of itself -- the
