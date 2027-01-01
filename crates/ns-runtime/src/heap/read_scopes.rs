@@ -33,8 +33,16 @@ use std::rc::Rc;
 /// is read.
 #[derive(Default)]
 pub(crate) struct ReadFrames {
-    /// `None` of one that has none read.
+    /// `None` of one that has none read. A row is made for the first frame read
+    /// of a stretch, with those of the stretches below it, and stays until
+    /// everything is forgotten (`forget_all`): whoever reads and forgets the
+    /// innermost of many pays nothing for the others.
     stretches: Vec<Option<Box<ReadStretch>>>,
+    /// The roomiest of the lists emptied since everything was forgotten last, for
+    /// the next stretch: a signal reads the frames it goes through twice, and a
+    /// list made anew copies itself each time it has to grow. Never roomier than
+    /// the frames of one stretch stood, whose number the activation stack bounds.
+    emptied: Option<Box<ReadStretch>>,
     /// Those that have some, by the interpreter's frame above.
     by_above: BTreeMap<FromOutermost, u32>,
     last: Cell<ReadAt>,
@@ -44,6 +52,12 @@ pub(crate) struct ReadFrames {
     /// How many questions were answered by a search.
     #[cfg(test)]
     pub(crate) searches: Cell<u64>,
+    /// How many rows of `stretches` were made or taken away.
+    #[cfg(test)]
+    pub(crate) rows: Cell<u64>,
+    /// How many lists were made, none emptied being at hand.
+    #[cfg(test)]
+    pub(crate) lists: Cell<u64>,
 }
 
 /// A frame that is read: its stretch, and its number among that one's frames.
@@ -138,6 +152,14 @@ impl ReadStretch {
         runs.flat_map(|run| &self.frames[self.run(run)])
     }
 
+    /// Makes it the list of no frame, its room kept.
+    fn empty(&mut self) {
+        self.topmost = None;
+        self.frames.clear();
+        self.runs.clear();
+        self.by_topmost.clear();
+    }
+
     fn run(&self, run: u32) -> Range<usize> {
         let end = self.runs.get(run as usize + 1);
         let end = end.map_or(self.frames.len(), |end| *end as usize);
@@ -183,6 +205,9 @@ impl ReadStretch {
         number
     }
 }
+
+/// For how many stretches a collection leaves room however few are held.
+const FEW_STRETCHES: usize = 64;
 
 /// Where the frames of a held stretch lie: below the interpreter's frame `above`,
 /// and none of them before `first`.
@@ -330,6 +355,9 @@ impl ReadFrames {
         callee: Option<u32>,
     ) -> u32 {
         if self.stretches.len() <= index {
+            #[cfg(test)]
+            self.rows
+                .update(|rows| rows + (index + 1 - self.stretches.len()) as u64);
             self.stretches.resize_with(index + 1, || None);
         }
         let stretch = self.stretches[index].get_or_insert_with(|| {
@@ -337,6 +365,12 @@ impl ReadFrames {
             self.by_above.insert(place.above.into(), number);
             self.between
                 .set(<(FromOutermost, FromOutermost)>::default());
+            if let Some(mut emptied) = self.emptied.take() {
+                (emptied.above, emptied.first) = (place.above, place.first);
+                return emptied;
+            }
+            #[cfg(test)]
+            self.lists.update(|lists| lists + 1);
             Box::new(ReadStretch {
                 above: place.above,
                 first: place.first,
@@ -349,17 +383,49 @@ impl ReadFrames {
         stretch.add(read, callee)
     }
 
-    /// Forgets what was read of the stretch numbered `index`.
+    /// Forgets what was read of the stretch numbered `index`, and keeps its list
+    /// for the next.
     pub(crate) fn forget(&mut self, index: usize) {
-        let Some(forgotten) = self.stretches.get_mut(index).and_then(Option::take) else {
+        let Some(mut forgotten) = self.stretches.get_mut(index).and_then(Option::take) else {
             return;
         };
         self.by_above.remove(&forgotten.above.into());
         self.between
             .set(<(FromOutermost, FromOutermost)>::default());
-        while let Some(None) = self.stretches.last() {
-            self.stretches.pop();
+        let room = (self.emptied.as_ref()).map_or(0, |emptied| emptied.frames.capacity());
+        if forgotten.frames.capacity() > room {
+            forgotten.empty();
+            self.emptied = Some(forgotten);
         }
+    }
+
+    /// Forgets what was read of every stretch, `held` of which there are, and
+    /// gives back what was kept for more than those: as a collection does, which
+    /// goes through them all itself, so that a peak lasts no longer than to the
+    /// next.
+    pub(crate) fn forget_all(&mut self, held: usize) {
+        for index in std::mem::take(&mut self.by_above).into_values() {
+            self.stretches[index as usize] = None;
+        }
+        self.between
+            .set(<(FromOutermost, FromOutermost)>::default());
+        self.emptied = None;
+        #[cfg(test)]
+        self.rows
+            .update(|rows| rows + self.stretches.len().saturating_sub(held) as u64);
+        self.stretches.truncate(held);
+        let room = held.max(FEW_STRETCHES);
+        if self.stretches.capacity() > 4 * room {
+            self.stretches.shrink_to(2 * room);
+        }
+    }
+
+    /// How many rows and how many frames there is room for beyond those read.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> (usize, usize) {
+        let emptied = self.emptied.as_ref();
+        let frames = emptied.map_or(0, |emptied| emptied.frames.capacity());
+        (self.stretches.capacity(), frames)
     }
 }
 
@@ -386,10 +452,9 @@ impl<'gc> Heap<'gc> {
         stretch.frames[topmost as usize].returned_by = None;
     }
 
-    /// Says that the frame of `callee`, whose own body takes `arguments`
-    /// arguments, returns to the one numbered `caller` of the same stretch: in
-    /// the caller word as well of one of baseline code, which is read as the
-    /// interpreter's.
+    /// Says that the frame of `callee` returns, by the word at `returns_by`, to
+    /// the one numbered `caller` of the same stretch: in the caller word as well
+    /// of one of baseline code, which is read as the interpreter's.
     pub(crate) fn link_read(&mut self, callee: ReadAt, returns_by: StackPosition, caller: u32) {
         let frames = &mut self.stack.read_frames;
         let caller_at = ReadAt {
@@ -553,19 +618,16 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// The current classes of the scopes of `read`, by their numbers, found from
-    /// what the frame holds and is kept of it.
-    fn classes_of(&self, read: &ReadFrame) -> Vec<(u16, ClassReference<'gc>)> {
-        let kept = read.kept.as_ref().map(|kept| kept.borrow());
-        let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
-        read.described.classes(self, read.registers(), kept)
-    }
-
     /// The current classes of the scopes of `frame`, by their numbers, as words
     /// that are current until the next collection; none of one that is no frame
     /// of optimized code that was read.
     pub(crate) fn read_classes(&self, frame: PhysicalFrame) -> Vec<(u16, u64)> {
-        let classes = (self.read_frame(frame)).map_or_else(Vec::new, |read| self.classes_of(read));
+        let Some(read) = self.read_frame(frame) else {
+            return Vec::new();
+        };
+        let kept = read.kept.as_ref().map(|kept| kept.borrow());
+        let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
+        let classes = read.described.classes(self, read.registers(), kept);
         let word = |class| self.machine_word_of(Value::object(class));
         (classes.into_iter())
             .map(|(scope, class)| (scope, word(class)))
@@ -957,9 +1019,10 @@ impl<'gc> ReadScope<'_, 'gc> {
         if let Some(object) = self.apart() {
             return self.heap.frame_current_class(object);
         }
-        let classes = self.heap.classes_of(self.frame);
-        let class = (classes.into_iter()).find(|(scope, _)| *scope == self.scope.number());
-        class.map(|(_, class)| class)
+        let kept = self.frame.kept.as_ref().map(|kept| kept.borrow());
+        let kept = kept.as_ref().map_or(&[][..], |kept| &kept.classes);
+        let (described, number) = (&self.frame.described, self.scope.number());
+        described.class_of(self.heap, self.frame.registers(), kept, number)
     }
 
     pub(crate) fn runs_a_block(self) -> bool {

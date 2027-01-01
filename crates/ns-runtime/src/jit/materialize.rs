@@ -1180,21 +1180,50 @@ impl Described {
         registers: StackPosition,
         kept: &[(u16, u64)],
     ) -> Vec<(u16, ClassReference<'gc>)> {
-        let frame = registers.header(self.installed.code.argument_count);
         let scopes: Vec<ScopeAt<'_>> = self.scopes().collect();
         let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(scopes.len());
         for scope in scopes.iter().rev() {
-            let kept = kept_class(heap, scope.number(), kept);
-            let class = match scope.inlined {
-                None => kept.or_else(|| own_class(heap, self.installed.layout, frame)),
-                Some(inlined) => Some(kept.unwrap_or_else(|| {
-                    let receiver = classed_receiver(heap, registers, scope.said.receiver);
-                    scope_class(heap, receiver, inlined.class, &classes)
-                })),
-            };
+            let class = self.class_at(heap, registers, kept, *scope, |source| {
+                among(&classes, source)
+            });
             classes.extend(class.map(|class| (scope.number(), class)));
         }
         classes
+    }
+
+    /// The one of `classes` that is of the scope numbered `number`, no other
+    /// found but those it follows from.
+    pub(crate) fn class_of<'gc>(
+        &self,
+        heap: &Heap<'gc>,
+        registers: StackPosition,
+        kept: &[(u16, u64)],
+        number: u16,
+    ) -> Option<ClassReference<'gc>> {
+        self.class_at(heap, registers, kept, self.scope(number), |source| {
+            self.class_of(heap, registers, kept, source)
+        })
+    }
+
+    /// The current class of `scope`, `source` finding that of a scope further
+    /// out.
+    fn class_at<'gc>(
+        &self,
+        heap: &Heap<'gc>,
+        registers: StackPosition,
+        kept: &[(u16, u64)],
+        scope: ScopeAt<'_>,
+        source: impl FnOnce(u16) -> Option<ClassReference<'gc>>,
+    ) -> Option<ClassReference<'gc>> {
+        if let Some(class) = kept_class(heap, scope.number(), kept) {
+            return Some(class);
+        }
+        let Some(inlined) = scope.inlined else {
+            let frame = registers.header(self.installed.code.argument_count);
+            return own_class(heap, self.installed.layout, frame);
+        };
+        let receiver = classed_receiver(heap, registers, scope.said.receiver);
+        Some(scope_class(heap, receiver, inlined.class, source))
     }
 
     /// Has each body the scopes run named by an id (`code_id`).
@@ -1349,8 +1378,11 @@ fn write_headers(
             Found::Word(bits) => ClassedReceiver::Word(bits),
             Found::Block(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
         };
-        let class = kept_class(&mutator.heap, scope.number, &kept.classes)
-            .unwrap_or_else(|| scope_class(&mutator.heap, classed, inlined.class, &classes));
+        let class = kept_class(&mutator.heap, scope.number, &kept.classes).unwrap_or_else(|| {
+            scope_class(&mutator.heap, classed, inlined.class, |source| {
+                among(&classes, source)
+            })
+        });
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
         let header = scope_frame(
@@ -1849,7 +1881,7 @@ pub(crate) fn current_class_at<'gc>(
                     &mutator.heap,
                     receiver,
                     inlined.class,
-                    &classes,
+                    |source| among(&classes, source),
                 ))
             }
         };
@@ -1921,12 +1953,12 @@ fn own_class<'gc>(
 /// The current class of an inlined scope whose receiver is `receiver`, as
 /// `recipe` finds it -- as optimized code computes it before the scope's
 /// frame nodes -- from its receiver or from the current class of a scope
-/// further out, which `classes` holds by its number, found already.
+/// further out, which `source` finds by its number.
 fn scope_class<'gc>(
     heap: &Heap<'gc>,
     receiver: ClassedReceiver,
     recipe: ClassRecipe,
-    classes: &[(u16, ClassReference<'gc>)],
+    source: impl FnOnce(u16) -> Option<ClassReference<'gc>>,
 ) -> ClassReference<'gc> {
     let start = match (recipe.from, receiver) {
         (None, ClassedReceiver::Word(bits)) => heap.machine_value(bits),
@@ -1937,14 +1969,12 @@ fn scope_class<'gc>(
             );
             return superclass_after(heap, heap.builtin_class(class), recipe.steps);
         }
-        (Some(source), _) => {
-            let found = classes
-                .iter()
-                .find(|(scope, _)| u32::from(*scope) == source.0);
-            let Some((_, class)) = found else {
+        (Some(from), _) => {
+            let found = u16::try_from(from.0).ok().and_then(source);
+            let Some(class) = found else {
                 unreachable!("internal: a scope's class source lies further out on its chain")
             };
-            Value::object(*class)
+            Value::object(class)
         }
     };
     let class = match recipe.start {
@@ -1954,6 +1984,12 @@ fn scope_class<'gc>(
             .expect("internal: a class start is a class"),
     };
     superclass_after(heap, class, recipe.steps)
+}
+
+/// The class of the scope numbered `scope` among `classes`, those found already.
+fn among<'gc>(classes: &[(u16, ClassReference<'gc>)], scope: u16) -> Option<ClassReference<'gc>> {
+    let mut found = classes.iter().filter(|(number, _)| *number == scope);
+    found.next().map(|(_, class)| *class)
 }
 
 /// The class `steps` superclasses above `class`.

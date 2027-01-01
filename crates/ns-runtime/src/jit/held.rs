@@ -1061,9 +1061,8 @@ fn forget_read(mutator: &mut Mutator<'_>, index: usize) {
 /// at any address: what was read is no root, so that whoever moves or reclaims
 /// objects, or moves or frees code, says so first.
 pub(super) fn forget_what_was_read(mutator: &mut Mutator<'_>) {
-    for index in 0..mutator.jit.held.len() {
-        forget_read(mutator, index);
-    }
+    let held = mutator.jit.held.len();
+    mutator.heap.read_frames_mut().forget_all(held);
     mutator.jit.described.clear();
 }
 
@@ -1412,7 +1411,8 @@ fn read_frame_of(mutator: &Mutator<'_>, frame: PhysicalFrame) -> Option<(usize, 
     if let Some(named) = mutator.heap.read_frames().find(frame) {
         return Some((named.stretch as usize, frame));
     }
-    debug_assert!(
+    // In every build: taken for one of the interpreter's, it would be read wrong.
+    assert!(
         index_holding(mutator, frame).is_none(),
         "internal: whoever reads a frame that stands has it read first"
     );

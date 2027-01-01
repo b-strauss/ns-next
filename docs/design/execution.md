@@ -17321,21 +17321,30 @@ returns by has it forgotten first (`held::forget_what_was_read`).
 - **A walk knows where it stands.** What is read lies in one store, the heap's
   (`heap::read_scopes`, `ReadFrames`), a list of frames for each stretch in the
   order they were read, each naming the one it returns to by its number
-  (`ReturnsTo`). Whoever walks asks several things of each frame, and names it by
-  where it lies; the store keeps the frame it found last, so that a question about
-  that one, or about the one it returns to, takes no search. HotSpot's `frame`
-  carries its code blob from step to step to the same end (`prior-art/jdk`,
-  `runtime/frame.hpp`). A search is made only where a walk begins or comes to
-  another stretch, in the logarithm of what is read. What the code says at a
-  return address is found once for every frame that waits there
+  (`ReturnsTo`). Whoever walks asks several things of each frame, and names it
+  by where it lies; the store keeps the frame it found last, so that a question
+  about that one, or about the one it returns to, takes no search. HotSpot's
+  `frame` carries its code blob from step to step to the same end
+  (`prior-art/jdk`, `runtime/frame.hpp`). A search, in the logarithm of what is
+  read, is made where a walk begins or leaves what it found last: once for the
+  interpreter's frames between two stretches, where a frame is read that no walk
+  came down to, and, in a stretch that was read from several places, as from a
+  record after a collection, for each frame newly read, since another walk may
+  have read it from its record. Each stretch has a row by its number among those
+  held, which is made once and stays until a collection, so that an error taken
+  above thousands of stretches pays for those it goes through alone
+  (`an_error_at_the_top_costs_nothing_for_the_stretches_below`). The roomiest
+  list that was emptied is kept for the next stretch, and given back at the next
+  collection with the rows of a peak (`ReadFrames::forget_all`). What the code
+  says at a return address is found once for every frame that waits there
   (`JitState::described`, `materialize::Described`), as V8 keeps the safepoint
   entry of an address (`InnerPointerToCodeCache`, `prior-art/v8`,
-  `src/execution/frames.cc`), and a recursion's frames hand it on from one to the
-  next. It holds the bodies it names, and so goes at every collection, and where
-  code is reclaimed or moved. The classes of a frame's inlined scopes, which need
-  each scope's receiver, are found when one is asked for. So a signal that goes
-  through ten thousand frames searches as often as one that goes through five
-  thousand (`a_walk_searches_for_no_frame_it_steps_to`).
+  `src/execution/frames.cc`), and a recursion's frames hand it on from one to
+  the next. It holds the bodies it names, and so goes at every collection, and
+  where code is reclaimed or moved. The classes of a frame's inlined scopes,
+  which need each scope's receiver, are found when one is asked for. So a signal
+  that goes through ten thousand frames searches as often as one that goes
+  through five thousand (`a_walk_searches_for_no_frame_it_steps_to`).
 - **What is shown once keeps its identity.** A scope's frame object is made at
   the first question and kept in the frame's record by the scope's number
   (`held::reified`, `KeptOfScopes`), so that every collection follows it and

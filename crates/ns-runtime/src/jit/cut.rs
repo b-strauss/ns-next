@@ -319,9 +319,10 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
 }
 
 /// Drops the records of the frames popped, `passed` in the walk's list, down to
-/// `outermost`, the outermost that has one. `home_base` is where the home's register 0 lies, `None` for the entry frame.
-/// Answers where code resumes (`held::cut_past`): at `resume_address` or in
-/// the return stub. Out of line of the leaf, which passes such a frame seldom.
+/// `outermost`, the outermost that has one. `home_base` is where the home's
+/// register 0 lies, `None` for the entry frame. Answers where code resumes
+/// (`held::cut_past`): at `resume_address` or in the return stub. Out of line of
+/// the leaf, which passes such a frame seldom.
 #[cold]
 #[inline(never)]
 fn drop_records(
@@ -348,35 +349,21 @@ enum Home {
     Compiled { base: StackPosition },
 }
 
-/// Pops every frame the walk passed and the home as their returns pop them: each reified one
-/// divorced, recording the program counter its frame stopped at, as the
-/// interpreter's unwind and the home's return divorce it, and each one's
-/// count taken off the depth count, which every compiled frame's prologue
-/// took and the home's own return takes, whatever the stub it returns into
-/// does next, and with it what the frame's call added for the inlined scopes
-/// it stands for, which the code after the call would take off. Writes the answer into the entry block for the stub and
-/// answers the address it resumes at, the return stub's where the caller of
-/// the home turns out to stand in code given up (`held::cut_past`).
+/// Pops every frame the walk passed and the home as their returns pop them: each
+/// reified one divorced, recording the program counter its frame stopped at, as
+/// the interpreter's unwind and the home's return divorce it, and each one's
+/// count taken off the depth count, which every compiled frame's prologue took
+/// and the home's own return takes, whatever the stub it returns into does next,
+/// and with it what the frame's call added for the inlined scopes it stands for,
+/// which the code after the call would take off. Writes the answer into the entry
+/// block for the stub and answers the address it resumes at, the return stub's
+/// where the caller of the home turns out to stand in code given up
+/// (`held::cut_past`).
 fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Home, mut answer: CutAnswer) -> u64 {
     let home_base = match home {
         Home::Entry { .. } => None,
         Home::Compiled { base } => Some(base),
     };
-    #[cfg(test)]
-    {
-        let lookups = mutator.jit.return_lookups.get() - mutator.jit.cut.lookups_before;
-        // The home is popped, never passed.
-        let passed = &mutator.jit.cut.passed;
-        let in_scopes = passed.iter().filter(|frame| frame.inlined_depth > 0);
-        let in_scopes = in_scopes.count();
-        let at_entry = matches!(home, Home::Entry { inlined_depth } if inlined_depth > 0);
-        let in_scopes = in_scopes + usize::from(at_entry);
-        let passed = &passed[..passed.len() - usize::from(home_base.is_some())];
-        let optimized = passed.iter().filter(|frame| frame.installed.optimized);
-        let optimized = optimized.count();
-        let counts = (passed.len(), optimized, in_scopes);
-        super::inlining_tests::record_cut(mutator, counts, lookups);
-    }
     for frame in &mutator.jit.cut.passed {
         if frame.installed.reifies {
             divorce_machine_frame(
@@ -407,6 +394,21 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Home, mut answer: CutAnswer)
         popped += 1 + i64::from(inlined_depth);
     }
     mutator.heap.adjust_counted_depth(-popped);
+    #[cfg(test)]
+    {
+        let lookups = mutator.jit.return_lookups.get() - mutator.jit.cut.lookups_before;
+        // The home is popped, never passed.
+        let passed = &mutator.jit.cut.passed;
+        let in_scopes = passed.iter().filter(|frame| frame.inlined_depth > 0);
+        let in_scopes = in_scopes.count();
+        let at_entry = matches!(home, Home::Entry { inlined_depth } if inlined_depth > 0);
+        let in_scopes = in_scopes + usize::from(at_entry);
+        let passed = &passed[..passed.len() - usize::from(home_base.is_some())];
+        let optimized = passed.iter().filter(|frame| frame.installed.optimized);
+        let optimized = optimized.count();
+        let counts = (passed.len(), optimized, in_scopes);
+        super::inlining_tests::record_cut(mutator, counts, at_entry, lookups);
+    }
     // The records of the popped frames go with them, the home's among them.
     // Its caller's stays: the home's own return address names it, by which
     // the walk took no step.

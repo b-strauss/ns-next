@@ -251,23 +251,32 @@ struct RecordedCut {
     optimized: usize,
     /// How many of them, the home included, called in an inlined scope.
     in_scopes: usize,
+    /// Whether the home is the entry frame and called in one.
+    from_an_entry_in_a_scope: bool,
+    /// How many activations count once it popped them.
+    depth_after: usize,
     /// How often it asked the return addresses' table.
     lookups: u64,
 }
 
 /// Records a cut that passed `passed` frames above its home, `optimized` of
 /// them in optimized code, `in_scopes` with the home having called in an inlined
-/// scope.
+/// scope, one that is the entry frame and did as `from_an_entry_in_a_scope` says;
+/// right after the depth count gave them back.
 pub(crate) fn record_cut(
     mutator: &mut Mutator<'_>,
     (passed, optimized, in_scopes): (usize, usize, usize),
+    from_an_entry_in_a_scope: bool,
     lookups: u64,
 ) {
+    let depth_after = mutator.heap.counted_depth();
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.cuts.push(RecordedCut {
             passed,
             optimized,
             in_scopes,
+            from_an_entry_in_a_scope,
+            depth_after,
             lookups,
         });
     }
@@ -8693,6 +8702,15 @@ fn check_walks(recorder: &Recorder) -> Met {
     };
     let mut met = Met::default();
     let mut shifted = Vec::new();
+    // A frame whose description is at hand needs none, but the first does.
+    let steps: usize = (recorder.walks.iter())
+        .map(|walk| walk.registers.len() - 1)
+        .sum();
+    let lookups: u64 = recorder.walks.iter().map(|walk| walk.lookups).sum();
+    assert!(
+        steps == 0 || lookups > 0,
+        "{steps} frames stepped to without a lookup"
+    );
     for walk in &recorder.walks {
         assert!(
             walk.lookups < walk.registers.len() as u64,
@@ -9050,7 +9068,7 @@ const TO_A_DEPTH_THROUGH_INLINED_SCOPES: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | kept |
     ) (
-      cut: depth = (
+      public cut: depth = (
         | count ::= 0. |
         kept:: [count].
         ^1 + (self step: depth to: [
@@ -9097,7 +9115,10 @@ fn kept_block_ended_at(interpreter: &mut Interpreter, instance: &Root) -> usize 
 /// any other: their object is ended where the frame's own body stood, its
 /// registers kept for the block that outlives it, and the depth count gives back
 /// what each scope counted for. The `^` leaves machine code only before its
-/// callers are all compiled, however often it runs and however deep.
+/// callers are all compiled, however often it runs and however deep. So it is
+/// where the home is the frame the run loop entered at its push, as the host's
+/// own send has it: one the interpreter's `run:` sent is entered by a call, and
+/// the entry frame is its sender then.
 // spec: vm.machine.cut-pops-as-returns-pop
 #[test]
 fn a_cut_pops_frames_that_called_in_an_inlined_scope() {
@@ -9107,7 +9128,8 @@ fn a_cut_pops_frames_that_called_in_an_inlined_scope() {
     let answer = interpreted.send(&subject, Symbol::intern("run:"), &[argument]);
     expect_ok(answer, "run:");
     let ended_at = kept_block_ended_at(&mut interpreted, &subject);
-    for depth in [1, 30, 60] {
+    let depths = [1, 30, 60].map(|depth| [(depth, false), (depth, true)]);
+    for (depth, enters_at_the_home) in depths.into_iter().flatten() {
         let (mut interpreter, _, instance) = subject_of(&source, true);
         interpreter.set_stress(StressMode::ForceDeopts, false);
         callees_in_machine_code(&mut interpreter);
@@ -9121,23 +9143,29 @@ fn a_cut_pops_frames_that_called_in_an_inlined_scope() {
         let argument = interpreter.stash(crate::Value::small_integer(depth));
         for run in 0..2 {
             let before = interpreter.jit_statistics();
-            let answer = expect_ok(
-                interpreter.send(
-                    &instance,
-                    Symbol::intern("run:"),
-                    std::slice::from_ref(&argument),
-                ),
-                "run:",
-            );
-            let answer = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
-            assert_eq!(answer, Some(200 * 101), "depth {depth}");
+            // `run:` has the home's copy compiled.
+            let (selector, sends, each) = if enters_at_the_home && run > 0 {
+                ("cut:", 200, 100)
+            } else {
+                ("run:", 1, 200 * 101)
+            };
+            for _ in 0..sends {
+                let arguments = std::slice::from_ref(&argument);
+                let sent = interpreter.send(&instance, Symbol::intern(selector), arguments);
+                let answer = expect_ok(sent, selector);
+                let answer = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
+                assert_eq!(answer, Some(each), "depth {depth}, {selector}");
+            }
             let counted = interpreter.enter(|mutator| mutator.heap.counted_depth());
             assert_eq!(counted, depth_before, "depth {depth}");
             let stood_at = kept_block_ended_at(&mut interpreter, &instance);
-            assert_eq!(stood_at, ended_at, "depth {depth}");
+            assert_eq!(stood_at, ended_at, "depth {depth}, {enters_at_the_home}");
             let cuts = interpreter.jit_statistics().cuts - before.cuts;
             if run > 0 && !StressMode::any_is_on_in_environment() {
-                assert_eq!(cuts, 200, "depth {depth}: every return is cut");
+                assert_eq!(
+                    cuts, 200,
+                    "depth {depth}, {enters_at_the_home}: every return is cut"
+                );
             }
         }
         let recorder = interpreter
@@ -9146,6 +9174,16 @@ fn a_cut_pops_frames_that_called_in_an_inlined_scope() {
         for cut in &recorder.cuts {
             assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
         }
+        for cut in &recorder.cuts {
+            // `run:` stands below the home it sent.
+            let below = usize::from(!cut.from_an_entry_in_a_scope);
+            assert_eq!(cut.depth_after, depth_before + below, "depth {depth}");
+        }
+        let from_an_entry = recorder.cuts.iter().any(|cut| cut.from_an_entry_in_a_scope);
+        assert!(
+            from_an_entry || !enters_at_the_home,
+            "depth {depth}: no cut ended at the entry frame"
+        );
         let in_scopes = recorder.cuts.iter().map(|cut| cut.in_scopes).max();
         assert!(
             in_scopes >= Some(usize::try_from(depth).expect("a small depth")),

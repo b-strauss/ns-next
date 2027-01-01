@@ -536,7 +536,7 @@ crate::for_each_lowering! {
 /// second has no machine code. At the bottom a collection runs (1), an error is
 /// signalled that a handler there resumes (2), one that `run:` takes (3), a
 /// block returns from `run:` (4), or errors are taken there `few` or `many`
-/// times (5 and 6). Each frame holds an object and a `Float` across its call.
+/// times (5 and 6), many again after one at every second level (7). Each frame holds an object and a `Float` across its call.
 const ALTERNATING: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       | tiny = 1.0e-120. numbers = {1. 2. 3}. deepest ::= 0. lowest ::= 0. |
@@ -561,6 +561,7 @@ const ALTERNATING: &str = indoc! {"
       compiled: depth way: way end: end = (
         | raw ::= 0.1. held answer |
         deepest:: depth.
+        way = 7 ifTrue: [self taking: 1].
         depth = lowest ifTrue: [^self bottom: way end: end].
         raw:: raw * tiny.
         held:: {depth}.
@@ -726,6 +727,51 @@ crate::for_each_lowering! {
             }
             // 190 more errors taken at the top, at either depth.
             assert_eq!(shallow[5] - shallow[4], deep[5] - deep[4], "{optimizes}");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+crate::for_each_lowering! {
+    /// An error taken above many stretches costs nothing for those it does not
+    /// go through: each of them has a row, made once, however many errors are
+    /// taken at the top and with one at every second level, so that twice the
+    /// levels make twice the rows; and the next error has the list of frames the
+    /// last one read. A collection gives back the rows of a peak and the list.
+    // spec: vm.machine.standing-frames
+    fn an_error_at_the_top_costs_nothing_for_the_stretches_below(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = alternating(lowering, optimizes);
+            subject.warm("run:", 7, alternated(7, 21));
+            let mut made = |last: i64, way: i64| {
+                subject.send("last:", last);
+                let counted = |subject: &mut Subject| {
+                    (subject.interpreter).enter(|mutator| {
+                        let read = mutator.heap.read_frames();
+                        (read.rows.get(), read.lists.get())
+                    })
+                };
+                let before = counted(&mut subject);
+                let ran = subject.send("run:", way);
+                assert_eq!(ran.answer, alternated(way, last), "{way}, {optimizes}");
+                let after = counted(&mut subject);
+                (after.0 - before.0, after.1 - before.1)
+            };
+            let [shallow, deep] = [1_501, 3_001].map(|last| [5, 6, 7].map(|way| made(last, way)));
+            if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                let counted = format!("{optimizes}: {shallow:?}, {deep:?}");
+                assert!(deep[0].0 > 0, "{counted}");
+                for (levels, made) in [(1_501, shallow), (3_001, deep)] {
+                    let [few, many, each] = made.map(|(rows, _)| rows);
+                    assert!(few.max(many) <= levels && each <= 2 * levels, "{counted}");
+                    let [few, many, _] = made.map(|(_, lists)| lists);
+                    assert!(many <= few + 2, "{counted}");
+                }
+                assert!(deep[2].1 <= 2 * shallow[2].1 + 2, "{counted}");
+            }
+            subject.interpreter.collect_now();
+            let room = (subject.interpreter).enter(|mutator| mutator.heap.read_frames().room());
+            assert!(room.0 <= 256 && room.1 == 0, "{room:?}");
         }
     }
 }
