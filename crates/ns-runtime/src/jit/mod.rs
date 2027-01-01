@@ -1863,6 +1863,12 @@ pub(crate) struct ReturnCall {
     /// Whether the calling frame is itself a block's, which a call from
     /// machine code laid past its send's slots (`InstalledBody::is_block`).
     pub(crate) from_a_block: bool,
+    /// How many inlined scopes the calling frame stands for, beside its own
+    /// body's activation, and where that body stands (`ReturnSite`): what the
+    /// pop of such a frame needs (`jit::cut`), read with the call, so that no
+    /// description is decoded for it.
+    pub(crate) inlined_depth: u16,
+    pub(crate) own_program_counter: u32,
 }
 
 /// What an unwind that popped a frame above compiled ones that stand does with
@@ -1893,6 +1899,12 @@ struct ReturnSite {
     /// Register 0's number in the calling frame of the inlined scope the
     /// call stands in, 0 for the frame's own scope.
     scope_offset: u16,
+    /// How many inlined scopes the calling frame stands for there, each an
+    /// activation the call added to the depth count (`BodyAssembler::call_send`).
+    inlined_depth: u16,
+    /// Where the calling frame's own body stands: the call's program counter,
+    /// or that of the send inlined at which the call lies.
+    own_program_counter: u32,
     /// The send's selector.
     selector: crate::Symbol,
 }
@@ -3213,6 +3225,8 @@ impl JitState {
             argument_count: site.argument_count,
             frame_arguments: body.argument_count,
             from_a_block: body.is_block,
+            inlined_depth: site.inlined_depth,
+            own_program_counter: site.own_program_counter,
         })
     }
 
@@ -4180,8 +4194,7 @@ pub(crate) struct OptimizedMetadata {
     /// leaf call's and a call's return address, by its offset from the
     /// copy's start, which a compaction keeps. Asked where a description
     /// would be decoded for one number: by a leaf called in a scope, whose
-    /// code and feedback base it takes, by the profile, and by the cut, which
-    /// pops no such frame.
+    /// code and feedback base it takes, and by the profile.
     pub(crate) by_address: IdentityMap<u32, optimizing::graph::ScopeId>,
     /// Each scope's body, by its `ScopeId`; `None` for the copy's own,
     /// which its installed body names.
@@ -4285,6 +4298,11 @@ pub(crate) struct InlinedScope {
     /// How its current class is found, which an exit computes and
     /// writes: optimized code computes it only before a frame node.
     pub(crate) class: optimizing::graph::ClassRecipe,
+    /// How many inlined scopes stand above the body's own where it runs,
+    /// itself included, and the program counter of the body's own send they
+    /// are inlined at (`optimizing::graph::Graph::way_to_the_root`).
+    pub(crate) inlined_depth: u16,
+    pub(crate) own_program_counter: u32,
 }
 
 /// How many bodies `BodyLookup` remembers: a power of two.
@@ -6401,6 +6419,9 @@ fn install_body(
                 argument_base: slots.argument_base,
                 argument_count: slots.argument_count,
                 scope_offset: scope.map_or(0, |scope| scope.offset),
+                inlined_depth: scope.map_or(0, |scope| scope.inlined_depth),
+                own_program_counter: scope
+                    .map_or(call.program_counter, |scope| scope.own_program_counter),
                 selector: slots.selector,
             },
         );
@@ -9071,12 +9092,22 @@ fn optimized_metadata(
                     .ok_or(Refusal::Unassembled(None))?,
             ),
         };
+        // The cut pops a frame by the marker of its own body alone
+        // (`cut::cut_frame`).
+        debug_assert!(
+            code.unwind_marker.is_none(),
+            "internal: no body with an unwind marker is inlined"
+        );
         scopes.push(Some(InlinedScope {
             code,
             method,
             feedback_base: Cell::new(scope.feedback_base),
             offset: scope.offset,
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
+            inlined_depth: scope.inlined_depth,
+            own_program_counter: scope
+                .own_program_counter
+                .ok_or(Refusal::Unassembled(None))?,
         }));
     }
     for block in &optimized.eliminated {

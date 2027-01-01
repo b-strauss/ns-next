@@ -13514,11 +13514,10 @@ of every frame an observer sees.
   the exit, and the one unwinder carries the unwind on as today ("Unwinding"
   above) -- so a `^` out of a `do:` block costs no exit. A `^` of a block
   compiled with its home is its home's return, a jump in the compiled code
-  ("Inlining", "Blocks with their home"). Where the cut would pop or return
-  into an optimized frame inside an inlined scope, it takes the exit instead,
-  whose walk writes the scopes as activations, and the unwinder carries the
-  return on over them (`jit/cut.rs`); an unwind marker never lies inside an
-  optimized frame, since "What is observed is never inlined". The cut of a
+  ("Inlining", "Blocks with their home"). A frame that called inside an
+  inlined scope is popped as one, every scope's count with it (`jit/cut.rs`):
+  an unwind marker never lies inside an optimized frame, since "What is
+  observed is never inlined". The cut of a
   return into an inlined home from a block not compiled with it is stage 4's
   ("The optimizing JIT", "Closures, frames and non-local return in
   inlined scopes").
@@ -13900,7 +13899,7 @@ and a way into a merge that disagrees are each refused. Every installed copy
 keeps its descriptions ("The descriptions"), and beside them the scope of each
 address at which its frame stands for more than its body's activation, in an
 inlined scope or with an eliminated block live (`jit::OptimizedMetadata`), which
-the leaves, the profile and the cut ask without decoding a description.
+the leaves and the profile ask without decoding a description.
 
 Open: [issue 51](../issues/0051-optimized-code-takes-no-immediate-literal-as-an.md),
 optimized code takes no immediate literal as an operand;
@@ -14856,8 +14855,10 @@ base from the copy's metadata by the address (`JitState::running_at`),
 looked up only for a body whose copy keeps metadata
 (`Installed::described`). Every other leaf -- a `MakeFuture`'s, a
 future's forcing, a mirror send's among them -- is handed its operands
-and knows of no scope. The cut takes the
-exit wherever it would pop or return into an inlined scope.
+and knows of no scope. The cut pops and returns past a frame that called
+inside one as past any other: what a call's return address says of its send
+says too how many scopes the frame stands for there and where its own body
+stands (`jit::ReturnSite`).
 
 ### Blocks with their home
 
@@ -21136,9 +21137,15 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   reports ([debugger.md](debugger.md), "Method breakpoints"). The home found,
   every frame above it and the home itself are popped as their returns pop them:
   a reified frame is divorced with the program counter it stopped at -- the
-  `NonLocalReturn`'s for the block, its send's for each other -- and each
-  frame's count, which its prologue added, is taken off the depth count, and the
-  record of one that was to leave its code dropped. Machine code resumes where
+  `NonLocalReturn`'s for the block, its send's for each other, which for a frame
+  that called inside an inlined scope is its own body's send the scope is
+  inlined at -- and each frame's count, which its prologue added, is taken off
+  the depth count with that of each inlined scope it stands for, which its call
+  added, and the record of one that was to leave its code dropped. So a method
+  whose copy makes the block itself and calls on through what it inlined is cut
+  to like any other; were it not, every such `^` would be an exit, and the
+  block's body, abandoned for its exits, would run interpreted under compiled
+  callers. Machine code resumes where
   the home's own `ret` would have gone: at the home's return address, the frame
   register at the home's register 0 and the value in the leaf result's register
   (`BlockWord::CutFrameRegister`, `CutValue`) -- in its caller's code after the

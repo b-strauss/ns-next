@@ -249,21 +249,25 @@ struct RecordedCut {
     /// The frames above the home, and how many of them ran optimized code.
     passed: usize,
     optimized: usize,
+    /// How many of them, the home included, called in an inlined scope.
+    in_scopes: usize,
     /// How often it asked the return addresses' table.
     lookups: u64,
 }
 
 /// Records a cut that passed `passed` frames above its home, `optimized` of
-/// them in optimized code.
+/// them in optimized code, `in_scopes` with the home having called in an inlined
+/// scope.
 pub(crate) fn record_cut(
     mutator: &mut Mutator<'_>,
-    (passed, optimized): (usize, usize),
+    (passed, optimized, in_scopes): (usize, usize, usize),
     lookups: u64,
 ) {
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.cuts.push(RecordedCut {
             passed,
             optimized,
+            in_scopes,
             lookups,
         });
     }
@@ -9033,6 +9037,118 @@ fn a_cut_through_optimized_callers_asks_the_return_table_once_a_frame() {
     assert!(optimized >= Some(30), "{optimized:?}");
     for cut in &recorder.cuts {
         assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
+    }
+}
+
+/// `down:to:` and `cut` call each other's callee through `step:to:`, which is
+/// inlined into both: every frame the cut passes, and the home itself, waits for
+/// a call made in an inlined scope. The home's frame has an object, and a block
+/// that outlives it reads a variable the `^`'s block assigned.
+const TO_A_DEPTH_THROUGH_INLINED_SCOPES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | kept |
+    ) (
+      cut: depth = (
+        | count ::= 0. |
+        kept:: [count].
+        ^1 + (self step: depth to: [
+          count:: count + 1.
+          ^count + 99
+        ])
+      )
+      down: number to: end = (
+        {HEAVY}.
+        number = 0 ifTrue: [^end value].
+        ^(self step: number - 1 to: end) + 1
+      )
+      public run: depth = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 200] whileTrue: [
+          sum:: sum + (self cut: depth) + kept value.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      step: number to: end = (
+        ^(self down: number to: end) + 2
+      )
+    )
+"};
+
+/// Where the frame of the block the instance keeps stood when it ended.
+fn kept_block_ended_at(interpreter: &mut Interpreter, instance: &Root) -> usize {
+    interpreter.enter(|mutator| {
+        let instance = mutator.fetch(instance).as_object().expect("an instance");
+        let heap = &mutator.heap;
+        let kept = heap
+            .instance_field(instance, 0)
+            .and_then(crate::Value::as_object);
+        let home = heap.closure_home(kept.expect("the block"));
+        heap.frame_stored_program_counter(home.expect("its home's object"))
+    })
+}
+
+/// A cut pops frames that called in an inlined scope, the home among them, as
+/// any other: their object is ended where the frame's own body stood, its
+/// registers kept for the block that outlives it, and the depth count gives back
+/// what each scope counted for. The `^` leaves machine code only before its
+/// callers are all compiled, however often it runs and however deep.
+// spec: vm.machine.cut-pops-as-returns-pop
+#[test]
+fn a_cut_pops_frames_that_called_in_an_inlined_scope() {
+    let source = TO_A_DEPTH_THROUGH_INLINED_SCOPES.replace("HEAVY", &["0"; 60].join(". "));
+    let (mut interpreted, _, subject) = subject_of(&source, false);
+    let argument = interpreted.stash(crate::Value::small_integer(1));
+    let answer = interpreted.send(&subject, Symbol::intern("run:"), &[argument]);
+    expect_ok(answer, "run:");
+    let ended_at = kept_block_ended_at(&mut interpreted, &subject);
+    for depth in [1, 30, 60] {
+        let (mut interpreter, _, instance) = subject_of(&source, true);
+        interpreter.set_stress(StressMode::ForceDeopts, false);
+        callees_in_machine_code(&mut interpreter);
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
+        }
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
+        let depth_before = interpreter.enter(|mutator| mutator.heap.counted_depth());
+        let argument = interpreter.stash(crate::Value::small_integer(depth));
+        for run in 0..2 {
+            let before = interpreter.jit_statistics();
+            let answer = expect_ok(
+                interpreter.send(
+                    &instance,
+                    Symbol::intern("run:"),
+                    std::slice::from_ref(&argument),
+                ),
+                "run:",
+            );
+            let answer = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(answer, Some(200 * 101), "depth {depth}");
+            let counted = interpreter.enter(|mutator| mutator.heap.counted_depth());
+            assert_eq!(counted, depth_before, "depth {depth}");
+            let stood_at = kept_block_ended_at(&mut interpreter, &instance);
+            assert_eq!(stood_at, ended_at, "depth {depth}");
+            let cuts = interpreter.jit_statistics().cuts - before.cuts;
+            if run > 0 && !StressMode::any_is_on_in_environment() {
+                assert_eq!(cuts, 200, "depth {depth}: every return is cut");
+            }
+        }
+        let recorder = interpreter
+            .enter(|mutator| mutator.jit.recorder.take())
+            .expect("recording");
+        for cut in &recorder.cuts {
+            assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
+        }
+        let in_scopes = recorder.cuts.iter().map(|cut| cut.in_scopes).max();
+        assert!(
+            in_scopes >= Some(usize::try_from(depth).expect("a small depth")),
+            "{in_scopes:?}"
+        );
     }
 }
 

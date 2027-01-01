@@ -1846,6 +1846,19 @@ impl Graph {
         &self.scopes[id.0 as usize]
     }
 
+    /// How many scopes lie between `scope` and the root, `scope` included, and
+    /// the program counter of the root's send they are inlined at; 0 and `None`
+    /// for the root.
+    pub(crate) fn way_to_the_root(&self, scope: &GraphScope) -> (u16, Option<u32>) {
+        let mut way = (0, None);
+        let mut parent = scope.parent;
+        while let Some((sender, program_counter)) = parent {
+            way = (way.0 + 1, Some(program_counter));
+            parent = self.scope(sender).parent;
+        }
+        way
+    }
+
     /// The frame that stands at `place` as `standing` says: what each of its
     /// registers holds there is asked of it.
     pub(crate) fn frame_at(&self, place: StandingPlace, standing: Standing) -> FrameAt<'_> {

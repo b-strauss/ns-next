@@ -377,12 +377,7 @@ fn compile_planned(
                 tree.snapshot_of(scope.code_id)
                     .expect("internal: every inlined scope's body is snapshotted")
             };
-            let mut depth = 0_u16;
-            let mut parent = scope.parent;
-            while let Some((sender, _)) = parent {
-                depth += 1;
-                parent = graph.scope(sender).parent;
-            }
+            let (depth, _) = graph.way_to_the_root(scope);
             // An inlined block's scope is lowered as a method's too: its
             // templates never return, reach an outer local or make a
             // closure, which are what a block's role changes -- its return
@@ -522,7 +517,10 @@ fn compile_planned(
             .zip(&laid_out)
             .zip(&graph.scopes)
             .map(|((scope, laid_out), graph_scope)| {
+                let (inlined_depth, own_program_counter) = graph.way_to_the_root(graph_scope);
                 laid_out.then_some(emit::LaidOutScope {
+                    inlined_depth,
+                    own_program_counter,
                     class: graph_scope.class,
                     code_id: scope.snapshot.code_id,
                     feedback_base: scope.snapshot.feedback_base,

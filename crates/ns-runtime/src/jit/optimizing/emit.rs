@@ -226,6 +226,9 @@ pub(crate) struct LaidOutScope {
     /// How its current class is found, which the exit's walk writes
     /// (`graph::GraphScope::class`); `None` for the root.
     pub(crate) class: Option<super::graph::ClassRecipe>,
+    /// `Graph::way_to_the_root`.
+    pub(crate) inlined_depth: u16,
+    pub(crate) own_program_counter: Option<u32>,
 }
 
 /// A block the compile eliminated: its body, and the scope whose
