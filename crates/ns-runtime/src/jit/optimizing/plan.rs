@@ -3199,12 +3199,17 @@ impl<'tree> Planner<'tree> {
                 .holdings
                 .iter()
                 .map(|held| {
-                    held.iter()
+                    let blocks: Vec<(u16, EliminatedId)> = (held.iter())
                         .filter_map(|(register, value)| match value {
                             Held::Block(block) => ids.get(block).map(|id| (*register, *id)),
                             Held::Mixture(_) => None,
                         })
-                        .collect()
+                        .collect();
+                    debug_assert!(
+                        blocks.is_sorted_by(|(one, _), (next, _)| one < next),
+                        "internal: the registers that hold a block ascend, each once"
+                    );
+                    blocks
                 })
                 .collect();
         }
@@ -4658,6 +4663,28 @@ mod tests {
         }
     }
 
+    /// The graph of a body whose `count` eliminated blocks live over as many steps.
+    fn graph_of_blocks_over_steps(count: usize) -> crate::jit::optimizing::graph::Graph {
+        let made: String = (0..count)
+            .map(|number| format!("block{number} = [value + {number}]. "))
+            .collect();
+        let steps = "    sum:: sum + 1.\n".repeat(count);
+        let evaluated: String = (0..count)
+            .map(|number| format!(" sum:: sum + block{number} value."))
+            .collect();
+        let body =
+            format!("    | sum ::= 0. {made}|\n{steps}    value > 1000 ifTrue: [{evaluated}].\n");
+        let (mut interpreter, class) = run(&looking(&body));
+        let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
+        let plan = plan(&tree, Speculation::Traps);
+        let eliminated = (plan.blocks.values())
+            .filter(|block| matches!(block, BlockPlan::Eliminated(_)))
+            .count();
+        assert_eq!(eliminated, count, "every block is eliminated");
+        crate::jit::optimizing::build::build_inlined_copy(&tree, &plan, Speculation::Traps)
+            .expect("a small body")
+    }
+
     /// What a frame needs no more is asked at every step of a compile. Twice the
     /// blocks live over twice the steps are four times the blocks live at the
     /// steps, each looked at a fixed number of times and not once for each other.
@@ -4665,26 +4692,7 @@ mod tests {
     #[test]
     fn the_blocks_live_at_each_step_are_looked_at_once_each() {
         let looked_at = |count: usize| {
-            let made: String = (0..count)
-                .map(|number| format!("block{number} = [value + {number}]. "))
-                .collect();
-            let steps = "    sum:: sum + 1.\n".repeat(count);
-            let evaluated: String = (0..count)
-                .map(|number| format!(" sum:: sum + block{number} value."))
-                .collect();
-            let body = format!(
-                "    | sum ::= 0. {made}|\n{steps}    value > 1000 ifTrue: [{evaluated}].\n"
-            );
-            let (mut interpreter, class) = run(&looking(&body));
-            let tree = tree_of(&mut interpreter, &class, "look:", &Limits::STANDARD);
-            let plan = plan(&tree, Speculation::Traps);
-            let eliminated = (plan.blocks.values())
-                .filter(|block| matches!(block, BlockPlan::Eliminated(_)))
-                .count();
-            assert_eq!(eliminated, count, "every block is eliminated");
-            let graph =
-                crate::jit::optimizing::build::build_inlined_copy(&tree, &plan, Speculation::Traps)
-                    .expect("a small body");
+            let graph = graph_of_blocks_over_steps(count);
             let mut live = crate::jit::optimizing::ways::LiveBlocks::default();
             for block in &graph.blocks {
                 for index in 0..block.nodes.len() {
@@ -4698,6 +4706,35 @@ mod tests {
         let (once, twice) = (looked_at(40), looked_at(80));
         assert!(once > 40 * 40, "{once}");
         assert!(twice <= 4 * once, "{once}, {twice}");
+    }
+
+    /// Which block a register holds is asked of each register at each point. Twice
+    /// the registers at twice the points are four times the questions, each
+    /// answered by a search that one halving more serves for twice the blocks.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn the_block_a_register_holds_is_searched_for_and_not_looked_for_among_all() {
+        let compared = |count: usize| {
+            let graph = graph_of_blocks_over_steps(count);
+            let registers = graph.scopes[0].top();
+            let before = crate::jit::optimizing::ways::REGISTERS_COMPARED.get();
+            let mut held = 0;
+            for block in &graph.blocks {
+                for index in 0..block.nodes.len() {
+                    let (_, place) = block.step_at(index);
+                    let standing = crate::jit::optimizing::graph::Standing::Before;
+                    let frame = graph.frame_at(place, standing);
+                    held += (0..registers)
+                        .filter(|register| frame.block_in(*register).is_some())
+                        .count();
+                }
+            }
+            assert!(held > count * count, "{held}");
+            crate::jit::optimizing::ways::REGISTERS_COMPARED.get() - before
+        };
+        let (once, twice) = (compared(40), compared(80));
+        assert!(once > 40 * 40, "{once}");
+        assert!(twice <= 5 * once, "{once}, {twice}");
     }
 
     /// A variable assigned one of many blocks holds a mixture of them, listed

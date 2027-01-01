@@ -74,7 +74,8 @@ impl SharingWay {
 
 /// Of each block the plan eliminated, the registers it found it in before each of
 /// a body's instructions, in the body's own numbering
-/// (`plan::ScopePlan::eliminated_before`).
+/// (`plan::ScopePlan::eliminated_before`). Before an instruction the registers
+/// ascend, each listed once.
 pub(crate) type EliminatedBefore = Vec<Vec<(u16, EliminatedId)>>;
 
 /// What is known of a body's registers before each of its instructions, and in
@@ -119,7 +120,10 @@ impl ByCounter {
     /// Has `register` hold `block` before the instruction at `program_counter`.
     #[cfg(test)]
     pub(crate) fn name_block(&mut self, program_counter: u32, register: u16, block: EliminatedId) {
-        self.eliminated_before[program_counter as usize].push((register, block));
+        let held = &mut self.eliminated_before[program_counter as usize];
+        if let Err(index) = held.binary_search_by_key(&register, |(holder, _)| *holder) {
+            held.insert(index, (register, block));
+        }
     }
 }
 
@@ -181,6 +185,13 @@ pub(crate) struct StandsIn<'graph> {
     standing: Standing,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many registers that hold a block `StandsIn::block_in` has compared.
+    pub(crate) static REGISTERS_COMPARED: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl<'graph> StandsIn<'graph> {
     /// Every register of the scope that holds an eliminated block there, in the
     /// scope's own numbering, and the block.
@@ -192,9 +203,14 @@ impl<'graph> StandsIn<'graph> {
 
     /// The eliminated block the scope's `register` holds there, if it holds one.
     pub(crate) fn block_in(self, register: u16) -> Option<EliminatedId> {
-        (self.blocks())
-            .find(|(holder, _)| *holder == register)
-            .map(|(_, block)| block)
+        let tables = &self.owner.by_counter;
+        let held = (tables.eliminated_before).get(self.program_counter as usize)?;
+        let found = held.binary_search_by_key(&register, |(holder, _)| {
+            #[cfg(test)]
+            REGISTERS_COMPARED.set(REGISTERS_COMPARED.get() + 1);
+            *holder
+        });
+        found.ok().map(|index| held[index].1)
     }
 }
 
