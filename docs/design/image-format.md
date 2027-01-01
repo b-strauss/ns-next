@@ -2122,7 +2122,9 @@ its applying row;
 [issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
 an `own_index` bound is unchecked at load;
 [issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
-the decoder's refusal of a wrongly sized class placeholder has no test.
+the decoder's refusal of a wrongly sized class placeholder has no test;
+[issue 469](../issues/0469-load-does-not-hold-a-factorys-arity-to-its-selector.md),
+load does not hold a factory's argument count to its selector.
 
 ## Reading an artifact
 
