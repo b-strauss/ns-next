@@ -1,0 +1,29 @@
+/// A loop that makes a block at every turn which assigns a variable of the
+/// method, and calls it at once. A slowdown that `bench_called_block` does
+/// not show means that a variable a block and its method share became dearer
+/// to keep.
+class BenchAssigningBlock = Object new () (
+  looping: limit = (
+    |
+      index ::= 0.
+      total ::= 0.
+      block
+    |
+    [index < limit] whileTrue: [
+      block:: [total:: total + index].
+      block value.
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    sum:: looping: 5000000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

@@ -1,0 +1,29 @@
+/// A recursion five thousand calls deep in which every call allocates an
+/// array, five hundred times over: collections under a deep stack of compiled
+/// frames. A slowdown means that a collection pays more for each frame it
+/// finds on the stack, or that the frames are rebuilt because of it.
+class BenchDeepAllocation = Object new () (
+  descend: depth = (
+    |
+      kept
+    |
+    kept:: Array new: 4.
+    kept at: 1 put: depth.
+    depth = 0 ifTrue: [^0].
+    ^(descend: depth - 1) + (kept at: 1).
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 500] whileTrue: [
+      sum:: sum + (descend: 5000).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

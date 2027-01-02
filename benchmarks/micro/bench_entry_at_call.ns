@@ -1,0 +1,182 @@
+/// A straight method whose first statement handles a signal and which then
+/// makes 140 calls, with no loop that would bring its frame back into
+/// machine code: where the frame goes on interpreted, each call enters the
+/// callee's optimized code from the interpreter. A slowdown means that this
+/// entry became dearer, or that a frame which used to stay in machine code
+/// past the signal no longer does.
+///
+/// The method is long enough that the optimizer leaves its calls calls, and
+/// short enough to stay near the longest bodies of real programs.
+class BenchEntryAtCall = Object new (
+  |
+    sum ::= 0.
+    adder = Adder new.
+  |
+) (
+  class Adder = Object new () (
+    public add: value = (
+      ^value + 1.
+    )
+  )
+
+  failing = (
+    ^Error new signal: 'x'.
+  )
+
+  straight = (
+    sum:: sum + ([self failing] on: Error do: [:error | error return: 0]).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+    sum:: sum + (adder add: 3).
+    sum:: sum - (adder add: 1).
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+    |
+    [round < 3000] whileTrue: [
+      self straight.
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

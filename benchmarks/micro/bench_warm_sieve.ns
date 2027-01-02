@@ -1,0 +1,40 @@
+/// Five hundred sieves for the primes up to five thousand, one after another
+/// in one loop: a method called often and short whose work lies in the blocks
+/// it hands to `to:do:`. A slowdown means that `to:do:` and its blocks are no
+/// longer compiled together with the method that calls them, which the single
+/// run of the Are We Fast Yet Sieve is too short to show.
+class BenchWarmSieve = Object new () (
+  countPrimesUpTo: limit crossingOut: crossed = (
+    |
+      count ::= 0.
+    |
+    1 to: limit do: [:number | crossed at: number put: false].
+    2 to: limit do: [:number |
+      (crossed at: number) ifFalse: [
+        |
+          multiple ::= number + number.
+        |
+        count:: count + 1.
+        [multiple <= limit] whileTrue: [
+          crossed at: multiple put: true.
+          multiple:: multiple + number.
+        ].
+      ].
+    ].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 500] whileTrue: [
+      sum:: sum + (countPrimesUpTo: 5000 crossingOut: (Array new: 5000)).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

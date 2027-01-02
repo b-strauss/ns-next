@@ -1,0 +1,22 @@
+/// A million non-local returns out of a block `do:` calls, each past that one
+/// frame: the shape of every search that ends at the element it finds. A
+/// slowdown means that making such a block or cutting the stack back to its
+/// home became dearer.
+class BenchNearBlockReturn = Object new () (
+  find: wanted in: array = (
+    array do: [:each | each = wanted ifTrue: [^each]].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      array = Array new: 1.
+      sum ::= 0.
+    |
+    array at: 1 put: 5.
+    1 to: 1000000 do: [:index | sum:: sum + (find: 5 in: array)].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

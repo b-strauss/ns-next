@@ -1,0 +1,24 @@
+/// Three thousand signals, each handled five hundred frames below it: the
+/// search for the handler and the unwind, frame by frame. A slowdown that
+/// `bench_near_signal` does not show means that one of the two pays more for
+/// a frame it passes.
+class BenchFarSignal = Object new () (
+  descend: depth = (
+    depth = 0 ifTrue: [^Error new signal].
+    ^(descend: depth - 1) + 1.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 3000] whileTrue: [
+      sum:: sum + ([descend: 500] on: Error do: [:error | error return: 1]).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

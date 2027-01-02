@@ -1,0 +1,34 @@
+/// A long loop with a variable that is nil until a branch that never ran
+/// before gives it a string, early in the loop: the optimized code was made
+/// for nil and no longer fits. A slowdown means that the loop goes on in
+/// slower code after the change, or finds its way back later.
+class BenchChangingKind = Object new () (
+  make: index = (
+    ^index printString.
+  )
+
+  sumTo: limit changingAt: turn = (
+    |
+      found ::= nil.
+      sum ::= 0.
+      index ::= 1.
+    |
+    [index <= limit] whileTrue: [
+      index = turn ifTrue: [found:: self make: index].
+      sum:: sum + 1.
+      index:: index + 1.
+    ].
+    ^{found. sum}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      result = self sumTo: 20000000 changingAt: 1000000.
+    |
+    platform transcript
+        show: (result at: 1) printString;
+        newLine;
+        show: (result at: 2) printString;
+        newLine.
+  )
+)

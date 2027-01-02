@@ -1,0 +1,47 @@
+/// Sixty installs of a method that the optimized code of a thousand frames on
+/// the stack has taken in, each after three hundred shorter recursions that
+/// compile that code again. A slowdown means that an install, throwing out
+/// stale code, the return of a frame whose code is stale or compiling it
+/// afresh became dearer.
+class BenchDeepInvalidation = Object new () (
+  class Subject = Object new () (
+    public step: value = (
+      ^value + 1.
+    )
+  )
+
+  descend: depth subject: subject action: action = (
+    depth = 0 ifTrue: [
+      action value.
+      ^0.
+    ].
+    ^subject step: (descend: depth - 1 subject: subject action: action).
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+      subject = Subject new.
+    |
+    [round < 60] whileTrue: [
+      |
+        builder
+        mirror = (platform mirrors ClassMirror reflecting: Subject) mixin declaration.
+        turn = round.
+      |
+      1 to: 300 do: [:index | sum:: sum + (descend: 100 subject: subject action: [])].
+      builder:: mirror asBuilder.
+      sum:: sum + (descend: 1000 subject: subject action: [
+        builder instanceSide methods addFromSource: 'public step: value = (^value + '
+            , (turn \\ 2 + 1) printString
+            , ')'.
+        builder install.
+      ]).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

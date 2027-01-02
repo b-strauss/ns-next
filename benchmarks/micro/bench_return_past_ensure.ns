@@ -1,0 +1,34 @@
+/// A hundred thousand non-local returns past twenty frames with an `ensure:`
+/// among them, whose block runs on the way. A slowdown means that the
+/// unwinder, which carries such a return, pays more for a frame, or that
+/// running the block and going on after it became dearer.
+class BenchReturnPastEnsure = Object new (
+  |
+    ran ::= 0.
+  |
+) (
+  descend: depth do: block = (
+    depth = 0 ifTrue: [^block value: 1].
+    depth = 10 ifTrue: [^[descend: depth - 1 do: block] ensure: [ran:: ran + 1]].
+    ^(descend: depth - 1 do: block) + 1.
+  )
+
+  find = (
+    descend: 20 do: [:each | ^each].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 100000] whileTrue: [
+      sum:: sum + find.
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

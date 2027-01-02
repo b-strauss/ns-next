@@ -1,0 +1,58 @@
+/// Two hundred thousand calls from a compiled loop into a method that never has
+/// machine code, since its body holds more instructions than the JIT
+/// compiles: what leaving machine code for the interpreter at a call and
+/// entering it again at the return cost. A slowdown means that this
+/// transition became dearer.
+///
+/// The method takes its first branch at every call and never runs the
+/// statements that make it long. Eight thousand of them are no text for a
+/// file, so the program writes them and installs the method, once in a
+/// process: `ns-next bench` discards the run that does it.
+class BenchInterpretedCall = Object new () (
+  answering: value = (
+    ^nil.
+  )
+
+  /// Each of the 8,192 statements is a conditional, which takes many
+  /// instructions and few registers: together they are more than the 65,535
+  /// instructions the JIT compiles, and the method stays far below the
+  /// 65,535 registers it may have where the reference lowering gives every
+  /// value a register of its own.
+  installLongBody: platform = (
+    |
+      statements ::= 'value ifTrue: [total:: value]. '.
+      builder
+    |
+    13 timesRepeat: [statements:: statements , statements].
+    builder:: (platform mirrors ClassMirror reflecting: self class) mixin declaration asBuilder.
+    builder
+        instanceSide
+        methods addFromSource: 'answering: value = (| total ::= 0. | value >= 0 ifTrue: [^value]. '
+        , statements
+        , '^total)'.
+    builder install.
+  )
+
+  looping: limit = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < limit] whileTrue: [
+      total:: total + (answering: index).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    (answering: 0) isNil ifTrue: [installLongBody: platform].
+    sum:: looping: 200000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

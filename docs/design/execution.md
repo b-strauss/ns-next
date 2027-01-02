@@ -1249,12 +1249,12 @@ local `expect_ok` helper.
 
 `ns-next bench` times the entry send alone — parsing, resolving, bootstrapping and
 compiling excluded — and reports the median of ten timed runs after a discarded
-warm-up. Its three fixtures each run a 50,000-iteration `whileTrue:` loop, which
-the compiler inlines: `bench_loop.ns` sums the counter, `bench_send.ns` adds a
-user-method send per iteration and `bench_block.ns` a method that creates and
-invokes a block. On a release build, on 2026-09-16, with the inline caches,
-their medians were about 10.1, 11.1 and 19.4 ms ("What the inline caches
-moved" below).
+warm-up. Three of its sources ("The microbenchmarks") each run a
+50,000-iteration `whileTrue:` loop, which the compiler inlines: `bench_loop.ns`
+sums the counter, `bench_send.ns` adds a user-method send per iteration and
+`bench_block.ns` a method that creates and invokes a block. On a release
+build, on 2026-09-16, with the inline caches, their medians were about 10.1,
+11.1 and 19.4 ms ("What the inline caches moved" below).
 
 Never judge performance from a debug build.
 
@@ -1265,6 +1265,42 @@ about the code. Nor does one build stand for its tree: `bench_block.ns`
 measures 16% apart between two builds of the same tree, a standing caveat of
 the protocol and no defect, so a comparison pools several builds per tree, as
 the `measuring-performance` skill's protocol does.
+
+### The microbenchmarks
+
+Each program under `benchmarks/micro/` repeats one mechanism of the runtime
+in a loop of its own, so that a change to that mechanism shows there where a
+real program hides it among everything else it does. Most open with a comment
+that says what they measure, and many with what a slowdown in them means.
+They are `ns-next bench`'s sources and need neither an argument nor a mode:
+
+| Mechanism | Programs |
+|---|---|
+| A loop and a send | `bench_loop`, `bench_while`, `bench_running_maximum`, `bench_send`, `bench_megamorphic` |
+| A call between compiled methods, and one into a method too long to be compiled | `bench_compiled_call`, `bench_interpreted_call` |
+| A callee that allocates, and collections under a deep stack | `bench_allocating_call`, `bench_deep_allocation` |
+| A recursion | `bench_recursion`, `bench_shallow_recursion` |
+| Entering optimized code at a call and at a return | `bench_entry_at_call`, `bench_entry_at_return` |
+| Leaving machine code on top of a deep stack, and a push the depth limit refuses | `bench_deep_exit`, `bench_refused_push` |
+| A non-local return past one frame, past many and past an `ensure:` | `bench_near_block_return`, `bench_far_block_return`, `bench_return_past_ensure` |
+| A signal handled where it is made, fifty frames below and five hundred | `bench_near_signal`, `bench_signal`, `bench_far_signal` |
+| An install that makes the code of a deep stack stale | `bench_deep_invalidation` |
+| A block made and called, assigning a variable, kept in a slot, handed on | `bench_block`, `bench_called_block`, `bench_assigning_block`, `bench_block_loop`, `bench_kept_block`, `bench_passed_block` |
+| A variable whose kind changes in a running loop | `bench_changing_kind` |
+| A chain of initializers over twenty mixin levels | `bench_class_chain` |
+| A short method called often whose loops are `to:do:`'s | `bench_warm_sieve` |
+
+Two of them install code while they run. `bench_deep_invalidation` measures
+the installs. `bench_interpreted_call` needs a method of more instructions
+than the JIT compiles, which would be a source of some eight thousand
+statements, so it writes the method's text itself and installs it in its
+first run, the one `bench` discards; every later run finds the method in
+place.
+
+A program is as long as a measurement needs and no longer, since the gate
+that verifies it ("The Are We Fast Yet benchmarks") also runs it in a debug
+build under the reference lowering, which has neither inline caches nor
+inlined control flow.
 
 ### The Are We Fast Yet benchmarks
 

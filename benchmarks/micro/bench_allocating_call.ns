@@ -1,0 +1,127 @@
+/// Two hundred thousand calls from a compiled loop, which counts to fifty between two of
+/// them, into a method that allocates an array, so that a collection runs
+/// below the loop's frame again and again. A slowdown means that a frame
+/// pays more for a callee that allocates, or that the loop comes back from a
+/// collection into slower code.
+///
+/// The additions that cancel each other keep the method too long to be taken
+/// into the loop.
+class BenchAllocatingCall = Object new () (
+  allocating: seed size: size = (
+    |
+      total ::= 0.
+      kept
+    |
+    kept:: Array new: size.
+    kept at: 1 put: seed.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    total:: total + 1.
+    total:: total - 1.
+    ^total + (kept at: 1).
+  )
+
+  looping: limit = (
+    |
+      index ::= 0.
+      inner ::= 0.
+      total ::= 0.
+    |
+    [index < limit] whileTrue: [
+      total:: total + (allocating: index size: 30).
+      inner:: 0.
+      [inner < 50] whileTrue: [
+        total:: total + inner.
+        inner:: inner + 1.
+      ].
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    sum:: looping: 200000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

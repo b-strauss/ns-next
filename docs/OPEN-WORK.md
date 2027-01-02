@@ -356,11 +356,10 @@ removing the re-entries moved"; every compared binary, the current tree
 included, is built with the same explicit `RUSTFLAGS` (`CLAUDE.md`, "Working in
 this repository"), and the three builds a side vary the block layout inside
 `vm::run` as that section says, and the current tree's three lay the code zone
-out at three paddings as "What reclamation moved" says. Seven of the eleven
-measurement sources are under `benchmarks/micro/`, `bench_signal.ns` the one an
-exception's handler search moves and `bench_while.ns` the one that runs
-`whileTrue:` and `whileFalse:` over blocks held in slots, which the compiler
-does not inline; the other four -- `bench_new.ns`, `bench_new2.ns`,
+out at three paddings as "What reclamation moved" says. The measurement
+sources under `benchmarks/micro/` are listed by mechanism in
+[execution.md](design/execution.md), "The microbenchmarks"; four others --
+`bench_new.ns`, `bench_new2.ns`,
 `bench_newarg.ns` and `bench_do.ns` -- are not in the tree and must be written
 out from [execution.md](design/execution.md), "What spec-conformant lookup
 moved", never reconstructed from a prose description: a reconstruction runs and

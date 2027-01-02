@@ -1,0 +1,39 @@
+/// Two hundred handled signals in one method that stands on a stack of two
+/// thousand compiled frames: what leaving machine code on top of a deep stack
+/// costs. A slowdown that `bench_near_signal` does not show means that an
+/// exit writes out, or reads, frames it has nothing to do with.
+class BenchDeepExit = Object new () (
+  descend: depth = (
+    depth = 0 ifTrue: [^signalling].
+    ^(descend: depth - 1) + 1.
+  )
+
+  signalling = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < 200] whileTrue: [
+      total:: total + ([
+        Error new signal.
+        0.
+      ] on: Error do: [:error | error return: 1]).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 150] whileTrue: [
+      sum:: sum + (descend: 2000).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

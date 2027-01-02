@@ -1,0 +1,29 @@
+/// A loop that makes a block over its counter at every turn and calls it at
+/// once: what an ordinary block costs whose every use the compiler sees. A
+/// slowdown means that the block is made where it was not, or that the copy
+/// of its variable or its call became dearer.
+class BenchCalledBlock = Object new () (
+  looping: limit = (
+    |
+      index ::= 0.
+      total ::= 0.
+      block
+    |
+    [index < limit] whileTrue: [
+      block:: [:value | value + index].
+      total:: total + (block value: 0).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    sum:: looping: 5000000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

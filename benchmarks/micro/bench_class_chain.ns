@@ -1,0 +1,140 @@
+/// Two hundred thousand instances of a class of twenty levels, each level a
+/// mixin with a slot of its own: a chain of twenty initializers, each called
+/// by the one below it. A slowdown means that a call from one initializer to
+/// the next became dearer, or that the levels' code came to lie at a distance
+/// the processor does not like.
+class BenchClassChain = Object new () (
+  class LevelZero = Object new (
+    |
+      slotZero ::= 0.
+    |
+  ) ()
+
+  class LevelOne = LevelZero new (
+    |
+      slotOne ::= 1.
+    |
+  ) ()
+
+  class LevelTwo = LevelOne new (
+    |
+      slotTwo ::= 2.
+    |
+  ) ()
+
+  class LevelThree = LevelTwo new (
+    |
+      slotThree ::= 3.
+    |
+  ) ()
+
+  class LevelFour = LevelThree new (
+    |
+      slotFour ::= 4.
+    |
+  ) ()
+
+  class LevelFive = LevelFour new (
+    |
+      slotFive ::= 5.
+    |
+  ) ()
+
+  class LevelSix = LevelFive new (
+    |
+      slotSix ::= 6.
+    |
+  ) ()
+
+  class LevelSeven = LevelSix new (
+    |
+      slotSeven ::= 7.
+    |
+  ) ()
+
+  class LevelEight = LevelSeven new (
+    |
+      slotEight ::= 8.
+    |
+  ) ()
+
+  class LevelNine = LevelEight new (
+    |
+      slotNine ::= 9.
+    |
+  ) ()
+
+  class LevelTen = LevelNine new (
+    |
+      slotTen ::= 10.
+    |
+  ) ()
+
+  class LevelEleven = LevelTen new (
+    |
+      slotEleven ::= 11.
+    |
+  ) ()
+
+  class LevelTwelve = LevelEleven new (
+    |
+      slotTwelve ::= 12.
+    |
+  ) ()
+
+  class LevelThirteen = LevelTwelve new (
+    |
+      slotThirteen ::= 13.
+    |
+  ) ()
+
+  class LevelFourteen = LevelThirteen new (
+    |
+      slotFourteen ::= 14.
+    |
+  ) ()
+
+  class LevelFifteen = LevelFourteen new (
+    |
+      slotFifteen ::= 15.
+    |
+  ) ()
+
+  class LevelSixteen = LevelFifteen new (
+    |
+      slotSixteen ::= 16.
+    |
+  ) ()
+
+  class LevelSeventeen = LevelSixteen new (
+    |
+      slotSeventeen ::= 17.
+    |
+  ) ()
+
+  class LevelEighteen = LevelSeventeen new (
+    |
+      slotEighteen ::= 18.
+    |
+  ) ()
+
+  class LevelNineteen = LevelEighteen new (
+    |
+      slotNineteen ::= 19.
+    |
+  ) ()
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      last ::= nil.
+    |
+    [round < 200000] whileTrue: [
+      last:: LevelNineteen new.
+      round:: round + 1.
+    ].
+    platform transcript
+        show: last isNil printString;
+        newLine.
+  )
+)

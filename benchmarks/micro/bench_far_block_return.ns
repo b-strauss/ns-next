@@ -1,0 +1,90 @@
+/// Two hundred thousand non-local returns past eleven compiled frames each,
+/// of eight classes in turn, so that no frame is taken into another. A
+/// slowdown means that the return pays more for a frame it passes, or that
+/// it leaves machine code for the unwinder.
+class BenchFarBlockReturn = Object new () (
+  class PasserZero = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 0].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserOne = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 1].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserTwo = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 2].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserThree = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 3].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserFour = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 4].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserFive = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 5].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserSix = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 6].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  class PasserSeven = Object new () (
+    public through: depth with: receivers do: block = (
+      depth = 0 ifTrue: [^block value: 7].
+      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
+    )
+  )
+
+  find: receivers = (
+    (receivers at: 1) through: 10 with: receivers do: [:each | ^each + 1].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+      receivers = {
+        PasserZero new.
+        PasserOne new.
+        PasserTwo new.
+        PasserThree new.
+        PasserFour new.
+        PasserFive new.
+        PasserSix new.
+        PasserSeven new.
+      }.
+    |
+    [round < 200000] whileTrue: [
+      sum:: sum + (self find: receivers).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)
