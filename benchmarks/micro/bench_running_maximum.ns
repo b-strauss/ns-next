@@ -2,7 +2,7 @@
 /// body's temporary written in a conditional's arm. The compiler writes such a
 /// block out twice, and on the paths where every condition is a Boolean, the
 /// only ones taken here, the temporary stays in a register and no object is made
-/// for it. `negated`, sent in every other turn, is a call out of the optimized
+/// for it. `negated`, sent in about half the turns, is a call out of the optimized
 /// code; the arithmetic and the slot are not. A slowdown means that the
 /// temporary became an object, or that this call or the arithmetic became
 /// dearer.
