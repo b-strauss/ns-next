@@ -7891,9 +7891,9 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// frame that left alone: the walk reads those below where they stand, each
 /// as it comes to it, in baseline and in optimized code alike
 /// (`held::make_sender_readable`). A scope a standing frame inlined ends it,
-/// whether its copy is installed still or was given up: the next version of
-/// that copy inlines the scope again. One an exit rebuilt ends it only while
-/// the copy is installed (`inlined_into_a_copy_below`).
+/// whether its copy is installed still or was given up: as a rule the next
+/// version of that copy inlines the scope again. One an exit rebuilt ends it
+/// only while the copy is installed (`inlined_into_a_copy_below`).
 #[cfg(ns_jit)]
 pub(crate) fn find_recompilee<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -7915,8 +7915,8 @@ pub(crate) fn find_recompilee<'gc>(
         // pushed while that caller has its copy -- would have a copy of its
         // own that the copy below never enters: the walk stops, as Strongtalk
         // stops at a compiled frame. So it does at a scope of a standing
-        // frame, whose copy may have been given up since: the next version
-        // inlines the scope again.
+        // frame, whose copy may have been given up since: as a rule the next
+        // version inlines the scope again.
         let inlined = next.compiled().is_some_and(|name| !name.is_own());
         if inlined || inlined_into_a_copy_below(mutator, next) {
             return (current, RecompileWalkEnd::InlinedIntoACopyBelow);
@@ -8278,8 +8278,9 @@ fn inlines<'gc>(
 /// Requests the optimization of `recompilee`'s body, the frame the walk
 /// from `triggering`, whose budget ran out, answered (`find_recompilee`),
 /// for the key its receiver and its class give (`frame_of`), as
-/// `budget_spent` decided it for the triggering frame (`optimization_due`): the copy for its key, or the
-/// body's one uncustomized copy. The triggering frame's own request when
+/// `budget_spent` decided it for the triggering frame (`optimization_due`):
+/// the copy for its key, or the body's one uncustomized copy. The triggering
+/// frame's own request when
 /// the walk went nowhere, its budget parked by the run-out; otherwise the
 /// recompilee's budget is parked for its request as a run-out parks it,
 /// and the triggering body's left parked until the safepoint has

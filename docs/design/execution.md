@@ -15250,10 +15250,10 @@ alike (`held::make_sender_readable`), a step a frame. So it goes past a loop
 method that runs in its own copy to the home whose block that copy calls: the
 home is asked for though `to:do:` had its copy long before. A scope that a
 standing frame inlined ends the walk, also where that frame's copy was given up
-since: the copy's next version inlines the scope again. One that an exit rebuilt
-ends it only while the copy is installed. A frame whose own copy is installed
-ends it too. A key is read off a scope whose receiver the
-code made no object of, a double or a block, by the class that one would have
+since: as a rule the copy's next version inlines the scope again. One that an
+exit rebuilt ends it only while the copy is installed. A frame whose own copy is
+installed ends it too. A key is read off a scope whose receiver the code made no
+object of, a double or a block, by the class that one would have
 (`ScopeCursor::receiver_dispatch_id`).
 
 **A run-out costs the same however deep the program stands.** Whether a home

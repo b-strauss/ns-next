@@ -3492,8 +3492,8 @@ crate::for_each_lowering! {
     /// What the walk for the recompilee costs does not grow with what stands
     /// below the frame whose budget ran out: a home is looked for among the
     /// next ten frames alone, a block's and that of a block a method was
-    /// handed, and a walk that finds one near goes no further down than that. A
-    /// run-out takes as many steps down the frames below at five thousand of
+    /// handed, and a walk that finds one near reads ten frames below it at
+    /// most, for a copy that inlined it. A run-out takes as many steps down the frames below at five thousand of
     /// them as at twenty, and the walk ends for the same reason.
     // spec: vm.machine.standing-frames
     fn a_run_out_reads_ten_frames_at_most_for_a_home_far_below(lowering) {
