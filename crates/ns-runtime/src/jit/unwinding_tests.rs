@@ -1344,6 +1344,29 @@ thread_local! {
     static ABOVE: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
+/// With the caller of `topmost`, the frame on top of the stack, read first, by
+/// its record, and so numbered before it: a walk of the whole stack begins at
+/// `topmost` nevertheless, and that is what lies above its caller.
+fn asks_from_below<'gc>(mutator: &mut Mutator<'gc>, topmost: crate::heap::FrameReference<'gc>) {
+    use super::held::{forget_what_was_read, make_readable, read_all, scope_above, sender};
+    let begun = read_all(mutator).expect("a frame stands");
+    assert!(begun.is_scope_of(&mutator.heap, topmost));
+    let caller = sender(mutator, begun).expect("the topmost frame was called");
+    let caller = reified(mutator, caller);
+    let place = (mutator.heap.physical_frame_of_frame(caller)).expect("the caller stands");
+    for whole_stack in [true, false] {
+        forget_what_was_read(mutator);
+        make_readable(mutator, place, false);
+        let found = if whole_stack {
+            read_all(mutator)
+        } else {
+            scope_above(mutator, caller)
+        };
+        let found = found.expect("the topmost frame lies above its caller");
+        assert!(found.is_scope_of(&mutator.heap, topmost), "{whole_stack}");
+    }
+}
+
 crate::for_each_lowering! {
     /// Of compiled frames left on top of the stack, the depth limit's reserve
     /// finds above one the scope it called, and above the topmost, in which an
@@ -1386,6 +1409,8 @@ crate::for_each_lowering! {
                                     .below(&mutator.heap)
                                     .expect("the frame asked about lies below the one found");
                                 assert!(below.is_scope_of(&mutator.heap, frame));
+                            } else {
+                                asks_from_below(mutator, frame);
                             }
                             above.is_some()
                         });

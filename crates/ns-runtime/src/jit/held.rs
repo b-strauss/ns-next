@@ -1053,10 +1053,7 @@ pub(crate) fn read_all<'gc>(mutator: &mut Mutator<'gc>) -> Option<ScopeCursor<'g
         read_all_down_to(mutator, index, None);
     }
     match mutator.jit.held.len().checked_sub(1) {
-        Some(index) if is_on_top(mutator, index) => {
-            let topmost = frame_read(mutator, index, 0).header();
-            Some(ScopeCursor::innermost_of(&mutator.heap, topmost))
-        }
+        Some(index) if is_on_top(mutator, index) => Some(topmost_read(mutator, index)),
         _ => ScopeCursor::innermost(&mutator.heap),
     }
 }
@@ -1068,6 +1065,18 @@ fn is_on_top(mutator: &Mutator<'_>, index: usize) -> bool {
     let below = mutator.jit.held[index].below();
     index + 1 == mutator.jit.held.len()
         && mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(below))
+}
+
+/// The innermost scope of the topmost frame of the stretch at `index`, which is
+/// read. Not the frame numbered 0: they are numbered as they are read, and one
+/// with a record can be read before those above it.
+fn topmost_read<'gc>(mutator: &Mutator<'gc>, index: usize) -> ScopeCursor<'gc> {
+    let stretch = mutator.heap.read_frames().stretch(index);
+    let topmost = stretch.and_then(|stretch| Some(stretch.frame(stretch.topmost()?)));
+    let Some(topmost) = topmost else {
+        unreachable!("internal: the stretch was read from its topmost frame down");
+    };
+    ScopeCursor::innermost_of(&mutator.heap, topmost.header())
 }
 
 /// Has every held frame keep the current classes of the scopes it inlined, and
@@ -1872,9 +1881,7 @@ pub(crate) fn scope_above<'gc>(
                 if Heap::physical_frame_of(entry) == callee)
         });
         let above = if is_on_top(mutator, index) {
-            let stretch = mutator.heap.read_frames().stretch(index)?;
-            let topmost = stretch.frame(stretch.topmost()?).header();
-            ScopeCursor::innermost_of(&mutator.heap, topmost)
+            topmost_read(mutator, index)
         } else if enters_the_next {
             let entry = read_outermost(mutator, index + 1);
             ScopeCursor::running(&mutator.heap, RunningScope::own_of(entry))
