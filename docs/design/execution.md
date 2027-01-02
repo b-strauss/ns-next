@@ -19454,10 +19454,17 @@ sends and the inline caches in machine code.
   would have resumed.
 - **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror`; a row
   that reads activations is called with the frames standing ("A row called with
-  the frames standing"), and every other row is an exit. A row is leaf-safe
-  (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`); each row says so, the
-  default is the exit, and every row marked leaf-safe is listed with the reason
-  in `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf is handed the mirror
+  the frames standing"), and every other row is an exit. Each row says which,
+  by the constructor it stands in (`builtins/primitive.rs`): the table takes
+  none without one, so that no row has a way by default. A row is leaf-safe
+  (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`) if it answers a value or
+  declines and reads no activation, the mirrors' reads of classes and mixins,
+  the clock and the kernel's questions about a value among them; every one is
+  listed with the reason in `AUDITED_LEAF_ROWS` (`tests/jit.rs`). What a leaf
+  costs may grow with what it reads -- a String, a class's methods and its
+  source, the levels of a class --, as long as which a safepoint asked for
+  meanwhile waits, a debugger's pause or a collection: no longer than where the
+  interpreter runs the row. The mirror leaf is handed the mirror
   and the subject, through the machine words, and the address the arguments
   start at: where they lie, when they lie in consecutive words of the frame in
   their order, and otherwise where a callee would take them, into which the

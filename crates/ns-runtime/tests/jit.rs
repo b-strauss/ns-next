@@ -9166,6 +9166,50 @@ fn every_leaf_row_is_audited() {
 /// added here.
 const AUDITED_LEAF_ROWS: &[(&str, &[&str])] = &[
     (
+        "looks a slot up along the class chain and answers a count, a slot or a Boolean, raises before it reads one or declines, and writes and allocates nothing",
+        &[
+            "valueSlotCount:asking:of:ifFail:",
+            "value:slotAt:asking:of:ifFail:",
+            "valueHashUnfolds:ifFail:",
+        ],
+    ),
+    (
+        "reads the host's clock",
+        &["clockMonotonicNanoseconds:ifFail:"],
+    ),
+    (
+        "sets the flag and the machine word that say a future exists, and never declines",
+        &["futureMade:ifFail:"],
+    ),
+    (
+        "answers an instance recorded, or checks one before it records it in the shipped world's tables, which no machine code reads",
+        &["moduleInstanceNamed:ifFail:", "recordShippedModule:ifFail:"],
+    ),
+    (
+        "declines for a subject of another shape before it allocates, and allocates its answer and at most the one reified mixin there is of a mixin",
+        &[
+            "reflectionMixinOf:ifFail:",
+            "reflectionIsMetaclass:ifFail:",
+            "reflectionEnclosingObjectOf:ifFail:",
+            "reflectionSlotNamesOf:ifFail:",
+            "reflectionSlotOf:named:ifFail:",
+            "reflectionMixinName:ifFail:",
+            "reflectionMixinIsMeta:ifFail:",
+            "reflectionMixinEnclosing:ifFail:",
+            "reflectionMixinInstanceSide:ifFail:",
+            "reflectionMixinClassSide:ifFail:",
+            "reflectionMixinSlots:ifFail:",
+            "reflectionMixinMethods:ifFail:",
+            "reflectionMixinNested:ifFail:",
+            "reflectionMixinAccess:ifFail:",
+            "reflectionMixin:methodSource:ifFail:",
+            "reflectionMixinSource:ifFail:",
+            "reflectionMixinIsShipped:ifFail:",
+            "reflectionObject:identicalTo:ifFail:",
+            "reflectionSymbolText:ifFail:",
+        ],
+    ),
+    (
         "a value's derived equality and hash read the states on a bounded work stack of their own, allocate no object and send nothing, or decline having written nothing",
         &["value:sameAs:ifFail:", "valueHash:ifFail:"],
     ),

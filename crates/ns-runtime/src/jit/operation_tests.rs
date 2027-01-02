@@ -29,7 +29,9 @@ const LEAVING: &str = indoc! {"
 "};
 
 /// `compares:`, a loop that has the kernel compare two values by mirror sends
-/// of its own, since a slot of theirs defines its `=` itself.
+/// of its own, since a slot of theirs defines its `=` itself: `Value>>=` only
+/// makes a mirror send, whose row declines, for which machine code is left, and
+/// those the method makes once it runs are leaves.
 const COMPARING: &str = indoc! {"
     class Subject usingPlatform: platform = Value () (
       class Own = Value () (
@@ -77,9 +79,194 @@ crate::for_each_lowering! {
                 continue;
             }
             let exits = ran.after.exits - ran.before.exits;
-            assert!(exits > u64::from(crate::jit::EXIT_BUDGET), "{selector} {exits} exits");
+            assert_eq!(exits, calls.unsigned_abs(), "{selector}");
             assert!(!body(&mut subject, selector).jit.is_abandoned());
             assert_eq!(ran.after.abandoned_bodies, 0, "{selector}");
+        }
+    }
+}
+
+/// Each row that answers a value and reads no activation, sent to the mirror:
+/// `reads:` asks each about a subject it has an answer for and then about 3,
+/// for which most decline, `raises:` has the two that raise do so, and
+/// `tells:` has futures made and the clock read. What they answer is made a
+/// number of names, sizes and Booleans, never of an identity.
+const PLAIN: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      |
+        private vmMirror = theMirror.
+        private Array = vmMirror objectClass: {1} ifFail: [nil].
+        private String = vmMirror objectClass: 'text' ifFail: [nil].
+        private Symbol = vmMirror objectClass: #text ifFail: [nil].
+        private Error = platform kernel Error.
+        private Future = platform kernel Future.
+        private pair = Pair first: 3 second: 4.
+      |
+    ) (
+      class Pair first: one second: other = Object new (
+        |
+          public first = one.
+          public second = other.
+          lazy third = 5.
+        |
+      ) (
+        protected class Inner = () ()
+
+        public sum = (
+          ^first + second
+        )
+
+        private difference = (
+          ^first - second
+        )
+      ) : (
+        public unit = (
+          ^self first: 1 second: 1
+        )
+      )
+
+      add: answer to: sum = (
+        ^(sum * 31 + (told: answer)) \\\\ 1000003
+      )
+
+      told: answer = (
+        | sum ::= 1. class |
+        answer isNil ifTrue: [^2].
+        class:: vmMirror objectClass: answer ifFail: [nil].
+        class == Array ifTrue: [
+          answer do: [:each | sum:: add: each to: sum].
+          ^sum
+        ].
+        class == String ifTrue: [^answer hash \\\\ 1000003].
+        class == Symbol ifTrue: [^answer hash \\\\ 1000003].
+        answer == true ifTrue: [^3].
+        answer == false ifTrue: [^4].
+        answer == 3 ifTrue: [^5].
+        answer == 4 ifTrue: [^6].
+        answer == 5 ifTrue: [^7].
+        ^told: (vmMirror reflectionMixinName: answer ifFail: [#other])
+      )
+
+      instance: subject = (
+        | sum ::= 7. |
+        sum:: add: (vmMirror valueSlotCount: subject asking: #hash of: self ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror value: subject slotAt: 2 asking: #= of: self ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror valueHashUnfolds: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionSlotNamesOf: subject ifFail: [#none]) to: sum.
+        ^add: (vmMirror reflectionSlotOf: subject named: #second ifFail: [#none]) to: sum
+      )
+
+      ofClass: subject = (
+        | sum ::= 7. |
+        sum:: add: (vmMirror reflectionMixinOf: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionIsMetaclass: subject ifFail: [#none]) to: sum.
+        ^add: (vmMirror reflectionEnclosingObjectOf: subject ifFail: [#none]) to: sum
+      )
+
+      mixin: subject = (
+        | sum ::= 7. |
+        sum:: add: (vmMirror reflectionMixinName: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinIsMeta: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinEnclosing: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinInstanceSide: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinClassSide: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinSlots: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinMethods: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinNested: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinAccess: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixin: subject methodSource: #sum ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionMixinSource: subject ifFail: [#none]) to: sum.
+        ^add: (vmMirror reflectionMixinIsShipped: subject ifFail: [#none]) to: sum
+      )
+
+      named: subject = (
+        | sum ::= 7. |
+        sum:: add: (vmMirror reflectionSymbolText: subject ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror reflectionObject: subject identicalTo: #Pair ifFail: [#none]) to: sum.
+        sum:: add: (vmMirror moduleInstanceNamed: subject ifFail: [#none]) isNil to: sum.
+        ^add: (vmMirror recordShippedModule: subject ifFail: [#none]) to: sum
+      )
+
+      public reads: count = (
+        | sum declared |
+        count timesRepeat: [
+          declared:: vmMirror reflectionMixinOf: Pair ifFail: [nil].
+          sum:: (instance: pair) + (instance: 3) + (ofClass: Pair) + (ofClass: 3).
+          sum:: sum + (mixin: declared) + (mixin: 3) + (named: #Kernel) + (named: 3)
+        ].
+        ^sum
+      )
+
+      raising: index = (
+        ^vmMirror value: pair slotAt: index asking: #hash of: self ifFail: [0]
+      )
+
+      public raises: count = (
+        | sum ::= 0. |
+        count timesRepeat: [
+          sum:: sum + ([raising: 9] on: Error do: [:each | each return: each messageText size])
+        ].
+        ^sum
+      )
+
+      public tells: count = (
+        | sum ::= 0. before after |
+        count timesRepeat: [
+          before:: vmMirror clockMonotonicNanoseconds: self ifFail: [nil].
+          sum:: sum + (Future computing: [1]).
+          after:: vmMirror clockMonotonicNanoseconds: self ifFail: [nil].
+          before <= after ifTrue: [sum:: sum + 1]
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A row that answers a value and reads no activation is a leaf's call: it
+    /// answers machine code what it answers the interpreter, where it has a
+    /// value, where it declines and where it raises, and no caller leaves its
+    /// code for one but where it raises.
+    // spec: vm.machine.leaf-contract
+    // spec: vm.dispatch.declining-leaf-changes-nothing
+    fn a_row_that_reads_no_activation_answers_machine_code_alike(lowering) {
+        // With the exits each may make: a signal's own ways out, and a sum's
+        // that sees a future through.
+        let asked = [("reads:", 2, 0), ("raises:", 3, 12), ("tells:", 3, 3)];
+        let expected = asked.map(|(selector, count, most)| {
+            let mut subject = Subject::on_the_mirror(PLAIN, lowering, false);
+            subject.interpreter.set_jit_enabled(false);
+            (selector, count, most, subject.send(selector, count).answer)
+        });
+        let modes = [
+            None,
+            Some(StressMode::MoveObjects),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::CollectNursery),
+            Some(StressMode::SuspendFrames),
+            Some(StressMode::CompactCode),
+            Some(StressMode::ForceDeopts),
+        ];
+        for (mode, optimizes) in modes
+            .into_iter()
+            .flat_map(|mode| [(mode, false), (mode, true)])
+        {
+            for (selector, count, most, answer) in &expected {
+                // Each of its own: once a program has made a future, a decline
+                // is the interpreter's, which sees through one.
+                let mut subject = Subject::on_the_mirror(PLAIN, lowering, optimizes);
+                subject.warm(selector, *count, *answer);
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                let ran = subject.send(selector, *count);
+                assert_eq!(ran.answer, *answer, "{selector} {mode:?} {optimizes}");
+                if mode.is_some() || a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let exits = ran.after.exits - ran.before.exits;
+                assert!(exits <= *most, "{selector} {optimizes}: {exits} exits");
+            }
         }
     }
 }
