@@ -4348,11 +4348,25 @@ fn unwind_of_a_row(
     floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
-    let (target, value) = crate::jit::take_unwind(mutator);
-    match mutator.uncover_for_unwind(target) {
-        Some(above) => arrived(mutator, above, value, floor, handoff),
-        None => unwind(mutator, Signal::Return(target, value), floor, handoff),
-    }
+    use crate::interpreter::mirror::RowUnwind;
+
+    let signal = match crate::jit::take_unwind(mutator) {
+        RowUnwind::Return(target, value) => {
+            if let Some(above) = mutator.uncover_for_unwind(Some(target), true) {
+                return arrived(mutator, above, value, floor, handoff);
+            }
+            Signal::Return(target, value)
+        }
+        RowUnwind::Restart(target) => {
+            mutator.uncover_for_unwind(Some(target), false);
+            Signal::Restart(target)
+        }
+        RowUnwind::Terminate(error) => {
+            mutator.uncover_for_unwind(None, false);
+            Signal::Terminate(error)
+        }
+    };
+    unwind(mutator, signal, floor, handoff)
 }
 
 /// Without a JIT no machine code calls a row.

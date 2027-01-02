@@ -15,9 +15,10 @@
 //! reads, however many frames stand below that.
 //!
 //! No row run here runs Newspeak code, pushes or collects, and each answers a
-//! value, declines before it changed anything, or ends in an unwind, which the
-//! run loop carries on from the frames as they stand
-//! (`MachineCall::Unwinding`); so none is run a second time after an effect.
+//! value, declines or raises before it changed anything, or ends in an unwind, to
+//! an activation or out of the run, which the run loop carries on from the
+//! frames as they stand (`MachineCall::Unwinding`); so none is run a second time
+//! after an effect.
 
 use std::rc::Rc;
 
@@ -27,7 +28,8 @@ use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
 use crate::interpreter::Mutator;
-use crate::interpreter::mirror::{StandingRowAnswer, run_standing};
+use crate::interpreter::mirror::{RowUnwind, StandingRowAnswer, run_standing};
+use crate::types::NewspeakError;
 
 use super::held::{self, AboveStanding};
 use super::leaves::{PlacedArguments, mirror_send};
@@ -114,12 +116,9 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let answer = run_standing(mutator, row, mirror, subject, given);
     room.release();
     mutator.jit.statistics.operations_called += 1;
-    if let StandingRowAnswer::Returns(target, value) = answer {
+    if let StandingRowAnswer::Unwinds(unwind) = answer {
         // The call is refused, which has the exit stub ask what stands.
-        mutator.jit.unwind = Some(UnwindOfARow {
-            target: mutator.heap.frame_word(target),
-            value: mutator.heap.machine_word_of(value),
-        });
+        mutator.jit.unwind = Some(UnwindOfARow::handed_over(mutator, unwind));
         return Word::NO_VALUE_BITS;
     }
     let returns_to = held::goes_on(mutator);
@@ -153,7 +152,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             );
             Word::ROW_DECLINED_BITS
         }
-        StandingRowAnswer::Returns(..) => {
+        StandingRowAnswer::Unwinds(_) => {
             unreachable!("internal: an unwind leaves the stretch held, above")
         }
         StandingRowAnswer::Exit => Word::NO_VALUE_BITS,
@@ -161,11 +160,84 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 }
 
 /// The unwind a row ended in, between the row and the run loop, which nothing
-/// that moves an object comes between.
-pub(super) struct UnwindOfARow {
-    /// The word of the frame it ends at, and of the value that one returns.
-    target: u64,
-    value: u64,
+/// that moves an object comes between: its frames and values as machine words.
+pub(super) enum UnwindOfARow {
+    Return {
+        target: u64,
+        value: u64,
+    },
+    Restart {
+        target: u64,
+    },
+    /// The run ends, with this error.
+    Terminate {
+        selector: crate::Symbol,
+        receiver: u64,
+        subject: u64,
+        class: crate::types::ErrorClass,
+        message: Box<str>,
+    },
+}
+
+impl UnwindOfARow {
+    fn handed_over<'gc>(mutator: &Mutator<'gc>, unwind: RowUnwind<'gc>) -> UnwindOfARow {
+        let heap = &mutator.heap;
+        match unwind {
+            RowUnwind::Return(target, value) => UnwindOfARow::Return {
+                target: heap.frame_word(target),
+                value: heap.machine_word_of(value),
+            },
+            RowUnwind::Restart(target) => UnwindOfARow::Restart {
+                target: heap.frame_word(target),
+            },
+            RowUnwind::Terminate(error) => {
+                let NewspeakError {
+                    selector,
+                    receiver,
+                    subject,
+                    class,
+                    message,
+                } = *error;
+                UnwindOfARow::Terminate {
+                    selector,
+                    receiver: heap.machine_word_of(receiver),
+                    subject: heap.machine_word_of(subject),
+                    class,
+                    message,
+                }
+            }
+        }
+    }
+
+    fn taken_up<'gc>(self, mutator: &Mutator<'gc>) -> RowUnwind<'gc> {
+        let heap = &mutator.heap;
+        let frame = |target| {
+            let target = heap.machine_value(target).as_object();
+            let Some(target) = target.and_then(|object| heap.object_frame(object)) else {
+                unreachable!("internal: an unwind's target is a frame");
+            };
+            target
+        };
+        match self {
+            UnwindOfARow::Return { target, value } => {
+                RowUnwind::Return(frame(target), heap.machine_value(value))
+            }
+            UnwindOfARow::Restart { target } => RowUnwind::Restart(frame(target)),
+            UnwindOfARow::Terminate {
+                selector,
+                receiver,
+                subject,
+                class,
+                message,
+            } => RowUnwind::Terminate(Box::new(NewspeakError {
+                selector,
+                receiver: heap.machine_value(receiver),
+                subject: heap.machine_value(subject),
+                class,
+                message,
+            })),
+        }
+    }
 }
 
 /// Whether the call just refused is that of a row that ended in an unwind: then
@@ -193,21 +265,14 @@ pub(super) fn left_for_the_unwind(mutator: &mut Mutator<'_>, entered: EnteredBy)
     Resumption::Unwinds
 }
 
-/// The unwind `left_for_the_unwind` left: its target and its value. The frame
+/// The unwind `left_for_the_unwind` left. The frame
 /// that called the row is on top of the stack, as if what it called had just
 /// been popped, from which the unwind goes on (`Mutator::uncover_for_unwind`).
-pub(super) fn take_unwind<'gc>(
-    mutator: &mut Mutator<'gc>,
-) -> (crate::heap::FrameReference<'gc>, crate::Value<'gc>) {
-    let Some(UnwindOfARow { target, value }) = mutator.jit.unwind.take() else {
+pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> RowUnwind<'gc> {
+    let Some(unwind) = mutator.jit.unwind.take() else {
         unreachable!("internal: a stretch left for an unwind says which");
     };
-    let value = mutator.heap.machine_value(value);
-    let target = mutator.heap.machine_value(target).as_object();
-    let Some(target) = target.and_then(|object| mutator.heap.object_frame(object)) else {
-        unreachable!("internal: an unwind's target is a frame");
-    };
-    (target, value)
+    unwind.taken_up(mutator)
 }
 
 /// The `on:do:` activations that searches for a handler answered, each by the

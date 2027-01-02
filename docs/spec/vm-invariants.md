@@ -3436,7 +3436,7 @@ that allocates places as the interpreter's cold path does, its scavenge left to
 the next poll's exit, only the miss, initializer, forcing and twin leaves
 compile and install code, and a leaf answers "run again" only before it changed
 anything but a send's argument slots, so a mirror row that ends the run or whose
-effect must not repeat stays an exit. A leaf is handed the values of its
+effect must not repeat is none. A leaf is handed the values of its
 instruction's operands and answers the result, so that the operands may lie
 anywhere: it writes no word of the frame, and reads none but the arguments a
 call has placed in its callee's slots, or that a mirror send's lie in, one after
@@ -3453,10 +3453,10 @@ one it gives an object or writes a register of leaves its code at its callee's
 return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
 search for a handler answered it may answer again while the activation the
 search began at runs, until a register of a waiting activation is written from
-outside, machine code is left or objects move. Where the row ends in an unwind
-it has changed nothing and says where that ends, the stretch is left as at a
-call of a callee without machine code, and the run loop carries the unwind on:
-the send is not run again. The one leaf that takes a frame is the divorce of a
+outside, machine code is left or objects move. Where the row ends in an unwind,
+to an activation or out of the run, it says which, the stretch is left as at a
+call of a callee without machine code, and the run loop carries the unwind on.
+The send is not run again, whatever the row did before. The one leaf that takes a frame is the divorce of a
 reified frame that retains its registers, at its return: it keeps them for the
 frame object. No other leaf has a handle of the running frame, so that none can
 reify one. The outer-local leaf alone reaches a register of another activation,

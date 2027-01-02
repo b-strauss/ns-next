@@ -1041,3 +1041,157 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// What ends the run from `depth` calls down, each call in an `ensure:` of its
+/// own: `writes:` writes to the transcript, by the mirror and by the
+/// platform's own method, and `fails:` signals what nothing handles. The
+/// `ensure:` blocks write too. `ended:` answers what they counted.
+const RUN_ENDS: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      |
+        private vmMirror = theMirror.
+        private transcript = platform transcript.
+        private Error = platform kernel Error.
+        private ensured ::= 0.
+      |
+    ) (
+      write = (
+        ^(vmMirror transcript: self show: '' ifFail: [nil]) == self
+      )
+
+      line = (
+        ^(vmMirror transcriptNewLine: self ifFail: [nil]) == self
+      )
+
+      public writes: depth = (
+        | answer |
+        depth = 0 ifTrue: [^write ifTrue: [1] ifFalse: [0]].
+        [answer:: (writes: depth - 1) + 1] ensure: [
+          ensured:: ensured + (write ifTrue: [1] ifFalse: [100])
+        ].
+        ^answer
+      )
+
+      public lines: depth = (
+        | answer |
+        depth = 0 ifTrue: [^line ifTrue: [1] ifFalse: [0]].
+        [answer:: (lines: depth - 1) + 1] ensure: [
+          ensured:: ensured + (line ifTrue: [1] ifFalse: [100])
+        ].
+        ^answer
+      )
+
+      public shows: depth = (
+        | answer |
+        depth = 0 ifTrue: [transcript show: ''. ^1].
+        [answer:: (shows: depth - 1) + 1] ensure: [
+          transcript show: ''.
+          ensured:: ensured + 1
+        ].
+        ^answer
+      )
+
+      public fails: depth = (
+        | answer |
+        depth = 0 ifTrue: [Error signal: 'ended'. ^1].
+        [answer:: (fails: depth - 1) + 1] ensure: [ensured:: ensured + 1].
+        ^answer
+      )
+
+      public ended: zero = (
+        | counted |
+        counted:: ensured.
+        ensured:: 0.
+        ^counted
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A row that ends the run ends it once from machine code, where it is
+    /// called and with the frames standing: a closed output by the first write
+    /// that finds it so, whose message and whose `ensure:` blocks are the
+    /// interpreter's, and an exception nothing handles by the kernel's
+    /// termination, whose stack is.
+    // spec: runtime.unwind
+    // spec: vm.machine.standing-frames
+    // spec: vm.activation.reexecuted-instruction-wrote-nothing
+    fn a_row_that_ends_the_run_ends_it_once(lowering) {
+        use crate::platform::tests::{STANDARD_OUTPUT_CLOSED_FOR_TESTING, forget_closed_output};
+
+        let ended = |subject: &mut Subject, selector: &str, depth: i64| {
+            let depth = subject.interpreter.stash(crate::Value::small_integer(depth));
+            let before = subject.interpreter.jit_statistics();
+            let writes = selector != "fails:";
+            STANDARD_OUTPUT_CLOSED_FOR_TESTING.set(writes);
+            let (instance, selector) = (&subject.instance, crate::Symbol::intern(selector));
+            let result = subject.interpreter.send(instance, selector, &[depth]);
+            STANDARD_OUTPUT_CLOSED_FOR_TESTING.set(false);
+            assert_eq!(forget_closed_output(), writes, "{selector}");
+            let after = subject.interpreter.jit_statistics();
+            let Err(crate::HostSignal::Error(error)) = result else {
+                panic!("{selector} ends the run");
+            };
+            let stack = subject.interpreter.stack_trace();
+            let ensured = subject.send("ended:", 0).answer;
+            let unwound = after.operations_unwound - before.operations_unwound;
+            let exits = after.exits - before.exits;
+            ((error.message.to_string(), stack, ensured), unwound, exits)
+        };
+        for selector in ["writes:", "lines:", "shows:", "fails:"] {
+            let depths = [0, 1, 6, 12];
+            let mut interpreted = Subject::on_the_mirror(RUN_ENDS, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let expected = depths.map(|depth| ended(&mut interpreted, selector, depth).0);
+            assert_eq!(expected.each_ref().map(|(.., ensured)| *ensured), depths);
+            for optimizes in [false, true] {
+                let mut subject = Subject::on_the_mirror(RUN_ENDS, lowering, optimizes);
+                if selector == "fails:" {
+                    for round in 0..24 {
+                        if round == 8 && optimizes {
+                            (subject.interpreter).set_stress(StressMode::OptimizeEarly, true);
+                        }
+                        ended(&mut subject, selector, 2);
+                    }
+                } else {
+                    subject.warm(selector, 2, 3);
+                    subject.send("ended:", 0);
+                }
+                for (depth, expected) in depths.iter().zip(&expected) {
+                    let (left, unwound, _) = ended(&mut subject, selector, *depth);
+                    assert_eq!(left, *expected, "{selector} {depth} {optimizes}");
+                    let calls_the_row = selector != "shows:";
+                    if !a_stress_mode_is_on() && lowering == Lowering::Optimized && calls_the_row {
+                        assert_eq!(unwound, 1, "{selector} {depth} {optimizes}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// A handler's `retry` leaves machine code for the unwind alone, not for
+    /// the row that asks for it, however deep the signal.
+    // spec: vm.machine.standing-frames
+    fn a_restart_is_an_unwind_of_the_frames_that_stand(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(OUTCOMES, lowering, optimizes);
+            subject.warm("retries:", 3, 4);
+            let ran = [10, 20].map(|depth| {
+                let ran = subject.send("retries:", depth);
+                assert_eq!(ran.answer, 4);
+                (
+                    ran.after.operations_unwound - ran.before.operations_unwound,
+                    ran.after.exits - ran.before.exits,
+                    ran.after.frames_peeled - ran.before.frames_peeled,
+                )
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert_eq!(ran[0], ran[1], "{optimizes}");
+            assert_eq!((ran[0].0, ran[0].1), (3, 0), "{optimizes}");
+        }
+    }
+}

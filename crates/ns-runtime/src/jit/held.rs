@@ -1045,11 +1045,29 @@ pub(crate) fn innermost_held(mutator: &Mutator<'_>) -> Option<(usize, PhysicalFr
     Some((held.len(), held.last()?.callee.header))
 }
 
-/// Reads every held frame where it stands, for whoever walks the whole stack.
-pub(crate) fn read_all(mutator: &mut Mutator<'_>) {
+/// Reads every held frame where it stands, for whoever walks the whole stack,
+/// and answers the scope that walk begins at: the topmost of the innermost
+/// stretch where that one is on top, as while a row it called runs.
+pub(crate) fn read_all<'gc>(mutator: &mut Mutator<'gc>) -> Option<ScopeCursor<'gc>> {
     for index in 0..mutator.jit.held.len() {
         read_all_down_to(mutator, index, None);
     }
+    match mutator.jit.held.len().checked_sub(1) {
+        Some(index) if is_on_top(mutator, index) => {
+            let topmost = frame_read(mutator, index, 0).header();
+            Some(ScopeCursor::innermost_of(&mutator.heap, topmost))
+        }
+        _ => ScopeCursor::innermost(&mutator.heap),
+    }
+}
+
+/// Whether the stretch at `index` is on top of the stack: no frame of the
+/// interpreter's stands above it, since what its code called is a row that
+/// runs, or was just popped.
+fn is_on_top(mutator: &Mutator<'_>, index: usize) -> bool {
+    let below = mutator.jit.held[index].below();
+    index + 1 == mutator.jit.held.len()
+        && mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(below))
 }
 
 /// Has every held frame keep the current classes of the scopes it inlined, and
@@ -1847,16 +1865,13 @@ pub(crate) fn scope_above<'gc>(
         read_all_down_to(mutator, index, Some(physical));
         let held = &mutator.jit.held[index];
         let callee = held.callee.header;
-        // Where the stretch is on top, what stood above it was just popped.
-        let is_on_top =
-            mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below()));
         // The frame above may be the entry of the next, whose own header
         // optimized code may have taken over.
         let enters_the_next = (mutator.jit.held.get(index + 1)).is_some_and(|next| {
             matches!(next.entered(), EnteredBy::APush(entry)
                 if Heap::physical_frame_of(entry) == callee)
         });
-        let above = if is_on_top {
+        let above = if is_on_top(mutator, index) {
             let stretch = mutator.heap.read_frames().stretch(index)?;
             let topmost = stretch.frame(stretch.topmost()?).header();
             ScopeCursor::innermost_of(&mutator.heap, topmost)

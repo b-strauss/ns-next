@@ -6825,7 +6825,7 @@ fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, Vec<String>,
 ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.return-address-slot
-    fn an_exit_in_a_callee_materializes_every_frame(lowering) {
+    fn the_trace_of_an_unhandled_error_names_every_compiled_frame(lowering) {
         // The stress mode `SUSPEND_FRAMES` suspends the frames below a
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
@@ -6847,10 +6847,13 @@ ns_runtime::for_each_lowering! {
         // A stress mode's exits make some of them the interpreter's before.
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             let in_code: Vec<&str> = methods_of(&in_code);
-            for selector in ["second:with:", "first:with:", "run:"] {
+            for selector in ["third:with:", "second:with:", "first:with:", "run:"] {
                 assert!(in_code.contains(&selector), "{selector} waits in machine code: {in_code:?}");
             }
-            assert!(statistics.materialized_frames >= 1, "`third:with:` left it: {statistics:?}");
+            // The termination is called by machine code too, and makes the frames
+            // whose blocks it runs the interpreter's.
+            assert!(statistics.operations_unwound >= 1, "{statistics:?}");
+            assert!(statistics.frames_peeled >= 1, "{statistics:?}");
         }
     }
 }

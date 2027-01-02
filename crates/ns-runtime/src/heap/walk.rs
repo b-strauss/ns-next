@@ -1068,8 +1068,17 @@ impl<'gc> Heap<'gc> {
     /// to and whether or not the one above returns to it
     /// (`ScopeCursor::below`; `ScopeCursor::sender` follows whom a scope
     /// returns to).
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn standing_scopes(&self) -> impl Iterator<Item = ScopeCursor<'gc>> {
-        std::iter::successors(ScopeCursor::innermost(self), |scope| scope.below(self))
+        self.scopes_from(ScopeCursor::innermost(self))
+    }
+
+    /// `standing_scopes` from `topmost` on.
+    pub(crate) fn scopes_from(
+        &self,
+        topmost: Option<ScopeCursor<'gc>>,
+    ) -> impl Iterator<Item = ScopeCursor<'gc>> {
+        std::iter::successors(topmost, |scope| scope.below(self))
     }
 
     /// The next frame above `frame`, one of these (`interpreters_frames`), on
@@ -1124,7 +1133,8 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Every activation on the stack, innermost first, as a line naming
+    /// Every activation on the stack from `topmost` on, innermost first, as a
+    /// line naming
     /// what it runs and where it stands: a method's selector, as the debugger
     /// names its frame (`debugger::stack::method_running`, by `members`), or
     /// its kind, and its stored program counter. What
@@ -1132,6 +1142,7 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn describe_activations(
         &self,
         members: &crate::debugger::stack::MemberIndexes,
+        topmost: Option<ScopeCursor<'gc>>,
     ) -> Vec<String> {
         // Looked up once a body and class, so that a deep recursion through a
         // body an install replaced does not search the versions for each frame.
@@ -1151,7 +1162,7 @@ impl<'gc> Heap<'gc> {
                     .map_or(sent, |(_, selector)| selector)
             })
         };
-        self.standing_scopes()
+        self.scopes_from(topmost)
             .map(|scope| {
                 let program_counter = scope.program_counter(self);
                 let what = match scope.activated_for(self) {

@@ -87,10 +87,10 @@ pub(crate) fn execute<'gc>(
             // error ends the evaluation, and the program's frames below it,
             // however many stand, are read by none.
             if !mutator.breakpoints.evaluating() {
-                held::read_all(mutator);
+                let topmost = held::read_all(mutator);
                 let members = &mutator.debug_metadata.members;
-                let lines = mutator.heap.describe_activations(members);
-                mutator.last_unhandled_compiled = (mutator.heap.standing_scopes().zip(&lines))
+                let lines = mutator.heap.describe_activations(members, topmost);
+                mutator.last_unhandled_compiled = (mutator.heap.scopes_from(topmost).zip(&lines))
                     .filter(|(scope, _)| scope.is_compiled(&mutator.heap))
                     .map(|(_, line)| line.clone())
                     .collect();
@@ -593,7 +593,8 @@ mod tests {
                     let activation = push(mutator, class, method);
                     let frame = mutator.heap.reify(activation);
                     let members = &mutator.debug_metadata.members;
-                    let lines = mutator.heap.describe_activations(members);
+                    let topmost = ScopeCursor::innermost(&mutator.heap);
+                    let lines = mutator.heap.describe_activations(members, topmost);
                     assert_eq!(lines[0], format!("{first} at 0"), "sent {sent}");
                     let running = StackFrame::running(activation);
                     assert_eq!(names(mutator, frame, &running), [first; 3], "sent {sent}");
@@ -678,7 +679,10 @@ mod tests {
             assert_eq!(
                 mutator
                     .heap
-                    .describe_activations(&mutator.debug_metadata.members)
+                    .describe_activations(
+                        &mutator.debug_metadata.members,
+                        ScopeCursor::innermost(&mutator.heap)
+                    )
                     .len(),
                 50
             );

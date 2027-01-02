@@ -239,12 +239,18 @@ pub(crate) enum StandingRowAnswer<'gc> {
     Value(Value<'gc>),
     /// It declined: the send goes on at its failure block.
     Failed,
-    /// An unwind to the activation of this frame, which returns the value:
-    /// nothing of it is done yet (`MachineCall::Unwinding`).
-    Returns(FrameReference<'gc>, Value<'gc>),
+    /// An unwind, of which nothing is done yet (`MachineCall::Unwinding`).
+    Unwinds(RowUnwind<'gc>),
     /// Anything else, before anything changed: the interpreter runs the send
     /// again from the start.
     Exit,
+}
+
+/// The unwinds a row ends in, each the signal of its name.
+pub(crate) enum RowUnwind<'gc> {
+    Return(FrameReference<'gc>, Value<'gc>),
+    Restart(FrameReference<'gc>),
+    Terminate(Box<NewspeakError<'gc>>),
 }
 
 /// `send_inlined`, for a row machine code calls with the frames standing
@@ -262,9 +268,15 @@ pub(crate) fn run_standing<'gc>(
     }
     match run_leaf(mutator, primitive, subject, leaf_arguments) {
         Some(Ok(Step::Value(value))) => StandingRowAnswer::Value(value),
-        Some(Err(Signal::Return(frame, value))) => StandingRowAnswer::Returns(frame, value),
+        Some(Err(Signal::Return(frame, value))) => {
+            StandingRowAnswer::Unwinds(RowUnwind::Return(frame, value))
+        }
+        Some(Err(Signal::Restart(frame))) => StandingRowAnswer::Unwinds(RowUnwind::Restart(frame)),
+        Some(Err(Signal::Terminate(error))) => {
+            StandingRowAnswer::Unwinds(RowUnwind::Terminate(error))
+        }
         None if !mutator.futures_made => StandingRowAnswer::Failed,
-        _ => StandingRowAnswer::Exit,
+        None | Some(Ok(_) | Err(Signal::Error(_) | Signal::Unwind(_))) => StandingRowAnswer::Exit,
     }
 }
 

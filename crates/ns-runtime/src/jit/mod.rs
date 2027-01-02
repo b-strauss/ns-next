@@ -90,7 +90,9 @@ pub(crate) mod held {
         None
     }
 
-    pub(crate) fn read_all(_mutator: &mut Mutator<'_>) {}
+    pub(crate) fn read_all<'gc>(mutator: &mut Mutator<'gc>) -> Option<ScopeCursor<'gc>> {
+        ScopeCursor::innermost(&mutator.heap)
+    }
 
     pub(crate) fn uncover(_mutator: &mut Mutator<'_>, _passes: Passes) -> Option<ArrivedAbove> {
         None
@@ -9407,12 +9409,11 @@ pub(crate) fn returned_into_standing(mutator: &mut Mutator<'_>, value: u64) -> R
     held::returned_into(mutator, value)
 }
 
-/// The unwind a stretch that `Resumption::Unwinds` left is for: the frame it
-/// ends in, and the value that one returns.
+/// The unwind a stretch that `Resumption::Unwinds` left is for.
 #[cfg(ns_jit)]
 pub(crate) fn take_unwind<'gc>(
     mutator: &mut Mutator<'gc>,
-) -> (crate::heap::FrameReference<'gc>, crate::Value<'gc>) {
+) -> crate::interpreter::mirror::RowUnwind<'gc> {
     operations::take_unwind(mutator)
 }
 

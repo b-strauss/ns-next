@@ -1040,10 +1040,12 @@ pub enum MachineCall {
     /// readable first (`jit::held`), which takes a sender that is described
     /// at its call.
     Standing,
-    /// As `Standing`, for a row that ends in an unwind to an activation: the
-    /// run loop carries the unwind on, the compiled frames still standing, so
-    /// that those it passes are popped where they lie
-    /// (`jit::operations::leaves_for_the_unwind`).
+    /// As `Standing`, for a row that may end in an unwind, to an activation or
+    /// out of the run: the run loop carries the unwind on, the compiled frames
+    /// still standing, so that those it passes are popped where they lie
+    /// (`jit::operations::leaves_for_the_unwind`). The row has run by then and
+    /// is not run again, so that it may have an effect before it ends so, as a
+    /// write has that finds the output closed.
     Unwinding,
     /// In the code itself: `currentActivation`, which gives the frame that
     /// asks for it its object and so runs only in code that divorces the
@@ -1261,7 +1263,7 @@ const fn standing(row: Row) -> MirrorEntry {
     row.called(MachineCall::Standing)
 }
 
-/// `row`, called as `standing` has it, and ended in an unwind the run loop
+/// `row`, called as `standing` has it, which may end in an unwind the run loop
 /// carries on (`MachineCall::Unwinding`).
 const fn unwinding(row: Row) -> MirrorEntry {
     row.called(MachineCall::Unwinding)
@@ -1882,14 +1884,14 @@ pub const MIRROR: &[MirrorEntry] = &[
         "numArgs",
         Primitive::Block(BlockPrimitive::ArgumentCount),
     )),
-    // Exits, never leaves: `platform.rs`'s `write_standard_output` says
-    // why; `the_transcript_rows_leave_machine_code_through_an_exit` pins it.
-    exits(mirror(
+    // Never leaves: `platform.rs`'s `write_standard_output` says why;
+    // `the_transcript_rows_hand_over_how_they_ended` pins it.
+    unwinding(mirror(
         "transcript:show:ifFail:",
         "show:",
         Primitive::Platform(PlatformPrimitive::Show),
     )),
-    exits(mirror(
+    unwinding(mirror(
         "transcriptNewLine:ifFail:",
         "newLine",
         Primitive::Platform(PlatformPrimitive::NewLine),
@@ -1970,7 +1972,7 @@ pub const MIRROR: &[MirrorEntry] = &[
         "returnValue:",
         Primitive::Activation(ActivationPrimitive::ReturnValue),
     )),
-    exits(mirror(
+    unwinding(mirror(
         "activationRestart:ifFail:",
         "restart",
         Primitive::Activation(ActivationPrimitive::Restart),
@@ -1983,7 +1985,7 @@ pub const MIRROR: &[MirrorEntry] = &[
         "inheritsMixinOf:",
         Primitive::Activation(ActivationPrimitive::InheritsMixinOf),
     )),
-    exits(mirror(
+    unwinding(mirror(
         "terminate:selector:receiver:description:ifFail:",
         // Named with its three arguments, since a row's arity is counted
         // from its reported selector; it raises no error text of its own.
@@ -3653,16 +3655,16 @@ mod tests {
 
     /// A transcript write that finds the standard output closed answers a
     /// termination once and drops every later write, so machine code must
-    /// hand the send to the interpreter through an exit: a leaf's
-    /// termination would make the interpreter run the send again, which
-    /// would be dropped, and the run would go on writing to nobody.
+    /// hand that termination over: a leaf's would make the interpreter run the
+    /// send again, which would be dropped, and the run would go on writing to
+    /// nobody.
     #[test]
-    fn the_transcript_rows_leave_machine_code_through_an_exit() {
+    fn the_transcript_rows_hand_over_how_they_ended() {
         for selector in ["transcript:show:ifFail:", "transcriptNewLine:ifFail:"] {
             let primitive = mirror_primitive_named(selector).expect("row exists");
             assert_eq!(
                 mirror_entry(primitive).machine_call,
-                MachineCall::Exit,
+                MachineCall::Unwinding,
                 "{selector}"
             );
         }

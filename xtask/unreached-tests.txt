@@ -1144,7 +1144,7 @@ ns-runtime builtins::numbers::tower::tests::the_float_fast_path_agrees_with_the_
 ns-runtime builtins::numbers::tower::tests::the_rounding_divisions_agree_with_their_definitions
 ns-runtime builtins::primitive::tests::integer_addition_is_its_own_mirror_primitive
 ns-runtime builtins::primitive::tests::the_mirror_table_may_pass_256_rows
-ns-runtime builtins::primitive::tests::the_transcript_rows_leave_machine_code_through_an_exit
+ns-runtime builtins::primitive::tests::the_transcript_rows_hand_over_how_they_ended
 ns-runtime bytecode::compact::forms_tests::every_eight_byte_form_is_the_books
 ns-runtime bytecode::compact::tests::a_compact_instruction_is_eight_bytes
 ns-runtime bytecode::compact::tests::a_literal_takes_the_form_its_value_needs

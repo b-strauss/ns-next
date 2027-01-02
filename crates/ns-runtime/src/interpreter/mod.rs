@@ -3537,19 +3537,20 @@ impl<'gc> Mutator<'gc> {
         }
     }
 
-    /// Takes up an unwind to `target` that returns a value, which a row machine
-    /// code called ended in, whose compiled frames stand on top of the stack: as
-    /// `pop_for_unwind_as` leaves them that popped a frame above them, its answer
-    /// included.
+    /// Takes up an unwind to `target`, or out of the run without one, which a
+    /// row machine code called ended in, whose compiled frames stand on top of
+    /// the stack: as `pop_for_unwind_as` leaves them that popped a frame above
+    /// them, its answer included, which only one that `returns` a value has.
     #[cfg(ns_jit)]
     pub(crate) fn uncover_for_unwind(
         &mut self,
-        target: FrameReference<'gc>,
+        target: Option<FrameReference<'gc>>,
+        returns: bool,
     ) -> Option<ArrivedAbove> {
         let passes = if breakpoint::follows_unwinds(self) {
             Passes::None
         } else {
-            self.passes_to(Some(target), true)
+            self.passes_to(target, returns)
         };
         let arrived = crate::jit::held::uncover(self, passes);
         self.release_depth_reserve_after(arrived);

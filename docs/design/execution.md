@@ -17614,9 +17614,14 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   or none, where the row did not run. The stub refuses the call then, and the
   interpreter runs the send. A row declines before it changes anything, and so
   none is run again after an effect.
-- **A row that ends in an unwind** (`MachineCall::Unwinding`): a handler ends by
-  `activation:returnValue:`, for `return:` and `resume:` alike. It is called the
-  same way, and has nothing done yet when it says where the unwind ends. The
+- **A row that may end in an unwind** (`MachineCall::Unwinding`): a handler ends
+  by `activation:returnValue:`, for `return:` and `resume:` alike, or by
+  `activationRestart:` for `retry`; an exception nothing handles ends the run by
+  `terminate:selector:receiver:description:`, and so does a write of
+  `transcript:show:` or `transcriptNewLine:` that finds the output closed. It is
+  called the same way and runs once, whatever it ends with: what the unwind is,
+  its frame and its value or the error the run ends with, is handed over
+  (`operations::UnwindOfARow`), so that a write may come before it. The
   stretch stays held, the exit stub writes no frame
   (`operations::leaves_for_the_unwind`, `ExitKind::Unwinds`), and the run loop
   carries the unwind on from the frames as they stand
@@ -17625,9 +17630,12 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   one that called the row among them, and the one whose own body it ends in as
   well, and one with a block to run is made the interpreter's. It counts neither
   as an exit nor against a budget, and the row is never run again
-  (`a_handlers_return_rebuilds_as_little_from_far_as_from_near`). One aimed at
-  an activation that has returned raises an error, which the interpreter's run
-  of the send does.
+  (`a_handlers_return_rebuilds_as_little_from_far_as_from_near`,
+  `a_restart_is_an_unwind_of_the_frames_that_stand`,
+  `a_row_that_ends_the_run_ends_it_once`). One aimed at an activation that has
+  returned raises an error, which the interpreter's run of the send does. A
+  frame that is run again starts as the interpreter's, and the termination reads
+  the whole stack first, for the trace of it.
 - **What the interpreter still runs** (`operations::is_the_interpreters`): every
   such row while the debugger evaluates an expression, whose checked form asks
   each for its effect; and `exceptionCaught:at:` with a debugger attached, whose
