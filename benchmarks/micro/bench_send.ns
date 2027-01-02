@@ -1,3 +1,8 @@
+/// Fifty thousand sends of a method that adds one, to the object itself. The
+/// optimized code takes the method into the loop, so that no call is left. A
+/// slowdown that `bench_loop` does not show means that the method is called
+/// again, or that a method taken in leaves more behind than its addition.
+/// `bench_compiled_call` measures a call that stays one.
 class BenchSend = Object new (
   |
     n ::= 0.

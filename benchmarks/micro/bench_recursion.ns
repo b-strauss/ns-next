@@ -1,5 +1,8 @@
-/// A recursion without a loop, each activation of `fib:` a short body:
-/// it times what entering such a body costs.
+/// The twenty-fifth Fibonacci number by plain recursion, a quarter of a million
+/// calls of one short method and no loop. Its optimized code takes neither of
+/// its two calls in, so that each is a call of compiled code: the program times
+/// what a call, its entry and its return cost beside a comparison and three
+/// additions or subtractions. A slowdown means that one of these became dearer.
 class BenchRecursion = Object new () (
   /// Answers the `count`th Fibonacci number, 1 for a `count` below 2.
   fib: count = (

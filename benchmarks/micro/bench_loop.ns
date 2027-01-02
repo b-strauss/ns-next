@@ -1,3 +1,8 @@
+/// Fifty thousand turns of a loop that counts and sums in two slots of its
+/// object and does nothing else: the optimized code reads and writes the slots
+/// in place and calls nothing. A slowdown means that a slot's access, an
+/// addition or comparison of small integers, the loop's jump back or the way
+/// from the interpreter into the loop's optimized code became dearer.
 class BenchLoop = Object new (
   |
     n ::= 0.

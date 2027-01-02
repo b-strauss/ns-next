@@ -1270,9 +1270,9 @@ the `measuring-performance` skill's protocol does.
 
 Each program under `benchmarks/micro/` repeats one mechanism of the runtime
 in a loop of its own, so that a change to that mechanism shows there where a
-real program hides it among everything else it does. Most open with a comment
-that says what they measure, and many with what a slowdown in them means.
-They are `ns-next bench`'s sources and need neither an argument nor a mode:
+real program hides it among everything else it does. Each opens with a comment
+that says what it measures and what a slowdown in it means. They are
+`ns-next bench`'s sources and need neither an argument nor a mode:
 
 | Mechanism | Programs |
 |---|---|

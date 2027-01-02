@@ -1,6 +1,11 @@
-/// A running maximum of absolute values, the loop body's temporary written
-/// in a conditional's arm: the shape whose inlined block splits, so that
-/// the paths on which every receiver is a Boolean make no vector.
+/// A running maximum of absolute values over half a million turns, the loop
+/// body's temporary written in a conditional's arm. The compiler writes such a
+/// block out twice, and on the paths where every condition is a Boolean, the
+/// only ones taken here, the temporary stays in a register and no object is made
+/// for it. `negated`, sent in every other turn, is a call out of the optimized
+/// code; the arithmetic and the slot are not. A slowdown means that the
+/// temporary became an object, or that this call or the arithmetic became
+/// dearer.
 class BenchRunningMaximum = Object new (
   |
     largest ::= 0.
