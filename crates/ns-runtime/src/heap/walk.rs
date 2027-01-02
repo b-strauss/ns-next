@@ -1134,10 +1134,9 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Every activation on the stack from `topmost` on, innermost first, as a
-    /// line naming
-    /// what it runs and where it stands: a method's selector, as the debugger
-    /// names its frame (`debugger::stack::method_running`, by `members`), or
-    /// its kind, and its stored program counter. What
+    /// line naming what it runs and where it stands: a method's selector, as
+    /// the debugger names its frame (`debugger::stack::method_running`, by
+    /// `members`), or its kind, and its stored program counter. What
     /// `Interpreter::stack_trace` answers.
     pub(crate) fn describe_activations(
         &self,

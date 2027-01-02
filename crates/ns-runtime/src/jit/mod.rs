@@ -5163,36 +5163,32 @@ pub(crate) enum Stubbed<'method> {
 }
 
 /// The stub that does what `Mutator::act_with_base` does for `stubbed`
-/// (`targets::assemble_accessor_stubs`; `docs/design/execution.md`,
-/// "Sends in machine code"), chosen from it alone: a getter on a public
-/// or protected chain, whose guard is the receiver's own, through its
-/// field's getter stub; a quick method's constant, receiver or parameter
-/// through its stub, read off the method, which is immutable, as `act`
-/// reads it on every hit; a setter on a public or protected chain through
-/// its field's setter stub; a method whose fast path is a leaf-safe mirror
-/// row through its row's own stub (`MachineCall::Stub`) or, without one
-/// (`MachineCall::Leaf`), its row's mirror method stub, through which one
-/// goes whose row is called with the frames standing too; a method whose
-/// fast path activates a block -- a row that activates its receiver
-/// (`BlockPrimitive::Value`), `^<parameter> value` and `^<parameter>
-/// cull: self` of at most `SHIFTED_SLOTS` arguments -- through
-/// its closure stub (`targets::ClosureStub`); a builtin class's accessor
-/// through its class's stub, which loads the class from the machine
-/// words; a private or
-/// `super` slot accessor through its field's guarded stub, which makes
-/// the guard check's first compare inline and goes on to the leaf stub
-/// for the rest; a nested class's accessor on a public or protected
-/// chain through its hidden slot's stub, and on a private or `super`
-/// chain through its hidden slot's guarded stub, which compares the guard
-/// the entry recorded as a guarded getter does; a getter or setter past
-/// the stubs' fields, a nested class accessor past them or with no slot
-/// recorded and a primitive that is a mirror send of a leaf-safe row
-/// through the leaf stub. `None` for every other
-/// -- a row that gives the running frame an object or that the run loop runs, a
-/// quick method activating a block at a
-/// send of more arguments than a closure stub shifts past, a
-/// `doesNotUnderstand:` handler -- and where there is no zone: the
-/// interpreter runs the send.
+/// (`targets::assemble_accessor_stubs`; `docs/design/execution.md`, "Sends in
+/// machine code"), chosen from it alone: a getter on a public or protected
+/// chain, whose guard is the receiver's own, through its field's getter stub; a
+/// quick method's constant, receiver or parameter through its stub, read off
+/// the method, which is immutable, as `act` reads it on every hit; a setter on
+/// a public or protected chain through its field's setter stub; a method whose
+/// fast path is a leaf-safe mirror row through its row's own stub
+/// (`MachineCall::Stub`) or, without one (`MachineCall::Leaf`), its row's
+/// mirror method stub, through which one goes whose row is called with the
+/// frames standing too; a method whose fast path activates a block -- a row
+/// that activates its receiver (`BlockPrimitive::Value`), `^<parameter> value`
+/// and `^<parameter> cull: self` of at most `SHIFTED_SLOTS` arguments --
+/// through its closure stub (`targets::ClosureStub`); a builtin class's
+/// accessor through its class's stub, which loads the class from the machine
+/// words; a private or `super` slot accessor through its field's guarded stub,
+/// which makes the guard check's first compare inline and goes on to the leaf
+/// stub for the rest; a nested class's accessor on a public or protected chain
+/// through its hidden slot's stub, and on a private or `super` chain through
+/// its hidden slot's guarded stub, which compares the guard the entry recorded
+/// as a guarded getter does; a getter or setter past the stubs' fields, a
+/// nested class accessor past them or with no slot recorded and a primitive
+/// that is a mirror send of a leaf-safe row through the leaf stub. `None` for
+/// every other -- a row that gives the running frame an object or that the run
+/// loop runs, a quick method activating a block at a send of more arguments
+/// than a closure stub shifts past, a `doesNotUnderstand:` handler -- and where
+/// there is no zone: the interpreter runs the send.
 pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64> {
     use crate::builtins::primitive::{BlockPrimitive, MachineCall, Primitive, mirror_entry};
     use crate::interpreter::resolve::Chain;

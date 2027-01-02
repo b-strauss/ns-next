@@ -1054,9 +1054,9 @@ pub enum MachineCall {
     /// As `Standing`, for a row that runs a block or sends a message: where its
     /// leaf answers an activation to push, that is pushed above the compiled
     /// frames as a callee without machine code is, and returns into the code
-    /// that called the row (`jit::interpreted_calls::RowCall`). Nothing
-    /// is changed before the push, and a value, which a message may answer
-    /// alone, is the call's.
+    /// that called the row (`jit::interpreted_calls::RowCall`). Nothing is
+    /// changed before the push, and a value, which a message may answer alone,
+    /// is the call's.
     Pushing,
     /// Once machine code has left, its topmost frame made the interpreter's and
     /// those below it standing: the run loop runs the row and goes on in the
@@ -1077,10 +1077,9 @@ impl MachineCall {
     }
 
     /// Whether a `SendMirror` of the row is a call whose callee would lie on
-    /// its argument slots (`MachineCall::Standing`, `Unwinding`, `Pushing`): the
-    /// return
-    /// address lies where that callee's header would begin, so that a body
-    /// keeps nothing there across it (`leftovers::taint_start`).
+    /// its argument slots (`MachineCall::Standing`, `Unwinding`, `Pushing`):
+    /// the return address lies where that callee's header would begin, so that
+    /// a body keeps nothing there across it (`leftovers::taint_start`).
     pub(crate) fn lies_on_the_slots(self) -> bool {
         match self {
             MachineCall::Standing | MachineCall::Unwinding | MachineCall::Pushing => true,
@@ -1266,9 +1265,9 @@ const fn by_the_loop(row: Row) -> MirrorEntry {
     row.called(MachineCall::ByTheLoop)
 }
 
-/// `row`, run by machine code through the leaf shim
-/// (`MachineCall::Leaf`): only for a row whose leaf was read and found
-/// leaf-safe; the comment above each use says why it is.
+/// `row`, run by machine code through the leaf shim (`MachineCall::Leaf`): only
+/// for a row whose leaf was read and found leaf-safe; the comment above each
+/// use says why it is.
 const fn leaf(row: Row) -> MirrorEntry {
     row.called(MachineCall::Leaf)
 }
@@ -1298,8 +1297,8 @@ const fn in_its_own_code(row: Row) -> MirrorEntry {
     row.called(MachineCall::OwnActivation)
 }
 
-/// `row`, leaf-safe as `leaf` makes it, and run through `stub` where it
-/// is a method's fast path (`MachineCall::Stub`).
+/// `row`, leaf-safe as `leaf` makes it, and run through `stub` where it is a
+/// method's fast path (`MachineCall::Stub`).
 const fn stubbed(row: Row, stub: RowStub) -> MirrorEntry {
     row.called(MachineCall::Stub(stub))
 }

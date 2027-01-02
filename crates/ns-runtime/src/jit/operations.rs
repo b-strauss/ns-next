@@ -143,9 +143,10 @@ pub(super) fn has_left(mutator: &Mutator<'_>) -> bool {
 /// `arguments[1]`, its arguments from the address `arguments[0]` on, its mirror
 /// and its subject handed over in the machine words, with the compiled frames
 /// standing; or, where `arguments[2]` says one (`asked_for`), the row of the
-/// method the call there is of. Answers the row's value, `Word::ROW_DECLINED_BITS` where it
-/// declined, and `Word::NO_VALUE_BITS`, nothing changed, where the interpreter
-/// runs the send (`is_the_interpreters`).
+/// method the call there is of. Answers the row's value,
+/// `Word::ROW_DECLINED_BITS` where it declined, and `Word::NO_VALUE_BITS`,
+/// nothing changed, where the interpreter runs the send
+/// (`is_the_interpreters`).
 pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [slots_address, return_address, row_and_one] = arguments;
     let asked_by = asked_by(mutator, return_address);
@@ -166,9 +167,9 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     if is_the_interpreters(mutator, row, return_address) {
         return Word::NO_VALUE_BITS;
     }
+    #[cfg(all(test, debug_assertions))]
+    COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
     if mirror_entry(row).machine_call == MachineCall::Pushing {
-        #[cfg(all(test, debug_assertions))]
-        COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
         return pushing(
             mutator,
             row,
@@ -178,8 +179,6 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             [mirror, subject],
         );
     }
-    #[cfg(all(test, debug_assertions))]
-    COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
     let searches = matches!(
         mirror_entry(row).primitive,
         Primitive::Activation(ActivationPrimitive::NextHandler)
@@ -416,9 +415,9 @@ pub(super) fn left_for_the_unwind(mutator: &mut Mutator<'_>, entered: EnteredBy)
     Resumption::Unwinds
 }
 
-/// The unwind `left_for_the_unwind` left. The frame
-/// that called the row is on top of the stack, as if what it called had just
-/// been popped, from which the unwind goes on (`Mutator::uncover_for_unwind`).
+/// The unwind `left_for_the_unwind` left. The frame that called the row is on
+/// top of the stack, as if what it called had just been popped, from which the
+/// unwind goes on (`Mutator::uncover_for_unwind`).
 pub(super) fn take_unwind<'gc>(mutator: &mut Mutator<'gc>) -> RowUnwind<'gc> {
     let Some(unwind) = mutator.jit.unwind.take() else {
         unreachable!("internal: a stretch left for an unwind says which");
