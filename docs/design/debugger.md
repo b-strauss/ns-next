@@ -2811,13 +2811,23 @@ cursor. The agent speaks smart step into as DAP's `stepInTargets` and
   the statement again where the reference lowering's next condition
   block stops
   (`a_smart_step_in_a_loop_reading_a_local_stops_at_the_next_iteration`).
+  The source of one send may be lowered at several places: a split block is
+  lowered twice, a loop in it once more
+  (`r[vm.compiler.inlined-temporaries-split]`), and the arm of a conditional
+  again in its fallback closure, which a receiver that is no Boolean runs.
+  Since the frame may go from one place to another on the way, a send is
+  listed once and its target names them all, told apart from the others by its
+  innermost statement, its call and its selector (`stepping::source_sends`); a
+  block literal, whose one body every place makes its closure of, is listed
+  once too; and the statement the step passes over is every copy of it, each
+  but for its own first start
+  (`a_smart_step_reaches_its_target_in_every_copy_of_its_statement`).
   Aimed at a send it is
   a step into whose safepoint stops only at a push whose sender -- or
   the first sender below a run of filtered frames, so that a send of
   the shipped `do:` stops in the program's block it runs -- stands at
-  the chosen send (`stepping::stands_at_aim`): the body and the index,
-  which within one body names the send as its `CallSite` does. Any other
-  push keeps the request, which is taken at every poll as a step into's
+  the chosen send (`stepping::stands_at_aim`): one of its places, each
+  a body and an index. Any other push keeps the request, which is taken at every poll as a step into's
   is until the chosen push or a one-shot stops; a send answered without
   a push leaves the step a step over. Aimed at a block, it is a step
   over plus a one-shot ("Smart step into a block"). A target is named

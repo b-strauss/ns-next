@@ -31,6 +31,7 @@
 //! program goes on.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -314,12 +315,13 @@ impl Depth {
 #[derive(Clone)]
 pub(crate) enum Aim {
     /// A push whose sender, or the first sender below a run of filtered
-    /// frames, runs `code` and stands at its slot `index`, the chosen send.
+    /// frames, runs one of these bodies and stands at the slot beside it: the
+    /// chosen send, wherever the statement's code is lowered (`targets`).
     Send {
-        code: Rc<CompiledCode>,
-        index: usize,
+        places: Rc<[(Rc<CompiledCode>, usize)]>,
     },
-    /// The first statement start of `code`, a block's body, in an
+    /// The first statement start of `code`, a block's body, which every copy
+    /// of the code around the block makes its closure of, in an
     /// activation of a closure the stepping frame made.
     Block { code: Rc<CompiledCode> },
 }
@@ -335,7 +337,9 @@ pub(crate) struct Target {
 }
 
 /// The code a smart step into's statement runs as the stepping frame's
-/// own: the statement's instructions in the frame's body, and the whole
+/// own: the statement's instructions in the frame's body, in every copy of
+/// it a split block has
+/// (`r[vm.compiler.inlined-temporaries-split]`), and the whole
 /// body of every block of an inlinable form in it the frame runs as a
 /// closure -- a fallback closure, or the reference lowering's block --
 /// whose statement starts its flood leaves out, so that the step stops
@@ -347,26 +351,25 @@ pub(crate) struct Target {
 /// has done the statement and begins it afresh, which a step over stops
 /// at as the reference lowering's does in the loop's next block.
 pub(crate) struct StatementRegion {
-    /// The statement's body and its instructions in it.
-    statement: (Rc<CompiledCode>, Range<u32>),
-    /// The whole body of each block of an inlinable form in the
-    /// statement the frame runs as a closure.
-    blocks: Vec<Rc<CompiledCode>>,
+    /// The statement's body.
+    body: Rc<CompiledCode>,
+    /// The statement's instructions in it, a range a copy, in the order of
+    /// the body and apart.
+    copies: Vec<Range<u32>>,
+    /// The body of each block of an inlinable form in the statement the
+    /// frame runs as a closure, by address: `body` holds each.
+    blocks: HashSet<usize, IdentityBuildHasher>,
 }
 
 impl StatementRegion {
-    /// Whether slot `index` of `body` lies in the statement, past its
-    /// first start.
+    /// Whether slot `index` of `body` lies in the statement, past the first
+    /// start of its copy.
     fn holds(&self, body: &Rc<CompiledCode>, index: usize) -> bool {
-        let (code, range) = &self.statement;
-        let in_statement = Rc::ptr_eq(code, body)
-            && u32::try_from(index)
-                .is_ok_and(|index| index != range.start && range.contains(&index));
-        in_statement
-            || self
-                .blocks
-                .iter()
-                .any(|block| Rc::ptr_eq(block, body) && index < block.instruction_count())
+        let in_statement = Rc::ptr_eq(&self.body, body)
+            && u32::try_from(index).is_ok_and(|index| {
+                holding(&self.copies, index).is_some_and(|copy| copy.start != index)
+            });
+        in_statement || self.blocks.contains(&address(body))
     }
 }
 
@@ -538,6 +541,14 @@ fn begin_in(
 /// the step's inline code (`inline_code_of_step`). No block of such a
 /// form is a target: it runs as the frame's own code, where a step over
 /// stops in it.
+///
+/// The frame may go on in another copy of the statement than the one it
+/// stands in, where a split block has two, and the statement may hold a split
+/// block whole; the arm of a receiver that is no Boolean runs as its fallback
+/// closure. So a send is listed once, where it comes first from where the
+/// frame stands, and aimed at in every copy of the statement and in every
+/// such closure's body. A block literal is listed once too, its one body
+/// shared by all that make a closure of it.
 pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bool) -> Vec<Target> {
     let (code, origin, metadata) = stack::body(mutator, frame);
     let (Some(origin), Some(metadata)) = (origin, metadata) else {
@@ -558,25 +569,35 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
         standing
     };
     let rest = first..statement.instructions.end;
-    let in_statement = (Rc::clone(&code), statement.instructions.clone());
-    let mut blocks_run = Vec::new();
-    // Every target is given the whole statement once it is known.
-    let unplaced = Rc::new(StatementRegion {
-        statement: in_statement.clone(),
-        blocks: Vec::new(),
-    });
-    // Each target keyed by where it runs: its index, behind the index of
+    let copies = copies_of_statement(&metadata, statement.span);
+    let others: Vec<Range<u32>> = copies
+        .iter()
+        .filter(|copy| **copy != statement.instructions)
+        .cloned()
+        .collect();
+    let mut region = StatementRegion {
+        body: Rc::clone(&code),
+        copies,
+        blocks: HashSet::default(),
+    };
+    // What is listed, keyed by where it runs: its index, behind the index of
     // the form's send and the block's place among the form's blocks for a
     // block body the reference lowering runs as a closure.
-    let mut sends: Vec<(Vec<u32>, Target)> = Vec::new();
-    let mut blocks: Vec<(Vec<u32>, Target)> = Vec::new();
+    let mut sends: Vec<(Vec<u32>, String, Span, SourceSend)> = Vec::new();
+    let mut blocks: Vec<(Vec<u32>, String, Span, Rc<CompiledCode>)> = Vec::new();
+    let mut listed_blocks: HashSet<Span> = HashSet::new();
+    let mut listed_sends: HashSet<SourceSend> = HashSet::new();
+    // Where each send stands, one the frame has gone past among them, which
+    // another copy holds and nothing lists.
+    let mut places: HashMap<SourceSend, Vec<(Rc<CompiledCode>, usize)>> = HashMap::new();
     // A body is listed unless it is a fallback closure, whose sends the
     // inline copy lists: it is only part of the statement.
-    // A fallback closure is made by every fallback closure around it too,
-    // and each block's body is looked at once.
+    // A fallback closure is made by every fallback closure around it too
+    // and by every copy of the code around it, and each block's body is looked
+    // at once.
     let mut looked_at: HashSet<usize, IdentityBuildHasher> = HashSet::default();
-    let mut pending = vec![(code, metadata, rest, Vec::new(), true)];
-    while let Some((code, metadata, rest, place, listed)) = pending.pop() {
+    let mut pending = vec![(code, metadata, rest, others, Vec::new(), true)];
+    while let Some((code, metadata, rest, others, place, listed)) = pending.pop() {
         let count = code.instruction_count();
         let instruction_at = |index: u32| {
             usize::try_from(index)
@@ -589,9 +610,11 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
             key.push(index);
             key
         };
+        let lists = |index: u32| listed && rest.contains(&index);
+        let runs = |index: u32| rest.contains(&index) || one_holds(&others, index);
         let own = forms_own_sends(&code, &metadata);
-        for entry in &metadata.sends {
-            if !listed || !rest.contains(&entry.index) || own.contains(&entry.index) {
+        for (entry, source) in metadata.sends.iter().zip(source_sends(&metadata)) {
+            if !runs(entry.index) || own.contains(&entry.index) {
                 continue;
             }
             let Some((index, instruction)) = instruction_at(entry.index) else {
@@ -600,17 +623,12 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
             let Some(label) = selector_label(&instruction) else {
                 continue;
             };
-            let target = Target {
-                label,
-                span: entry.selector.first().copied().unwrap_or(entry.call),
-                kind: StepInTargetKind::Send,
-                aim: Aim::Send {
-                    code: Rc::clone(&code),
-                    index,
-                },
-                statement: Rc::clone(&unplaced),
-            };
-            sends.push((keyed(entry.index), target));
+            let place = (Rc::clone(&code), index);
+            places.entry(source).or_default().push(place);
+            if lists(entry.index) && listed_sends.insert(source) {
+                let span = entry.selector.first().copied().unwrap_or(entry.call);
+                sends.push((keyed(entry.index), label, span, source));
+            }
         }
         for entry in &metadata.block_sends {
             let inline_spans: Vec<Span> = entry
@@ -624,7 +642,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                 let BlockPlace::Called { send, closure } = block.place else {
                     continue;
                 };
-                if !rest.contains(&send) {
+                if !runs(send) {
                     continue;
                 }
                 let Some((_, Instruction::MakeClosure { code: body, .. })) =
@@ -633,7 +651,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     continue;
                 };
                 if !entry.inlined {
-                    if !listed {
+                    if !lists(send) {
                         continue;
                     }
                     let Some(label) =
@@ -641,14 +659,9 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     else {
                         continue;
                     };
-                    let target = Target {
-                        label: format!("[] in {label}"),
-                        span: block.span,
-                        kind: StepInTargetKind::Block,
-                        aim: Aim::Block { code: body },
-                        statement: Rc::clone(&unplaced),
-                    };
-                    blocks.push((keyed(send), target));
+                    if listed_blocks.insert(block.span) {
+                        blocks.push((keyed(send), format!("[] in {label}"), block.span, body));
+                    }
                     continue;
                 }
                 // An inlined form's block: its sends are listed where the
@@ -663,29 +676,36 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     continue;
                 }
                 let all = 0..u32::try_from(body.instruction_count()).unwrap_or(u32::MAX);
-                blocks_run.push(Rc::clone(&body));
+                region.blocks.insert(address(&body));
                 let Some(metadata) = Cache::metadata(mutator, &body, &origin) else {
                     continue;
                 };
                 let mut key = keyed(send);
                 key.push(ordinal);
-                let lists = listed && !inline_spans.contains(&block.span);
-                pending.push((body, metadata, all, key, lists));
+                let lists = lists(send) && !inline_spans.contains(&block.span);
+                pending.push((body, metadata, all, Vec::new(), key, lists));
             }
         }
     }
-    sends.sort_by(|(first, _), (second, _)| first.cmp(second));
-    blocks.sort_by(|(first, _), (second, _)| first.cmp(second));
-    let statement = Rc::new(StatementRegion {
-        statement: in_statement,
-        blocks: blocks_run,
+    sends.sort_by(|(first, ..), (second, ..)| first.cmp(second));
+    blocks.sort_by(|(first, ..), (second, ..)| first.cmp(second));
+    let statement = Rc::new(region);
+    let sends = sends.into_iter().map(|(_, label, span, source)| {
+        let places = places.remove(&source).unwrap_or_default().into();
+        let aim = Aim::Send { places };
+        (label, span, StepInTargetKind::Send, aim)
     });
-    sends
+    let blocks = blocks
         .into_iter()
+        .map(|(_, label, span, code)| (label, span, StepInTargetKind::Block, Aim::Block { code }));
+    sends
         .chain(blocks)
-        .map(|(_, mut target)| {
-            target.statement = Rc::clone(&statement);
-            target
+        .map(|(label, span, kind, aim)| Target {
+            label,
+            span,
+            kind,
+            aim,
+            statement: Rc::clone(&statement),
         })
         .collect()
 }
@@ -755,7 +775,7 @@ pub(crate) fn selector_label(instruction: &Instruction) -> Option<String> {
 /// in, or `shown`, as `begin` does (decision 3). At a send it is a step
 /// into whose held request stops only at a push from that send
 /// (`stands_at_aim`); at a block a step over plus a one-shot for the
-/// stepping frame at the block body's first statement start, which
+/// stepping frame at the first statement start of the block's body, which
 /// `takes` in every activation of a closure that frame made, wherever
 /// the block runs -- in the shipped `do:`, not at a send of the frame.
 /// Either goes on as a step over once the statement is done without its
@@ -868,12 +888,75 @@ impl LeftBlocks {
     }
 }
 
-/// Whether one of `ranges`, which lie in order and apart, holds `index`.
-fn one_holds(ranges: &[Range<u32>], index: u32) -> bool {
+/// The one of `ranges`, which lie in order and apart, that holds `index`.
+fn holding(ranges: &[Range<u32>], index: u32) -> Option<&Range<u32>> {
     let started = ranges.partition_point(|range| range.start <= index);
     started
         .checked_sub(1)
-        .is_some_and(|last| index < ranges[last].end)
+        .map(|last| &ranges[last])
+        .filter(|range| index < range.end)
+}
+
+/// Whether one of `ranges`, which lie in order and apart, holds `index`.
+fn one_holds(ranges: &[Range<u32>], index: u32) -> bool {
+    holding(ranges, index).is_some()
+}
+
+/// The instructions of each copy of the statement `statement`, in the order of
+/// the body: more than one in a split block
+/// (`r[vm.compiler.inlined-temporaries-split]`).
+fn copies_of_statement(metadata: &BodyMetadata, statement: Span) -> Vec<Range<u32>> {
+    let mut copies: Vec<Range<u32>> = metadata
+        .statements
+        .iter()
+        .filter(|entry| entry.span == statement)
+        .map(|entry| entry.instructions.clone())
+        .collect();
+    copies.sort_by_key(|range| (range.start, range.end));
+    copies
+}
+
+/// What tells a send of the source apart from every other in whichever copy of
+/// its code it stands: the innermost statement around it, its call and its
+/// selector's first token, and how many sends of that statement's with both it
+/// follows, since the compiler may lower one place to several sends. Each copy
+/// of a statement is lowered whole, so that the count is the same in each.
+type SourceSend = (Option<Span>, Span, Option<Span>, usize);
+
+/// The `SourceSend` of each of `metadata`'s sends, in their order.
+fn source_sends(metadata: &BodyMetadata) -> Vec<SourceSend> {
+    let mut statements: Vec<(&Range<u32>, Span)> = metadata
+        .statements
+        .iter()
+        .map(|entry| (&entry.instructions, entry.span))
+        .collect();
+    statements.sort_by_key(|(range, span)| {
+        let length = span.end - span.start;
+        (range.start, Reverse(range.end), Reverse(length))
+    });
+    let mut later = statements.into_iter().peekable();
+    // The statements around the send, outermost first, each with what it has
+    // sent so far: one lies in another or apart from it.
+    let mut around = vec![(0..u32::MAX, None, HashMap::new())];
+    let mut told = Vec::with_capacity(metadata.sends.len());
+    for send in &metadata.sends {
+        while let Some((range, span)) = later.next_if(|(range, _)| range.start <= send.index) {
+            while around
+                .pop_if(|(held, ..)| held.end <= range.start)
+                .is_some()
+            {}
+            around.push((range.clone(), Some(span), HashMap::new()));
+        }
+        while around.pop_if(|(held, ..)| held.end <= send.index).is_some() {}
+        let Some((_, statement, sent)) = around.last_mut() else {
+            unreachable!("internal: the body is around every send");
+        };
+        let place = (send.call, send.selector.first().copied());
+        let before = sent.entry(place).or_insert(0);
+        told.push((*statement, place.0, place.1, *before));
+        *before += 1;
+    }
+    told
 }
 
 /// The send a step out taken in `taken_in` leaves, when the frame runs a
@@ -1015,18 +1098,18 @@ fn join_stops(
         .min_by_key(|span| span.end - span.start);
     // The statement is lowered where the form is: each copy of the form lies
     // in a copy of it.
-    let mut holding = Vec::new();
+    let mut lowered = Vec::new();
     let mut joins: BTreeSet<u32> = copies.iter().map(|copy| copy.after).collect();
     for statement in &metadata.statements {
         joins.remove(&statement.instructions.start);
         if Some(statement.span) == innermost {
-            holding.push(statement.instructions.clone());
+            lowered.push(statement.instructions.clone());
         }
     }
-    holding.sort_by_key(|range| (range.start, range.end));
+    lowered.sort_by_key(|range| (range.start, range.end));
     joins
         .into_iter()
-        .filter(|join| one_holds(&holding, *join))
+        .filter(|join| one_holds(&lowered, *join))
         .filter_map(|join| usize::try_from(join).ok())
         .filter(|&after| {
             let back_jump = |instruction| {
@@ -2354,8 +2437,12 @@ fn stands_at_aim<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
         .as_ref()
         .and_then(|stepping| stepping.aim.as_ref())
     {
-        Some(Aim::Send { code: aimed, index }) => {
-            Rc::ptr_eq(aimed, &scope.code(&mutator.heap)) && *index == index_of(mutator, scope)
+        Some(Aim::Send { places }) => {
+            let code = scope.code(&mutator.heap);
+            let standing = index_of(mutator, scope);
+            places
+                .iter()
+                .any(|(aimed, index)| *index == standing && Rc::ptr_eq(aimed, &code))
         }
         Some(Aim::Block { .. }) | None => true,
     }

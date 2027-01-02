@@ -21172,6 +21172,208 @@ mod smart_stepping {
         }
     }
 
+    /// `run` runs the statement `form` between `before` and `after`, which may
+    /// have it in a block of its own, and then `self yes`. `other` and `keen`
+    /// are no Booleans: an arm of theirs that writes a temporary has the block
+    /// it is in split, and `keen` runs its arm.
+    fn split(before: &str, form: &str, after: &str) -> &'static str {
+        let source = formatdoc! {"
+            class Splitting = Object new (
+              | other = Other new. keen = Keen new. |
+            ) (
+              class Other = Object new () (
+                public ifTrue: action = (
+                  ^0
+                )
+              )
+              class Keen = Object new () (
+                public ifTrue: action = (
+                  ^action value
+                )
+              )
+              yes = (
+                ^true
+              )
+              aimed: value = (
+                ^value
+              )
+              does: block = (
+                ^block value
+              )
+              public run = (
+                | seen ::= 0. |
+                {before}
+                {form}.
+                self yes.
+                {after}
+                ^seen
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    /// Opens a block that is split for `own` where a statement in it needs
+    /// that.
+    const OPENED: &str = "self yes ifTrue: [| own | own:: 1.";
+
+    ns_runtime::for_each_lowering! {
+        /// A statement with a split block in it, or in one, offers each of its
+        /// sends and blocks once, and a step into the chosen one stops in what
+        /// it pushes, whichever copy of the statement the frame goes on in and
+        /// though the arm of a receiver that is no Boolean runs as a closure. A
+        /// choice answered without a push stops at the next statement, never at
+        /// one inside its own in the other copy.
+        // spec: vm.compiler.inlined-temporaries-split
+        fn a_smart_step_reaches_its_target_in_every_copy_of_its_statement(lowering) {
+            let opened = (OPENED, "].");
+            let alone = ("", "");
+            let writes = "other ifTrue: [own:: 2]";
+            let second = format!("{OPENED} {writes}.");
+            let between = format!("{OPENED} [own > 1] whileFalse: [");
+            let shapes = [
+                // The frame leaves the statement's first copy on the way.
+                (
+                    opened,
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self aimed: 3])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                // The send runs in a closure the second copy alone makes.
+                (
+                    opened,
+                    String::from(
+                        "seen:: 1 + (self yes ifTrue: [keen ifTrue: [self aimed: 3. own:: 2]. 4])",
+                    ),
+                    vec!["yes", "keen", "aimed:", "+"],
+                ),
+                (
+                    opened,
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self does: [self aimed: 3]])"),
+                    vec!["yes", "other", "does:", "+", "[] in does:"],
+                ),
+                // The statement holds both copies of the block.
+                (
+                    alone,
+                    format!("seen:: 1 + ({OPENED} {writes}. self aimed: own])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                (
+                    alone,
+                    format!("seen:: 1 + ({OPENED} {writes}. self does: [self aimed: 3]])"),
+                    vec!["yes", "other", "does:", "+", "[] in does:"],
+                ),
+                // A loop in the split block, lowered once more for the turn the
+                // frame is in, within the statement and around it.
+                (
+                    alone,
+                    format!("{between} {writes}. self aimed: own. own:: 2]]"),
+                    vec!["yes", ">", "other", "aimed:"],
+                ),
+                // Loops within one another, one's condition needing the split.
+                (
+                    opened,
+                    format!(
+                        "[({writes}) = 0 and: [own > 5]] whileFalse: [[own > 3] whileFalse: [{writes}. own:: own + 1]. self aimed: own. own:: own + 3]"
+                    ),
+                    vec!["other", "=", ">", ">", "other", "+", "aimed:", "+"],
+                ),
+                (
+                    (between.as_str(), "own:: 2]]."),
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self aimed: 3])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                // The frame stands in the second copy already.
+                (
+                    (second.as_str(), "]."),
+                    String::from("seen:: 1 + (self aimed: own)"),
+                    vec!["aimed:", "+"],
+                ),
+                // No block is split: the arm alone is lowered twice.
+                (
+                    alone,
+                    String::from("seen:: 1 + (self yes ifTrue: [keen ifTrue: [self aimed: 3]. 4])"),
+                    vec!["yes", "keen", "aimed:", "+"],
+                ),
+            ];
+            for ((before, after), form, labels) in shapes {
+                let source = split(before, &form, after);
+                let offset = line_start(source, &form);
+                for (chosen, label) in labels.iter().enumerate() {
+                    let ((listed, statement), _) = stepped(
+                        source,
+                        lowering,
+                        "run",
+                        |remote| set_breakpoints(remote, "Splitting", vec![offset]),
+                        move |remote| {
+                            expect_first_stop(remote, "Splitting");
+                            set_breakpoints(remote, "Splitting", Vec::new());
+                            expect_breakpoints(remote, "Splitting");
+                            let listed = targets(remote);
+                            let target = listed[chosen].id;
+                            step(remote, Command::StepIntoTarget { target });
+                            let (_, statement) = standing(remote, source);
+                            continue_stopped(remote);
+                            let labels: Vec<String> =
+                                listed.into_iter().map(|target| target.label).collect();
+                            (labels, statement)
+                        },
+                    );
+                    assert_eq!(listed, labels, "{form}");
+                    let reached = match *label {
+                        "yes" => "^true",
+                        "aimed:" => "^value",
+                        "does:" => "^block value",
+                        "[] in does:" => "self aimed: 3",
+                        _ => "self yes",
+                    };
+                    assert_eq!(statement, reached, "{label} of {form}");
+                }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A run to a cursor in a split block stops in the copy the frame has
+        /// gone on in, and the frame restarted there starts over at its first
+        /// statement and comes to the cursor again.
+        // spec: vm.compiler.inlined-temporaries-split
+        fn a_cursor_and_a_restart_in_a_split_block_s_second_copy_are_reached(lowering) {
+            let form = "other ifTrue: [own:: 2]";
+            let source = split(OPENED, form, "].");
+            let first = line_start(source, form);
+            let cursor = line_start(source, "self yes.");
+            let (stops, _) = stepped(
+                source,
+                lowering,
+                "run",
+                |remote| set_breakpoints(remote, "Splitting", vec![first]),
+                move |remote| {
+                    expect_first_stop(remote, "Splitting");
+                    set_breakpoints(remote, "Splitting", Vec::new());
+                    expect_breakpoints(remote, "Splitting");
+                    let mut stops = Vec::new();
+                    for restarts in [true, false] {
+                        let module = module_named("Splitting");
+                        step(remote, Command::RunToPosition { module, offset: cursor });
+                        stops.push(standing(remote, source).1);
+                        if restarts {
+                            step(remote, Command::RestartFrame { frame: 0 });
+                            stops.push(standing(remote, source).1);
+                        }
+                    }
+                    continue_stopped(remote);
+                    stops
+                },
+            );
+            // The reference lowering runs the block in a frame of its own.
+            let restarted = match lowering {
+                Lowering::Optimized => "seen ::= 0.",
+                Lowering::Reference => "own:: 1",
+            };
+            assert_eq!(stops, ["self yes", restarted, "self yes"]);
+        }
+    }
+
     /// A method whose statement sends what `nil` does not understand, and
     /// sends again with its answer.
     const FAILING: &str = indoc! {"
