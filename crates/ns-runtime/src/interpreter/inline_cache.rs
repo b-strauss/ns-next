@@ -3036,12 +3036,12 @@ pub(crate) fn entry_called_at<'gc>(
 /// does, which the call that machine code just left went through or the miss
 /// leaf wrote, so that nothing is decided again.
 ///
-/// Whether the row has machine code decides. `value` and its kin have some, the
-/// closure stub, so that only the block can refuse them: its push, for a wrong
-/// count of arguments, for want of room or at the depth limit, as any method's.
-/// Every other row asked about here has none, and the caller's code leaves for
-/// it whatever it then does: `valueWithArguments:` too, even where its block
-/// takes another count than the list holds and the push refuses it as well.
+/// What refuses decides. `value` and its kin alone can be refused by something
+/// other than the operation itself, the push of the block: for a wrong count of
+/// arguments, for want of room or at the depth limit, as any method's. Every
+/// other refusal or exit is the operation's own, whose machine code declined it
+/// or which has none, `valueWithArguments:` among these: the caller's code
+/// leaves for it before its block is pushed, whatever count that takes.
 #[cfg(ns_jit)]
 #[cold]
 pub(crate) fn calls_a_row_at(

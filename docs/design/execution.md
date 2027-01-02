@@ -14072,13 +14072,14 @@ builtin operation, a row of the VM mirror, whether the body sends to the mirror
 itself or its send's callee is a method that only does
 (`jit::is_at_a_builtin_operation`), since the operation is the VM's, and a body
 given up for it, with every send it makes, would run interpreted for work the
-interpreter does no faster. Whether the operation has machine code decides
-(`inline_cache::calls_a_row_at`). `value` and its kin have some, the closure
-stub, so that only the block can refuse them, by its push: for a wrong count of
-arguments, for want of room or at the depth limit, and that counts as any
-method's. `valueWithArguments:` has none, so that the caller's code leaves for
-it whatever its block takes, and a list of a wrong length counts no more than
-any other operation; and a
+interpreter does no faster. What refuses decides
+(`inline_cache::calls_a_row_at`). `value` and its kin alone can be refused by
+something other than the operation itself, the push of the block: for a wrong
+count of arguments, for want of room or at the depth limit, and that counts as
+any method's. Every other refusal or exit is the operation's own, whose machine
+code declined it or which has none. The caller's code leaves for
+`valueWithArguments:` before its block is pushed, so that a list of a wrong
+length counts no more than any other operation; and a
 push a callee's prologue refused at the depth limit word while a real safepoint
 request stands -- the request lowered the word to 0, and it is often the
 optimization request of a callee whose budget just ran out, so that, counted, it

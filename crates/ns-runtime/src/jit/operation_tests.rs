@@ -351,10 +351,10 @@ const WRONG_LIST: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// `valueWithArguments:` has no machine code, so that its caller's leaves
-    /// for it whatever the block takes: no caller is charged for a list of a
-    /// wrong length either, where one is for a `value`, which has machine code
-    /// and which only the block refuses
+    /// A caller's code leaves for `valueWithArguments:` itself, before its block
+    /// is pushed and whatever that takes: no caller is charged for a list of a
+    /// wrong length either, where one is for a `value`, which the push of its
+    /// block refuses and not the operation
     /// (`a_call_of_a_block_with_a_wrong_count_counts_against_its_caller`).
     fn a_block_run_with_a_wrong_list_is_charged_to_no_caller(lowering) {
         let calls = i64::from(crate::jit::EXIT_BUDGET) + 10;
