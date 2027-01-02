@@ -10116,10 +10116,11 @@ fn switched_into_optimized(
 }
 
 /// What a debugger waits for in a frame it waits for by a slot it patched in the
-/// frame's body, and no copy holds a patched body. So the only one of the
-/// activations from `innermost` down that a frame of a copy takes in and that
-/// may be waited for is `physical`, whose name the frame keeps, and no name of
-/// a step's changes with the switch.
+/// frame's body, and no copy holds a patched body. So none of the activations
+/// from `innermost` down to `physical`, which a frame of a copy takes in, is
+/// waited for, and no name of a step's changes with the switch. One that is
+/// named all the same has the place of a frame that left while the step still
+/// named it.
 #[cfg(all(ns_jit, debug_assertions))]
 fn check_none_taken_in_is_waited_for(
     mutator: &Mutator<'_>,
@@ -10129,12 +10130,15 @@ fn check_none_taken_in_is_waited_for(
     use crate::debugger::stepping::Holder;
     let holders = mutator.breakpoints.one_shot_holders();
     let mut inlined = innermost;
-    while !inlined.names(physical) {
+    loop {
         let named = Holder::running(inlined);
         assert!(
             !holders.iter().any(|holder| holder.same_frame(named)),
             "internal: a copy takes in a frame a one-shot waits for"
         );
+        if inlined.names(physical) {
+            break;
+        }
         let Some(below) = ScopeCursor::standing(inlined).below(&mutator.heap) else {
             unreachable!("internal: the copy's frame is one of those on the stack");
         };

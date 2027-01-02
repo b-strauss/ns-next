@@ -17772,9 +17772,10 @@ program goes on in the code its frames stand in:
   exit gives an inlined scope a frame of its own, the step's names change with
   it (`stepping::rename`). A one-shot patches the body it stands in, whose
   copies are given up for it, so that the frame leaves its code at its callee's
-  return and meets the slot interpreted. No copy is made of a patched body, so
-  that a loop's head takes no frame a one-shot waits for into another's, and no
-  name changes there.
+  return and meets the slot interpreted. No copy is made of a patched body, and
+  a one-shot names a frame no longer than that frame can stand, so that a loop's
+  head takes no frame a one-shot waits for into a copy, and no name changes
+  there, as a debug build checks.
 - **How many frames there are is counted, not walked** (`RunFrames::count`): the
   depth counter counts each activation the limit does, inlined ones too, and the
   run remembers what it was at its start. Where an activation the limit does not

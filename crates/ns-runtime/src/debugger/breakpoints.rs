@@ -1156,6 +1156,21 @@ impl Breakpoints {
         }
     }
 
+    /// The one-shot that notes the return of the activation a step was taken in
+    /// (`OneShot::leaves`) is for `Holder::Left` from here on: that activation
+    /// left, and its caller is waited for no more.
+    pub(crate) fn forget_the_origin_s_caller(&mut self) {
+        for patch in self.patches.values_mut() {
+            for kind in &mut patch.kinds {
+                if let PatchKind::OneShot(one_shot) = kind
+                    && one_shot.leaves
+                {
+                    one_shot.holder = Holder::Left;
+                }
+            }
+        }
+    }
+
     /// Every frame a one-shot is for.
     #[cfg(debug_assertions)]
     pub(crate) fn one_shot_holders(&self) -> Vec<Holder> {

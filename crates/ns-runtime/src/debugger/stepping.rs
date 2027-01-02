@@ -157,7 +157,8 @@ impl Holder {
 /// Its handles name activations of the run, which it holds no longer
 /// than the step: a position on the activation stack is reused only
 /// after its frame's pop, which the return point's one-shot stops at
-/// first, and the step ends there.
+/// first, and the step ends there. Its origin's caller returns with no
+/// stop, and is named only until the origin left (`origin_left`).
 pub(crate) struct Stepping {
     action: StepAction,
     /// The frame the step steps in.
@@ -1413,11 +1414,11 @@ fn forget<'gc>(mutator: &mut Mutator<'gc>, gone: impl Fn(&Heap<'gc>, RunningScop
     if stepping.begun_in.is_some_and(gone) {
         stepping.begun_in = None;
     }
-    if stepping.origin.is_some_and(gone) {
-        stepping.origin = None;
-        stepping.origin_left = true;
-    }
+    let origin_is_gone = stepping.origin.is_some_and(gone);
     mutator.breakpoints.forget_one_shot_holders(gone);
+    if origin_is_gone {
+        origin_left(mutator);
+    }
 }
 
 /// A frame popped otherwise than by a return to its caller's send, and
@@ -1554,11 +1555,21 @@ fn note_origin(mutator: &mut Mutator<'_>, top: ActivationReference) {
 /// The activation a step was taken in returned to its caller
 /// (`OneShot::leaves`).
 pub(crate) fn origin_returned(mutator: &mut Mutator<'_>) {
-    if let Some(stepping) = &mut mutator.stepping
-        && stepping.origin.take().is_some()
-    {
+    if (mutator.stepping.as_ref()).is_some_and(|stepping| stepping.origin.is_some()) {
+        origin_left(mutator);
+    }
+}
+
+/// The activation the step was taken in left, by its return or by an unwind.
+/// What waited for that in its caller waits no more: the caller may return from
+/// here on with no stop, and nobody tells the step of it, so that its name would
+/// come to be that of whatever is pushed where it stood.
+fn origin_left(mutator: &mut Mutator<'_>) {
+    if let Some(stepping) = &mut mutator.stepping {
+        stepping.origin = None;
         stepping.origin_left = true;
     }
+    mutator.breakpoints.forget_the_origin_s_caller();
 }
 
 /// A step into that goes on from `frame`, when `frame` is a factory's

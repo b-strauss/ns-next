@@ -4319,7 +4319,14 @@ position on the activation stack: a `FrameReference` would reify the
 frame and send it through its body's twin and a divorce on return, while
 a position is reused only after a pop, which the return point's one-shot
 stops at first, ending the step; `ActivationReference::names` compares
-it, refusing in a debug build a handle whose activation returned. The
+it, refusing in a debug build a handle whose activation returned. One
+frame returns with no stop while the step goes on: the caller of the
+activation the step was taken in, where the step steps in another frame
+(decision 4). The one-shot that notes that activation's return waits for
+it only until the activation left, by its return or by an unwind that
+ends at the caller (`stepping::origin_left`), so that it names no frame
+pushed where the caller stood
+(`a_step_out_of_a_kept_block_waits_for_its_caller_until_the_block_left`). The
 `Breakpoint` arm (`interpreter::breakpoint::reached`) takes a one-shot
 only in that activation, or in a block's whose captured frames lead to
 it (`stepping::takes`) -- only the blocks the compiler lowered inline in

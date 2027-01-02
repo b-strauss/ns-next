@@ -23389,16 +23389,27 @@ mod standing_frames {
     /// of `plan` taken in turn until the program ended or stopped a hundred
     /// times, none in a frame of the classes `filtered`, and its answer.
     fn stops_of(
-        (source, filtered): (&'static str, &[&str]),
+        program: (&'static str, &[&str]),
         (lowering, compiles): (Lowering, bool),
         plan: Vec<Command>,
     ) -> (Stops, i64) {
+        let early = [StressMode::CompileEarly, StressMode::OptimizeEarly];
+        let modes: &[StressMode] = if compiles { &early } else { &[] };
+        stops_under(program, (lowering, modes), plan).0
+    }
+
+    /// `stops_of` under `modes`, without machine code where there are none, and
+    /// how often a loop's head took several frames into a copy.
+    fn stops_under(
+        (source, filtered): (&'static str, &[&str]),
+        (lowering, modes): (Lowering, &[StressMode]),
+        plan: Vec<Command>,
+    ) -> ((Stops, i64), u64) {
         const MODULE: &str = "Ways";
         let (mut interpreter, instance, _) = compiled(source, lowering);
-        interpreter.set_jit_enabled(compiles);
-        if compiles {
-            interpreter.set_stress(StressMode::CompileEarly, true);
-            interpreter.set_stress(StressMode::OptimizeEarly, true);
+        interpreter.set_jit_enabled(!modes.is_empty());
+        for mode in modes {
+            interpreter.set_stress(*mode, true);
         }
         let offset = line_start(source, "ensured:: ensured + 1.\n    ^self");
         let (stops, result) = debugged_in(
@@ -23462,7 +23473,9 @@ mod standing_frames {
                 stops
             },
         );
-        (stops, answered(&mut interpreter, result))
+        let answer = answered(&mut interpreter, result);
+        let folding = interpreter.jit_statistics().optimized_switches_folding;
+        ((stops, answer), folding)
     }
 
     /// `outer:` inlines `inner:`, which inlines `innermost:`, whose call stops;
@@ -23650,6 +23663,118 @@ mod standing_frames {
                 let interpreted = stops_of(program, (lowering, false), plan.clone());
                 let standing = stops_of(program, (lowering, true), plan.clone());
                 assert_eq!(standing, interpreted, "by {plan:?}");
+            }
+        }
+    }
+
+    /// `choose` keeps the block of a conditional that is none of Boolean's,
+    /// whose last statement is `last`. Then it sends `runs`, by which a method
+    /// that returns to it runs the block, and `turns`, whose loop runs where
+    /// that method ran. `handles` runs the block in the kernel's `on:do:`,
+    /// `above` words of the stack further up.
+    fn keeping((runs, last, turns): (&str, &str, &str), above: usize) -> &'static str {
+        let handled = (0..above).fold(
+            String::from("(held on: Error do: [:error | error return: 7])"),
+            |inner, _| format!("(1 + {inner})"),
+        );
+        let source = formatdoc! {"
+            class Ways = Object new (
+              | stopping ::= false. ensured ::= 0. keeper = Keeper new. |
+            ) (
+              class Keeper = Object new (
+                | held ::= nil. own = self. |
+              ) (
+                public ifTrue: action = (
+                  held:: action.
+                  ^0
+                )
+                public runs: isMeant = (
+                  isMeant ifTrue: [^held value].
+                  ^1
+                )
+                public handles = (
+                  ^{handled}
+                )
+                public turning: turns = (
+                  | index ::= 0. sum ::= 0. |
+                  [index < turns] whileTrue: [
+                    sum:: sum + (self runs: false) + self guarded.
+                    index:: index + 1
+                  ].
+                  ^sum
+                )
+                public deeper = (
+                  ^own turning: 400
+                )
+                guarded = (
+                  ^[1] on: Error do: [:error | error return: 7]
+                )
+              )
+              pause = (
+                stopping ifFalse: [^0].
+                ensured:: ensured + 1.
+                ^self
+              )
+              choose = (
+                | seen ::= 0. |
+                keeper ifTrue: [
+                  self pause.
+                  seen:: seen + 1.
+                  {last}
+                ].
+                {runs}.
+                {turns}.
+                ^seen
+              )
+              public run = (
+                60 timesRepeat: [self choose].
+                stopping:: true.
+                ^self choose
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a block waits for the block's caller only until the
+        /// block returned to it or an error ended it: the caller returns then
+        /// with no stop, and the loop of a method that runs where it ran is
+        /// taken into a copy while the step goes on to where it stops. The
+        /// kernel's `on:do:` lies at several places, one of them the loop's.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_out_of_a_kept_block_waits_for_its_caller_until_the_block_left(lowering) {
+            const MODES: &[StressMode] = &[
+                StressMode::CompileEarly,
+                StressMode::OptimizeEarly,
+                StressMode::ReenterLoops,
+                StressMode::DiscardOptimized,
+            ];
+            let returned = ("keeper runs: true", "seen", "keeper turning: 400");
+            let left = ("keeper handles", "Error new signal", "keeper deeper");
+            let programs = std::iter::once(keeping(returned, 0))
+                .chain((0..10).map(|above| keeping(left, above)));
+            for source in programs {
+                let plan = || vec![Command::StepOut];
+                let ((stops, answer), _) = stops_under((source, &[]), (lowering, &[]), plan());
+                let tops: Vec<_> = stops.iter().map(|(names, ..)| names[0].clone()).collect();
+                let place = |name: &str, statement: &str| {
+                    (name.to_owned(), Some(statement.to_owned()))
+                };
+                assert_eq!(
+                    tops,
+                    [
+                        place("Ways>>pause", "ensured:: ensured + 1"),
+                        place("[] in Ways>>choose", "seen:: seen + 1"),
+                        place("Ways>>run", "^self choose"),
+                    ]
+                );
+                let (compiled, folding) = stops_under((source, &[]), (lowering, MODES), plan());
+                assert_eq!(compiled, (stops, answer), "{source}");
+                if runs_in_machine_code(lowering) {
+                    assert!(folding > 0, "no loop's head took several frames into a copy");
+                }
             }
         }
     }
