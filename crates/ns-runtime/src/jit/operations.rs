@@ -513,6 +513,8 @@ pub(crate) struct Counts {
     pub(crate) most_handlers: usize,
     /// The room it went over to clear them.
     pub(crate) cleared: u64,
+    /// The most frames that stood in one optimized copy as a forward began.
+    pub(crate) in_one_copy: usize,
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -525,7 +527,17 @@ thread_local! {
             polls_left: 0,
             most_handlers: 0,
             cleared: 0,
+            in_one_copy: 0,
         }) };
+}
+
+/// Notes how many frames stand in one copy as a forward begins
+/// (`Counts::in_one_copy`).
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn count_standing_at_a_forward(mutator: &mut Mutator<'_>) {
+    let (_, most) = held::frames_held(mutator);
+    let frames = most.map_or(0, |(_, frames)| frames);
+    COUNTS.with_borrow_mut(|counts| counts.in_one_copy = counts.in_one_copy.max(frames));
 }
 
 /// Whether the instruction of `code` at `index` calls a row.

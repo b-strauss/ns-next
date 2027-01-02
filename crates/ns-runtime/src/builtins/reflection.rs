@@ -343,6 +343,8 @@ fn forward_identity<'gc>(
 ) -> Option<Value<'gc>> {
     let old = forwardable_elements(mutator, subject)?;
     let new = forwardable_elements(mutator, arguments.first(&mutator.heap)?)?;
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    crate::jit::operations::count_standing_at_a_forward(mutator);
     // The class of an object a frame that stands runs on may be another one.
     crate::jit::held::keep_classes(mutator);
     crate::heap::forward_identity(

@@ -3,11 +3,12 @@
 
 use indoc::indoc;
 
-use super::interpreted_call_tests::body;
+use super::interpreted_call_tests::{AtStop, body, stopped_at};
 use super::operations::{COUNTS, Counts};
 use super::optimizing::plan::INLINES_THE_HANDLER_SEARCH;
 use super::standing_tests::{Ran, Subject, a_stress_mode_is_on};
 use super::unattended::attach_unattended;
+use crate::debugger::Command;
 use crate::interpreter::child_running;
 use crate::{Lowering, StressMode};
 
@@ -1554,10 +1555,17 @@ const BY_THE_LOOP: &str = indoc! {"
         private WeakArray = platform kernel WeakArray.
         public Numbered ::= nil.
         public Becomes ::= nil.
+        private forwarding ::= true.
       |
     ) (
+      public holds: number = (
+        forwarding:: number = 0.
+        ^number
+      )
+
       public forward: old to: new = (
         | declined ::= 0. |
+        forwarding ifFalse: [^11].
         vmMirror elementsOf: {old} forwardIdentityToElementsOf: {new} ifFail: [declined:: 1].
         vmMirror elementsOf: 3 forwardIdentityToElementsOf: {new} ifFail: [declined:: declined + 10].
         ^declined
@@ -1683,11 +1691,45 @@ crate::for_each_lowering! {
     }
 }
 
+crate::for_each_lowering! {
+    /// A receiver becomes another object while calls stand in the copies
+    /// customized for it: no run before has forwarded one, which would have
+    /// freed them, and each call finds the other behind its sends.
+    // spec: runtime.forward-identity
+    // spec: vm.machine.stale-copies-freed
+    // spec: vm.machine.observers-after-exit
+    fn a_forward_finds_the_receivers_copies_standing(lowering) {
+        let mut interpreted = numbering(lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        interpreted.send("holds:", 1);
+        let kept = interpreted.send("forwards:", 9).answer;
+        interpreted.send("holds:", 0);
+        let forwarded = interpreted.send("forwards:", 9).answer;
+        assert_eq!(forwarded - kept, 1_000_000 - 1 + 10 * (200 - 2));
+        for optimizes in [false, true] {
+            let mut subject = numbering(lowering, optimizes);
+            subject.send("holds:", 1);
+            subject.warm("forwards:", 9, kept);
+            subject.send("holds:", 0);
+            COUNTS.take();
+            assert_eq!(subject.send("forwards:", 9).answer, forwarded, "{optimizes}");
+            let stood = COUNTS.take().in_one_copy;
+            if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                // `down:by:from:to:` inlines itself once.
+                let least = if optimizes { 4 } else { 0 };
+                assert!(stood >= least && (stood > 0) == optimizes, "{optimizes}: {stood}");
+            }
+            // The copies compiled since are of what it became.
+            assert_eq!(subject.send("forwards:", 9).answer, forwarded, "{optimizes}");
+        }
+    }
+}
+
 /// What a program reaches the rows that push by: `sends:` by `sendTo:`, from a
 /// method's, a slot's, a block's and a class's message to one nothing
 /// understands, `lists:` by `valueWithArguments:`, whose block the refused call
-/// pushes without the row, and `sinks:` by each inside
-/// the last, as deep as it is asked.
+/// pushes without the row, and `sinks:` by each inside the last, as deep as it
+/// is asked.
 const BY_A_METHOD: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
@@ -1805,7 +1847,9 @@ crate::for_each_lowering! {
 
 /// `edits:` calls itself as deep as it is asked and there installs a `step:` and
 /// an `edits:` of other text, through the rows the run loop runs, so that each
-/// call above goes on in the text it was begun in and sends the new `step:`.
+/// call above goes on in the text it was begun in and sends the new `step:`. The
+/// new `edits:` adds the version it was installed as, by which its answers
+/// differ from those of every other.
 const EDITED: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
@@ -1824,6 +1868,11 @@ const EDITED: &str = indoc! {"
         builder
           instanceSide
           methods addFromSource: 'public step: number = ( ^number + ', version printString, ' )'.
+        builder
+          instanceSide
+          methods
+            addFromSource:
+              'public edits: depth = ( | before | depth = 0 ifTrue: [install. ^step: 0]. before:: step: depth. ^(edits: depth - 1) * 2 + (step: depth) - before + ', (version * 1000000000) printString, ' )'.
         builder install
       )
 
@@ -1841,8 +1890,9 @@ const EDITED: &str = indoc! {"
 
 crate::for_each_lowering! {
     /// An install made by the rows the run loop runs, above calls that stand in
-    /// machine code: each goes on with what its frame holds, and what it sends
-    /// then is the method the install made.
+    /// machine code, which replaces the method they run as well as one they
+    /// send: each goes on in the text it was begun in with what its frame holds,
+    /// and what it sends then is the method the install made.
     // spec: vm.machine.observers-after-exit
     // spec: runtime.install
     fn an_install_above_compiled_calls_is_seen_by_each(lowering) {
@@ -1850,8 +1900,13 @@ crate::for_each_lowering! {
             let mut interpreted = Subject::new(EDITED, lowering, false);
             interpreted.interpreter.set_jit_enabled(false);
             let mut subject = Subject::new(EDITED, lowering, optimizes);
-            for depth in [0, 3, 3, 3, 9, 9, 18] {
+            for (installed, depth) in (0..).zip([0, 3, 3, 3, 9, 9, 18]) {
                 let answer = interpreted.send("edits:", depth).answer;
+                // Each call begun adds what the text it was begun in does, the
+                // one that stands `above` calls up doubled as often.
+                let doubled: i64 = (0..depth).map(|above| 1 << above).sum();
+                let of_the_texts = (answer - installed * 1_000_000_000 * doubled).abs();
+                assert!(of_the_texts < 1_000_000_000, "{depth}: {answer}");
                 let ran = subject.send("edits:", depth);
                 assert_eq!(ran.answer, answer, "{depth} {optimizes}");
                 let rows = ran.after.operations_by_the_loop - ran.before.operations_by_the_loop;
@@ -1943,6 +1998,108 @@ crate::for_each_lowering! {
                 let rows = ran.after.operations_pushed - ran.before.operations_pushed;
                 let calls = ran.after.interpreted_calls - ran.before.interpreted_calls;
                 assert!(rows >= 40 && calls >= 80 + rows, "{optimizes}: {rows} {calls}");
+            }
+        }
+    }
+}
+
+/// `caller:` has an activation pushed above it in the way that stands for `CALL`,
+/// in which the debugger stops at the statement that adds to `reached`.
+const STOPPED_IN_A_ROW: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        private Message = platform kernel Message.
+        reached ::= 0.
+      |
+    ) (
+      public adds: value = (
+        | last |
+        last:: value + 1.
+        reached:: reached + last.
+        last:: last * 2.
+        ^last + reached
+      )
+
+      caller: given = (
+        | held answer |
+        held:: {given}.
+        answer:: CALL.
+        answer:: answer * 10 + (held at: 1).
+        ^answer
+      )
+
+      public run: value = (
+        | answer |
+        reached:: 0.
+        answer:: (caller: value) + (caller: value).
+        ^answer * 1000 + reached
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A debugger that stops in the activation a row pushed above machine code
+    /// does and shows what it does where the interpreter ran it: it goes on,
+    /// steps in it and out of it into the caller that stands, evaluates in either,
+    /// sets a variable of each, restarts either, and has either return.
+    // spec: vm.machine.interpreted-callee
+    // spec: vm.machine.observers-after-exit
+    fn a_debugger_stops_in_what_a_row_pushed(lowering) {
+        use AtStop::{Evaluates, GoesOn, Returns, Sets};
+
+        const STATEMENT: &str = "reached:: reached + last";
+        const BLOCK: &str = "[:value | | last | last:: value + 1. reached:: reached + last. last:: last * 2. last + reached]";
+        let step_out = || Command::StepOut;
+        let step_over = || Command::StepOver;
+        let scripts: [&[AtStop]; 10] = [
+            &[],
+            &[GoesOn(step_out)],
+            &[GoesOn(step_out), GoesOn(step_over), GoesOn(step_over)],
+            &[GoesOn(step_over), GoesOn(step_over), GoesOn(step_over), GoesOn(step_over)],
+            &[Evaluates(1, "(held at: 1) + given"), Evaluates(0, "self caller: 3")],
+            &[Returns(0, "42")],
+            &[Returns(1, "43")],
+            &[Sets(1, "held", "{7}"), Sets(0, "last", "9")],
+            &[GoesOn(|| Command::RestartFrame { frame: 0 })],
+            &[GoesOn(|| Command::RestartFrame { frame: 1 })],
+        ];
+        // The second has the refused call push its block, not the row.
+        let ways = [
+            (
+                "(Message selector: #adds: arguments: {given}) sendTo: self".to_owned(),
+                true,
+            ),
+            (format!("{BLOCK} valueWithArguments: {{given}}"), false),
+        ];
+        for (way, by_a_row) in &ways {
+            // It stops at the first in the source, the method's: in the block where
+            // that one runs, the method's then reads otherwise.
+            let source = STOPPED_IN_A_ROW.replace("CALL", way);
+            let source = if way.contains(BLOCK) {
+                source.replacen("reached:: reached + last.", "reached:: last + reached.", 1)
+            } else {
+                source
+            };
+            for (optimizes, script) in
+                [false, true].into_iter().flat_map(|tier| scripts.map(|script| (tier, script)))
+            {
+                let told = format!("{way}, {script:?}, {optimizes}");
+                let mut interpreted = Subject::new(&source, lowering, false);
+                interpreted.interpreter.set_jit_enabled(false);
+                let warm = interpreted.send("run:", 5).answer;
+                let expected = stopped_at(interpreted, (&source, STATEMENT), script);
+                assert!(expected.0.len() > 6, "{told}: {:?}", expected.0);
+                let mut subject = Subject::new(&source, lowering, optimizes);
+                subject.warm("run:", 5, warm);
+                let heard = stopped_at(subject, (&source, STATEMENT), script);
+                assert_eq!(heard.0, expected.0, "{told}");
+                assert_eq!(heard.1.answer, expected.1.answer, "{told}");
+                if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                    let (before, after) = (heard.1.before, heard.1.after);
+                    let rows = after.operations_pushed - before.operations_pushed;
+                    assert_eq!(rows > 0, *by_a_row, "{told}: {rows} rows");
+                    assert!(after.interpreted_calls > before.interpreted_calls, "{told}");
+                }
             }
         }
     }
