@@ -717,7 +717,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
 /// runs as a closure -- the optimized lowering's fallback send -- and a
 /// mirror send whose failure block the optimized lowering inlines, which
 /// fails into that block's first instruction.
-fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
+fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> HashSet<u32> {
     let inlined_blocks = || {
         metadata
             .block_sends
@@ -725,13 +725,13 @@ fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
             .filter(|entry| entry.inlined)
             .flat_map(|entry| entry.blocks.iter())
     };
-    let mut own: Vec<u32> = inlined_blocks()
+    let mut own: HashSet<u32> = inlined_blocks()
         .filter_map(|block| match block.place {
             BlockPlace::Called { send, .. } => Some(send),
             BlockPlace::Inline(_) => None,
         })
         .collect();
-    let inline_starts: Vec<u32> = inlined_blocks()
+    let inline_starts: HashSet<u32> = inlined_blocks()
         .filter_map(|block| match &block.place {
             BlockPlace::Inline(range) => Some(range.start),
             BlockPlace::Called { .. } => None,
@@ -746,9 +746,11 @@ fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
             continue;
         };
         match code.instruction(index) {
-            Instruction::SendInlinable { .. } => own.push(entry.index),
+            Instruction::SendInlinable { .. } => {
+                own.insert(entry.index);
+            }
             Instruction::SendMirror { failure, .. } if inline_starts.contains(&failure) => {
-                own.push(entry.index);
+                own.insert(entry.index);
             }
             _ => {}
         }

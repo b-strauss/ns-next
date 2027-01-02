@@ -21288,6 +21288,14 @@ mod smart_stepping {
                     String::from("seen:: 1 + (self aimed: own)"),
                     vec!["aimed:", "+"],
                 ),
+                // The send runs in a closure a fallback closure makes.
+                (
+                    opened,
+                    String::from(
+                        "seen:: 1 + (self yes ifTrue: [keen ifTrue: [keen ifTrue: [self aimed: 3. own:: 2]. 4]. 5])",
+                    ),
+                    vec!["yes", "keen", "keen", "aimed:", "+"],
+                ),
                 // No block is split: the arm alone is lowered twice.
                 (
                     alone,
@@ -21327,6 +21335,117 @@ mod smart_stepping {
                         _ => "self yes",
                     };
                     assert_eq!(statement, reached, "{label} of {form}");
+                }
+            }
+        }
+    }
+
+    /// A cascade and an interpolated string in a statement the frame leaves
+    /// the first copy of, each with two sends of one selector.
+    const ALIKE: &str = indoc! {"
+        NewspeakNext
+        class Alike extends Object new {
+          | other = Other new. first = First new. second = Second new. |
+        } {
+          class Other extends Object new {} {
+            public method ifTrue: action {
+              return 0
+            }
+            public method aimed: value {
+              return value
+            }
+          }
+          class First extends Object new {} {
+            public method asString {
+              return 'first'
+            }
+          }
+          class Second extends Object new {} {
+            public method asString {
+              return 'second'
+            }
+          }
+          method yes {
+            return true
+          }
+          public method run {
+            | seen ::= 0. |
+            self yes ifTrue: {
+              | own ::= 1. |
+              seen:: self yes ifTrue: {other ifTrue: {own:: 2}. other aimed: 3; aimed: 4}.
+              self yes.
+              seen:: self yes ifTrue: {other ifTrue: {own:: 2}. \"\\(first) and \\(second)\"}.
+              self yes.
+            }.
+            return 7
+          }
+        } : {}
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// Two sends of one selector in a cascade, and in an interpolated
+        /// string, are two targets, and a step into each stops in what that one
+        /// pushes, in the second copy of a split block too.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: semantics.interpolation
+        fn a_smart_step_tells_sends_of_one_selector_apart_in_a_split_block(lowering) {
+            let opening = "seen:: self yes ifTrue: {other ifTrue: {own:: 2}.";
+            // Each target with where the step into it stops: in the body it
+            // pushes, for a cascade's message with its argument, or, answered
+            // without a push, at the statement's next.
+            let passed = "self yes";
+            let cascade = [
+                ("yes", "return true"),
+                ("other", passed),
+                ("other", passed),
+                ("aimed:", "3"),
+                ("aimed:", "4"),
+            ];
+            let interpolated = [
+                ("yes", "return true"),
+                ("other", passed),
+                ("first", passed),
+                ("asString", "return 'first'"),
+                (",", passed),
+                (",", passed),
+                ("second", passed),
+                ("asString", "return 'second'"),
+                (",", passed),
+            ];
+            let statements = [
+                (" other aimed", cascade.as_slice()),
+                (" \"", interpolated.as_slice()),
+            ];
+            for (rest, expected) in statements {
+                let offset = line_start(ALIKE, &format!("{opening}{rest}"));
+                for (chosen, (label, reached)) in expected.iter().enumerate() {
+                    let ((listed, stood), _) = stepped(
+                        ALIKE,
+                        lowering,
+                        "run",
+                        |remote| set_breakpoints(remote, "Alike", vec![offset]),
+                        move |remote| {
+                            expect_first_stop(remote, "Alike");
+                            set_breakpoints(remote, "Alike", Vec::new());
+                            expect_breakpoints(remote, "Alike");
+                            let listed = targets(remote);
+                            let target = listed[chosen].id;
+                            step(remote, Command::StepIntoTarget { target });
+                            let (name, statement) = standing(remote, ALIKE);
+                            let stood = if name.ends_with(">>aimed:") {
+                                top_variable(remote, "value")
+                            } else {
+                                statement
+                            };
+                            continue_stopped(remote);
+                            let labels: Vec<String> =
+                                listed.into_iter().map(|target| target.label).collect();
+                            (labels, stood)
+                        },
+                    );
+                    let labels: Vec<&str> = expected.iter().map(|(label, _)| *label).collect();
+                    assert_eq!(listed, labels, "{opening}{rest}");
+                    assert_eq!(stood, *reached, "{label}, target {chosen} of {opening}{rest}");
                 }
             }
         }

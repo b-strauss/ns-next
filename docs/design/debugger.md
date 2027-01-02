@@ -2822,14 +2822,13 @@ cursor. The agent speaks smart step into as DAP's `stepInTargets` and
   once too; and the statement the step passes over is every copy of it, each
   but for its own first start
   (`a_smart_step_reaches_its_target_in_every_copy_of_its_statement`).
-  Aimed at a send it is
-  a step into whose safepoint stops only at a push whose sender -- or
-  the first sender below a run of filtered frames, so that a send of
-  the shipped `do:` stops in the program's block it runs -- stands at
-  the chosen send (`stepping::stands_at_aim`): one of its places, each
-  a body and an index. Any other push keeps the request, which is taken at every poll as a step into's
-  is until the chosen push or a one-shot stops; a send answered without
-  a push leaves the step a step over. Aimed at a block, it is a step
+  Aimed at a send it is a step into whose safepoint stops only at a push
+  whose sender -- or the first sender below a run of filtered frames, so
+  that a send of the shipped `do:` stops in the program's block it runs
+  -- stands at the chosen send (`stepping::stands_at_aim`): one of its
+  places, each a body and an index. Any other push keeps the request,
+  which is taken at every poll as a step into's is until the chosen push
+  or a one-shot stops; a send answered without a push leaves the step a step over. Aimed at a block, it is a step
   over plus a one-shot ("Smart step into a block"). A target is named
   by its position in the list, valid until the program goes on; the
   stop keeps the list, so that an evaluation that installs between the
