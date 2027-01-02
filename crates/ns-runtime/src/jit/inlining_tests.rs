@@ -5318,7 +5318,7 @@ mod polls {
     /// An exit drops the register of an inlined scope that nothing needs
     /// any more, where optimized code stored nothing: what lay in the word
     /// before is no value of the frame's, and a walk over the senders reads
-    /// a method's arguments (`jit::sender_or_parent_of`).
+    /// a method's arguments (`jit::step_up`).
     // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
     fn an_exit_drops_an_argument_the_inlined_scope_needs_no_more() {

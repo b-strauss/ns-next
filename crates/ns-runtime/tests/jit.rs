@@ -16575,13 +16575,16 @@ fn send_with_integer(
 }
 
 ns_runtime::for_each_lowering! {
-    /// The walk ends at a frame that stands in optimized code, whose copy
-    /// inlined nothing of what runs above it:
+    /// The walk passes a copy below that does not inline the bodies
+    /// above it, its frame standing in it, and stops at the one further down
+    /// that does:
     /// `deep:`'s run-out under `C>>weigh:`, sent by `pick:at:`'s own copy
-    /// -- which inlined nothing for a `C` -- requests `C>>weigh:`, which
-    /// inlines `deep:` and which that copy calls. Pinned as
+    /// -- which inlined nothing for a `C` -- from `run:count:`'s baseline
+    /// code, whose copy inlines all three, requests `deep:` itself, never
+    /// `C>>weigh:`. Pinned as
     /// `a_small_hot_callee_requests_its_caller_s_optimization` is.
-    fn the_walk_ends_at_a_frame_that_stands_in_optimized_code(lowering) {
+    // spec: vm.machine.standing-frames
+    fn the_walk_passes_a_copy_that_inlines_nothing_above(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_SCOPE_WITH_A_COPY_OF_ITS_OWN, lowering);
         // `run:count:`'s frame never switches into its copy mid-loop.
@@ -16613,8 +16616,8 @@ ns_runtime::for_each_lowering! {
         }
         assert_eq!(copies_of(&mut interpreter, &class, "run:count:"), 1);
         let class_c = class_answered(&mut interpreter, &subject, "classC");
-        assert_eq!(copies_of(&mut interpreter, &class_c, "weigh:"), 1);
-        assert_eq!(copies_of(&mut interpreter, &class_c, "deep:"), 0, "`weigh:` inlines it");
+        assert_eq!(copies_of(&mut interpreter, &class_c, "deep:"), 1, "`deep:` itself");
+        assert_eq!(copies_of(&mut interpreter, &class_c, "weigh:"), 0);
     }
 }
 

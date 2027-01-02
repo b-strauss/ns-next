@@ -282,10 +282,12 @@ use crate::bytecode::CompiledCode;
 #[cfg(ns_jit)]
 use crate::hash::IdentityBuildHasher;
 use crate::hash::IdentityMap;
-use crate::heap::header_words::HeaderWords;
 #[cfg(ns_jit)]
-use crate::heap::walk::ScopeCursor;
+use crate::heap::FrameReference;
+use crate::heap::header_words::HeaderWords;
 use crate::heap::walk::StackPosition;
+#[cfg(ns_jit)]
+use crate::heap::walk::{RunningScope, ScopeCursor};
 use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBase, Value};
 use crate::interpreter::{FeedbackBase, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
@@ -1119,7 +1121,21 @@ impl CustomizationKey {
         receiver: Value<'gc>,
         current_class: Option<ClassReference<'gc>>,
     ) -> Option<CustomizationKey> {
-        let receiver = heap.dispatch_id(receiver);
+        CustomizationKey::of_guard(heap, heap.dispatch_id(receiver), current_class)
+    }
+
+    /// `of_activation` for `scope`, wherever it stands.
+    #[cfg(ns_jit)]
+    fn of_scope<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> Option<CustomizationKey> {
+        let receiver = scope.receiver_dispatch_id(heap);
+        CustomizationKey::of_guard(heap, receiver, scope.current_class(heap))
+    }
+
+    fn of_guard<'gc>(
+        heap: &Heap<'gc>,
+        receiver: DispatchId,
+        current_class: Option<ClassReference<'gc>>,
+    ) -> Option<CustomizationKey> {
         let entered = heap.class_dispatch_ids(current_class?).instances;
         let minted = |id: DispatchId| id.bits() >= DispatchId::FIRST_MINTED;
         (minted(receiver) && minted(entered)).then_some(CustomizationKey { receiver, entered })
@@ -7852,8 +7868,9 @@ fn makes_its_activation(code: &CompiledCode) -> bool {
 /// How many frames up the stack the walk for the recompilee goes at most
 /// (`find_recompilee`): Strongtalk's `MaxRecompilationSearchLength`
 /// (`recompiler/recompiler.cpp:56-121`). The frames a block's or a block
-/// argument's home lies above the frame that went to it are counted, so
-/// that the bound is one of the stack, not of the steps.
+/// argument's home lies below the frame that goes to it are counted, and no
+/// home is looked for past them, so that the bound is one of the stack, not
+/// of the steps, and a run-out costs the same however deep the program stands.
 pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 
 /// The frame whose optimization the run-out of `triggering`'s budget
@@ -7861,7 +7878,7 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// Strongtalk's `findTopInlinableFrame`
 /// (`recompiler/recompiler.cpp:56-121`). From the triggering frame the
 /// walk goes up -- to a block's home, to the home of a method's block
-/// arguments, to a method's sender (`sender_or_parent_of`) -- while the
+/// arguments, to a method's sender (`step_up`) -- while the
 /// frame it would go to could be optimized (`recompilable`) and its
 /// inlining plan would inline the body of the frame it comes from
 /// (`inlines`), up to `RECOMPILEE_SEARCH_LENGTH` frames: a compile of that
@@ -7870,34 +7887,34 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// itself when it goes nowhere, and with the frame why the walk stopped
 /// there, which only the trace reads.
 ///
-/// Run by the run loop after the exit a run-out takes. The callers that
-/// exit left standing in baseline code are read first, down to the first in
-/// optimized code, where the walk ends
-/// (`held::make_baseline_callers_readable`), so every frame it reads is an
-/// activation the interpreter could read. It holds none of them past it: the
-/// request it leads to names a body and a key.
+/// Run by the run loop after the exit a run-out takes, which writes the
+/// frame that left alone: the walk reads those below where they stand, each
+/// as it comes to it, in baseline and in optimized code alike
+/// (`held::make_sender_readable`). A scope a standing frame inlined ends it, as
+/// one an exit rebuilt does.
 #[cfg(ns_jit)]
-pub(crate) fn find_recompilee(
-    mutator: &mut Mutator<'_>,
+pub(crate) fn find_recompilee<'gc>(
+    mutator: &mut Mutator<'gc>,
     triggering: ActivationReference,
-) -> (ActivationReference, RecompileWalkEnd) {
-    held::make_baseline_callers_readable(mutator, triggering, RECOMPILEE_SEARCH_LENGTH);
-    let mut current = triggering;
+) -> (ScopeCursor<'gc>, RecompileWalkEnd) {
+    let mut current = ScopeCursor::standing(triggering);
     let mut distance = 0;
-    while let Some((next, step)) = sender_or_parent_of(mutator, current) {
-        let Some(frames) = frames_between(mutator, current, next) else {
-            return (current, RecompileWalkEnd::NoFramesBetween);
+    loop {
+        let (next, step, frames) = match step_up(mutator, current) {
+            Ok(above) => above,
+            Err(walk_end) => return (current, walk_end),
         };
         distance += frames;
         if distance > RECOMPILEE_SEARCH_LENGTH {
             return (current, RecompileWalkEnd::SearchLength);
         }
-        // A frame whose body a copy below it inlined -- a scope an exit
-        // rebuilt, now or at any earlier exit, or a frame its caller's
-        // baseline code pushed while that caller has its copy -- would
-        // have a copy of its own that the copy below never enters: the
+        // A frame whose body a copy below it inlined -- a scope of a copy's
+        // frame, standing or rebuilt by an exit, now or earlier, or a frame
+        // its caller's baseline code pushed while that caller has its copy --
+        // would have a copy of its own that the copy below never enters: the
         // walk stops, as Strongtalk stops at a compiled frame.
-        if inlined_into_a_copy_below(mutator, next) {
+        let inlined = next.compiled().is_some_and(|name| !name.is_own());
+        if inlined || inlined_into_a_copy_below(mutator, next) {
             return (current, RecompileWalkEnd::InlinedIntoACopyBelow);
         }
         let Some(candidate) = recompilable(mutator, next, step) else {
@@ -7906,7 +7923,7 @@ pub(crate) fn find_recompilee(
         // A sender inlines the body at its send; a home anywhere in its
         // plan, at a send of a body it inlines.
         let send = match step {
-            Step::Sender => Some(mutator.heap.activation_program_counter(next)),
+            Step::Sender => Some(next.program_counter(&mutator.heap)),
             Step::Home => None,
         };
         if !inlines(mutator, &candidate, current, send) {
@@ -7914,29 +7931,41 @@ pub(crate) fn find_recompilee(
         }
         current = next;
     }
-    (current, RecompileWalkEnd::BottomOfStack)
 }
 
-/// Whether `activation`'s body is inlined into the copy of a frame below
+/// The scope below `scope` on the stack, read where it stands.
+#[cfg(ns_jit)]
+fn read_below<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    held::make_sender_readable(mutator, scope);
+    scope.below(&mutator.heap)
+}
+
+/// Whether `scope`'s body is inlined into the copy of a frame below
 /// it: a frame down its senders, within `RECOMPILEE_SEARCH_LENGTH`, whose
 /// pair has its copy installed (`JitState::optimized_for`) and whose
 /// copy's inlined bodies (`CopyDependencies::code_ids`) hold
-/// `activation`'s and every body between. A copy that does not hold them
+/// `scope`'s and every body between. A copy that does not hold them
 /// -- a body between that is hot elsewhere and has a copy of its own,
 /// which did not inline the bodies above, while a copy further down
 /// inlined it with them -- is passed, not taken for the answer. Conservative where the copy
 /// inlines the body at another site than the one that sent it: the walk
 /// then requests the frame above, as it would without the copy.
 #[cfg(ns_jit)]
-fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
-    let heap = &mutator.heap;
-    let mut bodies = vec![heap.activation_code_id(activation)];
-    for sender in held::scopes_until_held(mutator, activation)
-        .skip(1)
-        .take(RECOMPILEE_SEARCH_LENGTH)
-    {
+fn inlined_into_a_copy_below<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
+    let mut bodies = vec![scope.code_id(&mutator.heap)];
+    let mut current = scope;
+    for _ in 0..RECOMPILEE_SEARCH_LENGTH {
+        let Some(sender) = read_below(mutator, current) else {
+            return false;
+        };
+        let heap = &mutator.heap;
         let code = sender.code(heap);
-        let key = activation_key(heap, &code, sender.standing_activation());
+        let key = (code.jit.has_installed_copy())
+            .then(|| CustomizationKey::of_scope(heap, sender))
+            .flatten();
         if let Some(copy) = mutator.jit.optimized_for(&code, key)
             && bodies
                 .iter()
@@ -7945,11 +7974,12 @@ fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationRefere
             return true;
         }
         bodies.push(sender.code_id(heap));
+        current = sender;
     }
     false
 }
 
-/// How the walk went up from a frame (`sender_or_parent_of`).
+/// How the walk went up from a frame (`step_up`).
 #[cfg(ns_jit)]
 #[derive(Clone, Copy)]
 enum Step {
@@ -7957,66 +7987,72 @@ enum Step {
     Home,
 }
 
-/// Where the walk goes up from `activation`, Strongtalk's
-/// `senderOrParentOf` (`recompiler/recompiler.cpp:217-257`): a block's
-/// home, the method that made it, whose compile is the one that can
+/// Where the walk goes up from `scope`, and how many frames that is,
+/// Strongtalk's `senderOrParentOf` (`recompiler/recompiler.cpp:217-257`): a
+/// block's home, the method that made it, whose compile is the one that can
 /// inline it, when it runs below the block; a method's lowest-lying home
 /// of a block among its arguments, which can inline the method with the
-/// block, when one runs below it; and the sender otherwise, `None` at the
-/// bottom of the stack.
+/// block, when one runs below it; and the sender otherwise. Where there is
+/// none of them, why the walk ends: `BottomOfStack`, or `NoFramesBetween` for
+/// a home past `RECOMPILEE_SEARCH_LENGTH`.
+///
+/// Whether a home runs below is read off its object, and the home itself is
+/// looked for among the scopes the walk may go to, as Strongtalk's
+/// `parentOfBlock` does, so that one far down the stack has nothing between
+/// read.
 #[cfg(ns_jit)]
-fn sender_or_parent_of(
-    mutator: &Mutator<'_>,
-    activation: ActivationReference,
-) -> Option<(ActivationReference, Step)> {
-    let heap = &mutator.heap;
-    let position = heap.position_of(activation);
-    let below =
-        |home: Option<ActivationReference>| home.filter(|home| !heap.lies_above(*home, position));
-    if heap.activation_runs_a_block(activation) {
-        let home = heap
-            .activation_home(activation)
-            .and_then(|frame| held::activation_unless_held(mutator, frame));
-        if let Some(home) = below(home) {
-            return Some((home, Step::Home));
-        }
-    } else {
-        let argument_count = heap.activation_code(activation).argument_count;
-        let scope = ScopeCursor::standing(activation);
-        let homes = (0..argument_count).filter_map(|index| {
-            // One the method needs no more may have been dropped, and its
-            // block then runs no more below the method.
-            let closure = scope
-                .held(heap, index)?
-                .as_object()
-                .filter(|object| heap.is_closure(*object))?;
-            let home = heap
-                .closure_home(closure)
-                .and_then(|frame| held::activation_unless_held(mutator, frame));
-            below(home)
-        });
-        if let Some(home) = heap.outermost_of(homes) {
-            return Some((home, Step::Home));
-        }
+fn step_up<'gc>(
+    mutator: &mut Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+) -> Result<(ScopeCursor<'gc>, Step, usize), RecompileWalkEnd> {
+    let mut homes = homes_below(&mutator.heap, scope);
+    if homes.is_empty() {
+        let sender = read_below(mutator, scope).ok_or(RecompileWalkEnd::BottomOfStack)?;
+        return Ok((sender, Step::Sender, 1));
     }
-    held::below_unless_held(mutator, activation)
-        .map(|sender| (sender.standing_activation(), Step::Sender))
+    let mut current = scope;
+    for frames in 1..=RECOMPILEE_SEARCH_LENGTH {
+        let Some(below) = read_below(mutator, current) else {
+            break;
+        };
+        let heap = &mutator.heap;
+        // Of a frame that is read, as whoever asks which scope an object is
+        // of has to have it.
+        homes.retain(|home| {
+            heap.physical_frame_of_frame(*home) != below.name().map(RunningScope::frame)
+                || !below.is_scope_of(heap, *home)
+        });
+        if homes.is_empty() {
+            return Ok((below, Step::Home, frames));
+        }
+        current = below;
+    }
+    Err(RecompileWalkEnd::NoFramesBetween)
 }
 
-/// How many frames `lower` lies below `upper` on the stack, counted by
-/// their senders, or `None` past `RECOMPILEE_SEARCH_LENGTH`.
+/// The homes `step_up` may go to from `scope`, the own body of its frame: a
+/// block's, or those of the blocks among a method's arguments, as far as they
+/// run below it.
 #[cfg(ns_jit)]
-fn frames_between(
-    mutator: &Mutator<'_>,
-    upper: ActivationReference,
-    lower: ActivationReference,
-) -> Option<usize> {
-    let lower = ScopeCursor::standing(lower);
-    held::scopes_until_held(mutator, upper)
-        .take(RECOMPILEE_SEARCH_LENGTH + 2)
-        .skip(1)
-        .position(|scope| scope.is_at(lower))
-        .map(|between| between + 1)
+fn homes_below<'gc>(heap: &Heap<'gc>, scope: ScopeCursor<'gc>) -> Vec<FrameReference<'gc>> {
+    let Some(frame) = scope.name().map(RunningScope::frame) else {
+        unreachable!("internal: the walk goes over what stands on the stack");
+    };
+    let runs_below = |home: &FrameReference<'gc>| {
+        (heap.physical_frame_of_frame(*home)).is_some_and(|home| frame.is_above(home))
+    };
+    if scope.runs_a_block(heap) {
+        let home = (scope.closure(heap)).and_then(|closure| heap.closure_home(closure));
+        return home.into_iter().filter(runs_below).collect();
+    }
+    // An argument the method needs no more may have been dropped, and its
+    // block then runs no more below the method.
+    (0..scope.code(heap).argument_count)
+        .filter_map(|index| scope.held_object(heap, index))
+        .filter(|object| heap.is_closure(*object))
+        .filter_map(|closure| heap.closure_home(closure))
+        .filter(runs_below)
+        .collect()
 }
 
 /// A frame the walk may request (`recompilable`): its body, the feedback
@@ -8029,7 +8065,7 @@ struct Recompilable {
     customization: Option<optimizing::snapshot::Customization>,
 }
 
-/// What a compile of `activation`'s body would be made of, if a request
+/// What a compile of `scope`'s body would be made of, if a request
 /// for it would compile one: a frame whose body has baseline code here --
 /// beside which optimized code is installed -- no top-level activation,
 /// which machine code never runs, whose pair -- its key's row, or the
@@ -8062,28 +8098,22 @@ struct Recompilable {
 /// so that no row records a copy's spend since its install, and a request
 /// for a pair with a copy would be dropped (`optimize`).
 #[cfg(ns_jit)]
-fn recompilable(
-    mutator: &Mutator<'_>,
-    activation: ActivationReference,
+fn recompilable<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
     step: Step,
 ) -> Option<Recompilable> {
     let heap = &mutator.heap;
-    if matches!(
-        heap.activation_kind(activation),
-        crate::types::ActivationKind::TopLevel
-    ) {
+    if matches!(scope.kind(heap), crate::types::ActivationKind::TopLevel) {
         return None;
     }
-    let code = heap.activation_code(activation);
+    let code = scope.code(heap);
     let body = mutator.jit.installed(&code)?;
     let customized = code.kind == crate::bytecode::CodeKind::Method && body.method.is_some();
     let feedback_base = body.feedback_base;
     let (key, current_class) = if customized {
-        let (receiver, current_class) = heap.activation_receiver_and_current_class(activation);
-        (
-            CustomizationKey::of_activation(heap, receiver, current_class),
-            current_class,
-        )
+        let key = CustomizationKey::of_scope(heap, scope);
+        (key, scope.current_class(heap))
     } else {
         (None, None)
     };
@@ -8203,13 +8233,13 @@ pub(crate) fn rearm_all_budgets(_mutator: &mut Mutator<'_>, _budget: i64) {}
 /// tree the compile would take (`SnapshotTree::take`), so that the walk's
 /// answer is the compile's as of now.
 #[cfg(ns_jit)]
-fn inlines(
-    mutator: &mut Mutator<'_>,
+fn inlines<'gc>(
+    mutator: &mut Mutator<'gc>,
     candidate: &Recompilable,
-    callee: ActivationReference,
-    send: Option<usize>,
+    callee: ScopeCursor<'gc>,
+    send: Option<u32>,
 ) -> bool {
-    let callee = mutator.heap.activation_code_id(callee);
+    let callee = callee.code_id(&mutator.heap);
     let tree = optimizing::tree::SnapshotTree::take(
         &candidate.code,
         &mut mutator.heap,
@@ -8229,13 +8259,7 @@ fn inlines(
     let Ok(plan) = plan else {
         return false;
     };
-    let parent = match send {
-        None => None,
-        Some(send) => match u32::try_from(send) {
-            Ok(send) => Some((optimizing::plan::ScopeId::ROOT, send)),
-            Err(_) => return false,
-        },
-    };
+    let parent = send.map(|send| (optimizing::plan::ScopeId::ROOT, send));
     plan.scopes
         .iter()
         .any(|scope| scope.code_id == callee && (parent.is_none() || scope.parent == parent))
@@ -8254,14 +8278,15 @@ fn inlines(
 /// requested nothing of its own. `walk_end` is why the walk stopped at
 /// the recompilee, which only the trace reads.
 #[cfg(ns_jit)]
-fn request_recompilee(
-    mutator: &mut Mutator<'_>,
+fn request_recompilee<'gc>(
+    mutator: &mut Mutator<'gc>,
     triggering: ActivationReference,
-    recompilee: ActivationReference,
+    recompilee: ScopeCursor<'gc>,
     walk_end: RecompileWalkEnd,
 ) {
     let spent_by = mutator.heap.activation_code(triggering);
-    if Heap::physical_frame_of(recompilee) != Heap::physical_frame_of(triggering) {
+    let triggering = ScopeCursor::standing(triggering);
+    if !recompilee.is_at(triggering) {
         mutator.jit.statistics.recompilees_above += 1;
         let key = frame_of(mutator, &spent_by, triggering).and_then(|(receiver, current_class)| {
             CustomizationKey::of_activation(&mutator.heap, receiver, current_class)
@@ -8271,7 +8296,7 @@ fn request_recompilee(
             .jit
             .parked_for_recompilees
             .push((Rc::downgrade(&spent_by), version));
-        let code = mutator.heap.activation_code(recompilee);
+        let code = recompilee.code(&mutator.heap);
         budgets::park(mutator, &code);
         let frame = frame_of(mutator, &code, recompilee);
         // Due, as `recompilable` found it, unless its decision settled the
@@ -8311,15 +8336,15 @@ fn request_recompilee(
     request_optimization(mutator, &spent_by, frame, cause);
 }
 
-/// The receiver and current class of `activation`, which runs `code`,
+/// The receiver and current class of `scope`, which runs `code`,
 /// when its body is optimized a copy per key -- a method's whose baseline
 /// code is installed here as one, as `budget_spent` asks it -- and `None`
 /// otherwise.
 #[cfg(ns_jit)]
 fn frame_of<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     code: &CompiledCode,
-    activation: ActivationReference,
+    scope: ScopeCursor<'gc>,
 ) -> Option<(Value<'gc>, Option<ClassReference<'gc>>)> {
     let customized = code.kind == crate::bytecode::CodeKind::Method
         && mutator
@@ -8327,9 +8352,8 @@ fn frame_of<'gc>(
             .installed(code)
             .is_some_and(|body| body.method.is_some());
     customized.then(|| {
-        mutator
-            .heap
-            .activation_receiver_and_current_class(activation)
+        let receiver = held::receiver(mutator, scope);
+        (receiver, scope.current_class(&mutator.heap))
     })
 }
 
@@ -11610,9 +11634,7 @@ fn resumption_after_exit(
                 rearm_for_switch(mutator, &code);
             } else if !request_replacement(mutator, innermost, program_counter) {
                 let (recompilee, walk_end) = find_recompilee(mutator, innermost);
-                if asked
-                    && Heap::physical_frame_of(recompilee) == Heap::physical_frame_of(innermost)
-                {
+                if asked && recompilee.is_at(ScopeCursor::standing(innermost)) {
                     rearm_without_switch(mutator, &code);
                 } else {
                     request_recompilee(mutator, innermost, recompilee, walk_end);

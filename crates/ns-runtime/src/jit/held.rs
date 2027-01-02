@@ -2113,8 +2113,8 @@ fn end_objects(
 
 /// Has the headers of the frames of baseline code that stand among the `count`
 /// below `activation` written where they stand, down to the first of optimized
-/// code that stands: for the walks that decide what to compile or to switch
-/// into optimized code, which end there (`below_unless_held`). Costs a step a
+/// code that stands: for the switch into optimized code, which takes frames of
+/// the interpreter's alone and ends there (`below_unless_held`). Costs a step a
 /// frame.
 pub(super) fn make_baseline_callers_readable(
     mutator: &mut Mutator<'_>,
@@ -2194,33 +2194,6 @@ pub(super) fn below_unless_held<'gc>(
         return None;
     }
     scope.below(&mutator.heap)
-}
-
-/// The scopes of `activation` and of those below it, as far as
-/// `below_unless_held` goes.
-pub(super) fn scopes_until_held<'gc>(
-    mutator: &Mutator<'gc>,
-    activation: ActivationReference,
-) -> impl Iterator<Item = ScopeCursor<'gc>> {
-    std::iter::successors(Some(ScopeCursor::standing(activation)), |scope| {
-        below_unless_held(mutator, scope.standing_activation())
-    })
-}
-
-/// The activation `frame` is married to, but for one whose compiled frame
-/// stands in a held stretch and was not read, or runs optimized code.
-pub(super) fn activation_unless_held<'gc>(
-    mutator: &Mutator<'gc>,
-    frame: FrameReference<'gc>,
-) -> Option<ActivationReference> {
-    let physical = mutator.heap.physical_frame_of_frame(frame)?;
-    if index_holding(mutator, physical).is_some() {
-        let frames = mutator.heap.read_frames();
-        if frames.frame(frames.find(physical)?).is_optimized() {
-            return None;
-        }
-    }
-    mutator.heap.frame_activation(frame)
 }
 
 /// The bodies the frames of `held` stand in from the topmost down, to its

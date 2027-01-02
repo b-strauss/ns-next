@@ -15214,7 +15214,7 @@ foundation", "The budget"), and the run loop walks up the stack for the
 frame to request (`jit::find_recompilee`), Strongtalk's
 `findTopInlinableFrame` (`recompiler/recompiler.cpp:56-121`): from a
 block to its home, from a method with block arguments to their
-lowest-lying home, otherwise to its sender (`sender_or_parent_of`,
+lowest-lying home, otherwise to its sender (`step_up`,
 Strongtalk's `senderOrParentOf`, `:217-257`), at most
 `RECOMPILEE_SEARCH_LENGTH`, 10, frames of the stack up, while the frame
 it would go to could be optimized and the plan a compile of it would
@@ -15239,6 +15239,23 @@ predicate is the model (`compiler/compilationPolicy.cpp`,
 moved"). A request for a frame above parks the recompilee's budget and
 the trigger's, the trigger's armed again after the safepoint's compiles
 (`JitState::parked_for_recompilees`).
+
+**It reads the frames where they stand.** The exit of a run-out writes the
+frame that left alone ("The interpreter runs above standing frames"), and the
+walk reads each one below as it comes to it, in baseline and in optimized code
+alike (`held::make_sender_readable`), a step a frame. So it goes past a loop
+method that runs in its own copy to the home whose block that copy calls: the
+home is asked for though `to:do:` had its copy long before. A scope that a
+standing frame inlined ends the walk as one an exit rebuilt does, and so does a
+frame whose own copy is installed. A key is read off a scope whose receiver the
+code made no object of, a double or a block, by the class that one would have
+(`ScopeCursor::receiver_dispatch_id`).
+
+**A run-out costs the same however deep the program stands.** Whether a home
+runs below is read off its object alone, and the home itself is looked for
+among the next ten frames, as Strongtalk's `parentOfBlock` looks for it, so
+that nothing is read on the way to one further down, where the walk ends
+(`a_run_out_reads_no_frame_between_it_and_a_home_far_below`).
 
 **Every installed copy is young.** The walk stops at a caller whose key
 has its copy, Strongtalk's stop at young optimized code

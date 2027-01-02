@@ -1944,6 +1944,8 @@ struct ReadOfAScope {
     program_counter: u32,
     feedback_base: crate::interpreter::FeedbackBase,
     class: Option<u64>,
+    /// What a send to its receiver is guarded by, an object or not.
+    receiver_guard: crate::DispatchId,
     /// The receiver, the closure and the kind; `None` where one is no object
     /// yet.
     runs_on: Option<(u64, Option<u64>, String)>,
@@ -1987,6 +1989,10 @@ fn read_scopes<'gc>(
                         },
                         None => Ok(word(scope.held(heap, register)?)),
                     };
+                    let object = scope.held_object(heap, register);
+                    if let Some(object) = object.map(crate::Value::object) {
+                        assert_eq!(held, Ok(word(object)));
+                    }
                     Some((register, held))
                 });
             let made = standing.is_none_or(|standing| standing.runs_on_objects());
@@ -1996,6 +2002,7 @@ fn read_scopes<'gc>(
                 program_counter: scope.program_counter(heap),
                 feedback_base: scope.feedback_base(heap),
                 class: (scope.current_class(heap)).map(|class| word(crate::Value::object(class))),
+                receiver_guard: scope.receiver_dispatch_id(heap),
                 runs_on: made.then(|| {
                     let closure = scope.closure(heap);
                     let closure = closure.map(|closure| word(crate::Value::object(closure)));
@@ -3369,6 +3376,98 @@ crate::for_each_lowering! {
         }
         assert!(deep.1 >= 200, "each error leaves the recursion standing: {deep:?}");
         assert_eq!(deep, shallow);
+    }
+}
+
+/// `down:with:` calls itself through `next:with:`, which is too heavy to inline,
+/// `depth` deep, and there runs the block it was handed, or hands it to
+/// `take:at:`, as often as `turns` says: never for `few:`, and for `many:` and
+/// `manyTaken:` often enough that a budget runs out, the block's, whose home
+/// `many:` is, or that of `take:at:`, whose argument's home `manyTaken:` is.
+/// Each answers 0.
+const A_HOME_BELOW_A_RECURSION: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | turns ::= 0. takes ::= false. |
+    ) (
+      take: block at: index = (
+        index < 0 ifTrue: [^block value: index].
+        ^(index * 3) + (index * 5) + (index * 7) - (index * 15)
+      )
+
+      spin: block = (
+        | index ::= 0. sum ::= 0. |
+        [index < turns] whileTrue: [
+          sum:: sum + (block value: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      spinTaken: block = (
+        | index ::= 0. sum ::= 0. |
+        [index < turns] whileTrue: [
+          sum:: sum + (self take: block at: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
+      next: depth with: block = (
+        | last |
+        last:: ((depth max: 1) max: (depth max: 2)) max: ((depth max: 3) max: (depth max: 4)).
+        last:: ((depth max: 1) max: (depth max: 2)) max: ((depth max: 3) max: (depth max: 4)).
+        last:: ((depth max: 1) max: (depth max: 2)) max: ((depth max: 3) max: (depth max: 4)).
+        ^self down: depth - 1 with: block
+      )
+
+      down: depth with: block = (
+        depth = 0 ifTrue: [^takes ifTrue: [self spinTaken: block] ifFalse: [self spin: block]].
+        ^self next: depth with: block
+      )
+
+      public few: depth = (
+        turns:: 0.
+        ^self down: depth with: [:value | 0]
+      )
+
+      public many: depth = (
+        turns:: 3000.
+        ^self down: depth with: [:value | (value * 3) - (value * 2) - value]
+      )
+
+      public manyTaken: depth = (
+        turns:: 3000.
+        takes:: true.
+        ^self down: depth with: [:value | value]
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// What the walk for the recompilee costs does not grow with what stands
+    /// between the frame whose budget ran out and the home of its block, or of
+    /// a block it was handed: a home is looked for among the next ten frames
+    /// alone, so that a run-out takes as many steps down the frames below with
+    /// its home five thousand calls down as with it twenty down.
+    // spec: vm.machine.standing-frames
+    fn a_run_out_reads_no_frame_between_it_and_a_home_far_below(lowering) {
+        for selector in ["many:", "manyTaken:"] {
+            let [shallow, deep] = [20, 5_000].map(|depth| {
+                let mut subject = Subject::new(A_HOME_BELOW_A_RECURSION, lowering, true);
+                subject.warm("few:", 20, 0);
+                subject.interpreter.set_stress(StressMode::OptimizeEarly, false);
+                subject.interpreter.set_optimization_budget(5_000);
+                let before = subject.interpreter.jit_statistics().budget_exits;
+                let (steps, _) = steps(&mut subject, selector, depth, 0);
+                let exits = subject.interpreter.jit_statistics().budget_exits - before;
+                (steps, exits)
+            });
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert!(deep.1 >= 1, "{selector}: {deep:?}");
+            assert_eq!(deep, shallow, "{selector}");
+        }
     }
 }
 

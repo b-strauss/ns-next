@@ -36,6 +36,8 @@ use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
 use crate::interpreter::FeedbackBase;
 use crate::interpreter::instantiate::InitializerBody;
+#[cfg(ns_jit)]
+use crate::mixin::DispatchId;
 use crate::types::{ActivationKind, NewspeakError};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -737,6 +739,24 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
+    /// The dispatch id of the scope's receiver, also where the code made no
+    /// object of it.
+    #[cfg(ns_jit)]
+    pub(crate) fn receiver_dispatch_id(self, heap: &Heap<'gc>) -> DispatchId {
+        let held = match self.found_at(heap) {
+            Where::Read(scope) => scope.held_receiver(),
+            _ => ReadRegister::Value(self.receiver(heap)),
+        };
+        match held {
+            ReadRegister::Value(receiver) => heap.dispatch_id(receiver),
+            ReadRegister::Double(_) => heap.float_dispatch_id(),
+            ReadRegister::Block => {
+                let closure = heap.builtin_class(crate::BuiltinClass::Closure);
+                heap.class_dispatch_ids(closure).instances
+            }
+        }
+    }
+
     /// What the scope was activated for.
     pub(crate) fn kind(self, heap: &Heap<'gc>) -> ActivationKind<'gc> {
         match self.found_at(heap) {
@@ -951,6 +971,24 @@ impl<'gc> ScopeCursor<'gc> {
             Where::Read(scope) => scope.held(register).map(ReadRegister::made),
             Where::Object(frame) => heap.frame_held(frame, register),
         }
+    }
+
+    /// The object register `register` holds; `None` for an immediate, for one
+    /// that was dropped, and where the code made no object of what it holds.
+    #[cfg(ns_jit)]
+    pub(crate) fn held_object(
+        self,
+        heap: &Heap<'gc>,
+        register: u16,
+    ) -> Option<ObjectReference<'gc>> {
+        let held = match self.found_at(heap) {
+            Where::Read(scope) => match scope.held(register)? {
+                ReadRegister::Value(value) => value,
+                ReadRegister::Double(_) | ReadRegister::Block => return None,
+            },
+            _ => self.held(heap, register)?,
+        };
+        held.as_object()
     }
 
     /// `held`, and `None` as well where the leftover analysis finds the
@@ -1236,21 +1274,6 @@ impl<'gc> Heap<'gc> {
         innermost == NO_FRAME || scope.frame.is_above(PhysicalFrame::of_header(innermost))
     }
 
-    /// The one of `activations` that lies nearest the outermost end.
-    #[cfg(ns_jit)]
-    pub(crate) fn outermost_of(
-        &self,
-        activations: impl Iterator<Item = ActivationReference>,
-    ) -> Option<ActivationReference> {
-        activations.reduce(|outermost, activation| {
-            if self.lies_above(activation, self.position_of(outermost)) {
-                outermost
-            } else {
-                activation
-            }
-        })
-    }
-
     /// The stack frame `frame` is married to, as `frame_activation` finds it,
     /// without minting a handle: the frame may be one machine code pushed,
     /// whose header its call has not written whole, which no handle may name
@@ -1501,8 +1524,6 @@ mod tests {
         assert!(heap.activation_stack_top().is_above(floor));
         #[cfg(ns_jit)]
         {
-            let outermost = heap.outermost_of([above, below, base].into_iter());
-            assert!(outermost.is_some_and(|outermost| outermost.same(below)));
             let frame = heap.reify(base);
             let base_frame = PhysicalFrame::of_header(base.offset);
             assert_eq!(heap.married_physical_frame(frame), Some(base_frame));

@@ -1001,6 +1001,194 @@ fn a_hot_loop_is_traced_requested_and_optimized() {
     );
 }
 
+/// The requests `source`'s `run` makes of the optimizing tier, each the body
+/// asked for, the one whose budget ran out and why the walk between them ended,
+/// every body's budget five thousand instructions; none where the environment
+/// turns a stress mode on, each of which changes which copy of a body runs when
+/// or which frames stand: the run then holds only that the walk ends.
+fn requests_of(source: &str) -> Option<Vec<(String, String, RecompileWalkEnd)>> {
+    let events = traced_spending(source, &[TraceCategory::Optimize], |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+    });
+    let requests = events.iter().filter_map(|event| match &event.kind {
+        TraceEventKind::OptimizationRequested {
+            spent_by, walk_end, ..
+        } => Some((
+            event.body.as_ref()?.name.clone(),
+            spent_by.name.clone(),
+            *walk_end,
+        )),
+        _ => None,
+    });
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return None;
+    }
+    Some(requests.collect())
+}
+
+/// Whether one of `requests` is for `body`, from the budget of one other than
+/// it.
+fn asked_from_above(requests: &[(String, String, RecompileWalkEnd)], body: &str) -> bool {
+    (requests.iter()).any(|(asked, spent_by, _)| asked == body && spent_by != body)
+}
+
+/// A home is found under a loop method that stands in optimized code: `each:`
+/// gets its copy for `first:`'s block, and `second:`'s block runs its budget
+/// out in baseline code, called from that copy. The walk goes on past the copy
+/// to `second:`, which is called often and whose plan inlines both.
+// spec: vm.machine.standing-frames
+#[test]
+fn a_home_is_found_below_a_loop_method_in_optimized_code() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          first: count = (
+            ^self each: [:value | value + 1] upTo: count
+          )
+
+          second: count = (
+            ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: count
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            sum:: (self first: 1) + (self second: 1).
+            sum:: sum + (self first: 1) + (self second: 1).
+            sum:: sum + (self first: 2000).
+            [index < 40] whileTrue: [
+              sum:: sum + (self second: 30).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    assert!(
+        (requests.iter()).any(|(asked, ..)| asked == "Test>>each:upTo:"),
+        "the loop method has its copy first: {requests:?}"
+    );
+    assert!(asked_from_above(&requests, "Test>>second:"), "{requests:?}");
+}
+
+/// The caller of two loops in one another is found: `table:` hands
+/// `each:upTo:` a block that hands it another, whose run-out goes up past
+/// `each:`, standing in its copy, to `table:`, and on to `run`, whose plan
+/// inlines them all.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_caller_of_loops_in_one_another_is_found() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          table: size = (
+            ^self each: [:row | self each: [:column | (row * column) + (column * 3) - (row * 5) + column] upTo: size] upTo: size
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 400] whileTrue: [
+              sum:: sum + (self table: 12).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    assert!(asked_from_above(&requests, "Test>>run"), "{requests:?}");
+}
+
+/// The walk ends at a scope that a standing frame of optimized code inlined:
+/// `weigh:`, which no copy inlines at a site of five receivers, runs its budget
+/// out under `apply:`, which `run`'s copy inlined, and is asked for itself. A
+/// copy of `apply:` would never be entered from there.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_walk_ends_at_a_scope_a_standing_frame_inlined() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new (
+          |
+            receivers = Array new: 5.
+          |
+        ) (
+          class Base = Object new () (
+            public weigh: value = (
+              ^value + 1
+            )
+          )
+          class S1 = Base new () ()
+          class S2 = Base new () ()
+          class S3 = Base new () ()
+          class S4 = Base new () ()
+          class S5 = Base new () ()
+
+          apply: value = (
+            ^((receivers at: (value \\\\ 5) + 1) weigh: value) + value
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            receivers at: 1 put: S1 new.
+            receivers at: 2 put: S2 new.
+            receivers at: 3 put: S3 new.
+            receivers at: 4 put: S4 new.
+            receivers at: 5 put: S5 new.
+            [index < 20000] whileTrue: [
+              sum:: sum + (self apply: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    let weigh = "Test/Base>>weigh:";
+    let ended =
+        (requests.iter()).filter(|(asked, spent_by, _)| asked == weigh && spent_by == weigh);
+    let ends: Vec<RecompileWalkEnd> = ended.map(|(.., walk_end)| *walk_end).collect();
+    assert!(
+        ends.contains(&RecompileWalkEnd::InlinedIntoACopyBelow),
+        "{requests:?}"
+    );
+    assert!(!asked_from_above(&requests, "Test>>apply:"), "{requests:?}");
+}
+
 /// A hot loop that compares a string with `==`, which the plan inlines
 /// as `Value>>==`, whose leaf the graph does not express for a string,
 /// and sends `value:` to a block that weighs more than a block the plan
