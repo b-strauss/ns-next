@@ -1,8 +1,8 @@
-/// Two hundred thousand calls from a compiled loop, which counts to fifty between two of
-/// them, into a method that allocates an array, so that a collection runs
-/// below the loop's frame again and again. A slowdown means that a frame
-/// pays more for a callee that allocates, or that the loop comes back from a
-/// collection into slower code.
+/// Two hundred thousand calls from a compiled loop, which counts to fifty
+/// between two of them, into a method that allocates an array. Some six
+/// collections run in that time, while the loop's frame waits for the callee.
+/// A slowdown means that the call or the allocation became dearer, or that the
+/// loop goes on in slower code after a collection.
 ///
 /// The additions that cancel each other keep the method too long to be taken
 /// into the loop.

@@ -1,7 +1,9 @@
-/// A long loop with a variable that is nil until a branch that never ran
-/// before gives it a string, early in the loop: the optimized code was made
-/// for nil and no longer fits. A slowdown means that the loop goes on in
-/// slower code after the change, or finds its way back later.
+/// A long loop with a variable that is nil for the first million turns and a
+/// string for the nineteen million after them, run by optimized code made for
+/// both. Only the first run in a process meets the change in code made for nil
+/// alone and has it replaced, and `ns-next bench` discards that run. A slowdown
+/// means that the code for both became dearer, or that the loop leaves it at
+/// the change.
 class BenchChangingKind = Object new () (
   make: index = (
     ^index printString.

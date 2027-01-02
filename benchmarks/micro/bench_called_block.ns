@@ -1,7 +1,7 @@
-/// A loop that makes a block over its counter at every turn and calls it at
-/// once: what an ordinary block costs whose every use the compiler sees. A
-/// slowdown means that the block is made where it was not, or that the copy
-/// of its variable or its call became dearer.
+/// A loop that writes a block over its counter and calls it at once, at every
+/// turn. The optimized code sees the block's every use and makes no object of
+/// it: what is left of its cost is measured. A slowdown means that the block is
+/// made after all, or that its variable or its call became dearer.
 class BenchCalledBlock = Object new () (
   looping: limit = (
     |

@@ -1,7 +1,7 @@
-/// A loop that makes a block at every turn which assigns a variable of the
-/// method, and calls it at once. A slowdown that `bench_called_block` does
-/// not show means that a variable a block and its method share became dearer
-/// to keep.
+/// A loop that writes a block which assigns a variable of the method and calls
+/// it at once, at every turn. The optimized code makes no object of the block.
+/// A slowdown that `bench_called_block` does not show means that a variable a
+/// block and its method share became dearer to keep.
 class BenchAssigningBlock = Object new () (
   looping: limit = (
     |

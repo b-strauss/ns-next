@@ -6,121 +6,121 @@
 class BenchClassChain = Object new () (
   class LevelZero = Object new (
     |
-      slotZero ::= 0.
+      public slotZero ::= 0.
     |
   ) ()
 
   class LevelOne = LevelZero new (
     |
-      slotOne ::= 1.
+      public slotOne ::= 1.
     |
   ) ()
 
   class LevelTwo = LevelOne new (
     |
-      slotTwo ::= 2.
+      public slotTwo ::= 2.
     |
   ) ()
 
   class LevelThree = LevelTwo new (
     |
-      slotThree ::= 3.
+      public slotThree ::= 3.
     |
   ) ()
 
   class LevelFour = LevelThree new (
     |
-      slotFour ::= 4.
+      public slotFour ::= 4.
     |
   ) ()
 
   class LevelFive = LevelFour new (
     |
-      slotFive ::= 5.
+      public slotFive ::= 5.
     |
   ) ()
 
   class LevelSix = LevelFive new (
     |
-      slotSix ::= 6.
+      public slotSix ::= 6.
     |
   ) ()
 
   class LevelSeven = LevelSix new (
     |
-      slotSeven ::= 7.
+      public slotSeven ::= 7.
     |
   ) ()
 
   class LevelEight = LevelSeven new (
     |
-      slotEight ::= 8.
+      public slotEight ::= 8.
     |
   ) ()
 
   class LevelNine = LevelEight new (
     |
-      slotNine ::= 9.
+      public slotNine ::= 9.
     |
   ) ()
 
   class LevelTen = LevelNine new (
     |
-      slotTen ::= 10.
+      public slotTen ::= 10.
     |
   ) ()
 
   class LevelEleven = LevelTen new (
     |
-      slotEleven ::= 11.
+      public slotEleven ::= 11.
     |
   ) ()
 
   class LevelTwelve = LevelEleven new (
     |
-      slotTwelve ::= 12.
+      public slotTwelve ::= 12.
     |
   ) ()
 
   class LevelThirteen = LevelTwelve new (
     |
-      slotThirteen ::= 13.
+      public slotThirteen ::= 13.
     |
   ) ()
 
   class LevelFourteen = LevelThirteen new (
     |
-      slotFourteen ::= 14.
+      public slotFourteen ::= 14.
     |
   ) ()
 
   class LevelFifteen = LevelFourteen new (
     |
-      slotFifteen ::= 15.
+      public slotFifteen ::= 15.
     |
   ) ()
 
   class LevelSixteen = LevelFifteen new (
     |
-      slotSixteen ::= 16.
+      public slotSixteen ::= 16.
     |
   ) ()
 
   class LevelSeventeen = LevelSixteen new (
     |
-      slotSeventeen ::= 17.
+      public slotSeventeen ::= 17.
     |
   ) ()
 
   class LevelEighteen = LevelSeventeen new (
     |
-      slotEighteen ::= 18.
+      public slotEighteen ::= 18.
     |
   ) ()
 
   class LevelNineteen = LevelEighteen new (
     |
-      slotNineteen ::= 19.
+      public slotNineteen ::= 19.
     |
   ) ()
 
@@ -128,13 +128,34 @@ class BenchClassChain = Object new () (
     |
       round ::= 0.
       last ::= nil.
+      sum
     |
     [round < 200000] whileTrue: [
       last:: LevelNineteen new.
       round:: round + 1.
     ].
+    sum:: last slotZero
+        + last slotOne
+        + last slotTwo
+        + last slotThree
+        + last slotFour
+        + last slotFive
+        + last slotSix
+        + last slotSeven
+        + last slotEight
+        + last slotNine
+        + last slotTen
+        + last slotEleven
+        + last slotTwelve
+        + last slotThirteen
+        + last slotFourteen
+        + last slotFifteen
+        + last slotSixteen
+        + last slotSeventeen
+        + last slotEighteen
+        + last slotNineteen.
     platform transcript
-        show: last isNil printString;
+        show: sum printString;
         newLine.
   )
 )

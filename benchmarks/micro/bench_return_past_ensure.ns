@@ -1,7 +1,10 @@
-/// A hundred thousand non-local returns past twenty frames with an `ensure:`
-/// among them, whose block runs on the way. A slowdown means that the
-/// unwinder, which carries such a return, pays more for a frame, or that
-/// running the block and going on after it became dearer.
+/// A hundred thousand returns out of a block, past twenty frames with an
+/// `ensure:` among them, whose block runs on the way. Machine code cannot cut
+/// the stack past it, so the unwinder carries the return, and the block that
+/// returns is given up by the JIT and runs interpreted above compiled frames. A
+/// slowdown means that the unwinder pays more for a frame, that running the
+/// `ensure:` and going on after it became dearer, or the call of an interpreted
+/// block.
 class BenchReturnPastEnsure = Object new (
   |
     ran ::= 0.

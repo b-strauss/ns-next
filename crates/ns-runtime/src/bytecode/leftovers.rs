@@ -1056,8 +1056,8 @@ pub(crate) fn answer_all(
 ///   optimizing compiles, together, and
 /// - those the other bodies share the room of (`KeptSets`).
 ///
-/// The largest compiled body the tests know, of 849 instructions and 862
-/// registers, stays below a tenth of it in each.
+/// The largest compiled body the tests know, of 619 instructions and 633
+/// registers, stays below a twentieth of it in each.
 pub(crate) const ANSWER_LIMIT: u64 = 1 << 23;
 
 /// How many questions one instruction can be asked (`Asked`).

@@ -1,23 +1,28 @@
-/// Two hundred handled signals in one method that stands on a stack of two
-/// thousand compiled frames: what leaving machine code on top of a deep stack
-/// costs. A slowdown that `bench_near_signal` does not show means that an
-/// exit writes out, or reads, frames it has nothing to do with.
+/// A loop on a stack of two thousand compiled frames that leaves machine code
+/// at every turn and goes back into it at the next one: forty thousand exits,
+/// each writing out for the interpreter the frame that leaves and a caller
+/// compiled together with it, and as many entries at a backward jump. A
+/// slowdown means that an exit or the way back became dearer, or that an exit
+/// reads or writes the frames further down, which stand in their machine code.
+///
+/// What makes the loop leave is a message whose send is itself a `sendTo:`:
+/// machine code runs one that activates a method or a block, or that a leaf
+/// answers, and leaves this one to the interpreter. Such an exit counts against
+/// no budget, so the loop is never given up. The three sends of a turn are part
+/// of what is measured.
 class BenchDeepExit = Object new () (
-  descend: depth = (
-    depth = 0 ifTrue: [^signalling].
-    ^(descend: depth - 1) + 1.
+  descend: depth sending: message to: receiver = (
+    depth = 0 ifTrue: [^leaving: message to: receiver].
+    ^(descend: depth - 1 sending: message to: receiver) + 1.
   )
 
-  signalling = (
+  leaving: message to: receiver = (
     |
       index ::= 0.
       total ::= 0.
     |
-    [index < 200] whileTrue: [
-      total:: total + ([
-        Error new signal.
-        0.
-      ] on: Error do: [:error | error return: 1]).
+    [index < 2000] whileTrue: [
+      total:: total + (message sendTo: receiver).
       index:: index + 1.
     ].
     ^total.
@@ -27,9 +32,12 @@ class BenchDeepExit = Object new () (
     |
       round ::= 0.
       sum ::= 0.
+      kernel = platform kernel.
+      negation = kernel Message selector: #negated arguments: {}.
+      message = kernel Message selector: #sendTo: arguments: {3}.
     |
-    [round < 150] whileTrue: [
-      sum:: sum + (descend: 2000).
+    [round < 20] whileTrue: [
+      sum:: sum + (descend: 2000 sending: message to: negation).
       round:: round + 1.
     ].
     platform transcript

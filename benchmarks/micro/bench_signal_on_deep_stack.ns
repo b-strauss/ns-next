@@ -1,0 +1,40 @@
+/// Two hundred signals, each handled by the method that makes it, which stands
+/// on a stack of two thousand compiled frames, a hundred and fifty times over.
+/// The search ends at the method itself and the frames below stand in their
+/// machine code throughout. A slowdown that `bench_near_signal` does not show
+/// means that a signal pays for frames it has nothing to do with.
+class BenchSignalOnDeepStack = Object new () (
+  descend: depth = (
+    depth = 0 ifTrue: [^signalling].
+    ^(descend: depth - 1) + 1.
+  )
+
+  signalling = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < 200] whileTrue: [
+      total:: total + ([
+        Error new signal.
+        0.
+      ] on: Error do: [:error | error return: 1]).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 150] whileTrue: [
+      sum:: sum + (descend: 2000).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

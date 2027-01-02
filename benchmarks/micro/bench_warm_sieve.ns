@@ -1,8 +1,8 @@
 /// Five hundred sieves for the primes up to five thousand, one after another
 /// in one loop: a method called often and short whose work lies in the blocks
-/// it hands to `to:do:`. A slowdown means that `to:do:` and its blocks are no
-/// longer compiled together with the method that calls them, which the single
-/// run of the Are We Fast Yet Sieve is too short to show.
+/// it hands to `to:do:`, which the single run of the Are We Fast Yet Sieve is
+/// too short to show. A slowdown means that `to:do:`, its calls of the blocks
+/// or the blocks' own code became dearer.
 class BenchWarmSieve = Object new () (
   countPrimesUpTo: limit crossingOut: crossed = (
     |

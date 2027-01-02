@@ -1,7 +1,9 @@
-/// A million non-local returns out of a block `do:` calls, each past that one
-/// frame: the shape of every search that ends at the element it finds. A
-/// slowdown means that making such a block or cutting the stack back to its
-/// home became dearer.
+/// A million searches through a `do:` that end at the element they find, by a
+/// return out of the block. The optimized code takes the searching method,
+/// `do:` and the block into the loop, so that it makes no block and the return
+/// is a jump past the rest of `do:`. A slowdown means that this code became
+/// dearer, or that a block is made and the stack cut back to its home where
+/// they were not.
 class BenchNearBlockReturn = Object new () (
   find: wanted in: array = (
     array do: [:each | each = wanted ifTrue: [^each]].

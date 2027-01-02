@@ -1,7 +1,9 @@
-/// Two hundred thousand non-local returns past eleven compiled frames each,
-/// of eight classes in turn, so that no frame is taken into another. A
-/// slowdown means that the return pays more for a frame it passes, or that
-/// it leaves machine code for the unwinder.
+/// Two hundred thousand returns out of a block that is called eleven methods
+/// above its home, the methods of eight classes in turn. The home's optimized
+/// code takes the first of them in, several for each class it expects, so that
+/// a return pops a machine frame or two and not eleven. A slowdown means that
+/// making the block, the calls up to it or cutting the stack back to its home
+/// became dearer.
 class BenchFarBlockReturn = Object new () (
   class PasserZero = Object new () (
     public through: depth with: receivers do: block = (
