@@ -1685,7 +1685,8 @@ crate::for_each_lowering! {
 
 /// What a program reaches the rows that push by: `sends:` by `sendTo:`, from a
 /// method's, a slot's, a block's and a class's message to one nothing
-/// understands, `lists:` by `valueWithArguments:`, and `sinks:` by each inside
+/// understands, `lists:` by `valueWithArguments:`, whose block the refused call
+/// pushes without the row, and `sinks:` by each inside
 /// the last, as deep as it is asked.
 const BY_A_METHOD: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
@@ -1756,7 +1757,7 @@ crate::for_each_lowering! {
     // spec: vm.machine.stub-acts-as-interpreter
     // spec: vm.machine.interpreted-callee
     fn the_method_of_a_row_that_pushes_is_called(lowering) {
-        let asked = [("sends:", 4), ("refuses:", 1), ("lists:", 2), ("sinks:", 2)];
+        let asked = [("sends:", 4), ("refuses:", 1), ("lists:", 0), ("sinks:", 1)];
         for (selector, each) in asked {
             let mut interpreted = Subject::new(BY_A_METHOD, lowering, false);
             interpreted.interpreter.set_jit_enabled(false);
@@ -1792,7 +1793,7 @@ crate::for_each_lowering! {
                     let counted = mode == kept
                         && optimizes
                         && lowering == Lowering::Optimized
-                        && ["sends:", "lists:"].contains(&selector);
+                        && selector == "sends:";
                     if counted && !a_stress_mode_is_on() {
                         assert!(COUNTS.take().kept > 0, "{selector}");
                     }

@@ -24,6 +24,8 @@
 
 use std::rc::Rc;
 
+use crate::builtins::message::decide_for_machine_code;
+use crate::builtins::primitive::MessagePrimitive;
 use crate::builtins::primitive::{
     ActivationPrimitive, MachineCall, MirrorPrimitive, Primitive, mirror_entry,
 };
@@ -32,7 +34,8 @@ use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
 use crate::interpreter::Mutator;
-use crate::interpreter::mirror::{RowUnwind, StandingRowAnswer, run_pushing, run_standing};
+use crate::interpreter::Step;
+use crate::interpreter::mirror::{RowUnwind, StandingRowAnswer, run_leaf, run_standing};
 use crate::types::NewspeakError;
 
 use super::held::{self, AboveStanding};
@@ -47,29 +50,41 @@ use super::{Installed, Resumption, ReturnCall};
 /// The code a call that returns to `return_address` lies in, an inlined
 /// scope's own among them, and the program counter it is made at.
 pub(super) fn asked_at(mutator: &Mutator<'_>, return_address: u64) -> (Rc<CompiledCode>, usize) {
-    let (_, _, asked) = asking(mutator, return_address);
-    asked
+    let asked_by = asked_by(mutator, return_address);
+    let installed = mutator.jit.returned_into(&asked_by);
+    asking(mutator, &asked_by, lent(&installed), return_address)
 }
 
-/// The call that returns to `return_address`, the body it lies in, and
-/// `asked_at`.
-fn asking(
-    mutator: &Mutator<'_>,
-    return_address: u64,
-) -> (ReturnCall, Installed, (Rc<CompiledCode>, usize)) {
-    let address = return_address_of(return_address);
-    let Some(call) = mutator.jit.return_call(address) else {
+/// The call of a row that returns to `return_address`.
+#[inline(always)]
+fn asked_by(mutator: &Mutator<'_>, return_address: u64) -> ReturnCall {
+    let Some(call) = (mutator.jit).return_call(return_address_of(return_address)) else {
         unreachable!("internal: a row's call returns into an installed body");
     };
-    let Some(installed) = mutator.jit.returned_into(&call) else {
+    call
+}
+
+/// The body a row's call returns into, lent from where the lookup wrote it:
+/// moved out, its narrow words would be read back wide, a load no store
+/// forwards.
+#[inline(always)]
+fn lent(installed: &Option<Installed>) -> &Installed {
+    let Some(installed) = installed else {
         unreachable!("internal: a row's call returns into a body that lives");
     };
-    let running = mutator.jit.running_at(&installed, address);
-    (
-        call,
-        installed,
-        (running.code, call.program_counter as usize),
-    )
+    installed
+}
+
+/// `asked_at`, for the call `asked_by`, which lies in `installed`.
+#[inline(always)]
+fn asking(
+    mutator: &Mutator<'_>,
+    asked_by: &ReturnCall,
+    installed: &Installed,
+    return_address: u64,
+) -> (Rc<CompiledCode>, usize) {
+    let running = (mutator.jit).running_at(installed, return_address_of(return_address));
+    (running.code, asked_by.program_counter as usize)
 }
 
 /// What a call of the operation leaf runs.
@@ -80,14 +95,14 @@ struct Asked<'gc> {
     subject: Value<'gc>,
 }
 
-/// The row the call `asked_by` runs on what: that of the `SendMirror` at
-/// `program_counter` of `code`, its mirror and its subject handed over in the
-/// machine words, or the one `row_and_one` is one more than the number of, whose
-/// method the send there calls: its receiver, handed over as any stub's, is the
-/// subject, and its arguments are the row's.
+/// The row a call that `sent` so many arguments runs on what: that of the
+/// `SendMirror` at `program_counter` of `code`, its mirror and its subject
+/// handed over in the machine words, or the one `row_and_one` is one more than
+/// the number of, whose method the send there calls: its receiver, handed over
+/// as any stub's, is the subject, and its arguments are the row's.
 fn asked_for<'gc>(
     mutator: &mut Mutator<'gc>,
-    asked_by: &ReturnCall,
+    sent: u16,
     (code, program_counter): (&CompiledCode, usize),
     row_and_one: u64,
 ) -> Asked<'gc> {
@@ -102,7 +117,7 @@ fn asked_for<'gc>(
     };
     Asked {
         row,
-        count: asked_by.argument_count,
+        count: sent,
         mirror: mutator.vm_mirror(),
         subject: mutator.heap.machine_callee_receiver(),
     }
@@ -133,14 +148,17 @@ pub(super) fn has_left(mutator: &Mutator<'_>) -> bool {
 /// runs the send (`is_the_interpreters`).
 pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [slots_address, return_address, row_and_one] = arguments;
-    let (asked_by, installed, (code, program_counter)) = asking(mutator, return_address);
+    let asked_by = asked_by(mutator, return_address);
+    let installed = mutator.jit.returned_into(&asked_by);
+    let installed = lent(&installed);
+    let (code, program_counter) = asking(mutator, &asked_by, installed, return_address);
     let place = (&*code, program_counter);
     let Asked {
         row,
         count,
         mirror,
         subject,
-    } = asked_for(mutator, &asked_by, place, row_and_one);
+    } = asked_for(mutator, asked_by.argument_count, place, row_and_one);
     debug_assert!(
         mirror_entry(row).machine_call.lies_on_the_slots(),
         "internal: a row is called so that says it is"
@@ -154,7 +172,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         return pushing(
             mutator,
             row,
-            asked_by,
+            &asked_by,
             (slots_address, count),
             return_address,
             [mirror, subject],
@@ -226,7 +244,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             );
             Word::ROW_DECLINED_BITS
         }
-        StandingRowAnswer::Pushes(_) | StandingRowAnswer::Unwinds(_) => {
+        StandingRowAnswer::Unwinds(_) => {
             unreachable!("internal: an unwind leaves the stretch held, above")
         }
         StandingRowAnswer::Exit => Word::NO_VALUE_BITS,
@@ -241,7 +259,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 fn pushing<'gc>(
     mutator: &mut Mutator<'gc>,
     row: MirrorPrimitive,
-    asked_by: ReturnCall,
+    asked_by: &ReturnCall,
     (slots_address, count): (u64, u16),
     return_address: u64,
     [mirror, subject]: [Value<'gc>; 2],
@@ -253,29 +271,43 @@ fn pushing<'gc>(
     let Some(values) = room.read(&mutator.heap, slots_address, count) else {
         unreachable!("internal: a call's slots lie in the activation stack");
     };
-    let answer = run_pushing(mutator, row, mirror, subject, Arguments::Values(&values));
-    let word = match answer {
-        StandingRowAnswer::Value(value) => mutator.heap.machine_word_of(value),
-        StandingRowAnswer::Failed => Word::ROW_DECLINED_BITS,
-        StandingRowAnswer::Pushes(step) => {
-            if !asking.push(mutator, values, step) {
+    let arguments = Arguments::Values(&values);
+    // The step stays where it was written until the push takes it: each move of
+    // it would read its narrow tag back wide.
+    let decided = if !mutator.is_vm_mirror(mirror) {
+        room.release();
+        return Word::NO_VALUE_BITS;
+    } else if matches!(
+        mirror_entry(row).primitive,
+        Primitive::Message(MessagePrimitive::SendTo)
+    ) {
+        match decide_for_machine_code(mutator, subject, arguments) {
+            None => None,
+            Some(Some(step)) => Some(Ok(step)),
+            Some(None) => {
                 room.release();
                 return Word::NO_VALUE_BITS;
             }
-            mutator.jit.statistics.operations_pushed += 1;
-            Word::NO_VALUE_BITS
         }
-        StandingRowAnswer::Exit => {
-            room.release();
-            return Word::NO_VALUE_BITS;
-        }
-        StandingRowAnswer::Unwinds(_) => {
-            unreachable!("internal: a row that pushes unwinds nothing")
+    } else {
+        run_leaf(mutator, row, subject, arguments)
+    };
+    let word = match &decided {
+        Some(Ok(Step::Value(value))) => Some(mutator.heap.machine_word_of(*value)),
+        None if !mutator.futures_made => Some(Word::ROW_DECLINED_BITS),
+        None | Some(Err(_)) => None,
+        Some(Ok(_)) => {
+            let Some(step) = decided else {
+                unreachable!("internal: lent above");
+            };
+            let pushed = asking.push(mutator, values, step);
+            mutator.jit.statistics.operations_pushed += u64::from(pushed);
+            pushed.then_some(Word::NO_VALUE_BITS)
         }
     };
     room.release();
-    mutator.jit.statistics.operations_called += 1;
-    word
+    mutator.jit.statistics.operations_called += u64::from(word.is_some());
+    word.unwrap_or(Word::NO_VALUE_BITS)
 }
 
 /// The unwind a row ended in, between the row and the run loop, which nothing

@@ -239,9 +239,6 @@ pub(crate) enum StandingRowAnswer<'gc> {
     Value(Value<'gc>),
     /// It declined: the send goes on at its failure block.
     Failed,
-    /// An activation to push above the frames, which takes the leaf's arguments
-    /// as the send's (`MachineCall::Pushing`).
-    Pushes(Step<'gc>),
     /// An unwind, of which nothing is done yet (`MachineCall::Unwinding`).
     Unwinds(RowUnwind<'gc>),
     /// Anything else, before anything changed: the interpreter runs the send
@@ -280,37 +277,6 @@ pub(crate) fn run_standing<'gc>(
         }
         None if !mutator.futures_made => StandingRowAnswer::Failed,
         None | Some(Ok(_) | Err(Signal::Error(_) | Signal::Unwind(_))) => StandingRowAnswer::Exit,
-    }
-}
-
-/// `run_standing`, for a row that may push an activation
-/// (`MachineCall::Pushing`), which changes nothing before it says so.
-/// `near_the_limit` says whether the depth limit or its reserve is near, where
-/// the interpreter runs the send.
-#[cfg(ns_jit)]
-pub(crate) fn run_pushing<'gc>(
-    mutator: &mut Mutator<'gc>,
-    primitive: MirrorPrimitive,
-    mirror: Value<'gc>,
-    subject: Value<'gc>,
-    leaf_arguments: Arguments<'_, 'gc>,
-) -> StandingRowAnswer<'gc> {
-    use crate::builtins::primitive::MessagePrimitive;
-
-    if !mutator.is_vm_mirror(mirror) {
-        return StandingRowAnswer::Exit;
-    }
-    let decided =
-        if let Primitive::Message(MessagePrimitive::SendTo) = mirror_entry(primitive).primitive {
-            crate::builtins::message::decide_for_machine_code(mutator, subject, leaf_arguments)
-        } else {
-            run_leaf(mutator, primitive, subject, leaf_arguments).map(Result::ok)
-        };
-    match decided {
-        Some(Some(Step::Value(value))) => StandingRowAnswer::Value(value),
-        Some(Some(step)) => StandingRowAnswer::Pushes(step),
-        None if !mutator.futures_made => StandingRowAnswer::Failed,
-        None | Some(None) => StandingRowAnswer::Exit,
     }
 }
 

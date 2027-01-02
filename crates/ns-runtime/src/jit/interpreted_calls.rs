@@ -86,7 +86,7 @@ fn call_by_a_step(mutator: &mut Mutator<'_>, frame_address: u64, return_address:
         unreachable!("internal: a call's slots lie in the activation stack");
     };
     let refused = Refused {
-        call,
+        call: &call,
         return_address,
         slots,
         frame_address,
@@ -199,15 +199,15 @@ fn named_as_decided(
 }
 
 /// A call refused for a callee without machine code.
-struct Refused {
-    call: ReturnCall,
+struct Refused<'call> {
+    call: &'call ReturnCall,
     return_address: u64,
     /// Where it placed its arguments, and that place's address.
     slots: StackPosition,
     frame_address: u64,
 }
 
-impl Refused {
+impl Refused<'_> {
     /// `call`, the call placed `arguments`.
     #[inline(always)]
     fn push_callee<'gc>(&self, mutator: &mut Mutator<'gc>, arguments: &[Value<'gc>]) -> bool {
@@ -380,7 +380,7 @@ impl Refused {
 
     /// The code the call lies in, and where.
     fn running(&self, mutator: &Mutator<'_>) -> (RunningCode, u32) {
-        let Some(installed) = mutator.jit.returned_into(&self.call) else {
+        let Some(installed) = mutator.jit.returned_into(self.call) else {
             unreachable!("internal: a call returns into a body that lives");
         };
         let address = return_address_of(self.return_address);
@@ -529,18 +529,18 @@ enum FoundBy {
 }
 
 /// The call of a row that may push an activation (`MachineCall::Pushing`).
-pub(super) struct RowCall(Refused);
+pub(super) struct RowCall<'call>(Refused<'call>);
 
-impl RowCall {
+impl<'call> RowCall<'call> {
     /// The call that returns to `return_address`, its arguments at
     /// `slots_address`; `None` where the depth limit or its reserve is near,
     /// whose error or termination is the interpreter's to raise.
     pub(super) fn made_by(
         mutator: &Mutator<'_>,
-        call: ReturnCall,
+        call: &'call ReturnCall,
         return_address: u64,
         slots_address: u64,
-    ) -> Option<RowCall> {
+    ) -> Option<RowCall<'call>> {
         let Some(slots) = mutator.heap.position_of_machine_address(slots_address) else {
             unreachable!("internal: a call's slots lie in the activation stack");
         };
@@ -562,10 +562,10 @@ impl RowCall {
         &self,
         mutator: &mut Mutator<'gc>,
         arguments: &[Value<'gc>],
-        step: Step<'gc>,
+        step: Result<Step<'gc>, Signal<'gc>>,
     ) -> bool {
         let RowCall(refused) = self;
-        let pushed = refused.push(mutator, arguments, Ok(step), FoundBy::ARow);
+        let pushed = refused.push(mutator, arguments, step, FoundBy::ARow);
         if pushed {
             let position = (refused.slots).register(u32::from(refused.call.argument_count));
             let word = (mutator.heap).exchange_stack_word(position, refused.return_address);

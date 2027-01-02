@@ -17603,12 +17603,14 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   what lies above its slots, as a send does, and no body keeps anything there
   (`MachineCall::lies_on_the_slots`, `leftovers::taint_start`). A send whose
   callee is a method that only makes such a mirror send -- `Transcript show:`,
-  `valueWithArguments:`, `Message>>sendTo:` -- has the row run in the same way,
-  its receiver the subject: its cell names the row's stub
-  (`targets::assemble_accessor_stubs`), which calls the same leaf, told the row
-  (`operations::asked_for`). Where the row declines the stub refuses the call,
-  and the interpreter makes the send, whose method goes on at its failure block
-  (`the_method_of_a_row_that_pushes_is_called`).
+  `Message>>sendTo:` -- has the row run in the same way, its receiver the
+  subject: its cell names the row's stub (`targets::assemble_accessor_stubs`),
+  which calls the same leaf, told the row (`operations::asked_for`). Where the
+  row declines the stub refuses the call, and the interpreter makes the send,
+  whose method goes on at its failure block
+  (`the_method_of_a_row_that_pushes_is_called`). `valueWithArguments:` has no
+  such stub: what its entry says is a block to push, and the refused call pushes
+  it as any callee without machine code, in one leaf call instead of two.
 - **While the row runs the stretch is held**, the call its callee
   (`held::hold_while_asked`), and goes on as it was afterwards
   (`held::goes_on`). The row reads each frame where it stands and only when it
@@ -17713,10 +17715,11 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   `a_search_past_handlers_takes_steps_in_proportion`).
 - **No call of a builtin operation counts against a body's `EXIT_BUDGET`**,
   whichever way it goes, by a mirror send of the body's own or by a send whose
-  callee is the row: a row that stays an exit says nothing of the code that
-  sends it, which would leave as often after it was compiled again. The push of
-  a block that `value` runs is the block's, not the operation's. The profile
-  counts each call as the row's, as it counts a mirror leaf's.
+  callee is the row: a row that declined, or that the run loop runs, says
+  nothing of the code that sends it, which would leave as often after it was
+  compiled again. The push of a block that `value` runs is the block's, not the
+  operation's. The profile counts each call as the row's, as it counts a mirror
+  leaf's.
 
 ### A stop leaves the frames standing
 
@@ -19511,25 +19514,26 @@ sends and the inline caches in machine code.
   `Heap::real_safepoint_requested`, clearing the compiled bit of a frame it
   would have resumed.
 - **`SendMirror` of a leaf-safe row** runs its row through `Leaf::Mirror`; a row
-  that reads activations is called with the frames standing ("A row called with
-  the frames standing"), and every other row is an exit. Each row says which,
-  by the constructor it stands in (`builtins/primitive.rs`): the table takes
-  none without one, so that no row has a way by default. A row is leaf-safe
-  (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`) if it answers a value or
-  declines and reads no activation, the mirrors' reads of classes and mixins,
-  the clock and the kernel's questions about a value among them; every one is
-  listed with the reason in `AUDITED_LEAF_ROWS` (`tests/jit.rs`). What a leaf
-  costs may grow with what it reads -- a String, a class's methods and its
-  source, the levels of a class --, as long as which a safepoint asked for
-  meanwhile waits, a debugger's pause or a collection: no longer than where the
-  interpreter runs the row. The mirror leaf is handed the mirror
-  and the subject, through the machine words, and the address the arguments
-  start at: where they lie, when they lie in consecutive words of the frame in
-  their order, and otherwise where a callee would take them, into which the
-  template places them (`sends::send_mirror`), as the interpreter's
-  `vm::argument_window` does, so a row that declines or is refused may have
-  written those slots -- which nothing reads after the send but the send itself,
-  re-executed -- and nothing else.
+  that reads activations, ends the run, runs a block or sends a message is
+  called with the frames standing ("A row called with the frames standing"), and
+  every other row is run by the run loop, which machine code leaves for and
+  comes back from. Each row says which, by the constructor it stands in
+  (`builtins/primitive.rs`): the table takes none without one, so that no row
+  has a way by default. A row is leaf-safe (`r[vm.machine.leaf-contract]`;
+  `MachineCall::Leaf`) if it answers a value or declines and reads no
+  activation, the mirrors' reads of classes and mixins, the clock and the
+  kernel's questions about a value among them; every one is listed with the
+  reason in `AUDITED_LEAF_ROWS` (`tests/jit.rs`). What a leaf costs may grow
+  with what it reads -- a String, a class's methods and its source, the levels
+  of a class --, as long as which a safepoint asked for meanwhile waits, a
+  debugger's pause or a collection: no longer than where the interpreter runs
+  the row. The mirror leaf is handed the mirror and the subject, through the
+  machine words, and the address the arguments start at: where they lie, when
+  they lie in consecutive words of the frame in their order, and otherwise where
+  a callee would take them, into which the template places them
+  (`sends::send_mirror`), as the interpreter's `vm::argument_window` does, so a
+  row that declines or is refused may have written those slots -- which nothing
+  reads after the send but the send itself, re-executed -- and nothing else.
 
 Open: [issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md),
 whether a send calls through its cache cell or through a patched direct

@@ -1054,7 +1054,7 @@ pub enum MachineCall {
     /// As `Standing`, for a row that runs a block or sends a message: where its
     /// leaf answers an activation to push, that is pushed above the compiled
     /// frames as a callee without machine code is, and returns into the code
-    /// that called the row (`jit::interpreted_calls::push_for_a_row`). Nothing
+    /// that called the row (`jit::interpreted_calls::RowCall`). Nothing
     /// is changed before the push, and a value, which a message may answer
     /// alone, is the call's.
     Pushing,

@@ -492,19 +492,22 @@ fn a_rows_method_called_with_the_frames_standing_is_counted_at_its_send() {
         true,
         |_| {},
     );
-    for row in ["block:valueWithArguments:ifFail:", "message:sendTo:ifFail:"] {
-        let name = format!("mirror-method:{row}");
-        let of_row: u64 = counted(&profile.events)
-            .iter()
-            .filter(|counted| counted.kind.name() == name)
+    let counted = counted(&profile.events);
+    let of_kind = |name: &str| -> u64 {
+        let sites = counted.iter().filter(|counted| counted.kind.name() == name);
+        sites
             .map(|counted| {
                 assert!(counted.body.is_some() && counted.program_counter.is_some());
                 counted.count
             })
-            .sum();
-        assert!((1_900..=2_000).contains(&of_row), "{row} {of_row}");
-    }
-    assert!(profile.statistics.operations_pushed > 3_800);
+            .sum()
+    };
+    let sent = of_kind("mirror-method:message:sendTo:ifFail:");
+    assert!((1_900..=2_000).contains(&sent), "{sent}");
+    // The refused call pushes the block itself, without the row's leaf.
+    assert_eq!(of_kind("mirror-method:block:valueWithArguments:ifFail:"), 0);
+    let pushed = profile.statistics.operations_pushed;
+    assert!((1_900..=2_000).contains(&pushed), "{pushed}");
 }
 
 /// One `hash` send over five receivers' classes, each answered by a

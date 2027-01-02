@@ -5278,6 +5278,16 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                     .and_then(|index| zone.accessors.culls.get(index))
                     .map(|entry| address(*entry))
             }
+            // The method of a row that runs a block activates that block, as
+            // the entry says: the refused call pushes it
+            // (`interpreted_calls::call`), for which a stub would first call a
+            // leaf of its own.
+            Some(MethodFastPath::Mirror(row))
+                if mirror_entry(row).machine_call == MachineCall::Pushing
+                    && matches!(mirror_entry(row).primitive, Primitive::Block(_)) =>
+            {
+                None
+            }
             Some(MethodFastPath::Mirror(row)) => match mirror_entry(row).machine_call {
                 MachineCall::Stub(_) => {
                     let Some(stub) = crate::builtins::primitive::row_stub_index(row.index()) else {
