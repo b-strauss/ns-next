@@ -222,7 +222,7 @@ impl Refused {
             return false;
         }
         let step = found.act(mutator, (receiver, self.call.selector), sent);
-        self.push(mutator, arguments, step, true)
+        self.push(mutator, arguments, step, FoundBy::ACell)
     }
 
     /// `push_callee` for a call whose callee no cell named.
@@ -230,7 +230,7 @@ impl Refused {
     #[inline(never)]
     fn push_decided<'gc>(&self, mutator: &mut Mutator<'gc>, arguments: &[Value<'gc>]) -> bool {
         match self.decided(mutator, arguments) {
-            Some(step) => self.push(mutator, arguments, Ok(step), false),
+            Some(step) => self.push(mutator, arguments, Ok(step), FoundBy::TheSend),
             None => false,
         }
     }
@@ -244,7 +244,7 @@ impl Refused {
         mutator: &mut Mutator<'gc>,
         arguments: &[Value<'gc>],
         step: Result<Step<'gc>, Signal<'gc>>,
-        by_a_cell: bool,
+        found_by: FoundBy,
     ) -> bool {
         let Ok(lent) = &step else {
             return false;
@@ -305,9 +305,13 @@ impl Refused {
         held::hold_below_a_call(mutator, (entry, top), above, self.slots);
         mutator.jit.refused_for_an_uncompiled_callee = false;
         left_for(mutator, activation, counts_entry, for_stress);
-        mutator.jit.statistics.callees_from_cells += u64::from(by_a_cell);
+        mutator.jit.statistics.callees_from_cells += u64::from(found_by == FoundBy::ACell);
         if let Some(counted) = counted {
-            self.count_in_the_profile(mutator, &counted);
+            // The call of a row is counted as the row's.
+            if found_by != FoundBy::ARow {
+                self.count_in_the_profile(mutator, &counted);
+            }
+            counted.count_entry(mutator);
         }
         true
     }
@@ -385,7 +389,7 @@ impl Refused {
     }
 
     /// Counts the call in the profile, by what found its callee without machine
-    /// code, and the entry of the callee.
+    /// code.
     #[cold]
     #[inline(never)]
     fn count_in_the_profile(&self, mutator: &mut Mutator<'_>, callee: &Counted) {
@@ -407,9 +411,6 @@ impl Refused {
             Some(site),
             receiver,
         );
-        let entered = ProfileKind::InterpretedEntry(callee.code.jit.profiled_state());
-        let site = (Rc::clone(&callee.code), 0);
-        count(mutator, entered, Some(site), receiver);
     }
 }
 
@@ -505,6 +506,90 @@ impl Counted {
             receiver: mutator.heap.dispatch_id(receiver),
         })
     }
+}
+
+impl Counted {
+    /// Counts the entry of the callee in the profile.
+    #[cold]
+    #[inline(never)]
+    fn count_entry(self, mutator: &mut Mutator<'_>) {
+        let entered = ProfileKind::InterpretedEntry(self.code.jit.profiled_state());
+        let site = Some((self.code, 0));
+        crate::trace_events::profile::count(mutator, entered, site, Some(self.receiver));
+    }
+}
+
+/// What named the callee a push is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoundBy {
+    ACell,
+    TheSend,
+    /// A row machine code called (`RowCall`).
+    ARow,
+}
+
+/// The call of a row that may push an activation (`MachineCall::Pushing`).
+pub(super) struct RowCall(Refused);
+
+impl RowCall {
+    /// The call that returns to `return_address`, its arguments at
+    /// `slots_address`; `None` where the depth limit or its reserve is near,
+    /// whose error or termination is the interpreter's to raise.
+    pub(super) fn made_by(
+        mutator: &Mutator<'_>,
+        call: ReturnCall,
+        return_address: u64,
+        slots_address: u64,
+    ) -> Option<RowCall> {
+        let Some(slots) = mutator.heap.position_of_machine_address(slots_address) else {
+            unreachable!("internal: a call's slots lie in the activation stack");
+        };
+        let asking = Refused {
+            call,
+            return_address,
+            slots,
+            frame_address: slots_address,
+        };
+        (!asking.is_near_the_limit(mutator)).then_some(RowCall(asking))
+    }
+
+    /// Pushes the activation `step` is, the row's answer to `arguments`, and says
+    /// whether it did. Where a call pushes its return address, that lies in the
+    /// word past the call's slots, which the frame pushed here takes: it stays
+    /// there until the exit stub has taken it, and the frame's word is kept
+    /// aside, where no collection comes between (`has_pushed`).
+    pub(super) fn push<'gc>(
+        &self,
+        mutator: &mut Mutator<'gc>,
+        arguments: &[Value<'gc>],
+        step: Step<'gc>,
+    ) -> bool {
+        let RowCall(refused) = self;
+        let pushed = refused.push(mutator, arguments, Ok(step), FoundBy::ARow);
+        if pushed {
+            let position = (refused.slots).register(u32::from(refused.call.argument_count));
+            let word = (mutator.heap).exchange_stack_word(position, refused.return_address);
+            mutator.jit.under_the_return_address = Some((position, word));
+        }
+        pushed
+    }
+}
+
+/// Whether the call just refused is that of a row that pushed an activation:
+/// then the exit is of kind `ExitKind::CallInterpreted`, and nothing else of it
+/// is left to do once the frame has the word the return address lay in.
+#[inline(always)]
+pub(super) fn has_pushed(mutator: &mut Mutator<'_>) -> bool {
+    let Some((position, word)) = mutator.jit.under_the_return_address.take() else {
+        return false;
+    };
+    mutator.heap.exchange_stack_word(position, word);
+    let kind = BlockWord::ExitKind.index();
+    mutator
+        .jit
+        .block
+        .set(kind, ExitKind::CallInterpreted as u64);
+    true
 }
 
 /// Where the run loop goes on, the frames that called it held since `call`,

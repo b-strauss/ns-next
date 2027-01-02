@@ -1195,3 +1195,423 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// Each row that runs a block or sends a message, sent to the mirror: `blocks:`
+/// has each answer a value and decline for what is no block, `ways:` has the
+/// block return from its home, fail, be run again, resume and be unwound
+/// through, and take another count than it is given, `messages:` sends what each
+/// kind of member answers and what none does, and `nests:` runs each block
+/// inside the last, as deep as it is asked.
+const PUSHING: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      |
+        private vmMirror = theMirror.
+        private Error = platform kernel Error.
+        private Exception = platform kernel Exception.
+        private Message = platform kernel Message.
+        public held ::= 3.
+        private left ::= 0.
+      |
+    ) (
+      public class Made number: count = Object new (
+        | public number = count. |
+      ) ()
+
+      run: block = (
+        ^vmMirror blockValue: block ifFail: [1000]
+      )
+
+      run: block with: one = (
+        ^vmMirror block: block value: one ifFail: [2000]
+      )
+
+      run: block with: one with: two = (
+        ^vmMirror block: block value: one value: two ifFail: [3000]
+      )
+
+      run: block with: one with: two with: three = (
+        ^vmMirror block: block value: one value: two value: three ifFail: [4000]
+      )
+
+      run: block list: list = (
+        ^vmMirror block: block valueWithArguments: list ifFail: [5000]
+      )
+
+      send: message to: receiver = (
+        ^vmMirror message: message sendTo: receiver ifFail: [6000]
+      )
+
+      public blocks: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + (run: [index + 1]) + (run: [:one | one + index] with: 2).
+          sum:: sum + (run: [:one :two | one * two + index] with: 3 with: 4).
+          sum:: sum + (run: [:one :two :three | one * two * three + index] with: 3 with: 4 with: 5).
+          sum:: sum + (run: [:one :two :three :four | one + two + three + four + index] list: {1. 2. 3. 4}).
+          sum:: sum + (run: [index] list: {}).
+          sum:: sum + (run: 3) + (run: 3 with: 4) + (run: 3 with: 4 with: 5) + (run: 3 with: 4 with: 5 with: 6).
+          sum:: sum + (run: 3 list: {}) + (run: [:one | one] list: 3)
+        ].
+        ^sum
+      )
+
+      leaves: index = (
+        run: [:one | one \\\\ 2 = 0 ifTrue: [^50]. 1] with: index.
+        ^60
+      )
+
+      raised: block = (
+        ^[block value] on: Error do: [:each | each return: each messageText size]
+      )
+
+      public ways: count = (
+        | sum ::= 0. tries |
+        1 to: count do: [:index |
+          sum:: sum + (leaves: index).
+          sum:: sum + ([run: [(Exception new signal) + index]] on: Exception do: [:each | each return: 5]).
+          sum:: sum + ([run: [(Exception new signal) + index]] on: Exception do: [:each | each resume: 7]).
+          tries:: 0.
+          sum:: sum + ([
+            run: [tries:: tries + 1. tries < 3 ifTrue: [Exception new signal]. tries]
+          ] on: Exception do: [:each | each retry]).
+          sum:: sum + ([
+            run: [[Exception new signal. 1] ensure: [left:: left + 1]]
+          ] on: Exception do: [:each | each return: left]).
+          sum:: sum + (raised: [run: [:one | one]]).
+          sum:: sum + (raised: [run: [1] with: 2]).
+          sum:: sum + (raised: [run: [:one | one] list: {1. 2}])
+        ].
+        left:: 0.
+        ^sum
+      )
+
+      public triple: number = (
+        ^number * 3
+      )
+
+      hidden = (
+        ^1
+      )
+
+      sent: selector with: list to: receiver = (
+        ^send: (Message selector: selector arguments: list) to: receiver
+      )
+
+      public messages: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + (sent: #triple: with: {index} to: self).
+          sent: #held: with: {index} to: self.
+          sum:: sum + (sent: #held with: {} to: self).
+          sum:: sum + (sent: #+ with: {index} to: 40).
+          sum:: sum + (sent: #size with: {} to: 'text').
+          sum:: sum + (sent: #value: with: {index} to: [:one | one + 1]).
+          sum:: sum + (sent: #valueWithArguments: with: {{index. 2}} to: [:one :two | one * two]).
+          sum:: sum + (sent: #number: with: {index} to: Made) number.
+          sum:: sum + (sent: #sendTo: with: {4} to: (Message selector: #+ arguments: {index})).
+          sum:: sum + (sent: #new: with: {index} to: Array) size.
+          sum:: sum + (raised: [sent: #hidden with: {} to: self]).
+          sum:: sum + (raised: [sent: #frobnicate: with: {index} to: self]).
+          sum:: sum + (raised: [sent: #triple: with: {} to: self]).
+          sum:: sum + (raised: [sent: #// with: {0} to: index]).
+          sum:: sum + (send: 3 to: 4)
+        ].
+        ^sum
+      )
+
+      nested: depth = (
+        depth = 0 ifTrue: [^0].
+        ^(run: [:one | (nested: one) + 1] with: depth - 1) + 1
+      )
+
+      public nests: depth = (
+        ^nested: depth
+      )
+
+      overrun: depth = (
+        held:: depth.
+        ^(run: [:one | (overrun: one) + 1] with: depth + 1) + 1
+      )
+
+      sunk: depth = (
+        held:: depth.
+        ^(sent: #sinks: with: {depth + 1} to: self) + 1
+      )
+
+      public sinks: depth = (
+        ^sunk: depth
+      )
+
+      public limits: zero = (
+        | sum |
+        sum:: [overrun: 0] on: Error do: [:each | each return: held * 1000 + each messageText size].
+        ^sum * 100000 + ([sunk: 0] on: Error do: [:each | each return: held * 100 + each messageText size])
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A row that runs a block or sends a message pushes the activation above the
+    /// compiled frames and returns into the code that called it: what it answers
+    /// and however the block ends is the interpreter's, under each mode that
+    /// moves, frees or leaves what it runs on and with a debugger attached, and
+    /// no call of one leaves machine code.
+    // spec: vm.machine.interpreted-callee
+    // spec: vm.machine.leaf-contract
+    // spec: vm.activation.reexecuted-instruction-wrote-nothing
+    fn a_row_that_pushes_returns_into_its_caller(lowering) {
+        // With the exits each may make a turn: for a wrong count of arguments, an
+        // exception resumed, and what a message does that only the interpreter
+        // does.
+        let asked = [("blocks:", 3, 0), ("ways:", 3, 5), ("messages:", 3, 5)];
+        let expected = asked.map(|(selector, count, most)| {
+            let mut subject = Subject::on_the_mirror(PUSHING, lowering, false);
+            subject.interpreter.set_jit_enabled(false);
+            (selector, count, most, subject.send(selector, count).answer)
+        });
+        let modes = [
+            None,
+            Some(StressMode::MoveObjects),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::CollectNursery),
+            Some(StressMode::SuspendFrames),
+            Some(StressMode::CompactCode),
+            Some(StressMode::ForceDeopts),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::InterpretCallees),
+        ];
+        for (mode, optimizes, attached) in modes
+            .into_iter()
+            .flat_map(|mode| [(mode, false, false), (mode, true, false), (mode, true, true)])
+        {
+            for (selector, count, most, answer) in &expected {
+                let mut subject = Subject::on_the_mirror(PUSHING, lowering, optimizes);
+                subject.warm(selector, *count, *answer);
+                let _debugger = attached.then(|| attach_unattended(&mut subject.interpreter));
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                COUNTS.take();
+                let ran = subject.send(selector, *count);
+                assert_eq!(ran.answer, *answer, "{selector} {mode:?} {optimizes} {attached}");
+                if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let pushed = ran.after.operations_pushed - ran.before.operations_pushed;
+                let exits = ran.after.exits - ran.before.exits;
+                match mode {
+                    None => {
+                        assert!(pushed > 0, "{selector} {optimizes} {attached}");
+                        // A debugger has the exceptions decided elsewhere.
+                        let most = most * count.cast_unsigned();
+                        assert!(
+                            attached || exits <= most,
+                            "{selector} {optimizes}: {exits} exits"
+                        );
+                    }
+                    Some(StressMode::InterpretCallees) if optimizes => {
+                        assert!(COUNTS.take().kept > 0, "{selector} {attached}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// Blocks run each inside the last by rows push one frame each and rebuild
+    /// none, however deep they stand, and meet the depth limit where the
+    /// interpreter does.
+    // spec: runtime.depth-limit
+    // spec: vm.machine.interpreted-callee
+    fn rows_that_push_stand_as_deep_as_any_call(lowering) {
+        let mut interpreted = Subject::on_the_mirror(PUSHING, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let limit = interpreted.send("limits:", 0).answer;
+        for optimizes in [false, true] {
+            let mut subject = Subject::on_the_mirror(PUSHING, lowering, optimizes);
+            subject.warm("nests:", 5, 10);
+            let ran = [200, 400].map(|depth| {
+                let ran = subject.send("nests:", depth);
+                assert_eq!(ran.answer, depth * 2);
+                let rebuilt = ran.after.frames_peeled - ran.before.frames_peeled
+                    + ran.after.materialized_frames
+                    - ran.before.materialized_frames;
+                (ran.after.operations_pushed - ran.before.operations_pushed, rebuilt)
+            });
+            assert_eq!(subject.send("limits:", 0).answer, limit, "{optimizes}");
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            assert_eq!(ran, [(200, 0), (400, 0)], "{optimizes}");
+        }
+    }
+}
+
+/// What `forwards:` of `BY_THE_LOOP` has become another, and what it becomes: of
+/// a program's modules, since no shipped one's object may be forwarded. Each
+/// call down holds the old one as its receiver and in a register, and asks both
+/// for their number on the way back.
+const NUMBERED: [&str; 2] = [
+    indoc! {"
+        class Numbered = Object new () (
+          public number = (
+            ^1
+          )
+
+          public down: depth by: subject from: old to: new = (
+            | declined |
+            depth = 0 ifTrue: [
+              declined:: subject forward: old to: new.
+              ^declined + self number + old number
+            ].
+            declined:: self down: depth - 1 by: subject from: old to: new.
+            ^declined + self number + old number
+          )
+        ) : ()
+    "},
+    indoc! {"
+        class Becomes = Object new (
+          | public more ::= 50. public number ::= 100. |
+        ) () : ()
+    "},
+];
+
+/// Each row the run loop runs, sent to the mirror from as many calls deep as its
+/// method is asked.
+const BY_THE_LOOP: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      |
+        private vmMirror = theMirror.
+        private WeakArray = platform kernel WeakArray.
+        public Numbered ::= nil.
+        public Becomes ::= nil.
+      |
+    ) (
+      public forward: old to: new = (
+        | declined ::= 0. |
+        vmMirror elementsOf: {old} forwardIdentityToElementsOf: {new} ifFail: [declined:: 1].
+        vmMirror elementsOf: 3 forwardIdentityToElementsOf: {new} ifFail: [declined:: declined + 10].
+        ^declined
+      )
+
+      public forwards: depth = (
+        | old new |
+        old:: Numbered new.
+        new:: Becomes new.
+        ^(old down: depth by: self from: old to: new) + (old == new ifTrue: [1000000] ifFalse: [0])
+      )
+
+      collect = (
+        ^(vmMirror garbageCollect: self ifFail: [nil]) == self ifTrue: [1] ifFalse: [0]
+      )
+
+      collected: depth = (
+        | weak answer |
+        depth = 0 ifTrue: [^0].
+        weak:: WeakArray new: 1.
+        weak at: 1 put: Object new.
+        answer:: collect.
+        (weak at: 1) isNil ifTrue: [answer:: answer + 10].
+        ^(collected: depth - 1) + answer
+      )
+
+      public collects: depth = (
+        ^collected: depth
+      )
+
+      public asks: count = (
+        | sum ::= 0. prepared |
+        count timesRepeat: [
+          (vmMirror shippedModuleClassNamed: #TimeFactory ifFail: [nil]) isNil ifFalse: [sum:: sum + 1].
+          (vmMirror shippedModuleClassNamed: #Nothing ifFail: [nil]) isNil ifTrue: [sum:: sum + 10].
+          sum:: sum + (vmMirror reflectionMixin: 3 checkEdit: {} ifFail: [100]).
+          prepared:: vmMirror reflectionPrepareInstall: {{nil. 'class Made = () ()'}} ifFail: [{}].
+          sum:: sum + prepared size.
+          sum:: sum + (vmMirror reflectionPrepareInstall: 3 ifFail: [1000]).
+          sum:: sum + (vmMirror reflectionInstall: 3 evaluateClause: 1 epoch: 1 ifFail: [10000]).
+          sum:: sum + (vmMirror reflectionInstall: 3 commitEpoch: 1 superclasses: {} ifFail: [100000])
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// `BY_THE_LOOP`'s, given the classes of `NUMBERED`.
+fn numbering(lowering: Lowering, optimizes: bool) -> Subject {
+    let mut subject = Subject::on_the_mirror(BY_THE_LOOP, lowering, optimizes);
+    for (setter, source) in ["Numbered:", "Becomes:"].into_iter().zip(NUMBERED) {
+        let module = ns_syntax::parse(source).expect("parse");
+        let origin = crate::SourceOrigin::File(format!("{setter}ns").into());
+        let resolved = crate::resolve(module, source.into(), origin)
+            .unwrap_or_else(|_| panic!("the module resolves"));
+        let class = subject.interpreter.load_module(&resolved);
+        let setter = crate::Symbol::intern(setter);
+        if (subject
+            .interpreter
+            .send(&subject.instance, setter, &[class]))
+        .is_err()
+        {
+            panic!("the class is taken");
+        }
+    }
+    subject
+}
+
+crate::for_each_lowering! {
+    /// A row the run loop runs answers what it answers the interpreter, for the
+    /// frames that stand below it as well: each finds the object another became,
+    /// in its receiver and its registers, and a collection asked for has run
+    /// when the method that asked returns. The frame that sent it goes on in its
+    /// machine code, but where that collection is due first.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.observers-after-exit
+    // spec: runtime.forward-identity
+    // spec: runtime.memory.weak
+    fn a_row_the_loop_runs_goes_on_in_machine_code(lowering) {
+        let asked = [("forwards:", 0), ("forwards:", 9), ("collects:", 4), ("asks:", 2)];
+        let expected = asked.map(|(selector, count)| {
+            let mut subject = numbering(lowering, false);
+            subject.interpreter.set_jit_enabled(false);
+            (selector, count, subject.send(selector, count).answer)
+        });
+        assert_eq!(expected[1].2, 1_000_000 + 10 + 10 * 200);
+        let modes = [
+            None,
+            Some(StressMode::MoveObjects),
+            Some(StressMode::CollectHeap),
+            Some(StressMode::SuspendFrames),
+            Some(StressMode::CompactCode),
+            Some(StressMode::ForceDeopts),
+            Some(StressMode::InterpretCallees),
+        ];
+        for (mode, optimizes) in modes
+            .into_iter()
+            .flat_map(|mode| [(mode, false), (mode, true)])
+        {
+            for (selector, count, answer) in expected {
+                let mut subject = numbering(lowering, optimizes);
+                subject.warm(selector, count, answer);
+                if let Some(mode) = mode {
+                    subject.interpreter.set_stress(mode, true);
+                }
+                let ran = subject.send(selector, count);
+                assert_eq!(ran.answer, answer, "{selector} {mode:?} {optimizes}");
+                if mode.is_some() || a_stress_mode_is_on() || lowering == Lowering::Reference {
+                    continue;
+                }
+                let rows = ran.after.operations_by_the_loop - ran.before.operations_by_the_loop;
+                let resumed = ran.after.resumed_entries - ran.before.resumed_entries;
+                assert!(rows > 0, "{selector} {optimizes}");
+                // A frame a requested safepoint stops behind its send goes on
+                // interpreted, whatever the send called: for the collection, and
+                // for the copies the forward freed to be compiled again.
+                let stopped = selector == "collects:" || optimizes && selector == "forwards:";
+                if !stopped {
+                    assert!(resumed >= rows, "{selector} {optimizes}: {resumed} of {rows}");
+                }
+            }
+        }
+    }
+}

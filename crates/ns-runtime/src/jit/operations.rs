@@ -18,20 +18,25 @@
 //! value, declines or raises before it changed anything, or ends in an unwind, to
 //! an activation or out of the run, which the run loop carries on from the
 //! frames as they stand (`MachineCall::Unwinding`); so none is run a second time
-//! after an effect.
+//! after an effect. A row that runs a block or sends a message
+//! (`MachineCall::Pushing`) has the activation pushed above the frames, as a
+//! callee without machine code is (`interpreted_calls`).
 
 use std::rc::Rc;
 
-use crate::builtins::primitive::{ActivationPrimitive, MirrorPrimitive, Primitive, mirror_entry};
+use crate::builtins::primitive::{
+    ActivationPrimitive, MachineCall, MirrorPrimitive, Primitive, mirror_entry,
+};
 use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
 use crate::heap::{Value, Word};
 use crate::interpreter::Arguments;
 use crate::interpreter::Mutator;
-use crate::interpreter::mirror::{RowUnwind, StandingRowAnswer, run_standing};
+use crate::interpreter::mirror::{RowUnwind, StandingRowAnswer, run_pushing, run_standing};
 use crate::types::NewspeakError;
 
 use super::held::{self, AboveStanding};
+use super::interpreted_calls::RowCall;
 use super::leaves::{PlacedArguments, mirror_send};
 use super::macro_assembler::Abi;
 use super::materialize::{caller_of, return_address_of, return_address_place};
@@ -83,6 +88,17 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     );
     if is_the_interpreters(mutator, row, return_address) {
         return Word::NO_VALUE_BITS;
+    }
+    if mirror_entry(row).machine_call == MachineCall::Pushing {
+        #[cfg(all(test, debug_assertions))]
+        COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
+        return pushing(
+            mutator,
+            row,
+            asked_by,
+            (slots_address, count),
+            return_address,
+        );
     }
     #[cfg(all(test, debug_assertions))]
     COUNTS.with_borrow_mut(|counts| counts.from_optimized += u64::from(installed.optimized));
@@ -152,11 +168,56 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             );
             Word::ROW_DECLINED_BITS
         }
-        StandingRowAnswer::Unwinds(_) => {
+        StandingRowAnswer::Pushes(_) | StandingRowAnswer::Unwinds(_) => {
             unreachable!("internal: an unwind leaves the stretch held, above")
         }
         StandingRowAnswer::Exit => Word::NO_VALUE_BITS,
     }
+}
+
+/// `operation` for a row that may push an activation: it reads no frame, so that
+/// none is held for it. The activation is pushed above the frames here, which the
+/// refused call then leaves for, as it does for one the exit stub asked for
+/// (`interpreted_calls::has_pushed`).
+#[inline(never)]
+fn pushing(
+    mutator: &mut Mutator<'_>,
+    row: MirrorPrimitive,
+    asked_by: ReturnCall,
+    (slots_address, count): (u64, u16),
+    return_address: u64,
+) -> u64 {
+    let Some(asking) = RowCall::made_by(mutator, asked_by, return_address, slots_address) else {
+        return Word::NO_VALUE_BITS;
+    };
+    let mut room = PlacedArguments::room();
+    let Some(values) = room.read(&mutator.heap, slots_address, count) else {
+        unreachable!("internal: a call's slots lie in the activation stack");
+    };
+    let [mirror, subject] = [0, 1].map(|index| mutator.heap.machine_leaf_operand(index));
+    let answer = run_pushing(mutator, row, mirror, subject, Arguments::Values(&values));
+    let word = match answer {
+        StandingRowAnswer::Value(value) => mutator.heap.machine_word_of(value),
+        StandingRowAnswer::Failed => Word::ROW_DECLINED_BITS,
+        StandingRowAnswer::Pushes(step) => {
+            if !asking.push(mutator, values, step) {
+                room.release();
+                return Word::NO_VALUE_BITS;
+            }
+            mutator.jit.statistics.operations_pushed += 1;
+            Word::NO_VALUE_BITS
+        }
+        StandingRowAnswer::Exit => {
+            room.release();
+            return Word::NO_VALUE_BITS;
+        }
+        StandingRowAnswer::Unwinds(_) => {
+            unreachable!("internal: a row that pushes unwinds nothing")
+        }
+    };
+    room.release();
+    mutator.jit.statistics.operations_called += 1;
+    word
 }
 
 /// The unwind a row ended in, between the row and the run loop, which nothing

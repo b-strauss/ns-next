@@ -3259,6 +3259,10 @@ fn stopped(
             let value = mutator.heap.machine_value(value);
             return resume_caller(mutator, sender, value, handoff);
         }
+        Resumption::AtARow {
+            activation,
+            program_counter,
+        } => return run_a_row(mutator, (activation, program_counter), floor, handoff),
         Resumption::Unwinds => return unwind_of_a_row(mutator, floor, handoff),
         Resumption::Returned { .. } => {
             unreachable!("internal: a called body's return is its send's value")
@@ -3470,6 +3474,7 @@ fn into_standing<'gc>(
                 }
             }
             resumption @ (Resumption::Interpreted { .. }
+            | Resumption::AtARow { .. }
             | Resumption::Pushed { .. }
             | Resumption::Unwinds
             | Resumption::Safepoint { .. }) => {
@@ -3640,6 +3645,10 @@ fn machine_code_switch<'gc>(
                     FrameRegisters::of_activation(mutator, activation, 0),
                 );
             }
+            Resumption::AtARow {
+                activation,
+                program_counter,
+            } => run_a_row(mutator, (activation, program_counter), floor, handoff),
             Resumption::Unwinds => unwind_of_a_row(mutator, floor, handoff),
             Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
@@ -4336,6 +4345,57 @@ fn arrived<'gc>(
             resume_caller(mutator, caller, value, handoff)
         }
     }
+}
+
+/// Runs the mirror send at `program_counter` of `activation`, which machine code
+/// left at for the loop to run its row (`MachineCall::ByTheLoop`), and goes on
+/// behind it, or at its failure block, in the frame's machine code: an exit's
+/// frame would run interpreted to its end. The switch there is a safepoint: a
+/// collection the row asked for runs first, and the frame then goes on
+/// interpreted, as every caller does that a safepoint stops behind its send.
+#[cold]
+#[inline(never)]
+fn run_a_row(
+    mutator: &mut Mutator<'_>,
+    (activation, program_counter): (ActivationReference, u32),
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    let program_counter = program_counter as usize;
+    let code = mutator.heap.activation_code(activation);
+    let Instruction::SendMirror {
+        primitive,
+        mirror_register,
+        subject_register,
+        argument_base,
+        argument_sources,
+        destination,
+        failure,
+    } = code.instruction(program_counter)
+    else {
+        unreachable!("internal: a row is run at a mirror send");
+    };
+    let register_base = mutator.heap.walked_register_base(activation);
+    let next = match send_mirror::<Plain>(
+        mutator,
+        activation,
+        register_base,
+        program_counter,
+        primitive,
+        mirror_register,
+        subject_register,
+        argument_base,
+        &argument_sources,
+        destination,
+        floor,
+        handoff,
+    ) {
+        Some(Transfer::Next) => program_counter + 1,
+        Some(transfer) => return transfer,
+        None => failure as usize,
+    };
+    handoff.resume_in_machine_code = mutator.heap.activation_is_compiled(activation);
+    handoff.switch_with_code(mutator, activation, code, next)
 }
 
 /// The unwind a row ended in that machine code called, its frames standing

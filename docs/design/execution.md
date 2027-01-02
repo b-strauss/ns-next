@@ -14531,25 +14531,26 @@ in `JitStatistics::invalidated_copies`:
 
 The copies are **freed at once** (`r[vm.machine.stale-copies-freed]`), their
 cells, dispatching rows and machine entry rows written afresh: an install and a
-forward are mirror leaves machine code exits for (`MachineCall::Exit`), and a
-breakpoint is set or removed at a safepoint, between runs, or as an interpreted
-module build or install resolves it again. An install, whose own breakpoints it
-resolves among them, a forward, a collection that reclaims an application id,
-the retirement of a copy and `DISCARD_OPTIMIZED`'s round may find frames
-standing: they only unlink the code one of them stands in, which is reclaimed
-once none does ("The code zone"), and the frame leaves it when its callee
-returns ("Code is left at the return"). No frame is converted while anything is
-freed, even one that stands for several inlined activations: the exit writes
-them as activations ("Inlining", "The exit that writes the scopes"). Beside the
-key, a copy's recorded dependencies free it too ("Inlining", "Dependencies"). An
-invalidation is no failure of a speculation: it raises no version and counts no
-trap, and the body's budget is armed at the longest wait the freed copies'
-versions earned, so that the next copy waits for feedback gathered since. The
-caches go on being flushed whole ([dispatch.md](dispatch.md), "Invalidation").
-Each copy an invalidation frees is traced in the category `deoptimize` with its
-cause -- an edit, a bulk forward, a reclaimed id, a breakpoint, a debugger
-attached or gone, or `DISCARD_OPTIMIZED`'s round
-([developer-tool.md](developer-tool.md), "Stage 1: tracing").
+forward are mirror rows the run loop runs once machine code has left
+(`MachineCall::ByTheLoop`), and a breakpoint is set or removed at a safepoint,
+between runs, or as an interpreted module build or install resolves it again. An
+install, whose own breakpoints it resolves among them, a forward, a collection
+that reclaims an application id, the retirement of a copy and
+`DISCARD_OPTIMIZED`'s round may find frames standing: they only unlink the code
+one of them stands in, which is reclaimed once none does ("The code zone"), and
+the frame leaves it when its callee returns ("Code is left at the return"). No
+frame is converted while anything is freed, even one that stands for several
+inlined activations: the exit writes them as activations ("Inlining", "The exit
+that writes the scopes"). Beside the key, a copy's recorded dependencies free it
+too ("Inlining", "Dependencies"). An invalidation is no failure of a
+speculation: it raises no version and counts no trap, and the body's budget is
+armed at the longest wait the freed copies' versions earned, so that the next
+copy waits for feedback gathered since. The caches go on being flushed whole
+([dispatch.md](dispatch.md), "Invalidation"). Each copy an invalidation frees is
+traced in the category `deoptimize` with its cause -- an edit, a bulk forward, a
+reclaimed id, a breakpoint, a debugger attached or gone, or
+`DISCARD_OPTIMIZED`'s round ([developer-tool.md](developer-tool.md), "Stage 1:
+tracing").
 
 ### Verification
 
@@ -17321,8 +17322,8 @@ budget.
   raises, and a message not understood so near them that its handler needs their
   reserve; a send that has no call site, every one of the reference lowering
   among them; a send that pushes no activation, or not one alone -- a mirror row
-  that machine code does not call, a slot that handles a message not understood,
-  one nothing handles, a wrong count of arguments, a nested class's creation
+  that is no leaf, a slot that handles a message not understood, one nothing
+  handles, a wrong count of arguments, a nested class's creation
   (`interpreted_calls::call`).
 
 `NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
@@ -17609,11 +17610,11 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   writes a register of, has a record from then on and leaves its code at its
   callee's return. That may be the frame that called: its value then goes
   through the return stub.
-- **The row's outcome** is its value, in the register of a send's answer; a word
-  of its own where it declined, on which the code goes on at the failure block;
-  or none, where the row did not run. The stub refuses the call then, and the
-  interpreter runs the send. A row declines before it changes anything, and so
-  none is run again after an effect.
+- **The row's outcome** is its value or the activation it pushes, in the
+  register of a send's answer; a word of its own where it declined, on which the
+  code goes on at the failure block; or none, where the row did not run. The
+  stub refuses the call then, and the interpreter runs the send. A row declines
+  before it changes anything, and so none is run again after an effect.
 - **A row that may end in an unwind** (`MachineCall::Unwinding`): a handler ends
   by `activation:returnValue:`, for `return:` and `resume:` alike, or by
   `activationRestart:` for `retry`; an exception nothing handles ends the run by
@@ -17636,6 +17637,48 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   returned raises an error, which the interpreter's run of the send does. A
   frame that is run again starts as the interpreter's, and the termination reads
   the whole stack first, for the trace of it.
+- **A row that runs a block or sends a message** (`MachineCall::Pushing`):
+  `blockValue:` and its kin, `block:valueWithArguments:` and `message:sendTo:`.
+  It reads no frame, so none is held while it is decided. The activation it
+  answers is pushed above the compiled frames as a callee without machine code is
+  ("The interpreter runs above standing frames"; `interpreted_calls::RowCall`),
+  on the call's slots or past them, and returns into the code that called the
+  row. Where calls push, the return address lies in the word past the slots,
+  which is the activation's too: the exit stub takes the address first, and the
+  activation has its word afterwards (`interpreted_calls::has_pushed`). A block
+  that fails, returns from its home or is unwound through does so as any callee.
+  `message:sendTo:` decides its send by the lookup of a public one and takes an
+  activation to push, or a value a leaf machine code calls answers
+  (`message::decide_for_machine_code`). For every other send it says, before
+  anything is changed, that the interpreter runs it: the message may name a
+  method that is itself a row, one the run loop alone may run among them. So does
+  each of these rows near the depth limit, whose errors are the interpreter's to
+  raise (`a_row_that_pushes_returns_into_its_caller`,
+  `rows_that_push_stand_as_deep_as_any_call`).
+- **A row the run loop runs** (`MachineCall::ByTheLoop`): the bulk forward, the
+  MirrorBuilder's check and the install's three rows, `garbageCollect:` and
+  `shippedModuleClassNamed:`. None can run as the callee of machine code. The
+  forward and the commit rewrite every frame and free code that frames stand in;
+  the check, the preparation and a shipped module's demand parse and compile,
+  deeper on the native stack than machine code leaves room for; a clause's
+  evaluation and the collection are due before the row's value goes on. So the
+  code leaves, its topmost frame made the interpreter's before the send and those
+  below it standing, the loop runs the row, and the frame goes on behind it, or at
+  its failure block, in its baseline code (`Resumption::AtARow`,
+  `vm::run_a_row`). Where the row requested a safepoint -- the collection, or a
+  compile of the copies the forward freed -- the frame goes on interpreted
+  instead, as every caller does that a safepoint stops behind its send; those
+  below it stand all the same (`a_row_the_loop_runs_goes_on_in_machine_code`).
+- **Which a row is, its entry in the table says** (`builtins/primitive.rs`): each
+  stands in the constructor of its `MachineCall`, and without one it is no entry,
+  so that a new row has to be put somewhere. What decides, asked in this order:
+  does it change what frames stand in, compile, or need a safepoint before its
+  value goes on -- `ByTheLoop`; does it answer an activation to push -- `Pushing`;
+  may it end the run or unwind, after an effect or without one -- `Unwinding`;
+  does it read another activation or give one an object -- `Standing`; and the
+  running one itself -- `OwnActivation`; else, and only if it holds the leaf
+  contract (`r[vm.machine.leaf-contract]`), it is a `Leaf`, or a `Stub` where its
+  common case is machine code of its own.
 - **What the interpreter still runs** (`operations::is_the_interpreters`): every
   such row while the debugger evaluates an expression, whose checked form asks
   each for its effect; and `exceptionCaught:at:` with a debugger attached, whose

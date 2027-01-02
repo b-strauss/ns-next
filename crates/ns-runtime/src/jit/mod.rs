@@ -773,6 +773,12 @@ pub struct JitStatistics {
     pub operations_called: u64,
     /// Of those, the ones that ended in an unwind.
     pub operations_unwound: u64,
+    /// Of those, the ones that pushed an activation
+    /// (`interpreted_calls::RowCall`).
+    pub operations_pushed: u64,
+    /// Mirror rows machine code left for the run loop to run
+    /// (`Resumption::AtARow`).
+    pub operations_by_the_loop: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
     /// Copies retired, invalidated or replaced while a compiled frame stood in
@@ -2558,6 +2564,11 @@ pub(crate) struct JitState {
     /// frames that called it (`interpreted_calls`).
     #[cfg(ns_jit)]
     interpreted_callee: Option<interpreted_calls::InterpretedCallee>,
+    /// The word of the callee a row pushed that the refused call's return address
+    /// lies in until the exit stub has taken it, and where
+    /// (`interpreted_calls::RowCall`).
+    #[cfg(ns_jit)]
+    under_the_return_address: Option<(crate::heap::walk::StackPosition, u64)>,
     /// The unwind a row ended in that the code just left called
     /// (`operations`), until the run loop takes it up.
     #[cfg(ns_jit)]
@@ -2871,6 +2882,8 @@ impl JitState {
             refused_for_an_uncompiled_callee: false,
             #[cfg(ns_jit)]
             interpreted_callee: None,
+            #[cfg(ns_jit)]
+            under_the_return_address: None,
             #[cfg(ns_jit)]
             unwind: None,
             #[cfg(debug_assertions)]
@@ -4119,6 +4132,8 @@ impl JitState {
             #[cfg(ns_jit)]
             interpreted_callee: None,
             #[cfg(ns_jit)]
+            under_the_return_address: None,
+            #[cfg(ns_jit)]
             unwind: None,
             #[cfg(debug_assertions)]
             interprets_callees: false,
@@ -5276,8 +5291,9 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                 ),
                 MachineCall::Standing
                 | MachineCall::Unwinding
+                | MachineCall::Pushing
                 | MachineCall::OwnActivation
-                | MachineCall::Exit => None,
+                | MachineCall::ByTheLoop => None,
             },
             _ => None,
         },
@@ -9363,6 +9379,14 @@ pub(crate) enum Resumption {
         activation: ActivationReference,
         program_counter: u32,
     },
+    /// Machine code left at the mirror send at this program counter of
+    /// `activation`, whose row the loop runs (`MachineCall::ByTheLoop`). The
+    /// frame, which the exit made the interpreter's, goes on in its machine code
+    /// behind the send, where it has any then.
+    AtARow {
+        activation: ActivationReference,
+        program_counter: u32,
+    },
     /// Machine code called a callee without machine code, whose frame
     /// `activation` was pushed above it (`interpreted_calls`): the loop goes on
     /// at its first instruction as after a push of its own, which takes a
@@ -11412,14 +11436,30 @@ fn resumption_after_exit(
     }
     // The innermost frame goes on interpreted from here: it no longer
     // stands in machine code, which only the frames below it still do -- but
-    // for one whose send has its value, which goes on as those do.
-    if !matches!(exit, MachineExit::LeftAtReturn { .. }) {
+    // for one whose send has its value, and one whose row the run loop runs for
+    // it, which go on as those do.
+    let at_a_row = match exit {
+        MachineExit::Reexecute { program_counter }
+            if !forced
+                && !at_a_breakpoint
+                && the_loop_runs_a_row_at(mutator, innermost, program_counter) =>
+        {
+            mutator.jit.statistics.operations_by_the_loop += 1;
+            Some(program_counter)
+        }
+        _ => None,
+    };
+    if !matches!(exit, MachineExit::LeftAtReturn { .. }) && at_a_row.is_none() {
         mutator.heap.clear_compiled(innermost);
     }
     let resumption = match exit {
         MachineExit::Returned { .. } => {
             unreachable!("internal: a return is answered before the exit is decoded")
         }
+        MachineExit::Reexecute { program_counter } if at_a_row.is_some() => Resumption::AtARow {
+            activation: innermost,
+            program_counter,
+        },
         MachineExit::Reexecute { program_counter } => Resumption::Interpreted {
             activation: innermost,
             program_counter,
@@ -11818,6 +11858,28 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
         && !refused_for_its_inlining
         && !refused_for_an_uncompiled_callee
         && !at_a_builtin_operation
+}
+
+/// Whether the instruction at `program_counter` of `activation`, which its
+/// machine code left at, is the mirror send of a row the run loop runs for it
+/// (`MachineCall::ByTheLoop`). Not while the debugger evaluates an expression,
+/// whose checked form asks each row for its effect, nor while the profile counts
+/// the sends the interpreter makes.
+#[cfg(ns_jit)]
+fn the_loop_runs_a_row_at(
+    mutator: &Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: u32,
+) -> bool {
+    use crate::builtins::primitive::{MachineCall, mirror_entry};
+
+    let code = mutator.heap.activation_code(activation);
+    matches!(
+        code.instruction(program_counter as usize),
+        crate::bytecode::Instruction::SendMirror { primitive, .. }
+            if mirror_entry(primitive).machine_call == MachineCall::ByTheLoop
+    ) && !mutator.breakpoints.evaluating()
+        && mutator.jit.profile.is_none()
 }
 
 /// Whether `exit`, which left `activation`, calls a builtin operation there, a

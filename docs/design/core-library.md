@@ -3132,6 +3132,13 @@ declares no accessor for it, a program reaches one only through a kernel
 method's local, and an image names its class only as the header of an
 activation record ("Exceptions" below).
 
+**Every row says how machine code runs it** (`MachineCall`): called as a leaf,
+with the compiled frames standing, pushing an activation above them, or by the
+run loop once the code has left. Each entry of the table stands in the
+constructor of its kind and is none without one, so that no row has a kind by
+default. What decides which is in [execution.md](execution.md), "A row called
+with the frames standing".
+
 **Every row has an effect class** (`r[vm.mirror.effect-classified]`;
 `builtins/effect.rs`, `Primitive::effect` and `Primitive::written`; tests
 `crates/ns-runtime/tests/mirror_effects.rs`): the most its leaf may do on

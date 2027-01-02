@@ -14984,6 +14984,18 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.set_word(base + usize::from(index), word);
     }
 
+    /// Puts `word` at `position` of the activation stack and answers the one that
+    /// lay there, for a refused call whose return address lies in a word its
+    /// callee's frame, pushed meanwhile, takes
+    /// (`jit::interpreted_calls::RowCall`).
+    #[cfg(ns_jit)]
+    pub(crate) fn exchange_stack_word(&mut self, position: StackPosition, word: u64) -> u64 {
+        let place = position.words();
+        let lay = self.stack.frames.word(place);
+        self.stack.frames.set_word(place, word);
+        lay
+    }
+
     /// The value machine code handed a leaf in the machine words as the
     /// operand `index` past the one the call carries
     /// (`MachineWord::LeafOperand`).

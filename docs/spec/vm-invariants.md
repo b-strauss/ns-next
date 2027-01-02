@@ -3405,20 +3405,21 @@ the one the interpreter's own send would push, with the arguments the call
 placed: a call that went through a cell may take it from the entry beside that
 cell, and then reads afresh what the entry's key does not cover
 ([`vm.dispatch.key-covers-every-dependency`](#r-vm.dispatch.key-covers-every-dependency)).
-It lies where a compiled one would: on the call's slots, or just past
-them if it takes other arguments than the call placed, as a block does and the
-handler of a message not understood. The one run loop runs it, after the code
-has returned to it, so that no native frame is held for it and callers and
-callees may alternate to the depth limit. Its return enters the caller's code
-where the call returns to, with the value where a compiled callee's return
-leaves it. The depth counts the caller's scopes and the callee as it would
-interpreted, the limit is asked before the push, and a call refused there, or
-for want of room, changes nothing and is run by the interpreter from its start,
-as one is that pushes no activation or not one alone.
-The return address the call wrote lies in no register afterwards. Whatever keeps
-the callee from machine code, the call counts against no exit budget of its
-caller's. A callee that gets machine code while it runs returns the same way,
-and its next call goes where its cell then says
+It lies where a compiled one would: on the call's slots, or just past them if it
+takes other arguments than the call placed, as a block does and the handler of a
+message not understood. The one run loop runs it, after the code has returned to
+it, so that no native frame is held for it and callers and callees may alternate
+to the depth limit. Its return enters the caller's code where the call returns
+to, with the value where a compiled callee's return leaves it. The depth counts
+the caller's scopes and the callee as it would interpreted, the limit is asked
+before the push, and a call refused there, or for want of room, changes nothing
+and is run by the interpreter from its start, as one is that pushes no
+activation or not one alone. The return address the call wrote lies in no
+register afterwards. Whatever keeps the callee from machine code, the call
+counts against no exit budget of its caller's. The activation a mirror send's
+row answers, of a block or of what a message decides, is pushed in the same way,
+whether its body has machine code or not. A callee that gets machine code while
+it runs returns the same way, and its next call goes where its cell then says
 ([`vm.machine.cells-follow-entries`](#r-vm.machine.cells-follow-entries)).
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -3429,25 +3430,25 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 r[vm.machine.leaf-contract]
 An instruction is lowered as a leaf only if its step runs no Newspeak code,
 cannot collect, reads no other activation's frame -- but for an outer local,
-below -- and pushes nothing: the one leaf that pushes belongs to no instruction,
-but to the exit stub, for a callee without machine code
+below -- and pushes nothing: a leaf that pushes is the exit stub's, for a callee
+without machine code, or the mirror sends' whose rows answer an activation, and
+the code is left with it
 ([`vm.machine.interpreted-callee`](#r-vm.machine.interpreted-callee)); a leaf
 that allocates places as the interpreter's cold path does, its scavenge left to
 the next poll's exit, only the miss, initializer, forcing and twin leaves
 compile and install code, and a leaf answers "run again" only before it changed
 anything but a send's argument slots, so a mirror row that ends the run or whose
-effect must not repeat is none. A leaf is handed the values of its
-instruction's operands and answers the result, so that the operands may lie
-anywhere: it writes no word of the frame, and reads none but the arguments a
-call has placed in its callee's slots, or that a mirror send's lie in, one after
-another, or were placed in its argument slots, and, for a lexical or a `super`
-send no cell decided, what the current class of the sending code is found from
--- the header of the frame whose code it is, or the receiver of a scope
-optimized code inlined. One leaf reads other activations, and belongs to the
-mirror sends whose rows do: it is called as a callee is, from the instruction's
-slots, so that the frame that calls it stands and is described at the address
-the call returns to, as every frame below it is at its own. It reads each only
-where it stands
+effect must not repeat is none. A leaf is handed the values of its instruction's
+operands and answers the result, so that the operands may lie anywhere: it
+writes no word of the frame, and reads none but the arguments a call has placed
+in its callee's slots, or that a mirror send's lie in, one after another, or
+were placed in its argument slots, and, for a lexical or a `super` send no cell
+decided, what the current class of the sending code is found from -- the header
+of the frame whose code it is, or the receiver of a scope optimized code
+inlined. One leaf reads other activations, and belongs to the mirror sends whose
+rows do: it is called as a callee is, from the instruction's slots, so that the
+frame that calls it stands and is described at the address the call returns to,
+as every frame below it is at its own. It reads each only where it stands
 ([`vm.machine.observers-after-exit`](#r-vm.machine.observers-after-exit)), and
 one it gives an object or writes a register of leaves its code at its callee's
 return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
@@ -3456,13 +3457,14 @@ search began at runs, until a register of a waiting activation is written from
 outside, machine code is left or objects move. Where the row ends in an unwind,
 to an activation or out of the run, it says which, the stretch is left as at a
 call of a callee without machine code, and the run loop carries the unwind on.
-The send is not run again, whatever the row did before. The one leaf that takes a frame is the divorce of a
-reified frame that retains its registers, at its return: it keeps them for the
-frame object. No other leaf has a handle of the running frame, so that none can
-reify one. The outer-local leaf alone reaches a register of another activation,
-one a row of the suspension table names, and is handed that activation's frame
-object. It reads or writes the register where the row has it: in the register
-array, and so touches no frame, and the leaf neither pushes, pops nor moves one.
+The send is not run again, whatever the row did before. The one leaf that takes
+a frame is the divorce of a reified frame that retains its registers, at its
+return: it keeps them for the frame object. No other leaf has a handle of the
+running frame, so that none can reify one. The outer-local leaf alone reaches a
+register of another activation, one a row of the suspension table names, and is
+handed that activation's frame object. It reads or writes the register where the
+row has it: in the register array, and so touches no frame, and the leaf neither
+pushes, pops nor moves one.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -3832,19 +3834,20 @@ bulk forward rewrites the same words.
 An exit leaves the frames that called its topmost one standing in the same way,
 a stretch of its own, while the interpreter runs above them, and a call of a
 callee without machine code leaves all of them, as does a mirror send whose row
-ends in an unwind, above which there is no frame then. The continuation of the
-frame above -- the rebuilt one, or the callee's -- says so, and its return
-enters the frame that called it again, in the code its call returns to, with the
-value where the callee's own return would have left it. That frame is made the
-interpreter's instead, whose send takes the value, where a stack has no room for
-the entry and where a collection, a scavenge, a compaction of the code zone or a
-debugger's stop, pause or held step waits, or anything of a debugger's while an
-expression is evaluated; a compile or a debugger's command waits for the frame's
-next poll or push. Such stretches lie above one another, and every collection,
-move and compaction reads each as it does the one that stopped, but that all
-their frames wait for a callee, the interpreter's frame above lying on the slots
-of the topmost. An unwind takes a frame of one off the stack as its return would
-have, every object of its scopes divorced
+pushes an activation, which lies above them as that callee does, or ends in an
+unwind, above which there is no frame then. The continuation of the frame above
+-- the rebuilt one, or the callee's -- says so, and its return enters the frame
+that called it again, in the code its call returns to, with the value where the
+callee's own return would have left it. That frame is made the interpreter's
+instead, whose send takes the value, where a stack has no room for the entry and
+where a collection, a scavenge, a compaction of the code zone or a debugger's
+stop, pause or held step waits, or anything of a debugger's while an expression
+is evaluated; a compile or a debugger's command waits for the frame's next poll
+or push. Such stretches lie above one another, and every collection, move and
+compaction reads each as it does the one that stopped, but that all their frames
+wait for a callee, the interpreter's frame above lying on the slots of the
+topmost. An unwind takes a frame of one off the stack as its return would have,
+every object of its scopes divorced
 ([`vm.activation.divorce-on-pop`](#r-vm.activation.divorce-on-pop)), the frame
 whose own body the unwind ends in with a value among them: that value goes to
 what called it, as the value of its own return. Made the interpreter's instead

@@ -3890,6 +3890,24 @@ impl<'gc> Found<'gc> {
     }
 }
 
+/// What a public send of `selector` to `receiver` decides, for a message a
+/// program sends by `sendTo:` from machine code: an activation to push, or the
+/// value a leaf machine code calls answers. `None`, nothing changed, for every
+/// other send. The depth limit is not near.
+#[cfg(ns_jit)]
+pub(crate) fn decide_public_for_machine_code<'gc>(
+    mutator: &mut Mutator<'gc>,
+    receiver: Value<'gc>,
+    selector: Symbol,
+    arguments: Arguments<'_, 'gc>,
+) -> Option<Step<'gc>> {
+    let resolved = mutator.resolve_public(receiver, selector);
+    if pushes_alone(mutator, &resolved, receiver, arguments, |_| false) {
+        return (mutator.act::<crate::vm::Plain>(resolved, receiver, selector, arguments)).ok();
+    }
+    (mutator.act_for_machine_code(resolved, receiver, selector, arguments)).map(Step::Value)
+}
+
 /// Whether `act` answers `resolved` by an activation to push and changes
 /// nothing else: a method's, that of a quick method that sends `value`
 /// included, a factory's, a block's by the rows that run one, and a

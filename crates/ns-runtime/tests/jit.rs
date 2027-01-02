@@ -202,6 +202,8 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         stretches_held: after.stretches_held - before.stretches_held,
         operations_called: after.operations_called - before.operations_called,
         operations_unwound: after.operations_unwound - before.operations_unwound,
+        operations_pushed: after.operations_pushed - before.operations_pushed,
+        operations_by_the_loop: after.operations_by_the_loop - before.operations_by_the_loop,
         returns_into_standing: after.returns_into_standing - before.returns_into_standing,
         frames_peeled: after.frames_peeled - before.frames_peeled,
         frames_set_apart: after.frames_set_apart - before.frames_set_apart,

@@ -911,8 +911,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             MachineCall::Leaf
             | MachineCall::Standing
             | MachineCall::Unwinding
+            | MachineCall::Pushing
             | MachineCall::OwnActivation
-            | MachineCall::Exit => None,
+            | MachineCall::ByTheLoop => None,
         })
         .collect();
     debug_assert_eq!(row_stubs.len(), ROW_STUB_COUNT);

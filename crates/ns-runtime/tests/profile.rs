@@ -145,6 +145,8 @@ fn profiled_through(
         callees_from_cells: after.callees_from_cells - before.callees_from_cells,
         operations_called: after.operations_called - before.operations_called,
         operations_unwound: after.operations_unwound - before.operations_unwound,
+        operations_pushed: after.operations_pushed - before.operations_pushed,
+        operations_by_the_loop: after.operations_by_the_loop - before.operations_by_the_loop,
         ..JitStatistics::default()
     };
     Profiled {

@@ -1005,8 +1005,8 @@ pub struct MirrorEntry {
     /// How many arguments `reported` takes, counted once when the table is
     /// built rather than on every mirror send that checks its arguments.
     leaf_arity: usize,
-    /// How machine code runs the row (`MachineCall`): `Exit` unless the
-    /// row's leaf was read and found leaf-safe.
+    /// How machine code runs the row, said for each by the constructor its row
+    /// stands in (`Row`).
     pub machine_call: MachineCall,
 }
 
@@ -1051,11 +1051,21 @@ pub enum MachineCall {
     /// asks for it its object and so runs only in code that divorces the
     /// frame, as a `MakeClosure` does (`jit::closures::own_activation`).
     OwnActivation,
-    /// Through an exit: the interpreter runs the send. Every row's
-    /// default, and the only call for a row whose leaf answers a step
-    /// other than a value or depends on a safepoint the send's return
-    /// reaches.
-    Exit,
+    /// As `Standing`, for a row that runs a block or sends a message: where its
+    /// leaf answers an activation to push, that is pushed above the compiled
+    /// frames as a callee without machine code is, and returns into the code
+    /// that called the row (`jit::interpreted_calls::push_for_a_row`). Nothing
+    /// is changed before the push, and a value, which a message may answer
+    /// alone, is the call's.
+    Pushing,
+    /// Once machine code has left, its topmost frame made the interpreter's and
+    /// those below it standing: the run loop runs the row and goes on in the
+    /// frame's machine code behind it (`Resumption::AtARow`). For a row that
+    /// reads or writes every frame, changes the program, and so frees code that
+    /// frames stand in, compiles a module, which takes more of the native stack
+    /// than machine code leaves free, or asks for a collection, which is due
+    /// before its value goes on.
+    ByTheLoop,
 }
 
 impl MachineCall {
@@ -1067,11 +1077,18 @@ impl MachineCall {
     }
 
     /// Whether a `SendMirror` of the row is a call whose callee would lie on
-    /// its argument slots (`MachineCall::Standing`, `Unwinding`): the return
+    /// its argument slots (`MachineCall::Standing`, `Unwinding`, `Pushing`): the
+    /// return
     /// address lies where that callee's header would begin, so that a body
     /// keeps nothing there across it (`leftovers::taint_start`).
     pub(crate) fn lies_on_the_slots(self) -> bool {
-        matches!(self, MachineCall::Standing | MachineCall::Unwinding)
+        match self {
+            MachineCall::Standing | MachineCall::Unwinding | MachineCall::Pushing => true,
+            MachineCall::Leaf
+            | MachineCall::Stub(_)
+            | MachineCall::OwnActivation
+            | MachineCall::ByTheLoop => false,
+        }
     }
 }
 
@@ -1243,9 +1260,10 @@ const fn mirror(selector: &'static str, reported: &'static str, primitive: Primi
     }
 }
 
-/// `row`, run by the interpreter (`MachineCall::Exit`).
-const fn exits(row: Row) -> MirrorEntry {
-    row.called(MachineCall::Exit)
+/// `row`, run by the run loop once machine code has left
+/// (`MachineCall::ByTheLoop`).
+const fn by_the_loop(row: Row) -> MirrorEntry {
+    row.called(MachineCall::ByTheLoop)
 }
 
 /// `row`, run by machine code through the leaf shim
@@ -1267,6 +1285,12 @@ const fn standing(row: Row) -> MirrorEntry {
 /// carries on (`MachineCall::Unwinding`).
 const fn unwinding(row: Row) -> MirrorEntry {
     row.called(MachineCall::Unwinding)
+}
+
+/// `row`, called as `standing` has it, which may push an activation above the
+/// compiled frames (`MachineCall::Pushing`).
+const fn pushing(row: Row) -> MirrorEntry {
+    row.called(MachineCall::Pushing)
 }
 
 /// `row`, which has code of its own (`MachineCall::OwnActivation`).
@@ -1858,22 +1882,24 @@ pub const MIRROR: &[MirrorEntry] = &[
         "replaceFrom:to:with:startingAt:",
         Primitive::Collection(CollectionPrimitive::Replace),
     )),
-    exits(mirror(
+    // Pushing, as the three below: it answers the block to activate, or
+    // declines for what is none, changing nothing (`builtins::block`).
+    pushing(mirror(
         "blockValue:ifFail:",
         "value",
         Primitive::Block(BlockPrimitive::Value),
     )),
-    exits(mirror(
+    pushing(mirror(
         "block:value:ifFail:",
         "value:",
         Primitive::Block(BlockPrimitive::Value),
     )),
-    exits(mirror(
+    pushing(mirror(
         "block:value:value:ifFail:",
         "value:value:",
         Primitive::Block(BlockPrimitive::Value),
     )),
-    exits(mirror(
+    pushing(mirror(
         "block:value:value:value:ifFail:",
         "value:value:value:",
         Primitive::Block(BlockPrimitive::Value),
@@ -1992,7 +2018,11 @@ pub const MIRROR: &[MirrorEntry] = &[
         "terminateSelector:receiver:description:",
         Primitive::Activation(ActivationPrimitive::Terminate),
     )),
-    exits(mirror(
+    // Pushing: it decides the message's send, which may push a method's, a
+    // block's or a factory's activation or answer a value. A send that would do
+    // anything else is left to the interpreter before it is decided
+    // (`builtins::message::decide_for_machine_code`).
+    pushing(mirror(
         "message:sendTo:ifFail:",
         "sendTo:",
         Primitive::Message(MessagePrimitive::SendTo),
@@ -2016,7 +2046,9 @@ pub const MIRROR: &[MirrorEntry] = &[
         "moduleInstanceNamed",
         Primitive::Module(ModulePrimitive::InstanceNamed),
     )),
-    exits(mirror(
+    // By the loop: it decodes or compiles a whole module and resolves a
+    // pending breakpoint in it, which frees machine code (`builtins::module`).
+    by_the_loop(mirror(
         "shippedModuleClassNamed:ifFail:",
         // Unary: the module's name is the row's subject.
         "shippedModuleClassNamed",
@@ -3341,7 +3373,9 @@ pub const MIRROR: &[MirrorEntry] = &[
         "at:put:",
         Primitive::Weak(WeakPrimitive::ElementAtPut),
     )),
-    exits(mirror(
+    // By the loop: the collection it asks for has run before its value goes on
+    // (`builtins::weak`'s `collect`).
+    by_the_loop(mirror(
         "garbageCollect:ifFail:",
         "garbageCollect",
         Primitive::Weak(WeakPrimitive::Collect),
@@ -3510,7 +3544,9 @@ pub const MIRROR: &[MirrorEntry] = &[
     // Reported `forwardIdentityTo:`, no kernel selector: a row's arity is
     // its reported selector's, this leaf takes the subject and one
     // argument, and it raises nothing whose text the selector would name.
-    exits(mirror(
+    //
+    // By the loop: it rewrites every frame's words and ends all optimized code.
+    by_the_loop(mirror(
         "elementsOf:forwardIdentityToElementsOf:ifFail:",
         "forwardIdentityTo:",
         Primitive::Reflection(ReflectionPrimitive::ForwardIdentity),
@@ -3518,7 +3554,9 @@ pub const MIRROR: &[MirrorEntry] = &[
     // Reported `checkEdit:`, no kernel selector, for the forward's
     // reason: the subject and one argument, and no error raised whose
     // text names it.
-    exits(mirror(
+    //
+    // By the loop: it parses and compiles a module.
+    by_the_loop(mirror(
         "reflectionMixin:checkEdit:ifFail:",
         "checkEdit:",
         Primitive::Reflection(ReflectionPrimitive::CheckEdit),
@@ -3551,29 +3589,30 @@ pub const MIRROR: &[MirrorEntry] = &[
         "exceptionCaughtAt:",
         Primitive::Activation(ActivationPrimitive::ExceptionCaught),
     )),
-    // An exit, as `value`'s rows: it activates the block, with the
+    // Pushing, as `value`'s rows: it activates the block, with the
     // elements of an Array as its arguments (`builtins::block`).
-    exits(mirror(
+    pushing(mirror(
         "block:valueWithArguments:ifFail:",
         "valueWithArguments:",
         Primitive::Block(BlockPrimitive::ValueWithArguments),
     )),
     // The install's three rows, reported by no kernel selector, for the
     // forward's reason: the subject, the entries, and the arguments of
-    // each, and no error raised whose text names them. No leaf: the
-    // commit allocates migrated instances and forwards them, and the
-    // clause's row activates a clause body.
-    exits(mirror(
+    // each, and no error raised whose text names them. By the loop: the first
+    // two parse and compile modules, the clause's row then activates a clause
+    // body, and the commit changes classes, frees code and forwards the
+    // instances it migrated.
+    by_the_loop(mirror(
         "reflectionPrepareInstall:ifFail:",
         "prepareInstall",
         Primitive::Reflection(ReflectionPrimitive::PrepareInstall),
     )),
-    exits(mirror(
+    by_the_loop(mirror(
         "reflectionInstall:evaluateClause:epoch:ifFail:",
         "evaluateClause:epoch:",
         Primitive::Reflection(ReflectionPrimitive::EvaluateClause),
     )),
-    exits(mirror(
+    by_the_loop(mirror(
         "reflectionInstall:commitEpoch:superclasses:ifFail:",
         "commitEpoch:superclasses:",
         Primitive::Reflection(ReflectionPrimitive::CommitInstall),

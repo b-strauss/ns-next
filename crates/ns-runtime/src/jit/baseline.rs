@@ -1935,7 +1935,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         // A leaf-safe row's leaf through the shim -- a row's own stub
         // serves only a method whose fast path it is; a row that reads
         // frames by a call; the one that gives the frame its object in the
-        // twin, which divorces it; every other row's send the interpreter's.
+        // twin, which divorces it; and one the run loop runs, by an exit.
         Instruction::SendMirror {
             primitive,
             mirror_register,
@@ -1952,13 +1952,15 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                 *destination,
                 *failure,
             ),
-            MachineCall::Standing | MachineCall::Unwinding => sends::call_operation(
-                body,
-                [*mirror_register, *subject_register],
-                (*argument_base, argument_sources),
-                *destination,
-                *failure,
-            ),
+            MachineCall::Standing | MachineCall::Unwinding | MachineCall::Pushing => {
+                sends::call_operation(
+                    body,
+                    [*mirror_register, *subject_register],
+                    (*argument_base, argument_sources),
+                    *destination,
+                    *failure,
+                )
+            }
             MachineCall::OwnActivation => {
                 if body.reifies {
                     closures::own_activation(body, *destination)
@@ -1966,7 +1968,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                     closures::transfer_to_twin(body)
                 }
             }
-            MachineCall::Exit => Lowering::Exit,
+            MachineCall::ByTheLoop => Lowering::Exit,
         },
         // The initializers' invocations, each a compiled call of the body
         // the initializer leaf decides (`sends::initialize`), the check of
