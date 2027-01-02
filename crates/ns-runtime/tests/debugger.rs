@@ -23671,8 +23671,9 @@ mod standing_frames {
     /// whose last statement is `last`. Then it sends `runs`, by which a method
     /// that returns to it runs the block, and `turns`, whose loop runs where
     /// that method ran. `handles` runs the block in the kernel's `on:do:`,
-    /// `above` words of the stack further up.
-    fn keeping((runs, last, turns): (&str, &str, &str), above: usize) -> &'static str {
+    /// `above` words of the stack further up. `run` warms it and then does
+    /// `ends`.
+    fn keeping((runs, last, turns): (&str, &str, &str), above: usize, ends: &str) -> &'static str {
         let handled = (0..above).fold(
             String::from("(held on: Error do: [:error | error return: 7])"),
             |inner, _| format!("(1 + {inner})"),
@@ -23729,7 +23730,7 @@ mod standing_frames {
               public run = (
                 60 timesRepeat: [self choose].
                 stopping:: true.
-                ^self choose
+                {ends}
               )
             ) : ()
         "};
@@ -23753,9 +23754,9 @@ mod standing_frames {
             ];
             let returned = ("keeper runs: true", "seen", "keeper turning: 400");
             let left = ("keeper handles", "Error new signal", "keeper deeper");
-            let programs = std::iter::once(keeping(returned, 0))
-                .chain((0..10).map(|above| keeping(left, above)));
-            for source in programs {
+            let programs = std::iter::once((returned, 0)).chain((0..10).map(|above| (left, above)));
+            for (shape, above) in programs {
+                let source = keeping(shape, above, "^self choose");
                 let plan = || vec![Command::StepOut];
                 let ((stops, answer), _) = stops_under((source, &[]), (lowering, &[]), plan());
                 let tops: Vec<_> = stops.iter().map(|(names, ..)| names[0].clone()).collect();
@@ -23773,7 +23774,147 @@ mod standing_frames {
                 let (compiled, folding) = stops_under((source, &[]), (lowering, MODES), plan());
                 assert_eq!(compiled, (stops, answer), "{source}");
                 if runs_in_machine_code(lowering) {
-                    assert!(folding > 0, "no loop's head took several frames into a copy");
+                    let warmed = keeping(shape, above, "self pause. ^0");
+                    let (_, before) = stops_under((warmed, &[]), (lowering, MODES), plan());
+                    assert!(
+                        folding > before,
+                        "no loop's head took several frames into a copy while the step went on"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `choose` runs `form` in a block that is split for `own`: `other` and
+    /// `keen` are no Booleans, so that a frame which meets one of them as the
+    /// receiver of an arm that writes `own` goes on in the block's second copy.
+    /// With `around`, all of it is the block of a conditional of `keeper`'s,
+    /// which has the loop of `turning` run where that block ran: what only the
+    /// last `choose` sends there leaves the copy that had `ifTrue:` inlined.
+    /// `run` warms it and then does `ends`.
+    fn splitting(form: &str, around: bool, ends: &str) -> &'static str {
+        let split = format!("self yes ifTrue: [| own | own:: 1. {form}]");
+        let chosen = if around {
+            format!("keeper ifTrue: [{split}]")
+        } else {
+            split
+        };
+        let source = formatdoc! {"
+            class Ways = Object new (
+              | stopping ::= false. ensured ::= 0.
+                keeper = Keeper new. other = Other new. keen = Keen new. |
+            ) (
+              class Other = Object new () (
+                public ifTrue: action = (
+                  ^0
+                )
+              )
+              class Keen = Object new () (
+                public ifTrue: action = (
+                  ^action value
+                )
+              )
+              class Keeper = Object new () (
+                public ifTrue: action = (
+                  stopping ifTrue: [self tries: 1].
+                  action value.
+                  ^self turning
+                )
+                tries: value = (
+                  ^[value] on: Error do: [:error | 7]
+                )
+                turning = (
+                  | index ::= 0. sum ::= 0. |
+                  [index < 400] whileTrue: [
+                    sum:: sum + (self tries: index).
+                    index:: index + 1
+                  ].
+                  ^sum
+                )
+              )
+              yes = (
+                ^true
+              )
+              pause = (
+                stopping ifFalse: [^0].
+                ensured:: ensured + 1.
+                ^self
+              )
+              choose = (
+                | seen ::= 0. |
+                {chosen}.
+                ^seen
+              )
+              public run = (
+                60 timesRepeat: [self choose].
+                stopping:: true.
+                {ends}
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a form in a split block stops where the form has
+        /// answered, mid-statement, whichever copy of the block the frame goes
+        /// on in: one that leaves the first copy inside the form, one that
+        /// stands in the second already, and one that goes on in the turn a loop
+        /// between is lowered again for. It stops nowhere in the form before, in
+        /// neither copy nor in a closure only one of them makes, and nothing of
+        /// the step's names the place where the form ran once its frame has
+        /// returned, where a loop's head is then taken into a copy.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_out_of_a_form_in_a_split_block_stops_in_the_copy_it_goes_on_in(lowering) {
+            const MODES: &[StressMode] = &[
+                StressMode::CompileEarly,
+                StressMode::OptimizeEarly,
+                StressMode::ReenterLoops,
+                StressMode::DiscardOptimized,
+            ];
+            let arms = [
+                ("self pause. other ifTrue: [own:: 2]", "other ifTrue: [own:: 2]"),
+                ("self pause. other ifTrue: [own:: 2]. own + 1", "other ifTrue: [own:: 2]"),
+                ("self pause. keen ifTrue: [own:: 2]. own + 1", "keen ifTrue: [own:: 2]"),
+                ("other ifTrue: [own:: 2]. self pause. own + 1", "own + 1"),
+            ];
+            for (arm, next) in arms {
+                let assigned = format!("seen:: 1 + (self yes ifTrue: [{arm}])");
+                let between = format!("[own > 1] whileFalse: [{assigned}. own:: 2]");
+                // Whether the block runs in a closure, and whether the program is
+                // held to have the loop that runs where it ran taken into a copy
+                // while the step goes on: with a loop between, only one arm has.
+                for (form, around, folds) in [
+                    (&assigned, false, false),
+                    (&assigned, true, true),
+                    (&between, false, false),
+                    (&between, true, false),
+                ] {
+                    let source = splitting(form, around, "^self choose");
+                    let plan = || vec![Command::StepOut];
+                    let ((stops, answer), _) =
+                        stops_under((source, &[]), (lowering, &[]), plan());
+                    let statements: Vec<_> = stops
+                        .iter()
+                        .map(|(names, ..)| names[0].1.as_deref().unwrap_or_default())
+                        .collect();
+                    assert_eq!(
+                        statements,
+                        ["ensured:: ensured + 1", next, &assigned, "^seen", "^self choose"],
+                        "{source}"
+                    );
+                    let (compiled, folding) =
+                        stops_under((source, &[]), (lowering, MODES), plan());
+                    assert_eq!(compiled, (stops, answer), "{source}");
+                    if folds && runs_in_machine_code(lowering) {
+                        let warmed = splitting(form, around, "self pause. ^0");
+                        let (_, before) = stops_under((warmed, &[]), (lowering, MODES), plan());
+                        assert!(
+                            folding > before,
+                            "no loop's head took several frames into a copy while the step went on"
+                        );
+                    }
                 }
             }
         }

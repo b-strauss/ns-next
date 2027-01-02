@@ -3685,16 +3685,24 @@ closures and of every block made inside its inline ones
 (`stepping::LeftBlocks`), and a one-shot stops at the form's join,
 `after`, when that lies mid-statement -- the form an operand, an argument
 or an assignment's value, the rest of its statement still to run, as a
-real send's return point is (`stepping::join_stop`). So the step stops at
-the join mid-statement, else at the first statement start the frame
-reaches once the form is done -- the statement after a loop, a loop's next
-condition when the form ended its body, whose join is the loop's back
-jump -- or at the stepping frame's return point when the frame returns
-first, the same under both lowerings. A real send is left for its return
-point in the creator, the index after it: a one-shot that stops and
-records there for the creator (`Stepping::after_send`), the send's answer
-reported, beside the stepping frame's return point; the step's frame is
-the creator's, so that it holds no handle of the closure's activations,
+real send's return point is (`stepping::join_stops`). Inside a split block
+the form is lowered more than once, and a frame that meets a receiver that
+is no Boolean goes on in another copy of it ([execution.md](execution.md),
+"Splitting a block at its fallback paths"). So the slots, the bodies and
+the join are those of every copy of the form, which a block literal of it
+tells (`stepping::copies_of`): a join waited at in one copy alone is one
+the frame may never reach, and it would return with the step still naming
+it. So the step stops at the join mid-statement, else at the first
+statement start the frame reaches once the form is done -- the statement
+after a loop, a loop's next condition when the form ended its body, whose
+join is the loop's back jump -- or at the stepping frame's return point
+when the frame returns first, the same under both lowerings
+(`a_step_out_of_a_form_in_a_split_block_stops_in_the_copy_it_goes_on_in`).
+A real send is left for its return point in the creator, the index after
+it: a one-shot that stops and records there for the creator
+(`Stepping::after_send`), the send's answer reported, beside the stepping
+frame's return point; the step's frame is the creator's, so that it holds
+no handle of the closure's activations,
 which return to the send and are replaced by the next element's at the
 same offset. The creator leaving otherwise than by a return is reported
 as the step's frame is (`Stepping::has_left`): a non-local return out of
@@ -4318,14 +4326,16 @@ A one-shot carries the frame it is for (`stepping::Holder`), by its
 position on the activation stack: a `FrameReference` would reify the
 frame and send it through its body's twin and a divorce on return, while
 a position is reused only after a pop, which the return point's one-shot
-stops at first, ending the step; `ActivationReference::names` compares
-it, refusing in a debug build a handle whose activation returned. One
-frame returns with no stop while the step goes on: the caller of the
-activation the step was taken in, where the step steps in another frame
-(decision 4). The one-shot that notes that activation's return waits for
-it only until the activation left, by its return or by an unwind that
-ends at the caller (`stepping::origin_left`), so that it names no frame
-pushed where the caller stood
+stops at first, ending the step; `ActivationReference::names` compares it,
+refusing in a debug build a handle whose activation returned. The frame
+whose send a step out of a block leaves returns only past a one-shot of
+its own, the send's return point or the join of the copy it is in
+(decision 17). One frame the step names returns with no stop while the
+step goes on: the caller of the activation the step was taken in, where
+the step steps in another frame (decision 4). The one-shot that notes that
+activation's return waits for it only until the activation left, by its
+return or by an unwind that ends at the caller (`stepping::origin_left`),
+so that it names no frame pushed where the caller stood
 (`a_step_out_of_a_kept_block_waits_for_its_caller_until_the_block_left`). The
 `Breakpoint` arm (`interpreter::breakpoint::reached`) takes a one-shot
 only in that activation, or in a block's whose captured frames lead to

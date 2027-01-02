@@ -31,7 +31,7 @@
 //! program goes on.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::PoisonError;
@@ -174,10 +174,11 @@ pub(crate) struct Stepping {
     /// The caller and the index after the instruction it stands at, where
     /// the stepping frame's return goes on.
     return_point: Option<(Holder, usize)>,
-    /// Where a step out taken in a block a real send took goes on: the
-    /// frame that stands at the send, and the index after it, which stops
-    /// and records as the return point does (`send_left`).
-    after_send: Option<(Holder, usize)>,
+    /// The frame whose send a step out taken in a block leaves, where the
+    /// step goes on once the send has answered: at a one-shot that stops and
+    /// records as the return point does (`send_left`), which the frame
+    /// reaches before it returns (`join_stops`).
+    after_send: Option<Holder>,
     /// The value the stepping frame's last call answered, recorded at the
     /// return point after it, and where that call stands (`record`).
     returned: Option<Returned>,
@@ -377,7 +378,7 @@ impl Stepping {
         let left = |holder: Holder| holder.same_frame(Holder::Left);
         left(self.frame)
             || self.return_point.is_some_and(|(caller, _)| left(caller))
-            || self.after_send.is_some_and(|(holder, _)| left(holder))
+            || self.after_send.is_some_and(left)
     }
 
     /// A step of `action` whose frame is `Holder::Left`, `returned` the
@@ -489,14 +490,12 @@ fn begin_in(
     );
     match left {
         Some(SendLeft::Called { frame, code, after }) => {
-            stop_after_send(mutator, frame, &code, after);
+            stop_after_send(mutator, frame, &code, &[after]);
         }
-        Some(SendLeft::Inlined {
-            frame,
-            join: Some(join),
-            left,
-        }) => stop_after_send(mutator, frame, &left.body, join),
-        Some(SendLeft::Inlined { join: None, .. }) | None => {}
+        Some(SendLeft::Inlined { frame, joins, left }) if !joins.is_empty() => {
+            stop_after_send(mutator, frame, &left.body, &joins);
+        }
+        Some(SendLeft::Inlined { .. }) | None => {}
     }
     if let Some(stepping) = &mut mutator.stepping {
         stepping.started_filtered = started_filtered;
@@ -814,13 +813,14 @@ pub(crate) fn in_aimed_block(mutator: &Mutator<'_>, activation: ActivationRefere
 /// the frame that runs the send.
 enum SendLeft<'gc> {
     /// A form the optimized lowering inlines, left for where it answered:
-    /// its join, when that is mid-statement (`join_stop`), or else the
-    /// next statement start after it, as a step over of the whole form
-    /// would leave it -- the stepping frame is flooded as for a step
-    /// over, but for the form's own blocks, which the flood passes over.
+    /// its join, when that is mid-statement -- each copy's of it
+    /// (`join_stops`) -- or else the next statement start after it, as a
+    /// step over of the whole form would leave it -- the stepping frame is
+    /// flooded as for a step over, but for the form's own blocks, which the
+    /// flood passes over.
     Inlined {
         frame: ScopeCursor<'gc>,
-        join: Option<usize>,
+        joins: Vec<usize>,
         left: LeftBlocks,
     },
     /// A real send, left for its return point, `after` in `code`.
@@ -841,30 +841,39 @@ impl<'gc> SendLeft<'gc> {
 }
 
 /// The blocks of an inlined form a step out leaves, which its flood passes
-/// over: the instructions of `body` the form's inline blocks were lowered
-/// to, and the bodies of the closures made of the form's block literals --
-/// its fallback closures, or the reference lowering's blocks -- and of
-/// every block literal inside its inline blocks.
+/// over, in every copy of the form (`copies_of`): the instructions of `body`
+/// the form's inline blocks were lowered to, and the bodies of the closures
+/// made of the form's block literals -- its fallback closures, or the
+/// reference lowering's blocks -- and of every block literal inside its
+/// inline blocks. Both are asked once a slot or a block of the flood.
 struct LeftBlocks {
     body: Rc<CompiledCode>,
+    /// In the order of the body, none reaching into another: a block lies in
+    /// no other block of its form and in no other copy of itself.
     extents: Vec<Range<u32>>,
-    closures: Vec<Rc<CompiledCode>>,
+    /// By address: `body` holds each.
+    closures: HashSet<usize, IdentityBuildHasher>,
 }
 
 impl LeftBlocks {
     /// Whether the flood passes over slot `index` of `body`.
     fn passes_over(&self, body: &Rc<CompiledCode>, index: usize) -> bool {
         Rc::ptr_eq(body, &self.body)
-            && u32::try_from(index)
-                .is_ok_and(|index| self.extents.iter().any(|extent| extent.contains(&index)))
+            && u32::try_from(index).is_ok_and(|index| one_holds(&self.extents, index))
     }
 
     /// Whether the flood passes over the block `body`.
     fn passes_over_block(&self, body: &Rc<CompiledCode>) -> bool {
-        self.closures
-            .iter()
-            .any(|closure| Rc::ptr_eq(closure, body))
+        self.closures.contains(&address(body))
     }
+}
+
+/// Whether one of `ranges`, which lie in order and apart, holds `index`.
+fn one_holds(ranges: &[Range<u32>], index: u32) -> bool {
+    let started = ranges.partition_point(|range| range.start <= index);
+    started
+        .checked_sub(1)
+        .is_some_and(|last| index < ranges[last].end)
 }
 
 /// The send a step out taken in `taken_in` leaves, when the frame runs a
@@ -883,10 +892,11 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: ScopeCursor<'gc>) -> Opt
     if let Some(metadata) = metadata.as_deref()
         && let Some(entry) = inline_send_around(metadata, standing)
     {
+        let copies = copies_of(metadata, entry);
         return Some(SendLeft::Inlined {
             frame: taken_in,
-            join: join_stop(&code, metadata, entry),
-            left: left_blocks(&code, entry),
+            joins: join_stops(&code, metadata, &copies),
+            left: left_blocks(&code, &copies),
         });
     }
     let creator = creator_of(mutator, taken_in)?;
@@ -922,10 +932,11 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: ScopeCursor<'gc>) -> Opt
             .map(|entry| (metadata, entry))
     });
     if let Some((metadata, entry)) = literal {
+        let copies = copies_of(metadata, entry);
         return Some(SendLeft::Inlined {
             frame: creator,
-            join: join_stop(&creator_code, metadata, entry),
-            left: left_blocks(&creator_code, entry),
+            joins: join_stops(&creator_code, metadata, &copies),
+            left: left_blocks(&creator_code, &copies),
         });
     }
     let after = waiting_at + 1;
@@ -941,59 +952,92 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: ScopeCursor<'gc>) -> Opt
     })
 }
 
-/// The index of the join of the inlined form `entry` of `code`, where a
-/// step out of it stops once the form has answered, when that is mid
+/// Every copy of the inlined form `entry` is of: the form lies in a split
+/// block, which is lowered once more for its fallback paths, and so is a
+/// loop such a path jumps into
+/// (`r[vm.compiler.inlined-temporaries-split]`). A frame that stands in one
+/// copy may go on in another inside the form, so what a step out does at the
+/// form it does in each. A block literal is taken by one send, which tells
+/// the form.
+fn copies_of<'metadata>(
+    metadata: &'metadata BodyMetadata,
+    entry: &BlockSendEntry,
+) -> Vec<&'metadata BlockSendEntry> {
+    let literal = entry.blocks.first().map(|taken| taken.span);
+    metadata
+        .block_sends
+        .iter()
+        .filter(|other| {
+            other.inlined && other.blocks.iter().any(|taken| Some(taken.span) == literal)
+        })
+        .collect()
+}
+
+/// The index of the join of each of `copies`, an inlined form's of `code`,
+/// where a step out of it stops once the form has answered, when that is mid
 /// statement -- the rest of the statement the form is part of, which the
 /// flood's next statement start would pass, as a real send's return point
-/// is: `None` at a statement start, which the flood stops at, at a loop's
+/// is. None at a statement start, which the flood stops at, at a loop's
 /// back jump, which goes on to the loop's condition, and at or past the
 /// end of the innermost statement the form is part of -- at a body's
 /// implicit return, or at an enclosing form's code after a form that is a
 /// whole statement -- where the flood's next statement start is the step
-/// over's.
-fn join_stop(
+/// over's. The statements are gone through once for all the copies.
+fn join_stops(
     code: &CompiledCode,
     metadata: &BodyMetadata,
-    entry: &BlockSendEntry,
-) -> Option<usize> {
-    let join = entry.after;
-    let after = usize::try_from(join).ok()?;
-    if after >= code.instruction_count() {
-        return None;
-    }
-    let starts_a_statement = metadata
-        .statements
-        .iter()
-        .any(|statement| statement.instructions.start == join);
+    copies: &[&BlockSendEntry],
+) -> Vec<usize> {
+    let Some(form) = copies.first() else {
+        return Vec::new();
+    };
     // The innermost statement the form is part of: the smallest that holds
     // every block the form takes and lies in none of them. An enclosing
     // statement holds a nested form's join too -- an outer form's branch
     // jump after an inner form that is a whole statement of that branch --
     // where a step over of the inner statement goes on at the flood's next
     // statement start, not at the outer form's jump.
-    let first = entry.blocks.iter().map(|taken| taken.span.start).min()?;
-    let last = entry.blocks.iter().map(|taken| taken.span.end).max()?;
+    let first = form.blocks.iter().map(|taken| taken.span.start).min();
+    let last = form.blocks.iter().map(|taken| taken.span.end).max();
+    let (Some(first), Some(last)) = (first, last) else {
+        return Vec::new();
+    };
     let inside_a_block = |span: Span| {
-        entry
-            .blocks
+        form.blocks
             .iter()
             .any(|taken| taken.span.start <= span.start && span.end <= taken.span.end)
     };
-    let statement = metadata
+    let innermost = metadata
         .statements
         .iter()
-        .filter(|statement| {
-            statement.span.start <= first
-                && last <= statement.span.end
-                && !inside_a_block(statement.span)
+        .map(|statement| statement.span)
+        .filter(|span| span.start <= first && last <= span.end && !inside_a_block(*span))
+        .min_by_key(|span| span.end - span.start);
+    // The statement is lowered where the form is: each copy of the form lies
+    // in a copy of it.
+    let mut holding = Vec::new();
+    let mut joins: BTreeSet<u32> = copies.iter().map(|copy| copy.after).collect();
+    for statement in &metadata.statements {
+        joins.remove(&statement.instructions.start);
+        if Some(statement.span) == innermost {
+            holding.push(statement.instructions.clone());
+        }
+    }
+    holding.sort_by_key(|range| (range.start, range.end));
+    joins
+        .into_iter()
+        .filter(|join| one_holds(&holding, *join))
+        .filter_map(|join| usize::try_from(join).ok())
+        .filter(|&after| {
+            let back_jump = |instruction| {
+                matches!(
+                    instruction,
+                    Instruction::Jump { target } if target as usize <= after
+                )
+            };
+            after < code.instruction_count() && !back_jump(code.instruction(after))
         })
-        .min_by_key(|statement| statement.span.end - statement.span.start)?;
-    let mid_statement = statement.instructions.start < join && join < statement.instructions.end;
-    let back_jump = matches!(
-        code.instruction(after),
-        Instruction::Jump { target } if target <= join
-    );
-    (mid_statement && !starts_a_statement && !back_jump).then_some(after)
+        .collect()
 }
 
 /// The innermost inlined form of `metadata` one of whose inline blocks
@@ -1021,30 +1065,25 @@ fn inline_send_around(metadata: &BodyMetadata, standing: usize) -> Option<&Block
         .map(|(_, entry)| entry)
 }
 
-/// The blocks of the inlined form `entry` of `code`'s metadata, which a
+/// The blocks of `copies`, an inlined form's of `code`'s metadata, which a
 /// step out of one of them passes over.
-fn left_blocks(code: &Rc<CompiledCode>, entry: &BlockSendEntry) -> LeftBlocks {
-    let extents: Vec<Range<u32>> = entry
-        .blocks
-        .iter()
-        .filter_map(|taken| match &taken.place {
-            BlockPlace::Inline(instructions) => Some(instructions.clone()),
-            BlockPlace::Called { .. } => None,
-        })
-        .collect();
-    let mut closures: Vec<Rc<CompiledCode>> = entry
-        .blocks
-        .iter()
-        .filter_map(|taken| match taken.place {
-            BlockPlace::Called { closure, .. } => made_by(code, closure),
-            BlockPlace::Inline(_) => None,
-        })
-        .collect();
+fn left_blocks(code: &Rc<CompiledCode>, copies: &[&BlockSendEntry]) -> LeftBlocks {
+    let mut extents = Vec::new();
+    let mut closures = HashSet::default();
+    for taken in copies.iter().flat_map(|copy| copy.blocks.iter()) {
+        match &taken.place {
+            BlockPlace::Inline(instructions) => extents.push(instructions.clone()),
+            BlockPlace::Called { closure, .. } => {
+                closures.extend(made_by(code, *closure).map(|made| address(&made)));
+            }
+        }
+    }
+    extents.sort_by_key(|extent: &Range<u32>| (extent.start, extent.end));
     for (index, instruction) in code.instructions().iter().enumerate() {
-        let inside = u32::try_from(index)
-            .is_ok_and(|index| extents.iter().any(|extent| extent.contains(&index)));
-        if let (true, Instruction::MakeClosure { code: made, .. }) = (inside, instruction) {
-            closures.push(Rc::clone(made));
+        if let Instruction::MakeClosure { code: made, .. } = instruction
+            && u32::try_from(index).is_ok_and(|index| one_holds(&extents, index))
+        {
+            closures.insert(address(made));
         }
     }
     LeftBlocks {
@@ -1181,29 +1220,35 @@ fn known_holder<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> Option<
 }
 
 /// A step out leaves the send `frame` stands at for `after` in `code`,
-/// its return point: a one-shot that stops and records for the frame,
-/// beside the stepping frame's own return point, for a frame that returns
-/// before the send has answered -- but records nothing after a setter
-/// assignment's send, whose answer is the receiver (`answers_a_setter`).
+/// its return point, or an inlined form's join in each copy the frame may go
+/// on in: a one-shot there that stops and records for the frame, beside the
+/// stepping frame's own return point, for a frame that returns before the
+/// send has answered -- but records nothing after a setter assignment's send,
+/// whose answer is the receiver (`answers_a_setter`).
 fn stop_after_send<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: ScopeCursor<'gc>,
     code: &Rc<CompiledCode>,
-    after: usize,
+    after: &[usize],
 ) {
-    let records = !after
-        .checked_sub(1)
-        .is_some_and(|call| answers_a_setter(mutator, frame, code, call));
     let holder = holder_of(mutator, frame);
-    let one_shot = OneShot {
-        holder,
-        stops: true,
-        records,
-        leaves: false,
-    };
-    patch(mutator, code, after, one_shot);
+    let mut one_shots = Vec::new();
+    for &index in after {
+        let records = !index
+            .checked_sub(1)
+            .is_some_and(|call| answers_a_setter(mutator, frame, code, call));
+        let one_shot = OneShot {
+            holder,
+            stops: true,
+            records,
+            leaves: false,
+        };
+        one_shots.push((index, one_shot));
+    }
+    mutator.breakpoints.add_one_shots(code, &one_shots);
+    mutator.heap.code_id(code);
     if let Some(stepping) = &mut mutator.stepping {
-        stepping.after_send = Some((holder, after));
+        stepping.after_send = Some(holder);
     }
 }
 
@@ -1406,10 +1451,8 @@ fn forget<'gc>(mutator: &mut Mutator<'gc>, gone: impl Fn(&Heap<'gc>, RunningScop
     {
         stepping.return_point = Some((Holder::Left, index));
     }
-    if let Some((holder, index)) = stepping.after_send
-        && gone(holder)
-    {
-        stepping.after_send = Some((Holder::Left, index));
+    if stepping.after_send.is_some_and(gone) {
+        stepping.after_send = Some(Holder::Left);
     }
     if stepping.begun_in.is_some_and(gone) {
         stepping.begun_in = None;
@@ -1744,8 +1787,8 @@ pub(crate) fn frame_still_there(mutator: &mut Mutator<'_>) -> bool {
         Holder::Suspended(_) | Holder::Left => true,
     };
     let send_there = match stepping.after_send {
-        Some((Holder::Running(held), _)) => on_the_stack(held),
-        Some((Holder::Suspended(_) | Holder::Left, _)) | None => true,
+        Some(Holder::Running(held)) => on_the_stack(held),
+        Some(Holder::Suspended(_) | Holder::Left) | None => true,
     };
     frame_there && send_there
 }
@@ -2465,7 +2508,7 @@ pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: crate::heap::walk::St
     let mut named = mutator.breakpoints.one_shot_holders();
     named.push(stepping.frame);
     named.extend(stepping.return_point.map(|(caller, _)| caller));
-    named.extend(stepping.after_send.map(|(holder, _)| holder));
+    named.extend(stepping.after_send);
     named.extend(stepping.begun_in);
     named.extend(stepping.origin);
     // Walked over the live activations, which alone may be read: a handle
@@ -2555,10 +2598,11 @@ pub(crate) fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
         {
             stepping.return_point = Some((onto, index));
         }
-        if let Some((holder, index)) = stepping.after_send
-            && holder.same_frame(from)
+        if stepping
+            .after_send
+            .is_some_and(|holder| holder.same_frame(from))
         {
-            stepping.after_send = Some((onto, index));
+            stepping.after_send = Some(onto);
         }
         if stepping
             .begun_in
