@@ -1857,7 +1857,8 @@ pub(crate) fn scope_above<'gc>(
                 if Heap::physical_frame_of(entry) == callee)
         });
         let above = if is_on_top {
-            let topmost = frame_read(mutator, index, 0).header();
+            let stretch = mutator.heap.read_frames().stretch(index)?;
+            let topmost = stretch.frame(stretch.topmost()?).header();
             ScopeCursor::innermost_of(&mutator.heap, topmost)
         } else if enters_the_next {
             let entry = read_outermost(mutator, index + 1);
