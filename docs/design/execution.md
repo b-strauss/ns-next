@@ -1281,7 +1281,7 @@ They are `ns-next bench`'s sources and need neither an argument nor a mode:
 | A callee that allocates, and collections under a deep stack | `bench_allocating_call`, `bench_deep_allocation` |
 | A recursion | `bench_recursion`, `bench_shallow_recursion` |
 | Leaving machine code on top of a deep stack and going back into it, and a push the depth limit refuses | `bench_deep_exit`, `bench_refused_push` |
-| A non-local return out of a `do:` taken into its caller, out of a block called eleven methods up, and past an `ensure:` | `bench_near_block_return`, `bench_far_block_return`, `bench_return_past_ensure` |
+| A non-local return out of a `do:` taken into its caller, out of a block that is made and called a machine frame or two up, past some twenty machine frames, and past an `ensure:` | `bench_near_block_return`, `bench_made_block_return`, `bench_far_block_return`, `bench_return_past_ensure` |
 | A signal handled where it is made, the same on top of a deep stack, and one handled fifty frames below and five hundred | `bench_near_signal`, `bench_signal_on_deep_stack`, `bench_signal`, `bench_far_signal` |
 | An install that makes the code of a deep stack stale | `bench_deep_invalidation` |
 | A block made and called, assigning a variable, kept in a slot, handed on | `bench_block`, `bench_called_block`, `bench_assigning_block`, `bench_block_loop`, `bench_kept_block`, `bench_passed_block` |

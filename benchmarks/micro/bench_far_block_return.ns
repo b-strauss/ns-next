@@ -1,68 +1,17 @@
-/// Two hundred thousand returns out of a block that is called eleven methods
-/// above its home, the methods of eight classes in turn. The home's optimized
-/// code takes the first of them in, several for each class it expects, so that
-/// a return pops a machine frame or two and not eleven. A slowdown means that
-/// making the block, the calls up to it or cutting the stack back to its home
-/// became dearer.
+/// Two hundred thousand returns out of a block that a method calling itself
+/// hands down forty levels: each cuts the stack back to the block's home, past
+/// some twenty machine frames, since the optimized code holds two levels in a
+/// frame, and never leaves machine code. A slowdown means that the cut pays more
+/// for a frame, or that the calls down became dearer, which
+/// `bench_shallow_recursion` shows too.
 class BenchFarBlockReturn = Object new () (
-  class PasserZero = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 0].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
+  descend: depth do: block = (
+    depth = 0 ifTrue: [^block value: depth].
+    ^(descend: depth - 1 do: block) + 1.
   )
 
-  class PasserOne = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 1].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserTwo = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 2].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserThree = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 3].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserFour = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 4].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserFive = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 5].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserSix = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 6].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  class PasserSeven = Object new () (
-    public through: depth with: receivers do: block = (
-      depth = 0 ifTrue: [^block value: 7].
-      ^(receivers at: 1 + (depth bitAnd: 7)) through: depth - 1 with: receivers do: block.
-    )
-  )
-
-  find: receivers = (
-    (receivers at: 1) through: 10 with: receivers do: [:each | ^each + 1].
+  find: value = (
+    descend: 40 do: [:found | ^found + value].
     ^0.
   )
 
@@ -70,19 +19,9 @@ class BenchFarBlockReturn = Object new () (
     |
       round ::= 0.
       sum ::= 0.
-      receivers = {
-        PasserZero new.
-        PasserOne new.
-        PasserTwo new.
-        PasserThree new.
-        PasserFour new.
-        PasserFive new.
-        PasserSix new.
-        PasserSeven new.
-      }.
     |
     [round < 200000] whileTrue: [
-      sum:: sum + (self find: receivers).
+      sum:: sum + (find: round).
       round:: round + 1.
     ].
     platform transcript
