@@ -459,6 +459,54 @@ fn a_row_called_with_the_frames_standing_is_counted_at_its_send() {
     );
 }
 
+/// 2,000 blocks run with a list and 2,000 messages sent, each by a method that
+/// only makes the mirror send.
+const RUNNING: &str = indoc! {"
+    class Running usingPlatform: platform = Object new (
+      | private Message = platform kernel Message. |
+    ) (
+      public triple: number = (
+        ^number * 3
+      )
+
+      public run = (
+        | sum ::= 0. block = [:one | one + 1]. |
+        1 to: 2000 do: [:index |
+          sum:: sum + (block valueWithArguments: {index}).
+          sum:: sum + ((Message selector: #triple: arguments: {index}) sendTo: self)
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A send of a method that only sends to the mirror, whose row machine code
+/// calls with its frames standing, is counted each time as that method's.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_rows_method_called_with_the_frames_standing_is_counted_at_its_send() {
+    let profile = profiled(
+        RUNNING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    for row in ["block:valueWithArguments:ifFail:", "message:sendTo:ifFail:"] {
+        let name = format!("mirror-method:{row}");
+        let of_row: u64 = counted(&profile.events)
+            .iter()
+            .filter(|counted| counted.kind.name() == name)
+            .map(|counted| {
+                assert!(counted.body.is_some() && counted.program_counter.is_some());
+                counted.count
+            })
+            .sum();
+        assert!((1_900..=2_000).contains(&of_row), "{row} {of_row}");
+    }
+    assert!(profile.statistics.operations_pushed > 3_800);
+}
+
 /// One `hash` send over five receivers' classes, each answered by a
 /// mirror method stub's leaf: the site turns megamorphic.
 const MEGAMORPHIC: &str = indoc! {"

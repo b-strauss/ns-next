@@ -3039,9 +3039,10 @@ pub(crate) fn entry_called_at<'gc>(
 /// What refuses decides. `value` and its kin alone can be refused by something
 /// other than the operation itself, the push of the block: for a wrong count of
 /// arguments, for want of room or at the depth limit, as any method's. Every
-/// other refusal or exit is the operation's own, whose machine code declined it
-/// or which has none, `valueWithArguments:` among these: the caller's code
-/// leaves for it before its block is pushed, whatever count that takes.
+/// other refusal or exit is the operation's own: its machine code or its leaf
+/// declined, it left an error to the interpreter, or the run loop runs it.
+/// `valueWithArguments:` is among these: the caller's code leaves for it before
+/// its block is pushed, whatever count that takes.
 #[cfg(ns_jit)]
 #[cold]
 pub(crate) fn calls_a_row_at(

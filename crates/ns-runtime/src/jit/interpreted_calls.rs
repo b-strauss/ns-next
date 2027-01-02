@@ -575,6 +575,11 @@ impl RowCall {
     }
 }
 
+/// Whether a row pushed an activation for which the code has still to leave.
+pub(super) fn waits_for_its_word(mutator: &Mutator<'_>) -> bool {
+    mutator.jit.under_the_return_address.is_some()
+}
+
 /// Whether the call just refused is that of a row that pushed an activation:
 /// then the exit is of kind `ExitKind::CallInterpreted`, and nothing else of it
 /// is left to do once the frame has the word the return address lay in.

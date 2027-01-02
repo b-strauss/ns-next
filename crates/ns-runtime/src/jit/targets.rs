@@ -44,10 +44,12 @@ use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::macro_assembler::{
     Abi, IntegerRegisters, KnownSmallIntegers, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
-    Roles, register_displacement,
+    ROW_DECLINED_IMMEDIATE, Roles, register_displacement,
 };
 use super::stubs::{BlockWord, ExitKind, emit_miss, finish_stub};
-use crate::builtins::primitive::{MIRROR, MachineCall, ROW_STUB_COUNT, RowStub};
+use crate::builtins::primitive::{
+    MIRROR, MachineCall, MirrorPrimitive, ROW_STUB_COUNT, RowStub, mirror_entry,
+};
 use crate::heap::machine_words::MachineWord;
 use crate::interpreter::inline_cache::POLYMORPHIC_WIDTH;
 use crate::interpreter::inline_cache::cells::{
@@ -605,6 +607,10 @@ pub(crate) struct AccessorEntries {
 ///   (`Leaf::MirrorMethod`) runs the row's leaf on the receiver, handed
 ///   over in the machine words, and the send's arguments in its slots, as
 ///   `Mutator::act_for_machine_code` runs it;
+/// - a method whose fast path is a row called with the compiled frames
+///   standing (`MachineCall::lies_on_the_slots`): the leaf its mirror send
+///   calls (`Leaf::Operation`), which may push the activation the row
+///   answers or leave with the unwind it ends in;
 /// - a method whose fast path is a row with a stub of its own
 ///   (`MachineCall::Stub`): an Array's or a ByteArray's `at:` and
 ///   `at:put:`, which read or write the element an index in range names
@@ -671,6 +677,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         assembler.label(),
         assembler.label(),
     );
+    let operation = assembler.label();
     let (guarded_getter, guarded_setter, guarded_nested_class) =
         (assembler.label(), assembler.label(), assembler.label());
     let getters: Vec<Label> = (0..GETTER_STUBS)
@@ -722,7 +729,12 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             let entry = assembler.label();
             assembler.bind(entry);
             assembler.move_immediate(field, u64::from(row));
-            assembler.jump(mirror_method);
+            let runs_it = mirror_entry(MirrorPrimitive::from_index(row)).machine_call;
+            assembler.jump(if runs_it.lies_on_the_slots() {
+                operation
+            } else {
+                mirror_method
+            });
             entry
         })
         .collect();
@@ -936,6 +948,31 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     );
     let assembler = macro_assembler.assembler();
     assembler.compare_immediate(answer, NO_VALUE_IMMEDIATE);
+    assembler.jump_if(Condition::Equal, decline);
+    assembler.return_();
+    // The method of a row called with the compiled frames standing: handed
+    // over as the mirror method's, and run by the leaf a mirror send of the row
+    // calls, told the row by one more than its number. A row that declined has
+    // the method run, and so the interpreter make the send.
+    assembler.bind(operation);
+    macro_assembler.load_machine_words(address);
+    let handed = MacroAssembler::machine_word(address, MachineWord::CalleeReceiver);
+    let assembler = macro_assembler.assembler();
+    assembler.store(Width::Word64, handed, receiver);
+    assembler.add_immediate(field, 1);
+    macro_assembler.load_return_address(roles.return_address);
+    macro_assembler.call_leaf(
+        Leaf::Operation.index(),
+        [
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(roles.return_address),
+            LeafArgument::Register(field),
+        ],
+    );
+    let assembler = macro_assembler.assembler();
+    assembler.compare_immediate(answer, NO_VALUE_IMMEDIATE);
+    assembler.jump_if(Condition::Equal, decline);
+    assembler.compare_immediate(answer, ROW_DECLINED_IMMEDIATE);
     assembler.jump_if(Condition::Equal, decline);
     assembler.return_();
     // The leaf stub: the receiver handed over in the machine words, the

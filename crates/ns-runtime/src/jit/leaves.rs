@@ -357,7 +357,10 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
             )
         }
         Leaf::Operation => {
-            let [_, return_address, _] = arguments;
+            let [_, return_address, row_and_one] = arguments;
+            if super::operations::row_of_a_method(row_and_one).is_some() {
+                return Some(handed_receiver(mutator));
+            }
             let (code, program_counter) = super::operations::asked_at(mutator, return_address);
             let (primitive, _) = mirror_send(&code, program_counter);
             (
@@ -411,6 +414,26 @@ fn count_after(
             };
             let kind = ProfileKind::MirrorMethod(MirrorPrimitive::from_index(row));
             note_stub_leaf(mutator, kind, return_address, receiver, answer);
+        }
+        Leaf::Operation => {
+            let [_, return_address, row_and_one] = arguments;
+            // A mirror send's was counted before.
+            let Some(row) = super::operations::row_of_a_method(row_and_one) else {
+                return;
+            };
+            let kind = ProfileKind::MirrorMethod(row);
+            if super::operations::has_left(mutator) {
+                let site = mutator.jit.sending_site(return_address);
+                crate::trace_events::profile::count(mutator, kind, site, receiver);
+            } else {
+                let declined = answer == Word::ROW_DECLINED_BITS;
+                let answer = if declined {
+                    Word::NO_VALUE_BITS
+                } else {
+                    answer
+                };
+                note_stub_leaf(mutator, kind, return_address, receiver, answer);
+            }
         }
         Leaf::Allocate | Leaf::Remember => {
             let kind = if leaf == Leaf::Allocate {
@@ -1133,7 +1156,7 @@ impl<'gc> PlacedArguments<'gc> {
         count: u16,
     ) -> Option<&[Value<'gc>]> {
         let Some(few) = self.few.get_mut(..usize::from(count)) else {
-            self.many = ManuallyDrop::new(many_arguments(heap, address, count)?);
+            read_many(&mut self.many, heap, address, count)?;
             return Some(&self.many);
         };
         for (position, value) in (0..count).zip(&mut *few) {
@@ -1158,13 +1181,23 @@ fn release_many(many: ManuallyDrop<Vec<Value<'_>>>) {
     drop(ManuallyDrop::into_inner(many));
 }
 
-/// `PlacedArguments::read` of more arguments than a leaf holds itself.
+/// `PlacedArguments::read` of more arguments than a leaf holds itself, into
+/// `many`, where the leaf keeps them: answered by value, the vector would be
+/// loaded back wide from words of the leaf's frame that other paths of it store
+/// narrow (`cargo xtask gates codegen`).
 #[cold]
 #[inline(never)]
-fn many_arguments<'gc>(heap: &Heap<'gc>, address: u64, count: u16) -> Option<Vec<Value<'gc>>> {
-    (0..count)
-        .map(|position| heap.machine_frame_value(address, position))
-        .collect()
+fn read_many<'gc>(
+    many: &mut Vec<Value<'gc>>,
+    heap: &Heap<'gc>,
+    address: u64,
+    count: u16,
+) -> Option<()> {
+    many.reserve_exact(usize::from(count));
+    for position in 0..count {
+        many.push(heap.machine_frame_value(address, position)?);
+    }
+    Some(())
 }
 
 /// Records that the inlined allocation declined at the send at

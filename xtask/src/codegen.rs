@@ -252,9 +252,9 @@ const BUDGETS: &[Budget] = &[
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
     // (`docs/design/developer-tool.md`, "The profile"). Measured
-    // 7,409 and 21, the exit walk's leaf (`walk_exit`) and the exit's
-    // writes of raw `Float64`s among them, and 8,215 and 22 with the leaf that
-    // runs a mirror row above standing frames (`jit::operations`).
+    // 8,399 and 21, the exit walk's leaf (`walk_exit`) and the exit's
+    // writes of raw `Float64`s among them, and the leaf that runs a mirror row
+    // above standing frames (`jit::operations`), which has none of the loads.
     Budget {
         function: "ns_runtime::jit::leaves::table::counted",
         instructions: 8_780,

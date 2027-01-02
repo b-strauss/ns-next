@@ -14076,16 +14076,16 @@ interpreter does no faster. What refuses decides
 (`inline_cache::calls_a_row_at`). `value` and its kin alone can be refused by
 something other than the operation itself, the push of the block: for a wrong
 count of arguments, for want of room or at the depth limit, and that counts as
-any method's. Every other refusal or exit is the operation's own, whose machine
-code declined it or which has none. The caller's code leaves for
-`valueWithArguments:` before its block is pushed, so that a list of a wrong
-length counts no more than any other operation; and a
-push a callee's prologue refused at the depth limit word while a real safepoint
-request stands -- the request lowered the word to 0, and it is often the
-optimization request of a callee whose budget just ran out, so that, counted, it
-would abandon a hot caller of callees optimized one after another. The
-prologue's refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and
-`resumption_after_exit` reads whether a real request stands
+any method's. Every other refusal or exit is the operation's own: its machine
+code or its leaf declined, it left an error to the interpreter, or the run loop
+runs it. The caller's code leaves for `valueWithArguments:` before its block is
+pushed, so that a list of a wrong length counts no more than any other
+operation; and a push a callee's prologue refused at the depth limit word while
+a real safepoint request stands -- the request lowered the word to 0, and it is
+often the optimization request of a callee whose budget just ran out, so that,
+counted, it would abandon a hot caller of callees optimized one after another.
+The prologue's refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`)
+and `resumption_after_exit` reads whether a real request stands
 (`Heap::real_safepoint_requested`); the interpreter's push at the safepoint
 decides the depth limit, and a refusal at the word with no request standing is a
 real overflow and counts, as one past the stack's room does. So one body that
@@ -17321,9 +17321,9 @@ budget.
   at the depth limit or without room on the stack, whose errors the interpreter
   raises, and a message not understood so near them that its handler needs their
   reserve; a send that has no call site, every one of the reference lowering
-  among them; a send that pushes no activation, or not one alone -- a mirror row
-  that is no leaf, a slot that handles a message not understood, one nothing
-  handles, a wrong count of arguments, a nested class's creation
+  among them; a send that pushes no activation, or not one alone -- the method
+  of a mirror row that declined, a slot that handles a message not understood,
+  one nothing handles, a wrong count of arguments, a nested class's creation
   (`interpreted_calls::call`).
 
 `NS_NEXT_STRESS_INTERPRET_CALLEES` implies `OPTIMIZE_EARLY` and has every call
@@ -17601,7 +17601,14 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
   slot, and no frame is written for the call. Where calls push, the return
   address lies where a callee's header would begin, so the instruction taints
   what lies above its slots, as a send does, and no body keeps anything there
-  (`MachineCall::lies_on_the_slots`, `leftovers::taint_start`).
+  (`MachineCall::lies_on_the_slots`, `leftovers::taint_start`). A send whose
+  callee is a method that only makes such a mirror send -- `Transcript show:`,
+  `valueWithArguments:`, `Message>>sendTo:` -- has the row run in the same way,
+  its receiver the subject: its cell names the row's stub
+  (`targets::assemble_accessor_stubs`), which calls the same leaf, told the row
+  (`operations::asked_for`). Where the row declines the stub refuses the call,
+  and the interpreter makes the send, whose method goes on at its failure block
+  (`the_method_of_a_row_that_pushes_is_called`).
 - **While the row runs the stretch is held**, the call its callee
   (`held::hold_while_asked`), and goes on as it was afterwards
   (`held::goes_on`). The row reads each frame where it stands and only when it

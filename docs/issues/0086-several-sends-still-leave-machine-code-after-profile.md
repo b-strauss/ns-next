@@ -22,14 +22,12 @@ kernel's own body, through the leaf shim, NBody 250,001; Json's `endCapture`,
 remembered-set leaf, the Splay driver 196,477 and Havlak 57,265. None was looked
 into.
 
-The activation mirror rows (`currentActivation:`, `activationNextHandler:`,
-`activationHandlerClass:`, `activation:handlerActive:`,
-`exceptionCaught:at:`), each an exit, would run without one only if they read
-the activation stack from machine code; `object:inheritsMixinOf:` could become a
-leaf independently of them. Since a callee without machine code leaves its
-caller standing
-([issue 82](0082-call-from-machine-code-into-callee-without-machine.md),
-2026-12-29), these rows are what still abandons bodies in `bench_signal`: 14 in
-one run, `Exception>>signal`, `isHandledAt:`, `invokeNextHandler`, `return:` and
-the blocks of `invokeHandlerAt:disabling:`, whose calls make 34,090 entries of
-abandoned bodies.
+Since 2027-01-02 the operations of the VM mirror are no longer among them as
+such: a row is called from machine code, or run by the run loop and come back
+from ([execution.md](../design/execution.md), "A row called with the frames
+standing"). What still leaves machine code there is a row that declines:
+`Object>>=` and `Value>>=` only make a mirror send, and where its row declines,
+for an object whose class defines an `=` of its own, the interpreter makes the
+send and runs the method's failure block. So the Ton80 comparisons above are
+still to be looked into, and so are the leaf calls and the remembered-set leaf,
+which leave nothing but cost a call each.

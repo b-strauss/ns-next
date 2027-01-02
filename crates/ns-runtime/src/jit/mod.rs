@@ -5180,7 +5180,8 @@ pub(crate) enum Stubbed<'method> {
 /// reads it on every hit; a setter on a public or protected chain through
 /// its field's setter stub; a method whose fast path is a leaf-safe mirror
 /// row through its row's own stub (`MachineCall::Stub`) or, without one
-/// (`MachineCall::Leaf`), its row's mirror method stub; a method whose
+/// (`MachineCall::Leaf`), its row's mirror method stub, through which one
+/// goes whose row is called with the frames standing too; a method whose
 /// fast path activates a block -- a row that activates its receiver
 /// (`BlockPrimitive::Value`), `^<parameter> value` and `^<parameter>
 /// cull: self` of at most `SHIFTED_SLOTS` arguments -- through
@@ -5196,7 +5197,8 @@ pub(crate) enum Stubbed<'method> {
 /// the stubs' fields, a nested class accessor past them or with no slot
 /// recorded and a primitive that is a mirror send of a leaf-safe row
 /// through the leaf stub. `None` for every other
-/// -- a row that is not leaf-safe, a quick method activating a block at a
+/// -- a row that gives the running frame an object or that the run loop runs, a
+/// quick method activating a block at a
 /// send of more arguments than a closure stub shifts past, a
 /// `doesNotUnderstand:` handler -- and where there is no zone: the
 /// interpreter runs the send.
@@ -5283,17 +5285,16 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                     };
                     Some(address(zone.accessors.row_stubs[stub]))
                 }
-                MachineCall::Leaf => Some(
+                MachineCall::Leaf
+                | MachineCall::Standing
+                | MachineCall::Unwinding
+                | MachineCall::Pushing => Some(
                     zone.accessors
                         .mirror_methods
                         .get(row.index())
                         .map_or(act, |entry| address(*entry)),
                 ),
-                MachineCall::Standing
-                | MachineCall::Unwinding
-                | MachineCall::Pushing
-                | MachineCall::OwnActivation
-                | MachineCall::ByTheLoop => None,
+                MachineCall::OwnActivation | MachineCall::ByTheLoop => None,
             },
             _ => None,
         },

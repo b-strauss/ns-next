@@ -62,13 +62,15 @@ const COMPARING: &str = indoc! {"
 "};
 
 crate::for_each_lowering! {
-    /// A call of a builtin operation that machine code leaves for counts
-    /// against no exit budget, whether the body sends to the mirror itself or
-    /// to a method that only does: the caller keeps its code however often it
-    /// makes it.
+    /// A call of a builtin operation counts against no exit budget, where
+    /// machine code leaves for it -- for a row that declined, whose method the
+    /// interpreter then runs -- as where the operation is called: the caller
+    /// keeps its code however often it makes it.
     fn a_call_of_a_builtin_operation_is_charged_to_no_caller(lowering) {
         let calls = i64::from(crate::jit::EXIT_BUDGET) + 10;
-        for (program, selector) in [(LEAVING, "shows:"), (COMPARING, "compares:")] {
+        for (program, selector, leaves) in
+            [(LEAVING, "shows:", false), (COMPARING, "compares:", true)]
+        {
             let mut subject = Subject::new(program, lowering, false);
             // Under it no exit counts.
             (subject.interpreter).set_stress(StressMode::CompileEarly, false);
@@ -79,7 +81,8 @@ crate::for_each_lowering! {
                 continue;
             }
             let exits = ran.after.exits - ran.before.exits;
-            assert_eq!(exits, calls.unsigned_abs(), "{selector}");
+            let expected = if leaves { calls.unsigned_abs() } else { 0 };
+            assert_eq!(exits, expected, "{selector}");
             assert!(!body(&mut subject, selector).jit.is_abandoned());
             assert_eq!(ran.after.abandoned_bodies, 0, "{selector}");
         }
@@ -878,6 +881,68 @@ crate::for_each_lowering! {
     }
 }
 
+/// Loops that send each row that pushes to the mirror themselves, so that the
+/// code that polls is the code that calls.
+const PUSHING_IN_A_LOOP: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      |
+        private vmMirror = theMirror.
+        private Message = platform kernel Message.
+      |
+    ) (
+      public add: number = (
+        ^number + 1
+      )
+
+      public runs: count = (
+        | sum ::= 0. index ::= 1. block = [:one | one + 1]. |
+        [index <= count] whileTrue: [
+          sum:: sum + (vmMirror block: block value: index ifFail: [0]).
+          sum:: sum + (vmMirror block: block valueWithArguments: {index} ifFail: [0]).
+          index:: index + 1
+        ].
+        ^sum
+      )
+
+      public sends: count = (
+        | sum ::= 0. index ::= 1. message = Message selector: #add: arguments: {4}. |
+        [index <= count] whileTrue: [
+          sum:: sum + (vmMirror message: message sendTo: self ifFail: [0]) + index.
+          index:: index + 1
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// Holds `subject`, run as `expected` says under `EXIT_LOOPS`, to those answers,
+/// and to having called rows and left at polls of the code that calls them.
+fn leaves_at_polls_beside_rows(
+    subject: &mut Subject,
+    expected: &[(&str, i64, i64)],
+    lowering: Lowering,
+    optimizes: bool,
+) {
+    for (selector, depth, answer) in expected {
+        subject.warm(selector, *depth, *answer);
+    }
+    COUNTS.take();
+    let mut rows = 0;
+    for (selector, depth, answer) in expected {
+        let ran = subject.send(selector, *depth);
+        assert_eq!(ran.answer, *answer, "{selector} {depth} {optimizes}");
+        rows += called(&ran);
+    }
+    let counts = COUNTS.take();
+    if lowering == Lowering::Optimized {
+        assert!(
+            rows > 0 && counts.polls_left > 0,
+            "{optimizes} {rows} {counts:?}"
+        );
+        assert_eq!(counts.from_optimized > 0, optimizes, "{counts:?}");
+    }
+}
+
 /// Set in the process that runs under the stress mode `EXIT_LOOPS`, which is
 /// decided once for a process.
 const EXITS_LOOPS: &str = "NS_NEXT_TEST_EXITS_LOOPS_BESIDE_ROWS";
@@ -905,24 +970,13 @@ fn a_loop_that_calls_rows_leaves_at_its_polls() {
         let expected = rows_interpreted(lowering);
         for optimizes in [false, true] {
             let mut subject = Subject::on_the_mirror(ROWS, lowering, optimizes);
-            for (selector, depth, answer) in &expected {
-                subject.warm(selector, *depth, *answer);
-            }
-            COUNTS.take();
-            let mut rows = 0;
-            for (selector, depth, answer) in &expected {
-                let ran = subject.send(selector, *depth);
-                assert_eq!(ran.answer, *answer, "{selector} {depth} {optimizes}");
-                rows += called(&ran);
-            }
-            let counts = COUNTS.take();
-            if lowering == Lowering::Optimized {
-                assert!(
-                    rows > 0 && counts.polls_left > 0,
-                    "{optimizes} {rows} {counts:?}"
-                );
-                assert_eq!(counts.from_optimized > 0, optimizes, "{counts:?}");
-            }
+            leaves_at_polls_beside_rows(&mut subject, &expected, lowering, optimizes);
+            let mut interpreted = Subject::on_the_mirror(PUSHING_IN_A_LOOP, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let pushing = ["runs:", "sends:"]
+                .map(|selector| (selector, 50, interpreted.send(selector, 50).answer));
+            let mut subject = Subject::on_the_mirror(PUSHING_IN_A_LOOP, lowering, optimizes);
+            leaves_at_polls_beside_rows(&mut subject, &pushing, lowering, optimizes);
         }
     }
 }
@@ -1160,8 +1214,7 @@ crate::for_each_lowering! {
                 for (depth, expected) in depths.iter().zip(&expected) {
                     let (left, unwound, _) = ended(&mut subject, selector, *depth);
                     assert_eq!(left, *expected, "{selector} {depth} {optimizes}");
-                    let calls_the_row = selector != "shows:";
-                    if !a_stress_mode_is_on() && lowering == Lowering::Optimized && calls_the_row {
+                    if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
                         assert_eq!(unwound, 1, "{selector} {depth} {optimizes}");
                     }
                 }
@@ -1386,12 +1439,21 @@ crate::for_each_lowering! {
         {
             for (selector, count, most, answer) in &expected {
                 let mut subject = Subject::on_the_mirror(PUSHING, lowering, optimizes);
+                // Only a copy compiled under it counts down to its forced exit.
+                let compiled_under = mode == Some(StressMode::ForceDeopts);
+                if compiled_under {
+                    subject.interpreter.set_stress(StressMode::ForceDeopts, true);
+                }
                 subject.warm(selector, *count, *answer);
                 let _debugger = attached.then(|| attach_unattended(&mut subject.interpreter));
-                if let Some(mode) = mode {
+                if let Some(mode) = mode.filter(|_| !compiled_under) {
                     subject.interpreter.set_stress(mode, true);
                 }
                 COUNTS.take();
+                // A forced exit acts at one point of many.
+                for _ in 0..if compiled_under { 20 } else { 0 } {
+                    assert_eq!(subject.send(selector, *count).answer, *answer, "{selector}");
+                }
                 let ran = subject.send(selector, *count);
                 assert_eq!(ran.answer, *answer, "{selector} {mode:?} {optimizes} {attached}");
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
@@ -1411,6 +1473,11 @@ crate::for_each_lowering! {
                     }
                     Some(StressMode::InterpretCallees) if optimizes => {
                         assert!(COUNTS.take().kept > 0, "{selector} {attached}");
+                    }
+                    Some(StressMode::ForceDeopts) if optimizes => {
+                        let counts = COUNTS.take();
+                        let beside_rows = counts.from_optimized.min(counts.forced_exits);
+                        assert!(beside_rows > 0, "{selector} {attached} {counts:?}");
                     }
                     _ => {}
                 }
@@ -1610,6 +1677,185 @@ crate::for_each_lowering! {
                 let stopped = selector == "collects:" || optimizes && selector == "forwards:";
                 if !stopped {
                     assert!(resumed >= rows, "{selector} {optimizes}: {resumed} of {rows}");
+                }
+            }
+        }
+    }
+}
+
+/// What a program reaches the rows that push by: `sends:` by `sendTo:`, from a
+/// method's, a slot's, a block's and a class's message to one nothing
+/// understands, `lists:` by `valueWithArguments:`, and `sinks:` by each inside
+/// the last, as deep as it is asked.
+const BY_A_METHOD: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        private Message = platform kernel Message.
+        private Error = platform kernel Error.
+        public held = 3.
+        block = [:one :two | one * 10 + two].
+      |
+    ) (
+      class Made number: count = Object new (
+        | public number = count. |
+      ) ()
+
+      public triple: number = (
+        ^number * 3
+      )
+
+      public sends: count = (
+        | sum ::= 0. index ::= 1. |
+        [index <= count] whileTrue: [
+          sum:: sum + ((Message selector: #triple: arguments: {index}) sendTo: self).
+          sum:: sum + ((Message selector: #held arguments: {}) sendTo: self).
+          sum:: sum + ((Message selector: #value:value: arguments: {1. 2}) sendTo: block).
+          sum:: sum + ((Message selector: #number: arguments: {index}) sendTo: Made) number.
+          index:: index + 1
+        ].
+        ^sum
+      )
+
+      refused: message = (
+        ^[message sendTo: self] on: Error do: [:each | each return: each messageText size]
+      )
+
+      public refuses: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + (refused: (Message selector: #nothing arguments: {})).
+          sum:: sum + (refused: (Message selector: #triple: arguments: {})).
+          sum:: sum + (refused: (Message selector: 3 arguments: {}))
+        ].
+        ^sum
+      )
+
+      public lists: count = (
+        | sum ::= 0. index ::= 1. |
+        [index <= count] whileTrue: [
+          sum:: sum + (block valueWithArguments: {index. 1}).
+          sum:: sum + ([index] valueWithArguments: {}).
+          index:: index + 1
+        ].
+        ^sum
+      )
+
+      public sinks: depth = (
+        depth = 0 ifTrue: [^0].
+        ^([:one | (Message selector: #sinks: arguments: {one}) sendTo: self]
+            valueWithArguments: {depth - 1}) + 1
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A send whose callee is the method of a row that pushes runs the row where
+    /// it stands, as a mirror send of it does, and leaves no frame to rebuild,
+    /// however deep: what each answers is the interpreter's.
+    // spec: runtime.message-send
+    // spec: vm.machine.stub-acts-as-interpreter
+    // spec: vm.machine.interpreted-callee
+    fn the_method_of_a_row_that_pushes_is_called(lowering) {
+        let asked = [("sends:", 4), ("refuses:", 1), ("lists:", 2), ("sinks:", 2)];
+        for (selector, each) in asked {
+            let mut interpreted = Subject::new(BY_A_METHOD, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let counts = [4, 100, 200];
+            let expected = counts.map(|count| interpreted.send(selector, count).answer);
+            for optimizes in [false, true] {
+                let mut subject = Subject::new(BY_A_METHOD, lowering, optimizes);
+                subject.warm(selector, counts[0], expected[0]);
+                for (count, answer) in counts.iter().zip(expected).skip(1) {
+                    let ran = subject.send(selector, *count);
+                    assert_eq!(ran.answer, answer, "{selector} {count} {optimizes}");
+                    if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                        continue;
+                    }
+                    let called = ran.after.operations_called - ran.before.operations_called;
+                    assert!(called >= each * count.cast_unsigned(), "{selector} {count}: {called}");
+                    let exits = ran.after.exits - ran.before.exits;
+                    if selector != "refuses:" {
+                        assert_eq!(exits, 0, "{selector} {count} {optimizes}");
+                    }
+                }
+                let kept = StressMode::InterpretCallees;
+                for mode in [kept, StressMode::MoveObjects, StressMode::SuspendFrames] {
+                    let mut subject = Subject::new(BY_A_METHOD, lowering, optimizes);
+                    subject.warm(selector, counts[0], expected[0]);
+                    subject.interpreter.set_stress(mode, true);
+                    COUNTS.take();
+                    let ran = subject.send(selector, counts[1]);
+                    assert_eq!(ran.answer, expected[1], "{selector} {mode:?} {optimizes}");
+                    // Only what optimized code calls is kept: `refuses:` has a
+                    // method send that the mode keeps itself, and `sinks:` makes
+                    // a closure, so that its twin sends.
+                    let counted = mode == kept
+                        && optimizes
+                        && lowering == Lowering::Optimized
+                        && ["sends:", "lists:"].contains(&selector);
+                    if counted && !a_stress_mode_is_on() {
+                        assert!(COUNTS.take().kept > 0, "{selector}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `edits:` calls itself as deep as it is asked and there installs a `step:` and
+/// an `edits:` of other text, through the rows the run loop runs, so that each
+/// call above goes on in the text it was begun in and sends the new `step:`.
+const EDITED: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        private mirrors = platform mirrors.
+        private version ::= 0.
+      |
+    ) (
+      public step: number = (
+        ^number + 1
+      )
+
+      install = (
+        | builder |
+        version:: version + 1.
+        builder:: (mirrors ClassMirror reflecting: self class) mixin declaration asBuilder.
+        builder
+          instanceSide
+          methods addFromSource: 'public step: number = ( ^number + ', version printString, ' )'.
+        builder install
+      )
+
+      public edits: depth = (
+        | before |
+        depth = 0 ifTrue: [
+          install.
+          ^step: 0
+        ].
+        before:: step: depth.
+        ^(edits: depth - 1) * 2 + (step: depth) - before
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// An install made by the rows the run loop runs, above calls that stand in
+    /// machine code: each goes on with what its frame holds, and what it sends
+    /// then is the method the install made.
+    // spec: vm.machine.observers-after-exit
+    // spec: runtime.install
+    fn an_install_above_compiled_calls_is_seen_by_each(lowering) {
+        for optimizes in [false, true] {
+            let mut interpreted = Subject::new(EDITED, lowering, false);
+            interpreted.interpreter.set_jit_enabled(false);
+            let mut subject = Subject::new(EDITED, lowering, optimizes);
+            for depth in [0, 3, 3, 3, 9, 9, 18] {
+                let answer = interpreted.send("edits:", depth).answer;
+                let ran = subject.send("edits:", depth);
+                assert_eq!(ran.answer, answer, "{depth} {optimizes}");
+                let rows = ran.after.operations_by_the_loop - ran.before.operations_by_the_loop;
+                if depth > 3 && lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+                    assert!(rows > 0, "{depth} {optimizes}");
                 }
             }
         }

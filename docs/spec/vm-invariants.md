@@ -3446,9 +3446,10 @@ were placed in its argument slots, and, for a lexical or a `super` send no cell
 decided, what the current class of the sending code is found from -- the header
 of the frame whose code it is, or the receiver of a scope optimized code
 inlined. One leaf reads other activations, and belongs to the mirror sends whose
-rows do: it is called as a callee is, from the instruction's slots, so that the
-frame that calls it stands and is described at the address the call returns to,
-as every frame below it is at its own. It reads each only where it stands
+rows do and to the sends of a method that only makes one: it is called as a
+callee is, from the instruction's slots, so that the frame that calls it stands
+and is described at the address the call returns to, as every frame below it is
+at its own. It reads each only where it stands
 ([`vm.machine.observers-after-exit`](#r-vm.machine.observers-after-exit)), and
 one it gives an object or writes a register of leaves its code at its callee's
 return ([`vm.machine.leaving-frames`](#r-vm.machine.leaving-frames)). What a
@@ -3597,10 +3598,12 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.lookup`](runtime.md#r-runtime.lookup)
 
 r[vm.machine.stub-acts-as-interpreter]
-A stub a cell names does for its target what the interpreter's act does
-and nothing more and stores into no frame; a compiled send enters its
-callee with its own site's cell named, and a stub acts from the site's
-entry only when the send hit that cell, a miss clearing the naming and
+A stub a cell names does for its target what the interpreter's act does and
+nothing more and stores into no frame, but that the stub of a method which only
+makes a mirror send has the leaf of that send run its row, above the frames that
+stand ([`vm.machine.leaf-contract`](#r-vm.machine.leaf-contract)); a compiled
+send enters its callee with its own site's cell named, and a stub acts from the
+site's entry only when the send hit that cell, a miss clearing the naming and
 entering the callee with no cell, since the site's entry need not be the
 decision for this receiver.
 
@@ -3621,7 +3624,7 @@ at a loop's head goes back into machine code there only once nothing the
 debugger asked for still needs the interpreter's frames: a step into's request
 outlives its safepoints until the next push, and optimized code enters a callee
 it inlined without one. A mirror row whose effect relies on its return being a
-safepoint stays an exit.
+safepoint is run by the run loop, once machine code has left.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron)

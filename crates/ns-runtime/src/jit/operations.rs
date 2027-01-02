@@ -72,16 +72,75 @@ fn asking(
     )
 }
 
+/// What a call of the operation leaf runs.
+struct Asked<'gc> {
+    row: MirrorPrimitive,
+    count: u16,
+    mirror: Value<'gc>,
+    subject: Value<'gc>,
+}
+
+/// The row the call `asked_by` runs on what: that of the `SendMirror` at
+/// `program_counter` of `code`, its mirror and its subject handed over in the
+/// machine words, or the one `row_and_one` is one more than the number of, whose
+/// method the send there calls: its receiver, handed over as any stub's, is the
+/// subject, and its arguments are the row's.
+fn asked_for<'gc>(
+    mutator: &mut Mutator<'gc>,
+    asked_by: &ReturnCall,
+    (code, program_counter): (&CompiledCode, usize),
+    row_and_one: u64,
+) -> Asked<'gc> {
+    let Some(row) = row_of_a_method(row_and_one) else {
+        let (row, count) = mirror_send(code, program_counter);
+        return Asked {
+            row,
+            count,
+            mirror: mutator.heap.machine_leaf_operand(0),
+            subject: mutator.heap.machine_leaf_operand(1),
+        };
+    };
+    Asked {
+        row,
+        count: asked_by.argument_count,
+        mirror: mutator.vm_mirror(),
+        subject: mutator.heap.machine_callee_receiver(),
+    }
+}
+
+/// The row whose method a call of the operation leaf that was handed
+/// `row_and_one` runs; `None` for a mirror send's.
+pub(super) fn row_of_a_method(row_and_one: u64) -> Option<MirrorPrimitive> {
+    let row = row_and_one.checked_sub(1)?;
+    let Ok(row) = u16::try_from(row) else {
+        unreachable!("internal: a mirror row is numbered in 16 bits");
+    };
+    Some(MirrorPrimitive::from_index(row))
+}
+
+/// Whether the operation leaf, which answered no value, left the code with what
+/// its row ended in, rather than declined.
+pub(super) fn has_left(mutator: &Mutator<'_>) -> bool {
+    mutator.jit.unwind.is_some() || super::interpreted_calls::waits_for_its_word(mutator)
+}
+
 /// `Leaf::Operation`: runs the row of the `SendMirror` whose call returns to
 /// `arguments[1]`, its arguments from the address `arguments[0]` on, its mirror
 /// and its subject handed over in the machine words, with the compiled frames
-/// standing. Answers the row's value, `Word::ROW_DECLINED_BITS` where it
+/// standing; or, where `arguments[2]` says one (`asked_for`), the row of the
+/// method the call there is of. Answers the row's value, `Word::ROW_DECLINED_BITS` where it
 /// declined, and `Word::NO_VALUE_BITS`, nothing changed, where the interpreter
 /// runs the send (`is_the_interpreters`).
 pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [slots_address, return_address, _] = arguments;
+    let [slots_address, return_address, row_and_one] = arguments;
     let (asked_by, installed, (code, program_counter)) = asking(mutator, return_address);
-    let (row, count) = mirror_send(&code, program_counter);
+    let place = (&*code, program_counter);
+    let Asked {
+        row,
+        count,
+        mirror,
+        subject,
+    } = asked_for(mutator, &asked_by, place, row_and_one);
     debug_assert!(
         mirror_entry(row).machine_call.lies_on_the_slots(),
         "internal: a row is called so that says it is"
@@ -98,6 +157,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             asked_by,
             (slots_address, count),
             return_address,
+            [mirror, subject],
         );
     }
     #[cfg(all(test, debug_assertions))]
@@ -106,7 +166,6 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         mirror_entry(row).primitive,
         Primitive::Activation(ActivationPrimitive::NextHandler)
     );
-    let subject = mutator.heap.machine_leaf_operand(1);
     if searches && let Some(handler) = found_before(mutator, subject) {
         mutator.jit.statistics.operations_called += 1;
         return handler;
@@ -118,7 +177,6 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(values) = room.read(&mutator.heap, slots_address, count) else {
         unreachable!("internal: a call's slots lie in the activation stack");
     };
-    let mirror = mutator.heap.machine_leaf_operand(0);
     let call = AboveStanding {
         registers: slots,
         header: slots.header(count),
@@ -180,12 +238,13 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// refused call then leaves for, as it does for one the exit stub asked for
 /// (`interpreted_calls::has_pushed`).
 #[inline(never)]
-fn pushing(
-    mutator: &mut Mutator<'_>,
+fn pushing<'gc>(
+    mutator: &mut Mutator<'gc>,
     row: MirrorPrimitive,
     asked_by: ReturnCall,
     (slots_address, count): (u64, u16),
     return_address: u64,
+    [mirror, subject]: [Value<'gc>; 2],
 ) -> u64 {
     let Some(asking) = RowCall::made_by(mutator, asked_by, return_address, slots_address) else {
         return Word::NO_VALUE_BITS;
@@ -194,7 +253,6 @@ fn pushing(
     let Some(values) = room.read(&mutator.heap, slots_address, count) else {
         unreachable!("internal: a call's slots lie in the activation stack");
     };
-    let [mirror, subject] = [0, 1].map(|index| mutator.heap.machine_leaf_operand(index));
     let answer = run_pushing(mutator, row, mirror, subject, Arguments::Values(&values));
     let word = match answer {
         StandingRowAnswer::Value(value) => mutator.heap.machine_word_of(value),
